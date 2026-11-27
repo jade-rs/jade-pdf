@@ -46,10 +46,20 @@ pub(super) fn matches_tagged_header(
         characters(&source) == characters(&output)
             && !characters(&source).is_empty()
             && texts.iter().all(|text| {
-                let b = normalized_bounds(text.bounds);
+                let b = text.bounds;
                 let x = (b.x0 + b.x1) * 0.5;
                 let y = text.baseline_y.unwrap_or((b.y0 + b.y1) * 0.5);
                 text.page == page
+                    && [b.x0, b.y0, b.x1, b.y1, text.font_size]
+                        .into_iter()
+                        .all(f32::is_finite)
+                    && b.x1 > b.x0
+                    && b.y1 > b.y0
+                    && text.font_size > 0.
+                    && b.x0 >= cell.left
+                    && b.x1 <= cell.right
+                    && b.y0 >= cell.bottom
+                    && b.y1 <= cell.top
                     && x.is_finite()
                     && y.is_finite()
                     && x > cell.left

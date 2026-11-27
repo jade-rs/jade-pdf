@@ -58,7 +58,8 @@ fn page(
         return Some(inherited);
     };
     let reference = metadata::reference_with_generation(raw)?;
-    metadata::has_type(dictionary(objects, reference)?, b"Page")
+    value(dictionary(objects, reference)?, b"Type")?
+        .is_some_and(|v| metadata::is_name(v, b"Page"))
         .then(|| budget.page_number_for_object(reference.0))
         .flatten()
         .map(Some)
@@ -71,7 +72,10 @@ fn mcr(
     node: &[u8],
     inherited: Option<usize>,
 ) -> Option<(usize, u32)> {
-    if !metadata::has_type(node, b"MCR") || value(node, b"Stm")?.is_some() {
+    if !value(node, b"Type")?.is_some_and(|v| metadata::is_name(v, b"MCR"))
+        || value(node, b"Stm")?.is_some()
+        || value(node, b"StmOwn")?.is_some()
+    {
         return None;
     }
     Some((
@@ -173,11 +177,14 @@ pub(super) fn read(budget: &DecodeBudget, bytes: &[u8], source: &[u8]) -> Option
         .filter(|o| (o.number, o.generation) == root)
         .last()?
         .body;
+    if !value(catalog, b"Type")?.is_some_and(|v| metadata::is_name(v, b"Catalog")) {
+        return None;
+    }
     let tree = value(catalog, b"StructTreeRoot")??;
     let tree = metadata::reference_with_generation(tree)?;
     let objects = crate::object_index::build(budget, source)?;
     let node = dictionary(&objects, tree)?;
-    if !metadata::has_type(node, b"StructTreeRoot") {
+    if !value(node, b"Type")?.is_some_and(|v| metadata::is_name(v, b"StructTreeRoot")) {
         return None;
     }
     let mut pending = Vec::new();
