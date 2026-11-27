@@ -88,3 +88,24 @@ fn unowned_page_is_not_a_header_source() {
     assert_eq!(p.page_count, 1);
     assert!(p.source_table_header_rows.is_empty());
 }
+
+/// 種類属性の重複やstream ownerの指定があれば、ページ本文へ読み替えない。
+#[test]
+fn ambiguous_type_or_stream_owner_is_not_header_evidence() {
+    for variant in 0..2 {
+        let p = parse(|objects| {
+            if variant == 0 {
+                objects[5] = objects[5].replace(
+                    "/Type /StructTreeRoot",
+                    "/Type /StructTreeRoot /Type /Other",
+                );
+            } else {
+                objects[10] = objects[10].replace(
+                    "/K 0",
+                    "/K << /Type /MCR /Pg 3 0 R /StmOwn 5 0 R /MCID 0 >>",
+                );
+            }
+        });
+        assert!(p.source_table_header_rows.is_empty(), "variant {variant}");
+    }
+}

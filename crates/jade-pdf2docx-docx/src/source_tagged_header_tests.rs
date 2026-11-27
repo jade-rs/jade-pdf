@@ -16,11 +16,16 @@ fn output(tagged: bool, header_row: usize, duplicate_mcid: bool) -> String {
         "header IR: {:?}",
         parsed.source_table_header_rows
     );
-    let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    word_xml(&parsed)
+}
+
+/// 解析済み原本を同じ製品builderと梱包へ渡し、Word本文を取得する。
+fn word_xml(parsed: &ParsedDocument) -> String {
+    let tables = infer_positioned_tables_from_pdf_graphics(parsed);
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].table.rows.len(), 3);
-    let docx = build_structured_docx_from_parsed(&parsed, &Some(tables[0].table.clone()), &tables)
-        .unwrap();
+    let docx =
+        build_structured_docx_from_parsed(parsed, &Some(tables[0].table.clone()), &tables).unwrap();
     let bytes = package::pack_docx_to_bytes(docx, &parsed.embedded_fonts).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
@@ -59,4 +64,16 @@ fn source_tagged_header_does_not_promote_a_later_row() {
 #[test]
 fn source_tagged_header_rejects_ambiguous_content_ids() {
     assert!(!output(true, 0, true).contains("<w:tblHeader"));
+}
+
+/// 公開IRの非有限座標や隣セルへはみ出した根拠から、見出し対応を作らない。
+#[test]
+fn source_tagged_header_rejects_invalid_source_geometry() {
+    for x in [f32::NAN, 20.] {
+        let mut parsed =
+            jade_pdf2docx_parser::parse_pdf_bytes("owned-tags.pdf", &source(true, 0, false))
+                .unwrap();
+        parsed.source_table_header_rows[0].cells[0][0].bounds.x0 = x;
+        assert!(!word_xml(&parsed).contains("<w:tblHeader"), "x={x}");
+    }
 }
