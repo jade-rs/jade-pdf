@@ -30,7 +30,10 @@ pub(super) fn normalize(
         || family.len() >= 63
         || !family
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            .all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'+')
+        || family.matches('+').count() > 1
+        || family.starts_with('+')
+        || family.ends_with('+')
         || text.is_empty()
         || !text.bytes().all(|c| (32..=126).contains(&c))
         || text.trim().is_empty()

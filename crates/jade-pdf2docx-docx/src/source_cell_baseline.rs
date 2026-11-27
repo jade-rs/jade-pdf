@@ -63,7 +63,8 @@ pub(super) fn apply(
         let hash = original.bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
         });
-        let family = format!("JadeLineMetrics-{hash:016x}-{index}");
+        let design = name.rsplit('+').next()?;
+        let family = format!("JadeLineMetrics-{hash:016x}-{index}+{design}");
         if parsed
             .embedded_fonts
             .iter()
