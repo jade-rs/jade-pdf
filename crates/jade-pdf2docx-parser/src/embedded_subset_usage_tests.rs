@@ -1,0 +1,159 @@
+//! 未使用の空字形を持つsubsetと、原本で必要な字形の欠落を区別する。
+use super::*;
+use proptest::prelude::*;
+
+/// 必要なASCII字形だけに輪郭があり、未使用の別文字もcmapに残る所有fontを作る。
+fn font(required: u16, stale: u16, fs_type: u16, shaping: bool) -> Vec<u8> {
+    let mut entries = [(required, 1u16), (stale, 2u16)];
+    entries.sort_unstable();
+    let mut sub = Vec::new();
+    for value in [4u16, 40, 0, 6, 4, 1, 2] {
+        sub.extend_from_slice(&value.to_be_bytes());
+    }
+    for value in [
+        entries[0].0,
+        entries[1].0,
+        0xffff,
+        0,
+        entries[0].0,
+        entries[1].0,
+        0xffff,
+        entries[0].1.wrapping_sub(entries[0].0),
+        entries[1].1.wrapping_sub(entries[1].0),
+        1,
+        0,
+        0,
+        0,
+    ] {
+        sub.extend_from_slice(&value.to_be_bytes());
+    }
+    let mut cmap = vec![0, 0, 0, 1, 0, 3, 0, 1, 0, 0, 0, 12];
+    cmap.extend(sub);
+    let mut os2 = vec![0; 10];
+    os2[8..10].copy_from_slice(&fs_type.to_be_bytes());
+    let mut head = vec![0; 54];
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    let tables = [
+        (*b"OS/2", os2),
+        (*b"cmap", cmap),
+        (*b"glyf", vec![0; 10]),
+        (*b"head", head),
+        (*b"loca", vec![0, 0, 0, 0, 0, 5, 0, 5]),
+        (*b"maxp", vec![0, 1, 0, 0, 0, 3]),
+    ];
+    let mut tables = tables.to_vec();
+    if shaping {
+        tables.push((*b"GSUB", vec![0; 10]));
+    }
+    let mut bytes = vec![0; 12 + tables.len() * 16];
+    bytes[..4].copy_from_slice(&[0, 1, 0, 0]);
+    bytes[4..6].copy_from_slice(&(tables.len() as u16).to_be_bytes());
+    for (index, (tag, data)) in tables.iter().enumerate() {
+        while bytes.len() % 4 != 0 {
+            bytes.push(0);
+        }
+        let start = 12 + index * 16;
+        let offset = bytes.len() as u32;
+        bytes[start..start + 4].copy_from_slice(tag);
+        bytes[start + 8..start + 12].copy_from_slice(&offset.to_be_bytes());
+        bytes[start + 12..start + 16].copy_from_slice(&(data.len() as u32).to_be_bytes());
+        bytes.extend(data);
+    }
+    bytes
+}
+
+/// 一つの明示WinAnsi・非記号TrueType resourceだけを同じdescriptorへ結び付ける。
+fn source(extra: &str) -> Vec<u8> {
+    format!(
+        "1 0 obj << /Type /FontDescriptor /FontName /ABCDEF+Owned /Flags 32 /FontFile2 3 0 R >> endobj\n\
+         2 0 obj << /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Owned /FontDescriptor 1 0 R /Encoding /WinAnsiEncoding /ToUnicode 4 0 R /FirstChar 32 /LastChar 126 {extra} >> endobj\n"
+    )
+    .into_bytes()
+}
+
+/// 明示ToUnicodeの全対応を渡し、再利用するfont programは変更せず比較する。
+fn embedded(source: &[u8], bytes: &[u8], mappings: &[(u16, u16)]) -> Vec<ParsedEmbeddedFont> {
+    let entries: String = mappings
+        .iter()
+        .map(|(code, unicode)| format!("<{code:02X}> <{unicode:04X}>\n"))
+        .collect();
+    let raw = format!(
+        "1 begincodespacerange <00> <FF> endcodespacerange\n{} beginbfchar\n{entries}endbfchar",
+        mappings.len()
+    );
+    let mapping = crate::text::parse_tounicode_body(&DecodeBudget::default(), raw.as_bytes());
+    build(
+        &DecodeBudget::default(),
+        source,
+        |_| Some(bytes.to_vec()),
+        |_| mapping.clone(),
+    )
+}
+
+/// 原本の明示対応に必要なAは存在し、未使用のBだけが空なら元bytesをそのまま使う。
+#[test]
+fn unused_missing_outline_does_not_discard_verified_source_subset() {
+    let bytes = font(65, 66, 8, false);
+    assert!(!crate::font_validation::subset_unicode_cmap_is_complete(
+        &bytes
+    ));
+    let fonts = embedded(&source(""), &bytes, &[(65, 65)]);
+    assert_eq!(fonts.len(), 1);
+    assert_eq!(
+        fonts[0].bytes, bytes,
+        "do not rewrite or subset the source font"
+    );
+}
+
+/// 原本で必要な文字の欠落や、cmapにないUnicodeを未使用と読み替えない。
+#[test]
+fn every_declared_source_character_must_have_its_own_outline() {
+    let bytes = font(65, 66, 8, false);
+    for mappings in [vec![(66, 66)], vec![(65, 65), (66, 66)], vec![(67, 67)]] {
+        assert!(embedded(&source(""), &bytes, &mappings).is_empty());
+    }
+}
+
+/// 明示WinAnsiとToUnicodeの矛盾・独自encoding・記号font・共有descriptorは補完しない。
+#[test]
+fn ambiguous_source_mapping_does_not_enable_subset_reuse() {
+    let bytes = font(65, 66, 8, false);
+    assert!(embedded(&source(""), &bytes, &[(66, 65)]).is_empty());
+    for (from, to) in [
+        ("/Flags 32", "/Flags 4"),
+        ("/WinAnsiEncoding", "/MacRomanEncoding"),
+        ("/WinAnsiEncoding", "<< /BaseEncoding /WinAnsiEncoding >>"),
+        ("/ToUnicode 4 0 R", "/ToUnicode null"),
+        ("/ToUnicode 4 0 R", "/ToUnicode 4 1 R"),
+        ("/Subtype /TrueType", "/Subtype /Type1"),
+    ] {
+        let text = String::from_utf8(source("")).unwrap().replace(from, to);
+        assert!(embedded(text.as_bytes(), &bytes, &[(65, 65)]).is_empty());
+    }
+    assert!(embedded(&source("/Encoding /WinAnsiEncoding"), &bytes, &[(65, 65)]).is_empty());
+    let mut shared = source("");
+    shared.extend_from_slice(b"5 0 obj << /Type /Font /FontDescriptor 1 0 R >> endobj");
+    assert!(embedded(&shared, &bytes, &[(65, 65)]).is_empty());
+}
+
+/// 権利の制限と、対応表外の字形を選び得るshaping tableは新経路でも除外する。
+#[test]
+fn subset_usage_keeps_permission_and_shaping_guards() {
+    for fs_type in [2, 4, 0x200, 0x208] {
+        assert!(embedded(&source(""), &font(65, 66, fs_type, false), &[(65, 65)]).is_empty());
+    }
+    assert!(embedded(&source(""), &font(65, 66, 8, true), &[(65, 65)]).is_empty());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 必要文字の位置に依存せず、未使用の空字形だけを無視して元programを保つ。
+    #[test]
+    fn source_ascii_coverage_preserves_original_font_bytes(code in 33u16..125) {
+        let bytes = font(code, code + 1, 8, false);
+        let fonts = embedded(&source(""), &bytes, &[(code, code)]);
+        prop_assert_eq!(fonts.len(), 1);
+        prop_assert_eq!(&fonts[0].bytes, &bytes);
+        prop_assert!(embedded(&source(""), &bytes, &[(code + 1, code + 1)]).is_empty());
+    }
+}

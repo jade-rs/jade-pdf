@@ -177,3 +177,7 @@ fn reusable(
 #[cfg(test)]
 #[path = "embedded_fonts_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "embedded_subset_usage_tests.rs"]
+mod subset_usage_tests;
