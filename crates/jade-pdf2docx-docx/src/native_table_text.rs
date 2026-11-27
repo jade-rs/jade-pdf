@@ -58,8 +58,8 @@ pub(super) fn matches_tagged_header(
                     && text.font_size > 0.
                     && b.x0 >= cell.left
                     && b.x1 <= cell.right
-                    && b.y0 >= cell.bottom
-                    && b.y1 <= cell.top
+                    // 概算em矩形をink boundsと誤認しない。明示基線がなければ矩形全体も確認する。
+                    && (text.baseline_y.is_some() || (b.y0 >= cell.bottom && b.y1 <= cell.top))
                     && x.is_finite()
                     && y.is_finite()
                     && x > cell.left
