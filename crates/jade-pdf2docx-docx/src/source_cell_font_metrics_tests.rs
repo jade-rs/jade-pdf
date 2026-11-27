@@ -80,7 +80,7 @@ fn verify(original: &ParsedEmbeddedFont, result: &Normalized) {
     for id in [0, 2, 5, 13] {
         let names = |face: &Face<'_>| {
             face.names().into_iter().filter(|n| n.name_id == id)
-                .map(|n| n.data.to_vec()).collect::<Vec<_>>()
+                .map(|n| n.name.to_vec()).collect::<Vec<_>>()
         };
         assert_eq!(names(&a), names(&b), "license/style name{id}");
     }
