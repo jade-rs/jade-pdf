@@ -64,6 +64,8 @@ mod source_grid_selection_tests;
 #[cfg(test)]
 mod source_table_pagination_tests;
 #[cfg(test)]
+mod source_tagged_header_tests;
+#[cfg(test)]
 mod source_typography_tests;
 mod table_opening;
 mod text_grid_cell_styles;
