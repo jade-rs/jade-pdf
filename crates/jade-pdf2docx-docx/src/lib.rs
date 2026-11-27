@@ -71,6 +71,9 @@ mod text_grid_cell_styles;
 mod verified_source_grid_height_tests;
 mod verified_source_grid_heights;
 
+#[cfg(test)]
+mod isolated_source_grid_origin_tests;
+
 mod bare_page_footers;
 mod cell_line_rounding;
 mod fractional_table_rules;

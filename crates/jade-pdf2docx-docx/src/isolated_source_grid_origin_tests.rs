@@ -1,0 +1,89 @@
+//! 一枚の完成した表だけのページでは、原本罫線中心からWordの枠外原点を決める。
+use super::*;
+use proptest::prelude::*;
+
+/// 全セルのfontと容量を確認できる所有表を、小数座標へ平行移動する。
+fn source(dx: f32, dy: f32) -> ParsedDocument {
+    let mut parsed = source_grid_selection_tests::source();
+    for g in &mut parsed.graphics {
+        g.bounds.x0 += dx;
+        g.bounds.x1 += dx;
+        g.bounds.y0 += dy;
+        g.bounds.y1 += dy;
+    }
+    for t in &mut parsed.text_elements {
+        t.bounds.x0 += dx;
+        t.bounds.x1 += dx;
+        t.bounds.y0 += dy;
+        t.bounds.y1 += dy;
+        t.baseline_y = t.baseline_y.map(|y| y + dy);
+    }
+    parsed.pages[0].width = 300.;
+    parsed.pages[0].height = 200.;
+    parsed
+}
+
+/// 確認済みの表だけを持つページの、実際のsection余白を読む。
+fn margins(parsed: &ParsedDocument, body: bool) -> (PageMargin, PositionedTable) {
+    let tables = infer_positioned_tables_from_pdf_graphics(parsed);
+    assert_eq!(tables.len(), 1);
+    let mut page = StructuredTextPage {
+        page: 0,
+        lines: Vec::new(),
+    };
+    if body {
+        page.lines = text_lines_by_page_from_pdf_text_elements(parsed, &[])[0]
+            .lines
+            .clone();
+    }
+    let (_, margin) =
+        structured_page_layout(parsed, &tables, &page, &RepeatedPageChrome::default()).unwrap();
+    (margin, tables[0].clone())
+}
+
+/// 整数の互換gridやraster用の二倍線幅補正を、確認済みの原本ページ原点へ足さない。
+#[test]
+fn isolated_verified_fractional_grid_uses_outer_half_border_origin() {
+    let parsed = source(20.75, 20.75);
+    let (margin, table) = margins(&parsed, false);
+    assert!(source_grid_selection::verified(&table));
+    assert!(table.source_rule_grid.is_some());
+    assert_eq!(table.row_heights_twips, [800., 800.]);
+    assert_eq!((margin.left, margin.top), (410, 1980));
+}
+
+/// 独立本文も存在するページでは、表だけの原点をsection全体へ適用しない。
+#[test]
+fn body_flow_does_not_take_the_table_only_page_origin() {
+    let parsed = source(20.75, 20.75);
+    let (margin, _) = margins(&parsed, true);
+    assert_eq!((margin.left, margin.top), (420, 1965));
+}
+
+/// fontを確認できなければ、原本に近い軸があっても既存容量と原点を保つ。
+#[test]
+fn unverified_font_does_not_enable_precise_page_origin() {
+    let mut parsed = source(20.75, 20.75);
+    parsed.embedded_fonts.clear();
+    let (margin, table) = margins(&parsed, false);
+    assert!(!source_grid_selection::verified(&table));
+    assert_eq!((margin.left, margin.top), (420, 1960));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 四分ptの平行移動でも、列幅・行高を縮めず中心から半罫線分だけを引く。
+    #[test]
+    fn isolated_grid_origin_is_translation_invariant(dx in 65u16..100, dy in 65u16..100) {
+        let x = f32::from(dx) / 4.;
+        let y = f32::from(dy) / 4.;
+        let parsed = source(x, y);
+        let (margin, table) = margins(&parsed, false);
+        prop_assume!(table.source_rule_grid.is_some());
+        prop_assert!(source_grid_selection::verified(&table));
+        prop_assert_eq!(table.column_widths_twips, [1600, 1600]);
+        prop_assert_eq!(table.row_heights_twips, [800., 800.]);
+        prop_assert_eq!(margin.left, ((x - 0.25) * 20.).round() as i32);
+        prop_assert_eq!(margin.top, ((200. - (80. + y) - 0.25) * 20.).round() as i32);
+    }
+}
