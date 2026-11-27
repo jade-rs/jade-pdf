@@ -1,6 +1,6 @@
 //! 原本の字形と字幅を保ち、確認した行box用の別名TrueTypeを生成する。
 use jade_pdf2docx_parser::ParsedEmbeddedFont;
-use ttf_parser::{Face, Tag};
+use ttf_parser::Face;
 mod names;
 mod sfnt;
 

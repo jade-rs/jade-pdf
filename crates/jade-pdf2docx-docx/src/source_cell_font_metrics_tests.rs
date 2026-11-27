@@ -147,6 +147,9 @@ fn missing_outlines_and_restricted_fonts_remain_unchanged() {
     let mut high = font.clone();
     let glyf = offset(&high.bytes, b"glyf");
     high.bytes[glyf + 8..glyf + 10].copy_from_slice(&900i16.to_be_bytes());
+    high.bytes[glyf + 22..glyf + 24].copy_from_slice(&900i16.to_be_bytes());
+    let head = offset(&high.bytes, b"head");
+    high.bytes[head + 42..head + 44].copy_from_slice(&900i16.to_be_bytes());
     assert!(normalize(&high, "A", "JadeLineOwned", 64 * 1024).is_none());
     for flags in [2u16, 4, 512] {
         let mut restricted = font.clone();
