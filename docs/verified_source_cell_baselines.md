@@ -2,6 +2,8 @@
 
 [W3Cの公開表](https://www.w3.org/WAI/WCAG21/working-examples/pdf-table-headers/table-example-repaired.pdf)では、元のCalibri regular/boldと罫線を保持した後も、文字の最大縦誤差5.56ptが元の0.5pt許容値を超えていた。最初の変換前に固定した125項目は初回92成功、確認済みの親では123成功だった。今回、同じ評価式と許容値で124成功となり、残る1項目はヘッダー行の意味情報である。
 
+これは基線配置を検証した時点の結果である。後続の[原本タグを使う見出し対応](source_tagged_table_headers.md)では、同じ評価の残る一項目も満たした。以下の基線配置の検証記録と初回結果は保持する。
+
 対象は、原本の小数grid・全セルの所有・fontと容量を確認した、孤立した一ページの二次元罫線表に限る。各セルは一つの明示基線を持ち、断片の基線・font・サイズが一致する必要がある。表外の本文・画像・header/footer、回転、結合、子表、斜線がある場合や、一つでも基線が不明な場合は表全体を従来の経路へ保つ。各行高・列幅は確認済みの原本寸法と一致させる。
 
 元の埋め込みTrueTypeについて、hheaとOS/2 typoのascent/descentが一致し、その差が一emであることを確認する。実際に使う印字ASCIIの全輪郭がこの範囲内にあることも求める。埋め込み許可はinstallable/editableに限り、制限・preview/print-only・bitmap-only・予約bitは採用しない。複雑なshaping、kerning、可変・color・bitmap・CFF・署名・VDMXを含む候補も補助経路から外す。directoryの一意性・境界・重なり、name recordの構造を検査する。
