@@ -71,6 +71,7 @@ mod text_grid_cell_styles;
 mod verified_source_grid_height_tests;
 mod verified_source_grid_heights;
 
+mod isolated_source_grid_origin;
 #[cfg(test)]
 mod isolated_source_grid_origin_tests;
 
@@ -1617,6 +1618,8 @@ fn structured_page_layout(
         (display_height - max_y - stroke_adjustment + text_bearing_adjustment).max(0.0),
     )
     .unwrap_or(0);
+    let (left, top) = isolated_source_grid_origin::margins(parsed, positioned_tables, page, chrome)
+        .unwrap_or((left, top));
     let margin = PageMargin::new()
         .top(top)
         .left(left)
