@@ -86,7 +86,8 @@ pub(super) fn margins(
             .text_elements
             .iter()
             .filter(|t| t.page == page.page)
-            .any(|t| !inside(t.bounds))
+            // em boxはinkではない。全セルのfont・行容量と、既存の原本セル所有を使う。
+            .any(|t| !t.text.trim().is_empty() && !text_element_is_in_table(parsed, t, table))
     {
         return None;
     }
