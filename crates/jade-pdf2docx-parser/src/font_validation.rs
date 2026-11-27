@@ -12,6 +12,16 @@ pub(crate) fn subset_unicode_cmap_is_complete(bytes: &[u8]) -> bool {
 
 /// directory と format 4 の境界を検査し、欠落 outline を検出する。
 fn complete(bytes: &[u8], required: Option<&crate::text::ToUnicodeCMap>) -> Option<bool> {
+    // 所属FontのWinAnsiとASCII一致を呼出し元が確認済み。文字lookupのcodespaceは変えない。
+    let required_codes = required.map(|mapping| {
+        let mut codes = [false; 128];
+        for (code, _) in mapping.bmp_scalar_iter() {
+            if let Some(slot) = codes.get_mut(usize::from(code)) {
+                *slot = true;
+            }
+        }
+        codes
+    });
     let cmap = table(bytes, b"cmap")?;
     let head = table(bytes, b"head")?;
     let loca = table(bytes, b"loca")?;
@@ -55,8 +65,9 @@ fn complete(bytes: &[u8], required: Option<&crate::text::ToUnicodeCMap>) -> Opti
                 if code == u16::MAX {
                     continue;
                 }
-                if required
-                    .is_some_and(|mapping| code > 126 || mapping.lookup_byte(code as u8).is_none())
+                if required_codes
+                    .as_ref()
+                    .is_some_and(|codes| !codes.get(usize::from(code)).copied().unwrap_or(false))
                 {
                     continue;
                 }

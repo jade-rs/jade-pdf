@@ -172,6 +172,19 @@ impl ToUnicodeCMap {
             })
     }
 
+    /// 明示WinAnsiの字形照合に限り、全宣言が同じ単byte ASCIIを指すか調べる。
+    /// codespaceの有効性や文字lookupを変更・補完する根拠には使わない。
+    pub(crate) fn declares_identity_ascii(&self) -> bool {
+        self.registered.is_none()
+            && !self.mappings.is_empty()
+            && self.mappings.entries.len() <= 95
+            && self.mappings.iter().all(|(key, value)| {
+                key.len() == 2
+                    && u8::from_str_radix(key, 16)
+                        .is_ok_and(|code| (32..=126).contains(&code) && value.as_bytes() == [code])
+            })
+    }
+
     /// テスト比較用の単一 BMP 対応を返す。
     #[cfg(test)]
     pub(crate) fn bmp_scalar_mappings(&self) -> Vec<(u16, u16)> {

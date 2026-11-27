@@ -22,7 +22,7 @@ fn verified(
 ) -> Option<()> {
     if budget.is_stopped()
         || bytes.get(..4)? != [0, 1, 0, 0]
-        || !mapping.is_complete_byte_bmp_mapping()
+        || !mapping.declares_identity_ascii()
         || mapping.bmp_scalar_iter().count() == 0
         || !mapping
             .bmp_scalar_iter()
