@@ -145,6 +145,53 @@ fn subset_usage_keeps_permission_and_shaping_guards() {
     assert!(embedded(&source(""), &font(65, 66, 8, true), &[(65, 65)]).is_empty());
 }
 
+/// WinAnsiの字形選択はToUnicodeのcodespaceに依存せず、既存の文字lookup自体は変えない。
+#[test]
+fn identity_ascii_font_proof_does_not_rewrite_tounicode_lookup() {
+    let bytes = font(65, 66, 8, false);
+    let mapping = crate::text::parse_tounicode_body(
+        &DecodeBudget::default(),
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <41> <0041> endbfchar",
+    );
+    assert_eq!(mapping.lookup_byte(65), None);
+    let fonts = build(
+        &DecodeBudget::default(),
+        &source(""),
+        |_| Some(bytes.clone()),
+        |_| mapping.clone(),
+    );
+    assert_eq!(fonts.len(), 1);
+    assert_eq!(fonts[0].bytes, bytes);
+    assert_eq!(mapping.lookup_byte(65), None);
+}
+
+/// 不整合codespaceでも、別文字・複数文字・二byte keyの宣言をASCII一致とみなさない。
+#[test]
+fn raw_font_proof_rejects_nonidentity_or_nonbyte_declarations() {
+    let bytes = font(65, 66, 8, false);
+    for entry in [
+        "<41> <0042>",
+        "<41> <00410041>",
+        "<0041> <0041>",
+        "<01> <0001>",
+    ] {
+        let raw = format!(
+            "1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar {entry} endbfchar"
+        );
+        let mapping = crate::text::parse_tounicode_body(&DecodeBudget::default(), raw.as_bytes());
+        assert!(
+            build(
+                &DecodeBudget::default(),
+                &source(""),
+                |_| Some(bytes.clone()),
+                |_| mapping.clone(),
+            )
+            .is_empty(),
+            "{entry}"
+        );
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 必要文字の位置に依存せず、未使用の空字形だけを無視して元programを保つ。
