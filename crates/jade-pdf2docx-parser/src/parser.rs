@@ -984,7 +984,7 @@ fn extract_text_elements_with_paint_resources(
             .map(|resources| &resources.cmaps as &dyn crate::metadata_map::Lookup<ToUnicodeCMap>)
             .unwrap_or(&font_cmaps);
         let mut header_text = headers.page(decode_budget, page, stream);
-        let mut texts = extract_text_elements_from_content_stream_and_headers(
+        let mut texts = extract_text_elements_from_content_stream(
             decode_budget,
             page,
             &stream,
@@ -2574,38 +2574,9 @@ fn one_pixel_png_bytes() -> &'static [u8] {
     ]
 }
 
-/// content stream から座標付き text element を抽出する。
-#[allow(clippy::too_many_arguments)]
-fn extract_text_elements_from_content_stream(
-    budget: &DecodeBudget,
-    page: usize,
-    content: &[u8],
-    font_names: &dyn crate::metadata_map::Lookup<String>,
-    font_encodings: &dyn crate::metadata_map::Lookup<String>,
-    font_cmaps: &dyn crate::metadata_map::Lookup<ToUnicodeCMap>,
-    cmap: &ToUnicodeCMap,
-    metrics: &dyn crate::metadata_map::Lookup<std::sync::Arc<crate::font_widths::Metrics>>,
-    outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
-    alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
-) -> Vec<ParsedTextElement> {
-    extract_text_elements_from_content_stream_and_headers(
-        budget,
-        page,
-        content,
-        font_names,
-        font_encodings,
-        font_cmaps,
-        cmap,
-        metrics,
-        outlines,
-        alpha,
-        None,
-    )
-}
-
 /// 通常の文字抽出を保ち、確認済みの見出しページだけ描画のbyte位置も対応させる。
 #[allow(clippy::too_many_arguments)]
-fn extract_text_elements_from_content_stream_and_headers(
+fn extract_text_elements_from_content_stream(
     budget: &DecodeBudget,
     page: usize,
     content: &[u8],
