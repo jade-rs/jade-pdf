@@ -77,3 +77,26 @@ fn source_tagged_header_rejects_invalid_source_geometry() {
         assert!(!word_xml(&parsed).contains("<w:tblHeader"), "x={x}");
     }
 }
+
+/// 確認済みbaselineがセル内なら、inkではないem概算矩形の上端を文字越境と混同しない。
+#[test]
+fn source_tagged_header_uses_the_confirmed_baseline_with_rough_bounds() {
+    let bytes = fixture::pdf_with(true, 0, false, |objects| {
+        let body = objects[4]
+            .split_once("\nstream\n")
+            .unwrap()
+            .1
+            .strip_suffix("endstream")
+            .unwrap();
+        let content = body.replace("12 Tf", "24 Tf");
+        objects[4] = format!(
+            "<< /Length {} >>\nstream\n{content}endstream",
+            content.len()
+        );
+    });
+    let parsed = jade_pdf2docx_parser::parse_pdf_bytes("owned-em-bounds.pdf", &bytes).unwrap();
+    let header = &parsed.source_table_header_rows[0].cells[0][0];
+    assert_eq!(header.baseline_y, Some(140.));
+    assert!(header.bounds.y1 > 160.);
+    assert_eq!(word_xml(&parsed).matches("<w:tblHeader").count(), 1);
+}
