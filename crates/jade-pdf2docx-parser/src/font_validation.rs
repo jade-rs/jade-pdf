@@ -1,13 +1,17 @@
 //! PDF subset が Unicode cmap に存在しない glyph を宣言していないか検査する。
 
+#[path = "font_subset_usage.rs"]
+mod subset_usage;
+pub(crate) use subset_usage::source_is_complete as subset_unicode_cmap_covers_source;
+
 /// Unicode BMP cmap の描画対象文字に実際の TrueType outline がある subset だけを採用する。
 /// 未対応の cmap・outline 形式は外部フォントへの fallback に任せる。
 pub(crate) fn subset_unicode_cmap_is_complete(bytes: &[u8]) -> bool {
-    complete(bytes).unwrap_or(false)
+    complete(bytes, None).unwrap_or(false)
 }
 
 /// directory と format 4 の境界を検査し、欠落 outline を検出する。
-fn complete(bytes: &[u8]) -> Option<bool> {
+fn complete(bytes: &[u8], required: Option<&crate::text::ToUnicodeCMap>) -> Option<bool> {
     let cmap = table(bytes, b"cmap")?;
     let head = table(bytes, b"head")?;
     let loca = table(bytes, b"loca")?;
@@ -35,6 +39,7 @@ fn complete(bytes: &[u8]) -> Option<bool> {
         }
         let segments = segment_count_x2 / 2;
         let mut mapped = false;
+        let mut covered = 0;
         let mut previous_end = None;
         for index in 0..segments {
             let end = word(sub, 14 + index * 2)?;
@@ -48,6 +53,11 @@ fn complete(bytes: &[u8]) -> Option<bool> {
             let range = usize::from(word(sub, range_start)?);
             for code in first..=end {
                 if code == u16::MAX {
+                    continue;
+                }
+                if required
+                    .is_some_and(|mapping| code > 126 || mapping.lookup_byte(code as u8).is_none())
+                {
                     continue;
                 }
                 let glyph = if range == 0 {
@@ -84,9 +94,12 @@ fn complete(bytes: &[u8]) -> Option<bool> {
                     return Some(false);
                 }
                 mapped = true;
+                covered += 1;
             }
         }
-        return Some(mapped);
+        return Some(
+            mapped && required.is_none_or(|mapping| covered == mapping.bmp_scalar_iter().count()),
+        );
     }
     Some(false)
 }

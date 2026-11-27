@@ -161,6 +161,11 @@ fn reusable(
             if name.as_bytes().get(6) == Some(&b'+')
                 && !crate::font_validation::subset_unicode_cmap_is_complete(&bytes)
             {
+                if crate::font_validation::subset_unicode_cmap_covers_source(
+                    budget, source, descriptor, &bytes, mapping,
+                ) {
+                    return Some(bytes);
+                }
                 return crate::font_repair::repair_symbolic_mac_unicode_cmap(
                     budget, source, descriptor, &bytes, mapping,
                 );
