@@ -96,6 +96,7 @@ mod resource_resolver;
 mod stream_index;
 mod structure;
 mod syntax;
+mod tagged_table_headers;
 #[cfg(test)]
 #[path = "pdfium_need_allocations.rs"]
 mod test_allocations;
@@ -128,8 +129,8 @@ pub use cancellation::ParseCancellation;
 pub use limits::ParseLimits;
 pub use model::{
     ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
-    ParsedImageElement, ParsedPage, ParsedSourceDiagonal, ParsedTextBackground, ParsedTextElement,
-    PdfVersion,
+    ParsedImageElement, ParsedPage, ParsedSourceDiagonal, ParsedTableHeaderRow,
+    ParsedTextBackground, ParsedTextElement, PdfVersion,
 };
 pub use parser::{
     parse_pdf, parse_pdf_bytes, parse_pdf_bytes_with_limits, parse_pdf_bytes_with_options,

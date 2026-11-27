@@ -57,6 +57,8 @@ pub(super) struct Cell {
     bottom: f32,
     /// 原本baselineでまとめた表示行。
     lines: Vec<StructuredTextLine>,
+    /// 一つの表示行の全断片で一致した、明示的な原本baseline。推定は保存しない。
+    single_source_baseline: Option<f32>,
     /// 単一行セルの既存本文と完全に一致する、描画順のstyle付きrun。
     single_line_runs: Vec<StructuredTextRun>,
     /// 複数行の配置が収まらない場合も、旧本文と完全一致するrunの書式は保持する。
@@ -65,6 +67,48 @@ pub(super) struct Cell {
     logical_row_right_anchor: Option<bool>,
     /// 一行の独立した文字群へだけ設定する、セル左端からの確認済みタブ位置。
     source_tabs: Option<Vec<Option<usize>>>,
+}
+
+/// 原本タグの文字を、復元先頭行の全セルと元のセル内位置へ一意に対応させる。
+pub(super) fn matches_tagged_header(
+    cells: &[Option<Cell>],
+    tagged: &[Vec<ParsedTextElement>],
+    page: usize,
+) -> bool {
+    cells.iter().zip(tagged).all(|(cell, texts)| {
+        let Some(cell) = cell else {
+            return false;
+        };
+        if texts.is_empty() {
+            return false;
+        }
+        let source: String = texts.iter().map(|t| t.text.as_str()).collect();
+        let output: String = cell.lines.iter().map(|line| line.text.as_str()).collect();
+        characters(&source) == characters(&output)
+            && !characters(&source).is_empty()
+            && texts.iter().all(|text| {
+                let b = text.bounds;
+                let x = (b.x0 + b.x1) * 0.5;
+                let y = text.baseline_y.unwrap_or((b.y0 + b.y1) * 0.5);
+                text.page == page
+                    && [b.x0, b.y0, b.x1, b.y1, text.font_size]
+                        .into_iter()
+                        .all(f32::is_finite)
+                    && b.x1 > b.x0
+                    && b.y1 > b.y0
+                    && text.font_size > 0.
+                    && b.x0 >= cell.left
+                    && b.x1 <= cell.right
+                    // 概算em矩形をink boundsと誤認しない。明示基線がなければ矩形全体も確認する。
+                    && (text.baseline_y.is_some() || (b.y0 >= cell.bottom && b.y1 <= cell.top))
+                    && x.is_finite()
+                    && y.is_finite()
+                    && x > cell.left
+                    && x < cell.right
+                    && y > cell.bottom
+                    && y < cell.top
+            })
+    })
 }
 
 /// 子表の上下で位置を確認した親セル本文を分ける。
@@ -319,6 +363,7 @@ fn cells_impl(
                             top,
                             bottom,
                             lines: Vec::new(),
+                            single_source_baseline: None,
                             single_line_runs: Vec::new(),
                             fallback_runs: Vec::new(),
                             logical_row_right_anchor: None,
@@ -353,6 +398,12 @@ fn cells_impl(
                         .collect::<BTreeMap<_, _>>();
                     let single_physical_line =
                         rows.len() == 1 && row_span == 1 && cell.grid_span == 1;
+                    let single_source_baseline = single_physical_line
+                        .then(|| rows.first()?.first()?.baseline_y)
+                        .flatten()
+                        .filter(|y| {
+                            y.is_finite() && rows[0].iter().all(|text| text.baseline_y == Some(*y))
+                        });
                     let mut source_tabs = None;
                     let lines = rows
                         .into_iter()
@@ -393,6 +444,7 @@ fn cells_impl(
                         }))
                     .then(|| Cell {
                         background,
+                        single_source_baseline,
                         logical_row_right_anchor: None,
                         source_tabs,
                         left,
@@ -429,6 +481,28 @@ fn cells_impl(
                 .collect()
         })
         .collect()
+}
+
+/// 所有・書式を照合済みの一行だけ、原本の上下辺と明示baselineを返す。
+pub(super) fn single_baseline_line(cell: &Cell) -> Option<(f32, f32, f32, &StructuredTextLine)> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    let baseline = cell.single_source_baseline?;
+    let first = &line.runs.first()?.style;
+    if line.runs.iter().any(|run| {
+        let s = &run.style;
+        !s.font_embedded
+            || s.embedded_face.is_none()
+            || s.font_name != first.font_name
+            || s.font_size != first.font_size
+            || s.baseline_offset.is_some_and(|v| v != 0)
+            || s.placement.is_some()
+            || s.fill_stroke_width.is_some()
+    }) {
+        return None;
+    }
+    Some((cell.top, cell.bottom, baseline, line))
 }
 
 /// 元の行分割を保ち、確認済み局所基線だけから添字を同じセル内の行へ戻す。

@@ -205,6 +205,7 @@ mod tests {
     fn fragmented_codes() -> ParsedDocument {
         let mut parsed = ParsedDocument {
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
             quality: Default::default(),
             path: "owned-fragmented-identifiers.pdf".into(),
             byte_len: 1,

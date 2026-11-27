@@ -129,6 +129,7 @@ pub(super) fn source() -> ParsedDocument {
         }],
         graphics,
         source_diagonals: Vec::new(),
+        source_table_header_rows: Vec::new(),
         text_elements: texts,
         image_elements: Vec::new(),
         embedded_fonts: vec![owned_font()],
