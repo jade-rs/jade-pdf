@@ -24,14 +24,21 @@ fn matches(table: &PositionedTable, row: &jade_pdf2docx_parser::ParsedTableHeade
     if cells.len() != row.cells.len() || cells.len() < 2 {
         return false;
     }
-    let Some(model) = table.docx_table.as_ref() else {
-        return false;
+    let merged = if let Some(model) = table.docx_table.as_ref() {
+        model.rows.first().is_none_or(|r| {
+            r.len() != cells.len()
+                || r.iter()
+                    .any(|c| c.grid_span != 1 || c.vertical_merge.is_some())
+        })
+    } else {
+        table.table.spans.first().is_none_or(|spans| {
+            spans.len() != cells.len()
+                || spans
+                    .iter()
+                    .any(|span| span.row_span != 1 || span.col_span != 1)
+        })
     };
-    if model.rows.first().is_none_or(|r| {
-        r.len() != cells.len()
-            || r.iter()
-                .any(|c| c.grid_span != 1 || c.vertical_merge.is_some())
-    }) {
+    if merged {
         return false;
     }
     native_table_text::matches_tagged_header(cells, &row.cells, table.page)
