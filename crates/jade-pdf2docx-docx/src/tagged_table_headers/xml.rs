@@ -147,7 +147,31 @@ fn candidates(document: &[u8]) -> Result<Vec<Candidate>, ConvertError> {
                         .cells
                         .last_mut()
                         .ok_or_else(|| error("missing cell"))?
-                        .push_str(&text.unescape().map_err(error)?);
+                        .push_str(&text.decode().map_err(error)?);
+                }
+            }
+            Event::GeneralRef(reference) => {
+                if let Some(frame) = frames
+                    .last_mut()
+                    .filter(|frame| frame.first && frame.cell && frame.text)
+                {
+                    let text = frame
+                        .cells
+                        .last_mut()
+                        .ok_or_else(|| error("missing cell"))?;
+                    if let Some(ch) = reference.resolve_char_ref().map_err(error)? {
+                        text.push(ch);
+                    } else {
+                        let name = reference.decode().map_err(error)?;
+                        text.push_str(match name.as_ref() {
+                            "amp" => "&",
+                            "lt" => "<",
+                            "gt" => ">",
+                            "apos" => "'",
+                            "quot" => "\"",
+                            _ => return Err(error("unknown text entity")),
+                        });
+                    }
                 }
             }
             Event::CData(text) => {
