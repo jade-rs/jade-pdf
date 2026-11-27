@@ -89,7 +89,14 @@ pub(super) fn normalize(
     {
         return None;
     }
+    // 入力は印字ASCIIまでと確認済み。長い反復本文でも輪郭を読む回数は最大95に保つ。
+    let mut seen = [false; 128];
     for scalar in text.chars() {
+        let slot = &mut seen[scalar as usize];
+        if *slot {
+            continue;
+        }
+        *slot = true;
         let glyph = face.glyph_index(scalar)?;
         if glyph.0 == 0 {
             return None;

@@ -40,41 +40,46 @@ pub(super) fn apply(
     if table.rows.len() != source.native_cells.len() {
         return None;
     }
-    let mut usage = BTreeMap::<String, String>::new();
+    let mut usage = BTreeMap::<String, BTreeSet<char>>::new();
     for cell in source.native_cells.iter().flatten().flatten() {
         let (_, _, _, line) = native_table_text::single_baseline_line(cell)?;
         let name = line.runs.first()?.style.font_name.as_ref()?;
-        usage.entry(name.clone()).or_default().push_str(&line.text);
+        let characters = usage.entry(name.clone()).or_default();
+        for scalar in line.text.chars() {
+            if !(' '..='~').contains(&scalar) {
+                return None;
+            }
+            characters.insert(scalar);
+        }
     }
     if usage.is_empty() {
         return None;
     }
     let mut fonts = Vec::new();
     let mut faces = BTreeMap::new();
-    for (index, (name, text)) in usage.iter().enumerate() {
-        let mut matching = parsed
-            .embedded_fonts
-            .iter()
-            .filter(|f| f.font_name == *name);
-        let original = matching.next()?;
-        if matching.next().is_some() {
-            return None;
-        }
+    let mut originals = BTreeMap::<&str, Option<&ParsedEmbeddedFont>>::new();
+    let mut original_names = BTreeSet::new();
+    for font in &parsed.embedded_fonts {
+        originals
+            .entry(&font.font_name)
+            .and_modify(|value| *value = None)
+            .or_insert(Some(font));
+        original_names.insert(font.font_name.to_ascii_lowercase());
+    }
+    for (index, (name, characters)) in usage.iter().enumerate() {
+        let original = originals.get(name.as_str()).copied().flatten()?;
+        let text = characters.iter().copied().collect::<String>();
         let hash = original.bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
         });
         let design = name.rsplit('+').next()?;
         let family = format!("JadeLineMetrics-{hash:016x}-{index}+{design}");
-        if parsed
-            .embedded_fonts
-            .iter()
-            .any(|f| f.font_name.eq_ignore_ascii_case(&family))
-        {
+        if original_names.contains(&family.to_ascii_lowercase()) {
             return None;
         }
         // 生成後の全bytesを元の保存量以内にし、解析時の累積font上限を増やさない。
         let normalized =
-            source_cell_font_metrics::normalize(original, text, &family, original.bytes.len())?;
+            source_cell_font_metrics::normalize(original, &text, &family, original.bytes.len())?;
         faces.insert(
             name.clone(),
             (
