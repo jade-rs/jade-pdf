@@ -25,7 +25,7 @@ pub(super) fn normalize(
     limit: usize,
 ) -> Option<Normalized> {
     if limit < 12
-        || family == font.font_name
+        || family.eq_ignore_ascii_case(&font.font_name)
         || family.is_empty()
         || family.len() >= 63
         || !family
@@ -82,7 +82,7 @@ pub(super) fn normalize(
         || (version < 4 && flags & 0xff80 != 0)
         || (version >= 4 && flags & 0xfc00 != 0)
         || !matches!(permission & 0x0f, 0 | 8)
-        || permission & 0x0200 != 0
+        || permission & !0x010f != 0
     {
         return None;
     }
