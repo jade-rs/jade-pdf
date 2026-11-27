@@ -139,6 +139,15 @@ fn generated_font_respects_the_exact_storage_boundary() {
     );
 }
 
+/// PDFのsubset接頭辞だけが違っても、原本/installed faceの内部familyを再利用しない。
+#[test]
+fn generated_family_must_differ_from_the_original_internal_name() {
+    let mut font = source(100, 100);
+    font.font_name = "ABCDEF+OwnedGridProof".into();
+    assert!(normalize(&font, "A", "OwnedGridProof", 64 * 1024).is_none());
+    assert!(normalize(&font, "A", "ownedgridproof", 64 * 1024).is_none());
+}
+
 /// 原本にない文字・clip域を越える輪郭・埋め込み制限へ推測で進まない。
 #[test]
 fn missing_outlines_and_restricted_fonts_remain_unchanged() {

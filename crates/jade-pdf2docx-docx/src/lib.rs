@@ -74,6 +74,8 @@ mod verified_source_grid_heights;
 mod isolated_source_grid_origin;
 #[cfg(test)]
 mod isolated_source_grid_origin_tests;
+#[cfg(test)]
+mod source_cell_baseline_tests;
 mod source_cell_font_metrics;
 
 mod bare_page_footers;
