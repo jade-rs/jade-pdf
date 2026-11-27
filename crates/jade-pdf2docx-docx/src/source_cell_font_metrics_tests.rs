@@ -148,6 +148,25 @@ fn generated_family_must_differ_from_the_original_internal_name() {
     assert!(normalize(&font, "A", "ownedgridproof", 64 * 1024).is_none());
 }
 
+/// 内部familyが別名でも、PDF側の表示名との大文字小文字だけの差を区別に使わない。
+#[test]
+fn external_pdf_name_is_also_compared_without_case() {
+    let mut font = source(100, 100);
+    font.font_name = "PdfDisplayName".into();
+    assert!(normalize(&font, "A", "pdfdisplayname", 64 * 1024).is_none());
+}
+
+/// embeddingの予約bitやbitmap-onlyを、編集可能なoutline許可として扱わない。
+#[test]
+fn unknown_permission_bits_do_not_allow_generated_programs() {
+    for flags in [16u16, 32, 512, 0x4000] {
+        let mut font = source(100, 100);
+        let os2 = offset(&font.bytes, b"OS/2");
+        font.bytes[os2 + 8..os2 + 10].copy_from_slice(&flags.to_be_bytes());
+        assert!(normalize(&font, "A", "JadeLineOwned", 64 * 1024).is_none());
+    }
+}
+
 /// 原本にない文字・clip域を越える輪郭・埋め込み制限へ推測で進まない。
 #[test]
 fn missing_outlines_and_restricted_fonts_remain_unchanged() {
@@ -178,5 +197,19 @@ proptest! {
         let result = normalize(&original, "A", "JadeLineOwned", 64 * 1024).unwrap();
         verify(&original, &result);
         prop_assert_eq!(original.bytes, before);
+    }
+
+    /// 有効fontの任意byteが壊れてもpanicせず、返す場合は容量と独立readerの条件を保つ。
+    #[test]
+    fn corrupted_tables_are_bounded_and_never_panic(index in 0usize..4096, bits in 1u8..=255, limit in 0usize..4096) {
+        let mut font = source(100, 100);
+        let at=index%font.bytes.len();font.bytes[at]^=bits;
+        let before=font.bytes.clone();
+        if let Some(result)=normalize(&font,"A","JadeLineOwned",limit) {
+            prop_assert!(result.font.bytes.len()<=limit);
+            prop_assert!(Face::parse(&result.font.bytes,0).is_ok());
+            prop_assert_eq!(checksum(&result.font.bytes),0xb1b0afba);
+        }
+        prop_assert_eq!(font.bytes,before);
     }
 }
