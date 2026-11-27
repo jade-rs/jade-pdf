@@ -407,6 +407,12 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
     );
     source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
+    embedded_fonts::retain_actual_subset_coverage(
+        decode_budget,
+        &mut embedded_fonts,
+        &text_elements,
+    );
+    decode_budget.check()?;
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));
     if !outlines.is_empty() {
         let count = embedded_fonts.len().saturating_add(outlines.len());

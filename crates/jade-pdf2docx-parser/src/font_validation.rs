@@ -3,6 +3,7 @@
 #[path = "font_subset_usage.rs"]
 mod subset_usage;
 pub(crate) use subset_usage::source_is_complete as subset_unicode_cmap_covers_source;
+pub(crate) use subset_usage::text_is_complete as subset_unicode_cmap_covers_actual_text;
 
 /// Unicode BMP cmap の描画対象文字に実際の TrueType outline がある subset だけを採用する。
 /// 未対応の cmap・outline 形式は外部フォントへの fallback に任せる。
@@ -22,6 +23,19 @@ fn complete(bytes: &[u8], required: Option<&crate::text::ToUnicodeCMap>) -> Opti
         }
         codes
     });
+    complete_codes(
+        bytes,
+        required_codes.as_ref(),
+        required.map(|mapping| mapping.bmp_scalar_iter().count()),
+    )
+}
+
+/// 対象コードだけの輪郭を検査し、要求した全コードがcmapへ現れたことも確認する。
+fn complete_codes(
+    bytes: &[u8],
+    required_codes: Option<&[bool; 128]>,
+    required_count: Option<usize>,
+) -> Option<bool> {
     let cmap = table(bytes, b"cmap")?;
     let head = table(bytes, b"head")?;
     let loca = table(bytes, b"loca")?;
@@ -66,7 +80,6 @@ fn complete(bytes: &[u8], required: Option<&crate::text::ToUnicodeCMap>) -> Opti
                     continue;
                 }
                 if required_codes
-                    .as_ref()
                     .is_some_and(|codes| !codes.get(usize::from(code)).copied().unwrap_or(false))
                 {
                     continue;
@@ -108,9 +121,7 @@ fn complete(bytes: &[u8], required: Option<&crate::text::ToUnicodeCMap>) -> Opti
                 covered += 1;
             }
         }
-        return Some(
-            mapped && required.is_none_or(|mapping| covered == mapping.bmp_scalar_iter().count()),
-        );
+        return Some(mapped && required_count.is_none_or(|count| covered == count));
     }
     Some(false)
 }

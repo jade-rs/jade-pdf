@@ -1,6 +1,44 @@
 //! 原本の単一WinAnsi resourceに必要なASCII字形だけを、既存Unicode cmapで照合する。
 use crate::{decode::DecodeBudget, metadata, syntax, text::ToUnicodeCMap};
 
+/// 実際に復号した同名fontの全印字ASCIIにも、元のUnicode cmapの輪郭があるか確認する。
+pub(crate) fn text_is_complete(
+    budget: &DecodeBudget,
+    bytes: &[u8],
+    name: &str,
+    texts: &[crate::ParsedTextElement],
+) -> bool {
+    let mut required = [false; 128];
+    let mut count = 0;
+    for text in texts
+        .iter()
+        .filter(|text| text.font_name.as_deref() == Some(name))
+    {
+        if budget.is_stopped() {
+            return false;
+        }
+        for (index, byte) in text.text.bytes().enumerate() {
+            if index % 256 == 0 && budget.is_stopped() {
+                return false;
+            }
+            if byte.is_ascii_control() {
+                continue;
+            }
+            if !(32..=126).contains(&byte) {
+                return false;
+            }
+            let slot = &mut required[usize::from(byte)];
+            if !*slot {
+                *slot = true;
+                count += 1;
+            }
+        }
+    }
+    count > 0
+        && !budget.is_stopped()
+        && super::complete_codes(bytes, Some(&required), Some(count)) == Some(true)
+}
+
 /// 明示ToUnicodeとWinAnsiのASCIIが一致し、必要な全輪郭が残る原本subsetだけを再利用する。
 pub(crate) fn source_is_complete(
     budget: &DecodeBudget,
