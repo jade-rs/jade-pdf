@@ -123,3 +123,54 @@ pub(super) fn read(budget: &DecodeBudget, content: &[u8]) -> Option<Vec<Span>> {
     spans.sort_unstable_by_key(|span| span.start);
     Some(spans)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// 文字列やコメントのEMC/MCIDを解釈せず、escaped nameも標準名として読む。
+    #[test]
+    fn source_tagged_header_markers_are_lexical_and_names_decode() {
+        let source = b"% /P << /MCID 4 >> BDC\n/P << /M#43ID 2 >> BDC BT (EMC /MCID 3) Tj ET EMC";
+        let rows = read(&DecodeBudget::default(), source).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].mcid, 2);
+        assert!(
+            source[rows[0].start..rows[0].end]
+                .windows(2)
+                .any(|s| s == b"Tj")
+        );
+    }
+
+    /// 複数の所有や別resourceを使うIDを、先勝ち・後勝ちで対応させない。
+    #[test]
+    fn source_tagged_header_bad_marked_sequences_are_declined() {
+        for source in [
+            "/P << /MCID 0 >> BDC EMC /P << /MCID 0 >> BDC EMC",
+            "/P << /MCID 0 >> BDC /P << /MCID 1 >> BDC EMC EMC",
+            "/P << /MCID -1 >> BDC EMC",
+            "/P << /MCID 0 /MCID 1 >> BDC EMC",
+            "/P /Named BDC EMC",
+            "/P << /MCID 0 >> BDC",
+            "EMC",
+            "/P << /MCID 0 >> BDC /Form Do EMC",
+        ] {
+            assert!(
+                read(&DecodeBudget::default(), source.as_bytes()).is_none(),
+                "{source}"
+            );
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+        /// 任意の小さな未信頼本文をpanicせず処理し、公開範囲は入力内に閉じる。
+        #[test]
+        fn source_tagged_header_ranges_never_escape_input(bytes in proptest::collection::vec(any::<u8>(), 0..512)) {
+            if let Some(spans) = read(&DecodeBudget::default(), &bytes) {
+                for span in spans { prop_assert!(span.start <= span.end && span.end <= bytes.len()); }
+            }
+        }
+    }
+}

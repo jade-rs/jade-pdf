@@ -236,3 +236,67 @@ pub(super) fn apply(document: &mut Vec<u8>, plans: &[Plan]) -> Result<(), Conver
     *document = output;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// 原本と照合した二セルの段落を、テスト用のWord XMLへ入れる。
+    fn table(left: &str, right: &str, properties: &str) -> String {
+        format!(
+            "<w:tbl><w:tr>{properties}<w:tc><w:p><w:r><w:t>{left}</w:t></w:r></w:p></w:tc><w:tc><w:p><w:r><w:t>{right}</w:t></w:r></w:p></w:tc></w:tr></w:tbl>"
+        )
+    }
+
+    /// 原本文字が特殊文字でも照合し、既存属性・字間・本文のbyte列を全て保つ。
+    #[test]
+    fn source_tagged_header_xml_adds_only_one_property() {
+        let source = table("A&amp;B", "&lt;C&#62;", "<w:trPr><w:cantSplit /></w:trPr>");
+        let mut bytes = source.as_bytes().to_vec();
+        let plan = [Plan {
+            texts: vec!["A&B".into(), "<C>".into()],
+        }];
+        apply(&mut bytes, &plan).unwrap();
+        let result = String::from_utf8(bytes.clone()).unwrap();
+        assert_eq!(result.matches("<w:tblHeader").count(), 1);
+        assert_eq!(result.replace("<w:tblHeader />", ""), source);
+        apply(&mut bytes, &plan).unwrap();
+        assert_eq!(bytes, result.as_bytes());
+    }
+
+    /// 同じ本文を持つ表が複数あれば、任意の一つを選択しない。
+    #[test]
+    fn source_tagged_header_xml_declines_duplicate_table_labels() {
+        let table = table("A", "B", "<w:trPr />");
+        let source = format!("<w:d>{table}{table}</w:d>").into_bytes();
+        let mut bytes = source.clone();
+        apply(
+            &mut bytes,
+            &[Plan {
+                texts: vec!["A".into(), "B".into()],
+            }],
+        )
+        .unwrap();
+        assert_eq!(bytes, source);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+        /// 表記や空のtrPrに依らず、二回梱包しても先頭行だけの見出しを維持する。
+        #[test]
+        fn source_tagged_header_xml_is_local_and_idempotent(number in 0u32..100000, empty in any::<bool>()) {
+            let label=format!("A{number}");let properties=if empty {"<w:trPr />"}else{"<w:trPr><w:cantSplit /></w:trPr>"};
+            let mut bytes=table(&label,"B",properties).into_bytes();let plan=[Plan { texts: vec![label,"B".into()] }];
+            apply(&mut bytes,&plan).unwrap();let once=bytes.clone();
+            prop_assert_eq!(String::from_utf8(bytes.clone()).unwrap().matches("<w:tblHeader").count(),1);
+            apply(&mut bytes,&plan).unwrap();prop_assert_eq!(bytes,once);
+        }
+        /// 不正なXMLで失敗したときは、元のbyte列を部分的に変更しない。
+        #[test]
+        fn source_tagged_header_xml_failure_is_atomic(source in proptest::collection::vec(any::<u8>(),0..512)) {
+            let mut bytes=source.clone();let plan=[Plan { texts:vec!["A".into(),"B".into()] }];
+            if apply(&mut bytes,&plan).is_err() { prop_assert_eq!(bytes,source); }
+        }
+    }
+}
