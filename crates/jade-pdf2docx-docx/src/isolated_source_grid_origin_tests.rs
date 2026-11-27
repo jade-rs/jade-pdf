@@ -112,6 +112,18 @@ fn source_em_box_is_not_mistaken_for_visible_ink_outside_the_table() {
     assert_eq!((margin.left, margin.top), (410, 1980));
 }
 
+/// 共通section余白を使う複数ページへ、最初の表だけの原点を波及させない。
+#[test]
+fn multipage_document_keeps_the_existing_common_section_origin() {
+    let mut parsed = source(20.75, 20.75);
+    parsed.page_count = 2;
+    let mut next = parsed.pages[0].clone();
+    next.page_number = 1;
+    parsed.pages.push(next);
+    let (margin, _) = margins(&parsed, false);
+    assert_eq!((margin.left, margin.top), (420, 1965));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 四分ptの平行移動でも、列幅・行高を縮めず中心から半罫線分だけを引く。
