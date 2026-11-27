@@ -2,6 +2,10 @@
 use super::*;
 use proptest::prelude::*;
 
+#[allow(dead_code)]
+#[path = "../tests/support/page_attribute_pdf.rs"]
+mod page_attribute_pdf;
+
 /// 必要なASCII字形だけに輪郭があり、未使用の別文字もcmapに残る所有fontを作る。
 fn font(required: u16, stale: u16, fs_type: u16, shaping: bool) -> Vec<u8> {
     let mut entries = [(required, 1u16), (stale, 2u16)];
@@ -192,6 +196,45 @@ fn raw_font_proof_rejects_nonidentity_or_nonbyte_declarations() {
     }
 }
 
+/// 正式なメモリ内PDFで、ToUnicodeの宣言と実際に描いた文字を独立に指定する。
+fn parsed_usage(required: u16, drawn: u16) -> crate::ParsedDocument {
+    let program = font(required, required + 1, 8, false);
+    let encoded: String = program.iter().map(|byte| format!("{byte:02X}")).collect();
+    let payload = format!("{encoded}>");
+    let widths = ["500"; 224].join(" ");
+    let mapping = format!(
+        "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <{required:02X}> <{required:04X}> endbfchar"
+    );
+    let bytes = page_attribute_pdf::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F0 5 0 R >> >> >>".into(),
+        page_attribute_pdf::stream(&format!("BT /F0 10 Tf 20 100 Td <{drawn:02X}> Tj ET")),
+        format!("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Owned /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding /ToUnicode 8 0 R /FirstChar 32 /LastChar 255 /Widths [{widths}] >>"),
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Owned /Flags 32 /FontFile2 7 0 R /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>".into(),
+        format!("<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{payload}\nendstream", payload.len()),
+        page_attribute_pdf::stream(&mapping),
+    ]);
+    crate::parse_pdf_bytes("owned-subset-source-usage.pdf", &bytes).unwrap()
+}
+
+/// 宣言も実使用もAなら、公開parserでも変更していない原本programを再利用する。
+#[test]
+fn public_parser_reuses_the_subset_when_actual_text_is_covered() {
+    let parsed = parsed_usage(65, 65);
+    assert!(parsed.text_elements.iter().any(|t| t.text.contains('A')));
+    assert_eq!(parsed.embedded_fonts.len(), 1);
+    assert_eq!(parsed.embedded_fonts[0].bytes, font(65, 66, 8, false));
+}
+
+/// 未宣言のBを実際に描く場合、その空字形を「未使用」としてWordへ渡さない。
+#[test]
+fn public_parser_checks_actual_text_not_only_declared_subset_mapping() {
+    let parsed = parsed_usage(65, 66);
+    assert!(parsed.text_elements.iter().any(|t| t.text.contains('B')));
+    assert!(parsed.embedded_fonts.is_empty());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 必要文字の位置に依存せず、未使用の空字形だけを無視して元programを保つ。
@@ -202,5 +245,15 @@ proptest! {
         prop_assert_eq!(fonts.len(), 1);
         prop_assert_eq!(&fonts[0].bytes, &bytes);
         prop_assert!(embedded(&source(""), &bytes, &[(code + 1, code + 1)]).is_empty());
+    }
+
+    /// 任意の印字ASCIIでも、宣言外で実際に使った空字形だけを含むfontは公開しない。
+    #[test]
+    fn actual_drawn_ascii_cannot_be_hidden_as_an_unused_mapping(code in 33u16..125) {
+        let covered = parsed_usage(code, code);
+        prop_assert_eq!(covered.embedded_fonts.len(), 1);
+        let missing = parsed_usage(code, code + 1);
+        prop_assert!(!missing.text_elements.is_empty());
+        prop_assert!(missing.embedded_fonts.is_empty());
     }
 }
