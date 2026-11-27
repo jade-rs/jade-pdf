@@ -91,7 +91,8 @@ pub(super) fn margins(
         return None;
     }
     // w:szは1/8pt。原本の中心から、実際にWordへ出す罫線の半幅だけを引く。
-    let half_border = f64::from(table_border_size_for_pdf_rule(table.stroke_width)) / 16.;
+    let border = u32::try_from(table_border_size_for_pdf_rule(table.stroke_width)).ok()?;
+    let half_border = f64::from(border) / 16.;
     Some((
         twips(f64::from(bounds.x0) - half_border)?,
         twips(f64::from(source_page.height) - f64::from(bounds.y1) - half_border)?,
