@@ -335,6 +335,15 @@ impl DecodeBudget {
         self.pages.borrow().is_some()
     }
 
+    /// 正式なpage treeに所属するobject番号を、元のページ順へ対応させる。
+    pub(crate) fn page_number_for_object(&self, number: u32) -> Option<usize> {
+        self.pages
+            .borrow()
+            .as_ref()?
+            .iter()
+            .position(|page| page.number == number)
+    }
+
     /// 検証済みContentsを描画回数分だけ保存し、結果配列の確保も累積予約する。
     pub(crate) fn page_content_references(&self) -> Option<Vec<(usize, u32)>> {
         let pages = self.pages.borrow();

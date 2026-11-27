@@ -24,6 +24,9 @@ pub struct ParsedDocument {
     pub graphics: Vec<ParsedGraphicElement>,
     /// 軸平行graphicsと分けて保持する、確認済みの不透明な黒い実線の対角線。
     pub source_diagonals: Vec<ParsedSourceDiagonal>,
+    /// 正式な構造木の先頭TRが全てTHで、ページ本文の一意なMCIDへ結び付く行。
+    /// 各セルは原本描画順の文字断片を持つ。繰り返し指定や太字を推測しない。
+    pub source_table_header_rows: Vec<ParsedTableHeaderRow>,
     /// PDF content stream から抽出した座標付きテキスト。
     pub text_elements: Vec<ParsedTextElement>,
     /// PDF 内で検出した画像要素。
@@ -32,6 +35,13 @@ pub struct ParsedDocument {
     pub embedded_fonts: Vec<ParsedEmbeddedFont>,
     /// PDFバイト列から抽出した最小テキストプレビュー。
     pub text_preview: String,
+}
+
+/// ページ本文の描画と対応した、結合なしの先頭見出し行。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedTableHeaderRow {
+    /// 原本のTH順のセル。各セル内は描画順で、位置は通常のtext_elementsと同じ座標系。
+    pub cells: Vec<Vec<ParsedTextElement>>,
 }
 
 /// PDF の `FontFile2` stream から抽出した埋め込み TrueType font を表す。

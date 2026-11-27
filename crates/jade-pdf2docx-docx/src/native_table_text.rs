@@ -28,6 +28,38 @@ pub(super) struct Cell {
     source_tabs: Option<Vec<Option<usize>>>,
 }
 
+/// 原本タグの文字を、復元先頭行の全セルと元のセル内位置へ一意に対応させる。
+pub(super) fn matches_tagged_header(
+    cells: &[Option<Cell>],
+    tagged: &[Vec<ParsedTextElement>],
+    page: usize,
+) -> bool {
+    cells.iter().zip(tagged).all(|(cell, texts)| {
+        let Some(cell) = cell else {
+            return false;
+        };
+        if texts.is_empty() {
+            return false;
+        }
+        let source: String = texts.iter().map(|t| t.text.as_str()).collect();
+        let output: String = cell.lines.iter().map(|line| line.text.as_str()).collect();
+        characters(&source) == characters(&output)
+            && !characters(&source).is_empty()
+            && texts.iter().all(|text| {
+                let b = normalized_bounds(text.bounds);
+                let x = (b.x0 + b.x1) * 0.5;
+                let y = text.baseline_y.unwrap_or((b.y0 + b.y1) * 0.5);
+                text.page == page
+                    && x.is_finite()
+                    && y.is_finite()
+                    && x > cell.left
+                    && x < cell.right
+                    && y > cell.bottom
+                    && y < cell.top
+            })
+    })
+}
+
 /// 子表の上下で位置を確認した親セル本文を分ける。
 /// 子表と重なる文字は、子表の本文とすべて照合できた場合だけ子表へ委譲する。
 pub(super) fn paragraphs_around_nested_table(

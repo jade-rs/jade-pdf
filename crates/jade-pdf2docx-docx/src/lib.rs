@@ -68,6 +68,7 @@ mod source_tagged_header_tests;
 #[cfg(test)]
 mod source_typography_tests;
 mod table_opening;
+mod tagged_table_headers;
 mod text_grid_cell_styles;
 #[cfg(test)]
 mod verified_source_grid_height_tests;
@@ -1012,7 +1013,12 @@ fn build_structured_docx_with_image_payloads(
             .map(|layout| layout.frame)
             .collect(),
     )
-    .with_source_fonts(source_fonts))
+    .with_source_fonts(source_fonts)
+    .with_header_rows(if recognized.is_empty() && region_lines.is_empty() {
+        tagged_table_headers::plans(parsed, positioned_tables)
+    } else {
+        Vec::new()
+    }))
 }
 
 /// structured page block を追加できる DOCX container を表す。

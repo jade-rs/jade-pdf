@@ -14,8 +14,10 @@ fn prepare_package(
         docx,
         column_frames,
         source_fonts,
+        header_rows,
     } = prepared;
     let mut package = crate::section_chrome_package::build(docx)?;
+    crate::tagged_table_headers::apply(&mut package.document, &header_rows)?;
     crate::column_frame::apply(&mut package.document, &column_frames)?;
     crate::layout_space::preserve_advance(&mut package)?;
     crate::inline_baseline::apply(&mut package)?;

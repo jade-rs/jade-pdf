@@ -9,6 +9,8 @@ pub(super) struct PreparedDocx {
     pub(super) column_frames: Vec<crate::column_frame::Frame>,
     /// 原本の保存量以内で生成した、本文専用の縦metrics face。未確認なら元fontを梱包する。
     pub(super) source_fonts: Option<Vec<jade_pdf2docx_parser::ParsedEmbeddedFont>>,
+    /// 原本THと全セルを照合済みの、先頭見出し行。
+    pub(super) header_rows: Vec<crate::tagged_table_headers::Plan>,
 }
 
 impl PreparedDocx {
@@ -18,6 +20,7 @@ impl PreparedDocx {
             docx,
             column_frames,
             source_fonts: None,
+            header_rows: Vec::new(),
         }
     }
 
@@ -27,6 +30,12 @@ impl PreparedDocx {
         fonts: Option<Vec<jade_pdf2docx_parser::ParsedEmbeddedFont>>,
     ) -> Self {
         self.source_fonts = fonts;
+        self
+    }
+
+    /// 通常の表と区別し、原本タグで確定した行だけを同じ本文と梱包する。
+    pub(super) fn with_header_rows(mut self, rows: Vec<crate::tagged_table_headers::Plan>) -> Self {
+        self.header_rows = rows;
         self
     }
 }
