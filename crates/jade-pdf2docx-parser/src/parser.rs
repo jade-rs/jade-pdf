@@ -423,6 +423,7 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
             );
         }
     }
+    source_table_header_rows.retain(|row| row.cells.iter().all(|cell| !cell.is_empty()));
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
     embedded_fonts::retain_actual_subset_coverage(
         decode_budget,
