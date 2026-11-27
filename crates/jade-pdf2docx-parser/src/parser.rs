@@ -415,7 +415,12 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
     source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
     for row in &mut source_table_header_rows {
         for cell in &mut row.cells {
-            normalize_elements_to_page_viewports(&page_viewports, &mut [], cell, &mut []);
+            normalize_elements_to_page_viewports(
+                &page_viewports,
+                &mut Vec::new(),
+                cell,
+                &mut Vec::new(),
+            );
         }
     }
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
