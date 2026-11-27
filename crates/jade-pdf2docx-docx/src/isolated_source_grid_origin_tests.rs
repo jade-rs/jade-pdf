@@ -67,7 +67,26 @@ fn unverified_font_does_not_enable_precise_page_origin() {
     parsed.embedded_fonts.clear();
     let (margin, table) = margins(&parsed, false);
     assert!(!source_grid_selection::verified(&table));
-    assert_eq!((margin.left, margin.top), (420, 1960));
+    assert_eq!((margin.left, margin.top), (420, 2165));
+}
+
+/// 表の外に実線があるページでは、その実線を動かす表専用のsection原点を採用しない。
+#[test]
+fn outside_graphic_keeps_the_existing_page_frame() {
+    let mut parsed = source(20.75, 20.75);
+    parsed.graphics.push(ParsedGraphicElement {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 5.,
+            y0: 10.,
+            x1: 15.,
+            y1: 10.,
+        },
+        stroke_width: 0.5,
+        dashed: false,
+    });
+    let (margin, _) = margins(&parsed, false);
+    assert_eq!((margin.left, margin.top), (100, 1965));
 }
 
 proptest! {
