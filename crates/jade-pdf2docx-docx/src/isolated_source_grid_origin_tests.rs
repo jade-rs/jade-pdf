@@ -89,6 +89,29 @@ fn outside_graphic_keeps_the_existing_page_frame() {
     assert_eq!((margin.left, margin.top), (100, 1965));
 }
 
+/// 原本のem boxが外辺を少し越えても、既知の字形のinkとセル所有を確認できれば位置を保つ。
+#[test]
+fn source_em_box_is_not_mistaken_for_visible_ink_outside_the_table() {
+    let mut parsed = source(20.75, 20.75);
+    let face = ttf_parser::Face::parse(&parsed.embedded_fonts[0].bytes, 0).unwrap();
+    let glyph = face
+        .glyph_bounding_box(face.glyph_index('A').unwrap())
+        .unwrap();
+    let ink_height = f32::from(glyph.y_max) * 10. / f32::from(face.units_per_em());
+    assert!(ink_height < 9.);
+    let shift = 100.75 - ink_height - 0.1 - 80.75;
+    for text in parsed.text_elements.iter_mut().take(4) {
+        text.baseline_y = text.baseline_y.map(|y| y + shift);
+        text.bounds.y0 += shift;
+        text.bounds.y1 += shift;
+    }
+    assert!(parsed.text_elements[0].bounds.y1 > 100.75);
+    let (margin, table) = margins(&parsed, false);
+    assert!(source_grid_selection::verified(&table));
+    assert_eq!(table.row_heights_twips, [800., 800.]);
+    assert_eq!((margin.left, margin.top), (410, 1980));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 四分ptの平行移動でも、列幅・行高を縮めず中心から半罫線分だけを引く。
