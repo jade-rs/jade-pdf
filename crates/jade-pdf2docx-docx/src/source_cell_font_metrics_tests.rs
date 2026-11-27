@@ -148,6 +148,26 @@ fn generated_family_must_differ_from_the_original_internal_name() {
     assert!(normalize(&font, "A", "ownedgridproof", 64 * 1024).is_none());
 }
 
+/// 元の書体名を末尾へ残す別名でも、字形・字幅と正しいname recordを保持する。
+#[test]
+fn distinct_generated_reference_keeps_the_source_design_suffix() {
+    let font = source(100, 100);
+    let family = "JadeLineOwned+OwnedGridProof";
+    let result = normalize(&font, "A", family, font.bytes.len()).unwrap();
+    assert_eq!(result.font.font_name, family);
+    let face = Face::parse(&result.font.bytes, 0).unwrap();
+    assert!(
+        face.names()
+            .into_iter()
+            .filter(|n| matches!(n.name_id, 1 | 4 | 6))
+            .all(|n| n.to_string().as_deref() == Some(family))
+    );
+    assert_eq!(
+        face.glyph_hor_advance(face.glyph_index('A').unwrap()),
+        Some(1000)
+    );
+}
+
 /// 内部familyが別名でも、PDF側の表示名との大文字小文字だけの差を区別に使わない。
 #[test]
 fn external_pdf_name_is_also_compared_without_case() {

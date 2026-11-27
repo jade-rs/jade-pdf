@@ -84,6 +84,7 @@ fn single_grid_uses_the_source_baseline_and_natural_font_line() {
     assert_eq!(xml.matches("<w:trHeight w:val=\"800\"").count(), 2);
     assert_eq!(xml.matches("AAA").count(), 4);
     assert!(fonts.contains("JadeLineMetrics-"));
+    assert!(fonts.contains("+OwnedGridProof"));
     assert!(xml.contains("<w:color w:val=\"123456\""));
     assert_eq!(p, before);
 }
