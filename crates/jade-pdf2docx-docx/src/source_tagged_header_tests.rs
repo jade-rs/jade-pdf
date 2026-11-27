@@ -67,9 +67,20 @@ fn source(tagged: bool, header_row: usize, duplicate_mcid: bool) -> Vec<u8> {
 fn output(tagged: bool, header_row: usize, duplicate_mcid: bool) -> String {
     let bytes = source(tagged, header_row, duplicate_mcid);
     let parsed = jade_pdf2docx_parser::parse_pdf_bytes("owned-tagged-table.pdf", &bytes).unwrap();
+    assert_eq!(
+        parsed.source_table_header_rows.len(),
+        usize::from(tagged && header_row == 0 && !duplicate_mcid),
+        "header IR: {:?}",
+        parsed.source_table_header_rows
+    );
     let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].table.rows.len(), 3);
+    eprintln!(
+        "header plans {} native {:?}",
+        tagged_table_headers::plans(&parsed, &tables).len(),
+        tables[0].native_cells
+    );
     let docx = build_structured_docx_from_parsed(&parsed, &Some(tables[0].table.clone()), &tables)
         .unwrap();
     let bytes = package::pack_docx_to_bytes(docx, &parsed.embedded_fonts).unwrap();
