@@ -8,7 +8,9 @@ pub(super) fn margins(
     page: &StructuredTextPage,
     chrome: &RepeatedPageChrome,
 ) -> Option<(i32, i32)> {
-    if !page.lines.is_empty()
+    if parsed.page_count != 1
+        || parsed.pages.len() != 1
+        || !page.lines.is_empty()
         || chrome.header.is_some()
         || chrome.footer.is_some()
         || parsed
