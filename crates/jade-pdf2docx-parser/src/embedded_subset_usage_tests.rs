@@ -199,22 +199,28 @@ fn raw_font_proof_rejects_nonidentity_or_nonbyte_declarations() {
 /// 正式なメモリ内PDFで、ToUnicodeの宣言と実際に描いた文字を独立に指定する。
 fn parsed_usage(required: u16, drawn: u16) -> crate::ParsedDocument {
     let program = font(required, required + 1, 8, false);
-    let encoded: String = program.iter().map(|byte| format!("{byte:02X}")).collect();
-    let payload = format!("{encoded}>");
     let widths = ["500"; 224].join(" ");
     let mapping = format!(
         "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <{required:02X}> <{required:04X}> endbfchar"
     );
-    let bytes = page_attribute_pdf::pdf(&[
+    let mut bytes = page_attribute_pdf::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F0 5 0 R >> >> >>".into(),
         page_attribute_pdf::stream(&format!("BT /F0 10 Tf 20 100 Td <{drawn:02X}> Tj ET")),
         format!("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Owned /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding /ToUnicode 8 0 R /FirstChar 32 /LastChar 255 /Widths [{widths}] >>"),
         "<< /Type /FontDescriptor /FontName /ABCDEF+Owned /Flags 32 /FontFile2 7 0 R /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>".into(),
-        format!("<< /Filter /ASCIIHexDecode /Length {} >>\nstream\n{payload}\nendstream", payload.len()),
+        page_attribute_pdf::stream(&"0".repeat(program.len())),
         page_attribute_pdf::stream(&mapping),
     ]);
+    // 同長の所有programへ置き換え、既存writerが計算したxrefとLengthを維持する。
+    let marker = format!("7 0 obj\n<< /Length {} >>\nstream\n", program.len());
+    let start = bytes
+        .windows(marker.len())
+        .position(|v| v == marker.as_bytes())
+        .unwrap()
+        + marker.len();
+    bytes[start..start + program.len()].copy_from_slice(&program);
     crate::parse_pdf_bytes("owned-subset-source-usage.pdf", &bytes).unwrap()
 }
 
