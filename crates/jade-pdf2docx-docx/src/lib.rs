@@ -74,6 +74,7 @@ mod verified_source_grid_heights;
 mod isolated_source_grid_origin;
 #[cfg(test)]
 mod isolated_source_grid_origin_tests;
+mod source_cell_baseline;
 #[cfg(test)]
 mod source_cell_baseline_tests;
 mod source_cell_font_metrics;
@@ -990,13 +991,26 @@ fn build_structured_docx_with_image_payloads(
         table.validate().map_err(ConvertError::InvalidOcrTable)?;
         docx = docx.add_table(docx_table_from_ocr_table(table));
     }
+    let source_fonts = (recognized.is_empty() && region_lines.is_empty())
+        .then(|| pages.first())
+        .flatten()
+        .and_then(|page| {
+            source_cell_baseline::apply(
+                &mut docx,
+                parsed,
+                positioned_tables,
+                page,
+                page_chrome.page(page.page),
+            )
+        });
     Ok(PreparedDocx::new(
         docx,
         document_text_columns
             .into_iter()
             .map(|layout| layout.frame)
             .collect(),
-    ))
+    )
+    .with_source_fonts(source_fonts))
 }
 
 /// structured page block を追加できる DOCX container を表す。

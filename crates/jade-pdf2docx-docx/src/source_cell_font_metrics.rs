@@ -58,6 +58,14 @@ pub(super) fn normalize(
     let mut hhea = table(b"hhea")?.to_vec();
     let mut os2 = table(b"OS/2")?.to_vec();
     let face = Face::parse(&font.bytes, 0).ok()?;
+    if face.names().into_iter().any(|name| {
+        matches!(name.name_id, 1 | 3 | 4 | 6 | 16 | 18 | 21)
+            && name
+                .to_string()
+                .is_some_and(|name| name.eq_ignore_ascii_case(family))
+    }) {
+        return None;
+    }
     let (ascent, descent, units) = (i16_at(&hhea, 4)?, i16_at(&hhea, 6)?, face.units_per_em());
     let version = u16_at(&os2, 0)?;
     let flags = u16_at(&os2, 62)?;

@@ -7,6 +7,8 @@ pub(super) struct PreparedDocx {
     pub(super) docx: Docx,
     /// 本文XMLに出現する二段section順の実段領域。
     pub(super) column_frames: Vec<crate::column_frame::Frame>,
+    /// 原本の保存量以内で生成した、本文専用の縦metrics face。未確認なら元fontを梱包する。
+    pub(super) source_fonts: Option<Vec<jade_pdf2docx_parser::ParsedEmbeddedFont>>,
 }
 
 impl PreparedDocx {
@@ -15,7 +17,17 @@ impl PreparedDocx {
         Self {
             docx,
             column_frames,
+            source_fonts: None,
         }
+    }
+
+    /// 原本と区別した生成faceを、同じ本文とともに梱包へ渡す。
+    pub(super) fn with_source_fonts(
+        mut self,
+        fonts: Option<Vec<jade_pdf2docx_parser::ParsedEmbeddedFont>>,
+    ) -> Self {
+        self.source_fonts = fonts;
+        self
     }
 }
 
