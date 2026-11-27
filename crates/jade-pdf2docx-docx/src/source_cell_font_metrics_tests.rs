@@ -45,7 +45,10 @@ fn checksum(bytes: &[u8]) -> u32 {
 
 /// 名前と行metrics以外の全tableを比較し、styleやライセンスの変更も区別する。
 fn verify(original: &ParsedEmbeddedFont, result: &Normalized) {
-    assert_eq!((result.ascent, result.descent, result.units), (800, -200, 1000));
+    assert_eq!(
+        (result.ascent, result.descent, result.units),
+        (800, -200, 1000)
+    );
     assert_eq!(result.font.font_name, "JadeLineOwned");
     let a = Face::parse(&original.bytes, 0).unwrap();
     let b = Face::parse(&result.font.bytes, 0).unwrap();
@@ -79,18 +82,27 @@ fn verify(original: &ParsedEmbeddedFont, result: &Normalized) {
     }
     for id in [0, 2, 5, 13] {
         let names = |face: &Face<'_>| {
-            face.names().into_iter().filter(|n| n.name_id == id)
-                .map(|n| n.name.to_vec()).collect::<Vec<_>>()
+            face.names()
+                .into_iter()
+                .filter(|n| n.name_id == id)
+                .map(|n| n.name.to_vec())
+                .collect::<Vec<_>>()
         };
         assert_eq!(names(&a), names(&b), "license/style name{id}");
     }
-    for name in b.names().into_iter().filter(|n| matches!(n.name_id, 1 | 3 | 4 | 6)) {
+    for name in b
+        .names()
+        .into_iter()
+        .filter(|n| matches!(n.name_id, 1 | 3 | 4 | 6))
+    {
         assert_eq!(name.to_string().as_deref(), Some("JadeLineOwned"));
     }
     for record in b.raw_face().table_records {
         assert_eq!(record.offset % 4, 0);
         let mut bytes = b.raw_face().table(record.tag).unwrap().to_vec();
-        if record.tag == Tag::from_bytes(b"head") { bytes[8..12].fill(0); }
+        if record.tag == Tag::from_bytes(b"head") {
+            bytes[8..12].fill(0);
+        }
         assert_eq!(checksum(&bytes), record.check_sum);
     }
 }
@@ -103,7 +115,13 @@ fn source_glyphs_survive_distinct_named_consistent_metrics() {
     let normalized = normalize(&original, "AAA", "JadeLineOwned", 64 * 1024).unwrap();
     verify(&original, &normalized);
     assert_eq!(original.bytes, before);
-    assert_eq!(normalized.font.bytes, normalize(&original, "AAA", "JadeLineOwned", 64 * 1024).unwrap().font.bytes);
+    assert_eq!(
+        normalized.font.bytes,
+        normalize(&original, "AAA", "JadeLineOwned", 64 * 1024)
+            .unwrap()
+            .font
+            .bytes
+    );
 }
 
 /// 生成直後の正確なbytes数を含む上限を越えたら、部分fontを公開しない。
@@ -112,7 +130,13 @@ fn generated_font_respects_the_exact_storage_boundary() {
     let font = source(100, 100);
     let result = normalize(&font, "A", "JadeLineOwned", 64 * 1024).unwrap();
     assert!(normalize(&font, "A", "JadeLineOwned", result.font.bytes.len() - 1).is_none());
-    assert_eq!(normalize(&font, "A", "JadeLineOwned", result.font.bytes.len()).unwrap().font.bytes, result.font.bytes);
+    assert_eq!(
+        normalize(&font, "A", "JadeLineOwned", result.font.bytes.len())
+            .unwrap()
+            .font
+            .bytes,
+        result.font.bytes
+    );
 }
 
 /// 原本にない文字・clip域を越える輪郭・埋め込み制限へ推測で進まない。
