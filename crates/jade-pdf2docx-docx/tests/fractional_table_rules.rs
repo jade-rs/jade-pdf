@@ -13,19 +13,32 @@ fn source() -> Vec<u8> {
 
 /// 任意の正立変換と追加罫線を独立に制御する。
 fn controlled(prefix: &str, suffix: &str) -> Vec<u8> {
-    font_controlled(prefix, suffix, "Helvetica", 10.)
+    font_controlled(prefix, suffix, "Helvetica", 10., 1.)
 }
 
 /// 代替fontとWordのhalf-point量子化を、罫線条件とは独立に制御する。
-fn font_controlled(prefix: &str, suffix: &str, font: &str, size: f32) -> Vec<u8> {
+fn font_controlled(
+    prefix: &str,
+    suffix: &str,
+    font: &str,
+    size: f32,
+    stroke_width: f32,
+) -> Vec<u8> {
     let content = "1 w 72.25 590.25 m 272.75 590.25 l S 72.25 620.75 m 272.75 620.75 l S 72.25 650.25 m 272.75 650.25 l S 72.25 590.25 m 72.25 650.25 l S 171.75 590.25 m 171.75 650.25 l S 272.75 590.25 m 272.75 650.25 l S BT /F 10 Tf 82 633 Td (Alpha) Tj ET BT /F 10 Tf 82 603 Td (Beta) Tj ET BT /F 10 Tf 182 603 Td (Control) Tj ET";
-    let content = content.replace("/F 10 Tf", &format!("/F {size} Tf"));
+    let content = content
+        .replacen("1 w", &format!("{stroke_width} w"), 1)
+        .replace("/F 10 Tf", &format!("/F {size} Tf"));
     let content = format!("q {prefix} {content} {suffix} Q");
+    pdf_with_content(&content, font)
+}
+
+/// 罫線形状を指定した原本を正式xrefで生成する。
+fn pdf_with_content(content: &str, font: &str) -> Vec<u8> {
     fixture::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>".into(),
-        fixture::stream(&content),
+        fixture::stream(content),
         format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} >>"),
     ])
 }
@@ -33,7 +46,7 @@ fn font_controlled(prefix: &str, suffix: &str, font: &str, size: f32) -> Vec<u8>
 /// 未埋め込みの日本語代替fontでは、狭くなる原本寸法へ無条件に切り替えない。
 #[test]
 fn unverified_fallback_font_keeps_compatible_table_dimensions() {
-    let s = xml(&font_controlled("", "", "MS-PGothic", 10.));
+    let s = xml(&font_controlled("", "", "MS-PGothic", 10., 1.));
     assert!(s.contains("<w:gridCol w:w=\"2000\""), "{s}");
     assert!(!s.contains("<w:gridCol w:w=\"1990\""));
     assert!(s.contains("<w:trHeight w:val=\"580\""));
@@ -45,7 +58,7 @@ fn unverified_fallback_font_keeps_compatible_table_dimensions() {
 /// 原本の文字高がWordのhalf-pointへ変わる代替fontにも精密化を適用しない。
 #[test]
 fn quantized_fallback_size_keeps_compatible_table_dimensions() {
-    let s = xml(&font_controlled("", "", "Helvetica", 10.25));
+    let s = xml(&font_controlled("", "", "Helvetica", 10.25, 1.));
     assert!(s.contains("<w:gridCol w:w=\"2000\""), "{s}");
     assert!(!s.contains("<w:gridCol w:w=\"1990\""));
 }
@@ -56,6 +69,49 @@ fn fractional_graphic_does_not_shift_compatible_section_origin() {
     let s = xml(&controlled("", "71.75 700 m 100 700 l S"));
     assert!(s.contains("w:left=\"1440\" w:header="), "{s}");
     assert!(!s.contains("w:left=\"1435\" w:header="));
+}
+
+/// ページ上端を本文が決める場合、下にある表の線幅で本文や表を縦へずらさない。
+#[test]
+fn lower_table_rules_do_not_shift_page_top_anchored_by_text() {
+    let heading = "BT /F 14 Tf 72 740 Td (Heading) Tj ET";
+    let normal = xml(&font_controlled(heading, "", "Helvetica", 10., 1.));
+    let thin = xml(&font_controlled(heading, "", "Helvetica", 10., 0.5));
+    for document in [&normal, &thin] {
+        assert!(document.find("Heading</w:t>").unwrap() < document.find("<w:tbl>").unwrap());
+    }
+    assert_eq!(section_top_twips(&thin), section_top_twips(&normal));
+}
+
+/// 表の上罫線がページ上端を決めるときは従来の細線補正を保持する。
+#[test]
+fn table_at_page_top_keeps_thin_rule_adjustment() {
+    let normal = xml(&font_controlled("", "", "Helvetica", 10., 1.));
+    let thin = xml(&font_controlled("", "", "Helvetica", 10., 0.5));
+    assert_eq!(section_top_twips(&thin) + 20, section_top_twips(&normal));
+}
+
+/// 縦に結合されたセルも、全文が収まると確認できれば原本の行高に細線補正を加えない。
+#[test]
+fn merged_table_rows_keep_verified_fractional_heights() {
+    let input = pdf_with_content(
+        ".5 w 72.25 590.25 m 272.75 590.25 l S 171.75 620.75 m 272.75 620.75 l S \
+         72.25 650.25 m 272.75 650.25 l S 72.25 590.25 m 72.25 650.25 l S \
+         171.75 590.25 m 171.75 650.25 l S 272.75 590.25 m 272.75 650.25 l S \
+         BT /F 10 Tf 82 633 Td (Merged label) Tj ET BT /F 10 Tf 182 633 Td (Alpha) Tj ET \
+         BT /F 10 Tf 182 603 Td (Beta) Tj ET",
+        "Helvetica",
+    );
+    let document = xml(&input);
+    assert!(document.contains("<w:vMerge w:val=\"restart\""));
+    assert!(document.contains("<w:trHeight w:val=\"590\""), "{document}");
+    assert!(document.contains("<w:trHeight w:val=\"610\""), "{document}");
+}
+
+/// 生成したsectionのWord上余白をtwip値として取り出す。
+fn section_top_twips(document: &str) -> i32 {
+    let margin = document.split_once("<w:pgMar w:top=\"").unwrap().1;
+    margin.split_once('"').unwrap().0.parse().unwrap()
 }
 
 /// 列幅は推定キーの100/101ptでなく、原本の99.5/101ptからtwipへ一度だけ丸める。
