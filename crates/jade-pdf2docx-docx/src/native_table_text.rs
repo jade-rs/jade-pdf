@@ -630,6 +630,15 @@ pub(super) fn table_cell(cell: &Cell, row_anchor: Option<&Cell>) -> Option<Table
         return None;
     }
     let spacings = line_spacings(cell)?;
+    positioned_cell(cell, spacings)
+        .or_else(|| tight_cell_spacings(cell).and_then(|spacings| positioned_cell(cell, spacings)))
+}
+
+/// 確認済み行間を使って、セル内の各表示行を編集可能な段落にする。
+fn positioned_cell(
+    cell: &Cell,
+    spacings: impl Iterator<Item = Option<LineSpacing>>,
+) -> Option<TableCell> {
     let mut out = TableCell::new().vertical_align(VAlignType::Top);
     out.property = out
         .property
@@ -762,18 +771,53 @@ fn line_spacings_with_capacity(
     cell: &Cell,
     capacity: u64,
 ) -> impl Iterator<Item = Option<LineSpacing>> + '_ {
+    line_boxes(cell).map(move |line| {
+        let (before, height, used) = line?;
+        if used > capacity {
+            return None;
+        }
+        native_line_pitch::spacing_twips(height, before, 0)
+    })
+}
+
+/// 行の前余白・高さ・セル上端からの累積末端を丸めて返す。
+fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_ {
     let mut rounding = cell_line_rounding::Accumulator::default();
     let mut previous_bottom = cell.top;
     cell.lines.iter().map(move |line| {
         let before = (previous_bottom - line.top_y).max(0.0);
         let height = structured_line_max_font_size(line);
-        let (before, line_twips, used) = rounding.line(before, height)?;
-        if used > capacity {
-            return None;
-        }
+        let metrics = rounding.line(before, height)?;
         previous_bottom = line.top_y - height;
-        native_line_pitch::spacing_twips(line_twips, before, 0)
+        Some(metrics)
     })
+}
+
+/// 原本行がセル内にあり、行高の積み重ねが1pt以内であふれる場合だけ先頭余白を詰める。
+fn tight_cell_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<LineSpacing>> + '_> {
+    if cell.lines.len() < 2
+        || !cell.lines.iter().all(|line| {
+            line.top_y <= cell.top
+                && line.top_y - structured_line_max_font_size(line) >= cell.bottom
+                && line.left_x >= cell.left
+                && line.right_x <= cell.right
+        })
+    {
+        return None;
+    }
+    let capacity = u64::try_from(pdf_points_to_twips(cell.top - cell.bottom)?).ok()?;
+    let mut boxes = line_boxes(cell);
+    let (first_before, _, first_bottom) = boxes.next()??;
+    let last_bottom = boxes.try_fold(first_bottom, |_, line| line.map(|(_, _, used)| used))?;
+    let excess = u32::try_from(last_bottom.checked_sub(capacity)?).ok()?;
+    if excess == 0 || excess > 20 || excess > first_before {
+        return None;
+    }
+    Some(line_boxes(cell).enumerate().map(move |(index, line)| {
+        let (before, height, _) = line?;
+        let correction = if index == 0 { excess } else { 0 };
+        native_line_pitch::spacing_twips(height, before - correction, 0)
+    }))
 }
 
 /// style対応を確認済みの一行だけ、既存段落を作り直さず水平原点の相対量を返す。
