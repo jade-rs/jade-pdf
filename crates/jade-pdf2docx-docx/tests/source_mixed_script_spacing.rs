@@ -17,11 +17,16 @@ fn source(edge: u32) -> Vec<u8> {
         ),
         edge, edge
     );
+    pdf_with_content(&content)
+}
+
+/// 混植のCID幅を固定した、和文とHelveticaの原本を組み立てる。
+fn pdf_with_content(content: &str) -> Vec<u8> {
     fixture::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 612 792] >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 5 0 R /L 8 0 R >> >> /Contents 4 0 R >>".into(),
-        fixture::stream(&content),
+        fixture::stream(content),
         "<< /Type /Font /Subtype /Type0 /BaseFont /NotoSansJP /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>".into(),
         "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /NotoSansJP /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 /W [53 [515 515] 65 [570 570]] >>".into(),
         fixture::stream("1 begincodespacerange\n<0000> <FFFF>\nendcodespacerange\n7 beginbfchar\n<69D8> <69D8>\n<7B2C> <7B2C>\n<53F7> <53F7>\n<0041> <0041>\n<0042> <0042>\n<0035> <0035>\n<0036> <0036>\nendbfchar"),
@@ -61,6 +66,53 @@ fn cells_with_source_clearance_keep_normal_word_advances() {
     let bytes =
         convert_minimum_pdf_bytes_to_docx_bytes("owned-wide-table.pdf", &source(94)).unwrap();
     check_package(Cursor::new(bytes), 1080, None);
+}
+
+/// 罫線のない本文を編集可能な行へ分けても、狭い混植セルの原本幅を保つ。
+#[test]
+fn editable_item_rows_keep_narrow_mixed_script_advances() {
+    for (edge, fitted) in [(91, true), (94, false)] {
+        let pdf = pdf_with_content(&format!(
+            concat!(
+                "0 g 0 G 0.5 w 40 490 m 202 490 l S 40 467 m 202 467 l S 40 380 m 202 380 l S ",
+                "40 380 m 40 490 l S {0} 380 m {0} 490 l S 202 380 m 202 490 l S ",
+                "BT /L 12 Tf 41 473 Td (Item) Tj ET BT /L 12 Tf 100 473 Td (Amount) Tj ET ",
+                "BT /F 12 Tf 41 452 Td <69D800417B2C003553F7> Tj ET ",
+                "BT /F 12 Tf 41 429 Td <69D800427B2C003653F7> Tj ET ",
+                "BT /F 12 Tf 41 406 Td <69D800417B2C003653F7> Tj ET ",
+                "BT /L 12 Tf 156 452 Td (9,000) Tj ET BT /L 12 Tf 156 429 Td (7,000) Tj ET ",
+                "BT /L 12 Tf 156 406 Td (5,000) Tj ET"
+            ),
+            edge
+        ));
+        let bytes = convert_minimum_pdf_bytes_to_docx_bytes("owned-mixed-items.pdf", &pdf).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut document = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut document)
+            .unwrap();
+        let rows: Vec<_> = document
+            .split("<w:tr>")
+            .skip(1)
+            .map(|row| row.split_once("</w:tr>").unwrap().0)
+            .collect();
+        assert_eq!(rows.len(), 4);
+        for (row, (label, amount)) in rows[1..].iter().zip([
+            ("様A第5号", "9,000"),
+            ("様B第6号", "7,000"),
+            ("様A第6号", "5,000"),
+        ]) {
+            let (label_cell, amount_cell) = row.split_once("</w:tc>").unwrap();
+            assert!(label_cell.contains(label) && amount_cell.contains(amount));
+            assert_eq!(label_cell.contains("<w:fitText"), fitted);
+            if fitted {
+                assert!(label_cell.contains(r#"<w:fitText w:val="980""#));
+            }
+            assert!(!amount_cell.contains("<w:fitText"));
+        }
+    }
 }
 
 /// 変換物のスタイルXMLと表セルを、最終ZIPから読む。
