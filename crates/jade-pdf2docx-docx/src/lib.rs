@@ -3809,8 +3809,18 @@ fn docx_table_from_model_with_row_height_and_nested(
                     let source_indent = native_cell
                         .filter(|_| has_native_paragraph)
                         .and_then(native_table_text::single_line_horizontal_indent);
+                    let source_line_spacing = source_indent.and_then(|_| {
+                        parent.filter(|table| {
+                            table.source_rule_grid.is_some() && table.nested_tables.is_empty()
+                        })?;
+                        native_table_text::single_line_vertical_spacing(native_cell?, cell.borders?)
+                    });
+                    let has_source_line_spacing = source_line_spacing.is_some();
                     let mut paragraph =
                         native_paragraph.unwrap_or_else(|| Paragraph::new().add_run(run));
+                    if let Some(spacing) = source_line_spacing {
+                        paragraph = paragraph.line_spacing(spacing);
+                    }
                     paragraph = if let Some(indent) = source_indent {
                         if indent > 0 {
                             paragraph.indent(Some(indent), None, None, None)
@@ -3838,7 +3848,8 @@ fn docx_table_from_model_with_row_height_and_nested(
                     };
                     if parent.is_some() {
                         table_cell = table_cell.vertical_align(
-                            if has_nested_tables
+                            if has_source_line_spacing
+                                || has_nested_tables
                                 || parent.is_some_and(|table| !table.source_cell_runs.is_empty())
                             {
                                 VAlignType::Top
@@ -3855,6 +3866,12 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .property
                             .margin_left(0, WidthType::Dxa)
                             .margin_right(0, WidthType::Dxa);
+                    }
+                    if has_source_line_spacing {
+                        table_cell.property = table_cell
+                            .property
+                            .margin_top(0, WidthType::Dxa)
+                            .margin_bottom(0, WidthType::Dxa);
                     }
                     let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
                     if let Some(native) = native_cell.and_then(|cell| {

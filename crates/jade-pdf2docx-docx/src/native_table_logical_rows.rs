@@ -228,6 +228,11 @@ fn split(
                     fallback_runs: Vec::new(),
                     logical_row_right_anchor: Some(*anchors.as_ref()?.get(source_index)?),
                     source_tabs: None,
+                    fitted_source_width: fitted_mixed_run_width(
+                        line,
+                        original.left,
+                        original.right,
+                    ),
                 };
                 // 本番と同じ容量・丸め規則を使い、検査で段落IDを生成しない。
                 if !line_spacings(&cell)?.all(|spacing| spacing.is_some()) {
