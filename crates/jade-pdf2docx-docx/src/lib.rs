@@ -1561,11 +1561,7 @@ fn structured_page_left_x(
                 .filter(|image| image.page == page.page && !image.floating)
                 .map(|image| image.bounds.x0),
         )
-        .chain(
-            table_rule_topology::page(parsed, page.page)
-                .iter()
-                .map(|graphic| graphic.bounds.x0.min(graphic.bounds.x1)),
-        )
+        .chain(table_rule_topology::left_x(parsed, page.page))
         .filter(|value| value.is_finite() && *value >= 0.0)
         .fold(f32::INFINITY, f32::min);
     source_left.min(rotated_text_fallback::left_x(parsed, page).unwrap_or(f32::INFINITY))
