@@ -1620,7 +1620,7 @@ fn structured_page_layout(
         return None;
     }
     let left = pdf_points_to_indent_twips(min_x).unwrap_or(0);
-    let stroke_adjustment = top_margin_graphic_stroke_adjustment(parsed, page.page);
+    let stroke_adjustment = top_margin_table_stroke_adjustment(positioned_tables, page.page, max_y);
     let text_bearing_adjustment = rotated_helvetica_top_bearing_adjustment(
         parsed,
         parsed_page,
@@ -1693,14 +1693,13 @@ fn parsed_page_display_size_points(page: &ParsedPage) -> (f32, f32) {
     }
 }
 
-/// 上端の細い罫線が raster bbox に含まれる分を DOCX 上余白から差し引く。
-fn top_margin_graphic_stroke_adjustment(parsed: &ParsedDocument, page: usize) -> f32 {
-    table_rule_topology::page(parsed, page)
+/// ページflowの上端を実際に決めた表だけへ従来の細罫線補正を適用する。
+fn top_margin_table_stroke_adjustment(tables: &[PositionedTable], page: usize, top: f32) -> f32 {
+    tables
         .iter()
-        .map(|graphic| graphic.stroke_width)
-        .filter(|width| width.is_finite() && *width > 0.0 && *width < 0.75)
-        .fold(0.0f32, f32::max)
-        * 2.0
+        .filter(|table| table.page == page && positioned_table_layout_bounds(table).y1 == top)
+        .map(|table| thin_table_rule_height_adjustment(table.stroke_width))
+        .fold(0.0, f32::max)
 }
 
 /// 90/270度回転ページで Helvetica を Arial 代替した際の上端 bearing 差を返す。
