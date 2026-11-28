@@ -15,8 +15,8 @@ use docx_rs::{
 };
 use jade_pdf2docx_parser::{
     ParseLimits, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
-    ParsedImageElement, ParsedPage, ParsedTextElement, QualityReport, parse_pdf_bytes_with_options,
-    parse_pdf_with_options,
+    ParsedImageElement, ParsedPage, ParsedTextElement, QualityReport, parse_pdf_bytes_for_word,
+    parse_pdf_for_word, parse_pdf_with_options,
 };
 
 pub use jade_pdf2docx_ocr::{
@@ -50,6 +50,7 @@ mod graphic_table_free_ends;
 mod graphic_table_merge_tests;
 mod graphic_table_outer_edges;
 mod graphic_table_ownership;
+mod horizontal_rule_table;
 mod identifier_description_tables;
 mod layout_space;
 mod normal_weight_package;
@@ -94,8 +95,10 @@ mod page_chrome_anchor;
 mod paragraph_anchor;
 mod section_chrome_package;
 mod separated_box_table;
+mod source_column_tabs;
 mod source_image_rows;
 mod source_prose_columns;
+mod table_monospace_spacing;
 mod table_rule_topology;
 mod text_column_gutter;
 mod text_grid_ownership;
@@ -390,7 +393,11 @@ fn convert_pdf_file_with_check(
     use conversion_control::Stage;
     check(Stage::Start)?;
     output::validate_distinct_paths(&request.input_pdf_path, &request.output_docx_path)?;
-    let mut parsed = parse_pdf_with_options(&request.input_pdf_path, options)?;
+    let mut parsed = if request.clean_output {
+        parse_pdf_for_word(&request.input_pdf_path, options)?
+    } else {
+        parse_pdf_with_options(&request.input_pdf_path, options)?
+    };
     let source_content_removed =
         request.clean_output && visible_source_content::retain(&mut parsed);
     word_page_fit::assess(&mut parsed, options.strict)?;
@@ -506,7 +513,7 @@ fn convert_pdf_bytes_with_check(
 ) -> Result<Vec<u8>, ConvertError> {
     use conversion_control::Stage;
     check(Stage::Start)?;
-    let mut parsed = parse_pdf_bytes_with_options(source_name.clone(), pdf_bytes, options)?;
+    let mut parsed = parse_pdf_bytes_for_word(source_name.clone(), pdf_bytes, options)?;
     let source_content_removed = visible_source_content::retain(&mut parsed);
     word_page_fit::assess(&mut parsed, options.strict)?;
     check(Stage::Parsed)?;
@@ -1131,11 +1138,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 mut line,
                 ..
             } => {
-                let text_columns = text_column_layout
-                    .filter(|layout| layout.contains_column_line(flow_index))
-                    .map(|layout| layout.columns.as_slice());
-                let column_index = text_columns
-                    .map(|columns| column_index_for_line(&line, columns))
+                let column_layout =
+                    text_column_layout.filter(|layout| layout.contains_column_line(flow_index));
+                let column_index = column_layout
+                    .map(|layout| layout.column_index(&line))
                     .unwrap_or(0);
                 let starts_new_column = column_index > previous_column_index;
                 if starts_new_column {
@@ -1143,17 +1149,27 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     previous_nonparagraph_bottom_y = None;
                 }
                 previous_column_index = column_index;
-                let column_origin_twips =
-                    text_columns.zip(page_width).and_then(|(_, page_width)| {
-                        text_column_layout?.frame.origin(page_width, column_index)
-                    });
+                let column_origin_twips = column_layout
+                    .zip(page_width)
+                    .and_then(|(layout, page_width)| layout.frame.origin(page_width, column_index));
                 let paragraph_origin_x = column_origin_twips
                     .map(|origin| (origin / 20.0) as f32)
                     .unwrap_or(origin_x);
-                if text_columns.is_some() {
+                if column_layout.is_some() {
                     line.alignment = ParagraphAlignment::Left;
                 }
-                let mut paragraph = paragraph_from_structured_line(
+                let source_tabs = column_layout
+                    .filter(|layout| layout.column_rule_x.is_some())
+                    .zip(column_origin_twips)
+                    .and_then(|(layout, origin)| {
+                        source_column_tabs::paragraph(
+                            &line,
+                            origin,
+                            layout.frame.right_edge_twips(column_index)?,
+                        )
+                    });
+                let mut paragraph = position_structured_paragraph(
+                    source_tabs.unwrap_or_else(|| structured_line_runs(&line)),
                     &line,
                     paragraph_origin_x,
                     page_width,
@@ -1427,8 +1443,8 @@ fn detected_text_columns_for_page(
         .iter()
         .find(|parsed_page| parsed_page.page_number == page.page)
         .map(|parsed_page| parsed_page_display_size_points(parsed_page).0)?;
-    let columns =
-        infer_text_columns(&page.lines, page_width).filter(|columns| columns.len() == 2)?;
+    let columns = layout_column_starts(&page.lines, page_width, page.column_rule_x)
+        .filter(|columns| columns.len() == 2)?;
     let leading_single_column_line_count = leading_single_column_line_count(&page.lines);
     let trailing_single_column_line_count = trailing_single_column_line_count(&page.lines);
     let column_line_count = page
@@ -1442,7 +1458,7 @@ fn detected_text_columns_for_page(
         .skip(leading_single_column_line_count)
         .take(column_line_count)
         .any(|line| {
-            let column = column_index_for_line(line, &columns);
+            let column = layout_column_index(line, &columns, page.column_rule_x);
             columns
                 .get(column + 1)
                 .is_some_and(|next_left| line.right_x > *next_left)
@@ -1456,10 +1472,12 @@ fn detected_text_columns_for_page(
         &page.lines[leading_single_column_line_count
             ..leading_single_column_line_count + column_line_count],
         &columns,
+        page.column_rule_x,
     )?;
     Some(DetectedTextColumnLayout {
         frame,
         columns,
+        column_rule_x: page.column_rule_x,
         leading_single_column_line_count,
         column_line_count,
         trailing_single_column_line_count,
@@ -1851,8 +1869,14 @@ fn text_lines_by_page_from_pdf_text_elements(
                 row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
             }
             let gutter = (!has_tables && !has_images)
-                .then(|| text_column_gutter::infer(&rows, page_width))
+                .then(|| {
+                    text_column_gutter::from_rule(&rows, page_width, &page_graphics)
+                        .or_else(|| text_column_gutter::infer(&rows, page_width))
+                })
                 .flatten();
+            let column_rule_x = gutter
+                .filter(|gutter| gutter.source_rule)
+                .map(|gutter| gutter.x);
             let cuts = rows
                 .iter()
                 .map(|row| text_row_segments::cuts(row, gutter))
@@ -1890,10 +1914,13 @@ fn text_lines_by_page_from_pdf_text_elements(
             let lines = if has_tables {
                 lines
             } else {
-                order_text_lines_for_layout(parsed, page, lines)
+                order_text_lines_for_layout(parsed, page, lines, column_rule_x)
             };
-            (!lines.is_empty() || has_tables || has_images)
-                .then_some(StructuredTextPage { page, lines })
+            (!lines.is_empty() || has_tables || has_images).then_some(StructuredTextPage {
+                page,
+                lines,
+                column_rule_x,
+            })
         })
         .collect()
 }
@@ -2057,10 +2084,20 @@ fn paragraph_from_structured_line(
     page_width: Option<f32>,
     section_origin_x: Option<f32>,
 ) -> Paragraph {
-    let paragraph = line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
+    position_structured_paragraph(
+        structured_line_runs(line),
+        line,
+        origin_x,
+        page_width,
+        section_origin_x,
+    )
+}
+
+/// 位置補正に渡す前に、本文行のrunを通常どおり直列化する。
+fn structured_line_runs(line: &StructuredTextLine) -> Paragraph {
+    line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
         paragraph.add_run(docx_run_from_structured_run(run))
-    });
-    position_structured_paragraph(paragraph, line, origin_x, page_width, section_origin_x)
+    })
 }
 
 /// runを再構築せず、原本行の寄せと相対原点を既存段落へ適用する。
@@ -2155,10 +2192,13 @@ fn structured_text_runs_from_row(
             continue;
         }
         if index > 0 {
+            let previous = row[index - 1];
             let gap = text.bounds.x0 - right;
             let avg_height = height_sum / index as f32;
             if (gap > avg_height * 0.8
-                || numeric_word_gap::needs_separator(row[index - 1], text, gap))
+                || numeric_word_gap::needs_separator(previous, text, gap)
+                || table_monospace_spacing::between(previous, text)
+                    == Some(table_monospace_spacing::Spacing::OneSpace))
                 && !value.starts_with(char::is_whitespace)
                 && !runs
                     .last()
@@ -2471,6 +2511,7 @@ fn order_text_lines_for_layout(
     parsed: &ParsedDocument,
     page: usize,
     lines: Vec<StructuredTextLine>,
+    column_rule_x: Option<f32>,
 ) -> Vec<StructuredTextLine> {
     if lines.is_empty() {
         return lines;
@@ -2502,7 +2543,7 @@ fn order_text_lines_for_layout(
                 .map(|line| line.right_x)
                 .fold(f32::NEG_INFINITY, f32::max)
         });
-    let Some(columns) = infer_text_columns(&lines, page_width) else {
+    let Some(columns) = layout_column_starts(&lines, page_width, column_rule_x) else {
         return lines;
     };
     let mut leading_lines = Vec::new();
@@ -2523,8 +2564,8 @@ fn order_text_lines_for_layout(
             .then(a.left_x.total_cmp(&b.left_x))
     });
     column_lines.sort_by(|a, b| {
-        column_index_for_line(a, &columns)
-            .cmp(&column_index_for_line(b, &columns))
+        layout_column_index(a, &columns, column_rule_x)
+            .cmp(&layout_column_index(b, &columns, column_rule_x))
             .then(b.top_y.total_cmp(&a.top_y))
             .then(a.left_x.total_cmp(&b.left_x))
     });
@@ -2622,6 +2663,38 @@ fn column_index_for_line(line: &StructuredTextLine, columns: &[f32]) -> usize {
         .unwrap_or(0)
 }
 
+/// 原本の縦罫線があるときは、各側の最も左にある本文行を段原点にする。
+fn layout_column_starts(
+    lines: &[StructuredTextLine],
+    page_width: f32,
+    column_rule_x: Option<f32>,
+) -> Option<Vec<f32>> {
+    let Some(x) = column_rule_x else {
+        return infer_text_columns(lines, page_width);
+    };
+    let mut starts = [f32::INFINITY; 2];
+    for line in lines.iter().filter(|line| line.split_from_row) {
+        let side = usize::from(line.left_x >= x);
+        starts[side] = starts[side].min(line.left_x);
+    }
+    starts
+        .iter()
+        .all(|x| x.is_finite())
+        .then(|| starts.to_vec())
+}
+
+/// 縦罫線のあるページでは、行の字下げにかかわらず罫線を段の境界にする。
+fn layout_column_index(
+    line: &StructuredTextLine,
+    columns: &[f32],
+    column_rule_x: Option<f32>,
+) -> usize {
+    column_rule_x.map_or_else(
+        || column_index_for_line(line, columns),
+        |x| usize::from(line.left_x >= x),
+    )
+}
+
 /// 大きな水平ギャップで分割した text row segment。
 struct TextRowSegment<'a> {
     /// segment 内の text element。
@@ -2637,6 +2710,8 @@ struct StructuredTextPage {
     page: usize,
     /// page 内の上から下へ並ぶ段落行。
     lines: Vec<StructuredTextLine>,
+    /// 左右の本文を分ける原本の独立した縦罫線の横位置。
+    column_rule_x: Option<f32>,
 }
 
 /// 単一ページ内で検出した段組本文と、その前後にある全幅行を表す。
@@ -2646,6 +2721,8 @@ struct DetectedTextColumnLayout {
     frame: column_frame::Frame,
     /// 段組本文の各 column 左端（pt）。
     columns: Vec<f32>,
+    /// 採用した原本の縦罫線の横位置。
+    column_rule_x: Option<f32>,
     /// 段組本文より前に置く1段行の数。
     leading_single_column_line_count: usize,
     /// 段組本文として出力する行数。
@@ -2676,6 +2753,11 @@ struct StructuredPageSectionRefs<'a> {
 }
 
 impl DetectedTextColumnLayout {
+    /// 確認した段境界を使い、行が属する段を求める。
+    fn column_index(&self, line: &StructuredTextLine) -> usize {
+        layout_column_index(line, &self.columns, self.column_rule_x)
+    }
+
     /// 段組本文が始まる flow index を返す。
     fn column_start_index(&self) -> usize {
         self.leading_single_column_line_count
@@ -3927,7 +4009,9 @@ fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<Pos
             !graphic_tables
                 .iter()
                 .any(|(number, tables)| *number == page.page && !tables.is_empty())
-                && (source_prose_columns::has_two_dense_columns(parsed, page)
+                && ((page.column_rule_x.is_some()
+                    && detected_text_columns_for_page(parsed, page, &[]).is_some())
+                    || source_prose_columns::has_two_dense_columns(parsed, page)
                     || (has_graphic_tables && has_dense_body_columns(parsed, page)))
         })
         .map(|page| page.page)
@@ -4024,7 +4108,7 @@ fn has_dense_body_columns(parsed: &ParsedDocument, page: &StructuredTextPage) ->
         if !size.is_finite() || size <= 0.0 || line.right_x - line.left_x < size * 8.0 {
             return false;
         }
-        count[column_index_for_line(line, &layout.columns)] += 1;
+        count[layout.column_index(line)] += 1;
     }
     count.into_iter().all(|count| count >= 8)
 }
@@ -4716,7 +4800,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .map(|graphic| normalized_bounds(graphic.bounds))
         .filter(is_vertical_line)
         .collect::<Vec<_>>();
-    if horizontal.is_empty() || vertical.is_empty() {
+    let horizontal_only = vertical.is_empty();
+    if horizontal.is_empty() || (horizontal_only && horizontal.len() < 3) {
         return None;
     }
 
@@ -4750,13 +4835,19 @@ fn infer_positioned_table_from_graphics_with_table_text(
     xs.dedup();
     ys.sort();
     ys.dedup();
-    if xs.len() < 2
+    if horizontal_only {
+        xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
+    } else if xs.len() < 2
         && let Some(augmented_xs) =
             synthesize_xs_from_text_columns_and_graphics(parsed, page, &page_graphics)
     {
         xs = augmented_xs;
     }
-    if ys.len() < 2
+    let open_edge_rows =
+        graphic_table_outer_edges::open_horizontal_rows(&xs, &ys, &vertical, &horizontal);
+    if let Some(rows) = open_edge_rows {
+        ys = rows.into();
+    } else if ys.len() < 2
         && let Some(augmented_ys) =
             synthesize_ys_from_text_rows_and_graphics(parsed, page, &page_graphics)
     {
@@ -4764,15 +4855,21 @@ fn infer_positioned_table_from_graphics_with_table_text(
     }
     xs = graphic_table_outer_edges::augment(&xs, &ys, &vertical, &horizontal);
     xs = augment_xs_from_partial_verticals(&xs, &ys, &vertical);
-    ys = augment_ys_from_partial_horizontals(&xs, &ys, &horizontal);
+    let augmented_ys = augment_ys_from_partial_horizontals(&xs, &ys, &horizontal);
+    if horizontal_only && augmented_ys != ys {
+        return None;
+    }
+    ys = augmented_ys;
     let side_framed_top = side_framed_table_top(&xs, &ys, &vertical, &horizontal);
     if let Some(top) = side_framed_top {
         ys.push(top);
     }
+    let has_side_framed_rows = open_edge_rows.is_some() || side_framed_top.is_some();
     let mut text_augmented_columns = false;
-    if xs.len() >= 2
+    if !horizontal_only
+        && xs.len() >= 2
         && ys.len() >= 2
-        && side_framed_top.is_none()
+        && !has_side_framed_rows
         // 内側罫線が全行を分ける完成グリッドは、セル内の折返しアンカーで置き換えない。
         && !(xs.len() > 2 && has_grid_lines(&page_graphics, &xs, &ys))
         && let Some(augmented_xs) = augment_xs_from_text_columns(parsed, page, &xs, &ys)
@@ -4780,17 +4877,19 @@ fn infer_positioned_table_from_graphics_with_table_text(
         text_augmented_columns = augmented_xs != xs;
         xs = augmented_xs;
     }
-    let allow_top_origin_text_y = grid_accepts_top_origin_text_y(parsed, page, &ys)
+    let allow_top_origin_text_y = !horizontal_only
+        && grid_accepts_top_origin_text_y(parsed, page, &ys)
         && !text_directly_intersects_grid(parsed, page, &xs, &ys);
     if xs.len() < 2
         || ys.len() < 2
         || graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
-        || (!has_grid_lines(&page_graphics, &xs, &ys)
+        || (!horizontal_only
+            && !has_grid_lines(&page_graphics, &xs, &ys)
             && !has_partial_grid_lines(&page_graphics, &xs, &ys))
             && !has_span_grid_lines(&page_graphics, &xs, &ys)
             && !has_relaxed_span_grid_lines(&page_graphics, &xs, &ys)
             && !has_borderless_grid_lines(&page_graphics, &xs, &ys)
-            && side_framed_top.is_none()
+            && !has_side_framed_rows
     {
         return None;
     }
@@ -4818,10 +4917,21 @@ fn infer_positioned_table_from_graphics_with_table_text(
         else {
             continue;
         };
-        append_cell_fragment(&mut cells[row][col], text.text.trim());
+        let directly_owned = row_index_for_y(center_y, &ys) == Some(row);
+        let source_texts = &mut cell_source_texts[row][col];
+        if directly_owned
+            && source_texts.last().is_some_and(|previous| {
+                table_monospace_spacing::between(previous, text)
+                    == Some(table_monospace_spacing::Spacing::Adjacent)
+            })
+        {
+            cells[row][col].push_str(&text.text);
+        } else {
+            append_cell_fragment(&mut cells[row][col], text.text.trim());
+        }
         // 上原点の互換補正が必要な本文は原本座標の復元に混ぜず、従来出力へ戻す。
-        if row_index_for_y(center_y, &ys) == Some(row) {
-            cell_source_texts[row][col].push(text.clone());
+        if directly_owned {
+            source_texts.push(text.clone());
         }
         cell_underlines[row][col] |= parsed_text_has_underline(text, &page_graphics);
         let bounds = normalized_bounds(text.bounds);
@@ -4866,15 +4976,22 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let docx_table = if text_augmented_columns {
         None
     } else {
-        docx_table_model_from_grid(&page_graphics, &xs, &ys, &cells, &cell_underlines)
-            .filter(|model| model_preserves_grid_cell_texts(model, &cells))
+        graphic_table_cells::model(
+            page_graphics,
+            &xs,
+            &ys,
+            &cells,
+            &cell_underlines,
+            !horizontal_only,
+        )
+        .filter(|model| model_preserves_grid_cell_texts(model, &cells))
     };
     let table = if let Some(model) = docx_table.as_ref() {
         OcrTable::with_spans(cells, ocr_spans_from_docx_table_model(model, rows, cols))
     } else {
         OcrTable::new(cells)
     };
-    let mut geometry = (!text_augmented_columns && !allow_top_origin_text_y)
+    let mut geometry = (!horizontal_only && !text_augmented_columns && !allow_top_origin_text_y)
         .then(|| fractional_table_rules::grid(&parsed.graphics, &xs, &ys, Some(page)))
         .flatten();
     let model = docx_table
@@ -4957,7 +5074,9 @@ fn infer_positioned_table_from_graphics_with_table_text(
         nested_tables: Vec::new(),
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
-    Some(positioned)
+    (!horizontal_only
+        || (positioned.docx_table.is_some() && text_grid_ownership::preserves(parsed, &positioned)))
+    .then_some(positioned)
 }
 
 /// text bbox が grid 座標へ直接入るか判定する。
@@ -5385,6 +5504,7 @@ fn augment_xs_from_partial_verticals(
 }
 
 /// 罫線の欠損から横結合を反映した DOCX 表モデルを作る。
+#[cfg(test)]
 fn docx_table_model_from_grid(
     graphics: &[ParsedGraphicElement],
     xs: &[i32],
@@ -5392,7 +5512,7 @@ fn docx_table_model_from_grid(
     cells: &[Vec<String>],
     cell_underlines: &[Vec<bool>],
 ) -> Option<DocxTableModel> {
-    graphic_table_cells::model(graphics, xs, ys, cells, cell_underlines)
+    graphic_table_cells::model(graphics, xs, ys, cells, cell_underlines, true)
 }
 
 /// 欠けた縦罫線を結合として扱ってよいか判定する。
@@ -5566,7 +5686,8 @@ fn infer_positioned_table_from_text_grid_page(
         .iter()
         .filter(|text| text.page == page && !text.text.trim().is_empty())
         .collect::<Vec<_>>();
-    let has_page_graphics = !table_rule_topology::page(parsed, page).is_empty();
+    let page_graphics = table_rule_topology::page(parsed, page);
+    let has_page_graphics = !page_graphics.is_empty();
     let min_texts = if has_page_graphics { 4 } else { 6 };
     let min_rows = if has_page_graphics { 2 } else { 3 };
     if page_texts.len() < min_texts {
@@ -5656,7 +5777,7 @@ fn infer_positioned_table_from_text_grid_page(
                         .iter()
                         .zip(&row)
                         .map(|(texts, value)| {
-                            text_grid_cell_styles::cell(parsed, texts, value, top)
+                            text_grid_cell_styles::cell(parsed, &page_graphics, texts, value, top)
                         })
                         .collect::<Option<Vec<_>>>()?,
                 );
@@ -5721,6 +5842,9 @@ fn text_grid_page_is_dense_article_like(text_count: usize, row_count: usize) -> 
     text_count >= 120 || row_count >= 25
 }
 
+/// 行内の別セルとして扱う最小の字面間隔（pt）。
+const TEXT_CELL_GAP_POINTS: f32 = 24.0;
+
 /// 1 行分の text element を大きな x gap でセル候補にまとめる。
 fn merge_text_row_into_cells<'a>(row: &[&'a ParsedTextElement]) -> Option<Vec<TextGridCell<'a>>> {
     let first = row.first()?;
@@ -5732,7 +5856,7 @@ fn merge_text_row_into_cells<'a>(row: &[&'a ParsedTextElement]) -> Option<Vec<Te
 
     for text in row.iter().skip(1) {
         let gap = text.bounds.x0 - current_x1;
-        if gap > 24.0 {
+        if gap > TEXT_CELL_GAP_POINTS {
             cells.push(TextGridCell {
                 x0: current_x0,
                 y0: row
