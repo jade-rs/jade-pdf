@@ -3758,17 +3758,36 @@ fn docx_table_from_model_with_row_height_and_nested(
                     let source_cell = native_row
                         .and_then(|row| row.get(cell_index))
                         .and_then(Option::as_ref);
-                    let nested_paragraphs = match (source_cell, nested_tables.as_slice()) {
-                        (Some(cell), [child]) => native_table_text::paragraphs_around_nested_table(
-                            cell,
-                            child,
-                            minimums.is_some(),
-                        ),
+                    let positioned_nested = match (source_cell, nested_tables.as_slice()) {
+                        (Some(cell), [child]) => {
+                            let position_to_source = minimums.is_some();
+                            native_table_text::paragraphs_around_nested_table(
+                                cell,
+                                child,
+                                position_to_source,
+                            )
+                            .map(|(before, after)| {
+                                let origin = if position_to_source {
+                                    native_table_text::left(cell)
+                                } else {
+                                    child.bounds.x0
+                                };
+                                (
+                                    before,
+                                    docx_table_from_structured_table(child, origin, false),
+                                    after,
+                                )
+                            })
+                            .or_else(|| {
+                                minimums.as_ref()?;
+                                native_table_text::side_by_side::layout(cell, child)
+                            })
+                        }
                         _ => None,
                     };
                     let native_cell = source_cell.filter(|_| !has_nested_tables);
-                    let positioned_caption = minimums.is_some() && nested_paragraphs.is_some();
-                    let text = if nested_paragraphs.is_none() {
+                    let positioned_caption = minimums.is_some() && positioned_nested.is_some();
+                    let text = if positioned_nested.is_none() {
                         cell_text_without_nested_tables(
                             cell.text.as_str(),
                             source_cell,
@@ -3845,11 +3864,12 @@ fn docx_table_from_model_with_row_height_and_nested(
                     if parent.is_some() && !has_native_paragraph {
                         paragraph = paragraph.line_spacing(LineSpacing::new().before(0).after(0));
                     }
-                    let (mut table_cell, after_nested) = match nested_paragraphs {
-                        Some((before, after)) => (
+                    let (mut table_cell, after_nested) = match positioned_nested {
+                        Some((before, table, after)) => (
                             before
                                 .into_iter()
-                                .fold(TableCell::new(), TableCell::add_paragraph),
+                                .fold(TableCell::new(), TableCell::add_paragraph)
+                                .add_table(table),
                             Some(after),
                         ),
                         None => (TableCell::new().add_paragraph(paragraph), None),
@@ -3875,7 +3895,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .margin_left(0, WidthType::Dxa)
                             .margin_right(0, WidthType::Dxa);
                     }
-                    if has_source_line_spacing {
+                    if has_source_line_spacing || positioned_caption {
                         table_cell.property = table_cell
                             .property
                             .margin_top(0, WidthType::Dxa)
@@ -3893,16 +3913,14 @@ fn docx_table_from_model_with_row_height_and_nested(
                                 .fill(format!("{:02X}{:02X}{:02X}", rgb[0], rgb[1], rgb[2])),
                         );
                     }
-                    for nested_table in nested_tables {
-                        let origin = source_cell
-                            .filter(|_| positioned_caption)
-                            .map(native_table_text::left)
-                            .unwrap_or(nested_table.bounds.x0);
-                        table_cell = table_cell.add_table(docx_table_from_structured_table(
-                            nested_table,
-                            origin,
-                            false,
-                        ));
+                    if after_nested.is_none() {
+                        for nested_table in nested_tables {
+                            table_cell = table_cell.add_table(docx_table_from_structured_table(
+                                nested_table,
+                                nested_table.bounds.x0,
+                                false,
+                            ));
+                        }
                     }
                     if let Some(after) = after_nested.filter(|paragraphs| !paragraphs.is_empty()) {
                         for paragraph in after {

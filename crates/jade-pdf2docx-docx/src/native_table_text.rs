@@ -1,6 +1,9 @@
 //! 原本gridへ割り当てた本文を、セルごとの表示行とstyle付き段落へ戻す。
 use super::*;
 
+#[path = "nested_table_side_by_side.rs"]
+pub(super) mod side_by_side;
+
 #[cfg(test)]
 thread_local! {
     /// 罫線表を比較する際に、文書全体の空白font名を選んだ回数。
@@ -96,14 +99,7 @@ pub(super) fn paragraphs_around_nested_table(
             return None;
         }
     }
-    let child_text: String = child
-        .table
-        .rows
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
-    if characters(&inside) != characters(&child_text) {
+    if !nested_text_matches(child, &inside) {
         return None;
     }
     let positioned = positioned_table_layout_bounds(child);
@@ -129,6 +125,27 @@ pub(super) fn paragraphs_around_nested_table(
     Some((paragraphs(above), paragraphs(below)))
 }
 
+/// 子表へ委譲する文字が子表の全文と過不足なく一致するかを確認する。
+fn nested_text_matches(child: &PositionedTable, actual: &str) -> bool {
+    let expected: String = child
+        .table
+        .rows
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    characters(actual) == characters(&expected)
+}
+
+/// 字面位置を確定できるrunだけを子表との照合に使う。
+fn source_run_bounds(run: &StructuredTextRun) -> Option<ParsedBounds> {
+    let raw = run.style.source_bounds?;
+    [raw.x0, raw.x1, raw.y0, raw.y1]
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| normalized_bounds(raw))
+}
+
 /// 同じ高さに並ぶ文字でも、原本の文字矩形と子表の全本文を照合して所有を分ける。
 pub(super) fn text_outside_nested_tables(
     cell: &Cell,
@@ -145,14 +162,7 @@ pub(super) fn text_outside_nested_tables(
     let mut inside = vec![String::new(); children.len()];
     let mut outside = String::new();
     for run in runs {
-        let raw = run.style.source_bounds?;
-        if ![raw.x0, raw.x1, raw.y0, raw.y1]
-            .iter()
-            .all(|v| v.is_finite())
-        {
-            return None;
-        }
-        let text = normalized_bounds(raw);
+        let text = source_run_bounds(run)?;
         let mut owner = None;
         for (index, child) in bounds.iter().enumerate() {
             if text.x0 >= child.x0 - 1.
@@ -178,16 +188,7 @@ pub(super) fn text_outside_nested_tables(
     children
         .iter()
         .zip(&inside)
-        .all(|(child, actual)| {
-            let expected: String = child
-                .table
-                .rows
-                .iter()
-                .flatten()
-                .map(String::as_str)
-                .collect();
-            characters(actual) == characters(&expected)
-        })
+        .all(|(child, actual)| nested_text_matches(child, actual))
         .then_some(outside)
 }
 

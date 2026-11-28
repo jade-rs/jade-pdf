@@ -3006,7 +3006,7 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
     }
 }
 
-/// 子表と同じ高さにある親セル本文は、子表文字と同じ文字を含んでも一度ずつ残す。
+/// 子表と同じ高さにある親セル本文は、編集可能な子表の元の右隣へ保つ。
 #[test]
 fn byte_conversion_keeps_parent_text_beside_child_rows() {
     let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
@@ -3029,26 +3029,98 @@ fn byte_conversion_keeps_parent_text_beside_child_rows() {
     let xml = read_document_xml(&output);
     let _ = fs::remove_file(output);
 
-    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
-    let child = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
-    let parent_cell = xml[..child].rsplit_once("<w:tc>").unwrap().1;
-    let parent_text = parent_cell
-        .split("<w:t ")
-        .skip(1)
-        .filter_map(|part| {
-            part.split_once('>')
-                .and_then(|(_, text)| text.split_once("</w:t>"))
-        })
-        .map(|(text, _)| text)
-        .collect::<Vec<_>>()
-        .join(" ");
     assert_eq!(
-        parent_text.split_whitespace().collect::<Vec<_>>(),
-        ["Body", "Right", "B"],
-        "keep the parent caption, its leading B and the separate B"
+        xml.matches("<w:tbl>").count(),
+        3,
+        "parent, borderless layout, and editable child"
     );
-    assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "{xml}");
-    assert_eq!(xml[child..].matches(">B</w:t>").count(), 1, "{xml}");
+    let layout = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
+    let child = xml.match_indices("<w:tbl>").nth(2).unwrap().0;
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"200\""),
+        "the 10pt left offset is a spacer column"
+    );
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"1200\""),
+        "the child keeps its 60pt width"
+    );
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"2800\""),
+        "the sibling gets the remaining column"
+    );
+    let (child_xml, after_child) = xml[child..].split_once("</w:tbl>").unwrap();
+    assert_eq!(
+        child_xml.matches(">Detail A</w:t>").count(),
+        1,
+        "{child_xml}"
+    );
+    assert_eq!(child_xml.matches(">B</w:t>").count(), 1, "{child_xml}");
+    let sibling = after_child.split_once("</w:tbl>").unwrap().0;
+    assert!(
+        sibling.contains("w:left=\"300\""),
+        "text is inset 15pt from the right lane's origin"
+    );
+    assert!(
+        sibling.contains(">Body Right</w:t>") && sibling.contains(">B</w:t>"),
+        "keep both source lines: {sibling}"
+    );
+}
+
+/// 子表の両側と上下の文字を保ち、原本行境界を確認できない時も本文を残す。
+#[test]
+fn byte_conversion_keeps_text_on_both_sides_of_a_child_table() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 140 Tm (Upper note) Tj ET
+        BT /F1 8 Tf 1 0 0 1 100 125 Tm (Left note) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 125 Tm (Body Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 109 Tm (B) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 85 Tm (Lower note) Tj ET
+        155 136 m 215 136 l S 155 120 m 215 120 l S 155 104 m 215 104 l S
+        155 104 m 155 136 l S 185 104 m 185 136 l S 215 104 m 215 136 l S
+        BT /F1 7 Tf 1 0 0 1 160 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 190 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 160 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 190 109 Tm (D) Tj ET";
+    for (extra, positioned) in [(&b""[..], true), (b"0 150.25 m 300 150.25 l S", false)] {
+        let mut input = content.to_vec();
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(extra);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
+        let bytes = convert_minimum_pdf_bytes_to_docx_bytes("around-child.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_both_sides_nested", "docx");
+        fs::write(&output, bytes).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+
+        let tables = xml
+            .match_indices("<w:tbl>")
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert_eq!(tables.len(), if positioned { 3 } else { 2 }, "{xml}");
+        let child = *tables.last().unwrap();
+        let (grid, after) = xml[child..].split_once("</w:tbl>").unwrap();
+        assert_eq!(grid.matches(">Detail A</w:t>").count(), 1);
+        assert_eq!(grid.matches(">B</w:t>").count(), 1);
+        if positioned {
+            let wrapper = &xml[tables[1]..child];
+            assert!(wrapper.contains(">Left note</w:t>") && wrapper.contains("w:left=\"200\""));
+            assert!(
+                wrapper.contains("<w:gridCol w:w=\"1300\"")
+                    && wrapper.contains("<w:gridCol w:w=\"1700\"")
+            );
+            let (right, tail) = after.split_once("</w:tbl>").unwrap();
+            assert!(right.contains(">Body Right</w:t>") && right.contains(">B</w:t>"));
+            assert!(right.contains("w:left=\"220\""));
+            assert!(xml[..tables[1]].contains(">Upper note</w:t>"));
+            assert!(tail.contains(">Lower note</w:t>"));
+        } else {
+            assert!(xml[..child].contains(">Upper note Left note Body Right B Lower note</w:t>"));
+        }
+    }
 }
 
 /// 子表の上と下の本文を、そのセル内で原本と同じ順序に保つ。
