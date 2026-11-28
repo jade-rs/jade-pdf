@@ -776,6 +776,34 @@ fn line_spacings_with_capacity(
     })
 }
 
+/// 原本の行boxが中央から半emを超えて離れ、上下罫線内に収まる一行の前余白を返す。
+pub(super) fn single_line_vertical_spacing(
+    cell: &Cell,
+    borders: DocxCellBorders,
+) -> Option<LineSpacing> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    if !borders.top || !borders.bottom {
+        return None;
+    }
+    let height = structured_line_max_font_size(line);
+    let gap = cell.top - line.top_y;
+    let capacity = cell.top - cell.bottom;
+    // fontの原本外接枠とWordの行boxには差がある。中央に近い場合は従来の中央揃えを使う。
+    let centered_gap = (capacity - height) * 0.5;
+    if gap < 0. || (centered_gap - gap).abs() <= height * 0.5 {
+        return None;
+    }
+    // 上下の罫線幅は1/8pt。セルの内側から見た半幅ぶんをそれぞれ予約する。
+    let top = borders.source_side_sizes[0].unwrap_or(borders.size_eighths_pt);
+    let bottom = borders.source_side_sizes[2].unwrap_or(borders.size_eighths_pt);
+    let border_twips = ((top + bottom) as u64 * 5).div_ceil(4);
+    let capacity = u64::try_from(pdf_points_to_twips(capacity)?).ok()?;
+    let inner = capacity.checked_sub(border_twips)?;
+    line_spacings_with_capacity(cell, inner).next().flatten()
+}
+
 /// style対応を確認済みの一行だけ、既存段落を作り直さず水平原点の相対量を返す。
 pub(super) fn single_line_horizontal_indent(cell: &Cell) -> Option<i32> {
     if cell.lines.len() != 1 || cell.single_line_runs.is_empty() {
