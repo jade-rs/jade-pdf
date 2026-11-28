@@ -66,6 +66,57 @@ fn candidate<'a>(block: &'a StructuredBlock, page: &ParsedPage) -> Option<&'a Po
 mod tests {
     use super::*;
 
+    /// 単独表や重なりを先に除外し、独立した横並び表だけで罫線viewを一度作る。
+    #[test]
+    fn page_graphics_are_projected_only_for_eligible_groups() {
+        use super::super::{
+            infer_positioned_tables_from_pdf_graphics, source_grid_selection_tests,
+            table_rule_topology,
+        };
+        let mut parsed = source_grid_selection_tests::source();
+        let left = infer_positioned_tables_from_pdf_graphics(&parsed).remove(0);
+        let mut right = left.clone();
+        right.bounds.x0 += 200.;
+        right.bounds.x1 += 200.;
+        parsed.pages[0].width = 500.;
+        let translated: Vec<_> = parsed
+            .graphics
+            .iter()
+            .cloned()
+            .map(|mut rule| {
+                rule.bounds.x0 += 200.;
+                rule.bounds.x1 += 200.;
+                rule
+            })
+            .collect();
+        parsed.graphics.extend(translated);
+        for (tables, grids) in [
+            (vec![left.clone()], 0),
+            (vec![left.clone(), left.clone()], 0),
+            (vec![left, right], 1),
+        ] {
+            let mut blocks: Vec<_> = tables
+                .into_iter()
+                .map(|table| StructuredBlock::Table {
+                    order_index: 0,
+                    top_y: table.bounds.y1,
+                    table,
+                })
+                .collect();
+            let calls = std::cell::Cell::new(0);
+            let placements = select(&mut blocks, parsed.pages.first(), false, || {
+                calls.set(calls.get() + 1);
+                table_rule_topology::page(&parsed, 0)
+            });
+            assert_eq!(calls.get(), grids);
+            assert!(
+                placements
+                    .iter()
+                    .all(|placement| placement.is_some() == (grids == 1))
+            );
+        }
+    }
+
     /// 交差する横罫線の両側で分かれた外辺も、量子化誤差の範囲で連続して覆う。
     #[test]
     fn segmented_outer_edge_has_complete_coverage() {
@@ -131,10 +182,10 @@ fn has_column_rule(
 }
 
 /// 同じ高さの範囲を共有する表専用ページで、明示の段境界と各外枠を確認して浮動配置する。
-fn staggered_column_placements(
+fn staggered_column_placements<'a>(
     blocks: &mut [StructuredBlock],
     page: &ParsedPage,
-    graphics: &[ParsedGraphicElement],
+    graphics: impl FnOnce() -> &'a [ParsedGraphicElement],
 ) -> Option<Vec<Option<Placement>>> {
     if blocks.len() < 2 {
         return None;
@@ -153,6 +204,7 @@ fn staggered_column_placements(
         return None;
     }
     tables.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+    let graphics = graphics();
     if !tables
         .windows(2)
         .all(|pair| has_column_rule(pair[0], pair[1], graphics))
@@ -185,8 +237,9 @@ pub(super) fn select(
     blocks: &mut [StructuredBlock],
     page: Option<&ParsedPage>,
     columned: bool,
-    graphics: &[ParsedGraphicElement],
+    graphics: impl FnOnce() -> Vec<ParsedGraphicElement>,
 ) -> Vec<Option<Placement>> {
+    let graphics = std::cell::LazyCell::new(graphics);
     let mut result = vec![None; blocks.len()];
     let Some(page) = page.filter(|p| {
         !columned
@@ -198,7 +251,7 @@ pub(super) fn select(
     }) else {
         return result;
     };
-    if let Some(placements) = staggered_column_placements(blocks, page, graphics) {
+    if let Some(placements) = staggered_column_placements(blocks, page, || graphics.as_slice()) {
         return placements;
     }
     let mut start = 0;
@@ -249,7 +302,7 @@ pub(super) fn select(
         });
         if !overlap
             && !obstructed
-            && tables.iter().all(|t| framed(t, graphics))
+            && tables.iter().all(|t| framed(t, &graphics))
             && tables.iter().all(|t| twips(t.bounds.x0).is_some())
             && let (Some(y), Some(height)) = (twips(page.height - top), twips(top - bottom))
             && height > 0
