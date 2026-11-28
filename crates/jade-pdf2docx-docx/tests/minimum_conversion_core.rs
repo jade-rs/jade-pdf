@@ -2914,24 +2914,44 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
         BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
         BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
         BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
-    let pdf = flate_pdf_with_page_contents(&[content]);
-    let docx = convert_minimum_pdf_bytes_to_docx_bytes("unequal-nested.pdf", &pdf).unwrap();
-    let output = temp_file_path("minimum_conversion_unequal_nested", "docx");
-    fs::write(&output, docx).unwrap();
-    let xml = read_document_xml(&output);
-    let _ = fs::remove_file(output);
+    for (stroke, expected_underline) in [
+        (&b""[..], false),
+        (b"104 138 m 142 138 l S", true),
+        (b"0.25 w 100 137 m 160 137 l S", true),
+    ] {
+        let mut content = content.to_vec();
+        content.extend_from_slice(b"\n");
+        content.extend_from_slice(stroke);
+        let pdf = flate_pdf_with_page_contents(&[&content]);
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("unequal-nested.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_unequal_nested", "docx");
+        fs::write(&output, docx).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
 
-    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
-    assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "{xml}");
-    let owner = xml
-        .find(">Body Right</w:t>")
-        .unwrap_or_else(|| panic!("missing parent caption: {xml}"));
-    let child = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
-    assert!(
-        owner < child && !xml[owner..child].contains("</w:tc>"),
-        "child must follow the caption in the real bottom-right cell: {xml}"
-    );
-    assert!(!xml.contains("</w:tbl></w:tc>"), "{xml}");
+        assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+        assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "{xml}");
+        let owner = xml
+            .find(">Body Right</w:t>")
+            .unwrap_or_else(|| panic!("missing parent caption: {xml}"));
+        let child = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
+        assert!(
+            owner < child && !xml[owner..child].contains("</w:tc>"),
+            "child must follow the caption in the real bottom-right cell: {xml}"
+        );
+        let child_xml = xml[child..].split_once("</w:tbl>").unwrap().0;
+        assert!(
+            child_xml.contains("<w:top w:val=\"single\""),
+            "the child keeps its top cell border: {child_xml}"
+        );
+        assert!(!xml.contains("</w:tbl></w:tc>"), "{xml}");
+        let run = xml[..owner].rsplit_once("<w:r>").unwrap().1;
+        assert_eq!(
+            run.contains("<w:u "),
+            expected_underline,
+            "only the independent stroke underlines the caption: {run}"
+        );
+    }
 }
 
 /// 子表の上と下の本文を、そのセル内で原本と同じ順序に保つ。

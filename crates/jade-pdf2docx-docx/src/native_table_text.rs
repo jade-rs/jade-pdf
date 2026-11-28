@@ -125,19 +125,30 @@ pub(super) fn cells(
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
     let source = TableTextSource::new(parsed);
-    cells_with_geometry(&source, xs, ys, texts, model, None)
+    let graphics = projected_graphics_for_cells(parsed, texts);
+    let rules = body_table_rules::TableRules::new(&graphics, &[]);
+    cells_with_geometry(&source, &rules, xs, ys, texts, model, None)
 }
 
 /// セル所有は既存整数gridで固定し、確認済み原本境界だけを行内配置へ渡す。
 pub(super) fn cells_with_geometry(
     source: &TableTextSource<'_>,
+    rules: &body_table_rules::TableRules<'_>,
     xs: &[i32],
     ys: &[i32],
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
     geometry: Option<&fractional_table_rules::Grid>,
 ) -> Vec<Vec<Option<Cell>>> {
-    cells_impl(source, xs, ys, texts, model, GridKind::Ruled(geometry))
+    cells_impl(
+        source,
+        rules,
+        xs,
+        ys,
+        texts,
+        model,
+        GridKind::Ruled(geometry),
+    )
 }
 
 /// 全非空セルの本文とfontを確認し、未確認の代替字幅を原本の狭い寸法へ押し込まない。
@@ -197,7 +208,23 @@ pub(super) fn boxed_cells(
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
-    cells_impl(source, xs, ys, texts, model, GridKind::ClosedBoxes)
+    let graphics = projected_graphics_for_cells(source.parsed, texts);
+    let rules = body_table_rules::TableRules::new(&graphics, &[]);
+    cells_impl(source, &rules, xs, ys, texts, model, GridKind::ClosedBoxes)
+}
+
+/// 罫線候補を直接受け取らない閉枠経路でも、元ページの線幅を維持する。
+fn projected_graphics_for_cells(
+    parsed: &ParsedDocument,
+    texts: &[Vec<Vec<ParsedTextElement>>],
+) -> Vec<ParsedGraphicElement> {
+    texts
+        .iter()
+        .flatten()
+        .flatten()
+        .next()
+        .map(|text| table_rule_topology::page(parsed, text.page))
+        .unwrap_or_default()
 }
 
 /// 原本の枠の種類と、罫線gridでのみ確認できる端数座標。
@@ -211,6 +238,7 @@ enum GridKind<'a> {
 /// 元のgridに従うセル復元を共有し、添字の復元は呼出側の確認済み範囲に限定する。
 fn cells_impl(
     source: &TableTextSource<'_>,
+    rules: &body_table_rules::TableRules<'_>,
     xs: &[i32],
     ys: &[i32],
     texts: &[Vec<Vec<ParsedTextElement>>],
@@ -229,14 +257,11 @@ fn cells_impl(
         .flatten()
         .next()
         .map(|text| text.page);
-    let legacy_graphics = page
-        .map(|page| table_rule_topology::page(parsed, page))
-        .unwrap_or_default();
     // 添字復元を許す呼出元は全graphicが閉じた枠と確認済みであり、枠の下辺は文字下線ではない。
     let styling_graphics = if closed_boxes {
         &[][..]
     } else {
-        legacy_graphics.as_slice()
+        &rules.page_underlines
     };
     // 一行・複数行・旧配置のいずれも、確認済みgridと同じ端点・高さの線を文字下線にしない。
     let text_graphics = styling_graphics
@@ -244,7 +269,8 @@ fn cells_impl(
         .filter(|graphic| !is_grid_border(graphic, xs, ys))
         .cloned()
         .collect::<Vec<_>>();
-    let edge_width = legacy_graphics
+    let edge_width = rules
+        .all
         .iter()
         .filter(|g| {
             Some(g.page) == page

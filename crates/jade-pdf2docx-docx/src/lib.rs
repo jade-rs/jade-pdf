@@ -4209,18 +4209,20 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     {
         return vec![table];
     }
+    let strict_components = split_graphics_into_components_with_tolerance(&page_graphics, 0.0);
+    let table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
     let loose_component_candidates = positioned_table_candidates_from_graphic_components(
         parsed,
         page,
-        &page_graphics,
-        2.0,
+        split_graphics_into_components_with_tolerance(&page_graphics, 2.0),
+        &table_rules,
         table_text,
     );
     let strict_component_candidates = positioned_table_candidates_from_graphic_components(
         parsed,
         page,
-        &page_graphics,
-        0.0,
+        strict_components,
+        &table_rules,
         table_text,
     );
     let loose_nested_component_tables =
@@ -4250,6 +4252,7 @@ fn infer_positioned_tables_from_pdf_graphics_page(
         parsed,
         page,
         &page_graphics,
+        &table_rules,
         table_text,
     ) && positioned_table_is_supported_graphic_table(&page_table)
     {
@@ -4281,25 +4284,32 @@ fn infer_positioned_tables_from_pdf_graphics_page(
 fn positioned_table_candidates_from_graphic_components(
     parsed: &ParsedDocument,
     page: usize,
-    page_graphics: &[ParsedGraphicElement],
-    tolerance: f32,
+    components: Vec<Vec<ParsedGraphicElement>>,
+    table_rules: &body_table_rules::TableRules<'_>,
     table_text: &native_table_text::TableTextSource<'_>,
 ) -> Vec<PositionedTable> {
     let mut candidates = Vec::new();
-    for component in split_graphics_into_components_with_tolerance(page_graphics, tolerance) {
+    for component in components {
         let Some(component_table) = infer_positioned_table_from_graphics_with_table_text(
-            parsed, page, &component, table_text,
+            parsed,
+            page,
+            &component,
+            table_rules,
+            table_text,
         ) else {
             continue;
         };
-        let component_table =
-            positioned_table_with_cell_underlines(parsed, component_table, page_graphics);
+        let component_table = positioned_table_with_cell_underlines(
+            parsed,
+            component_table,
+            &table_rules.page_underlines,
+        );
         let edge_nested_tables = infer_edge_aligned_nested_tables_from_component(
             parsed,
             page,
             &component_table,
             &component,
-            page_graphics,
+            table_rules,
             table_text,
         );
         if edge_nested_tables.is_empty() {
@@ -4332,7 +4342,7 @@ fn infer_edge_aligned_nested_tables_from_component(
     page: usize,
     component_table: &PositionedTable,
     component: &[ParsedGraphicElement],
-    page_graphics: &[ParsedGraphicElement],
+    table_rules: &body_table_rules::TableRules<'_>,
     table_text: &native_table_text::TableTextSource<'_>,
 ) -> Vec<PositionedTable> {
     if component_table.table.row_count() > 3 || component_table.table.col_count().unwrap_or(0) > 4 {
@@ -4387,10 +4397,13 @@ fn infer_edge_aligned_nested_tables_from_component(
                 parsed,
                 page,
                 &child_graphics,
+                table_rules,
                 table_text,
             )
             .filter(positioned_table_is_supported_graphic_table)
-            .map(|table| positioned_table_with_cell_underlines(parsed, table, page_graphics))
+            .map(|table| {
+                positioned_table_with_cell_underlines(parsed, table, &table_rules.page_underlines)
+            })
         })
         .collect()
 }
@@ -4730,7 +4743,16 @@ fn infer_positioned_table_from_graphics(
     page_graphics: &[ParsedGraphicElement],
 ) -> Option<PositionedTable> {
     let table_text = native_table_text::TableTextSource::new(parsed);
-    infer_positioned_table_from_graphics_with_table_text(parsed, page, page_graphics, &table_text)
+    let legacy_graphics = table_rule_topology::page(parsed, page);
+    let components = split_graphics_into_components_with_tolerance(&legacy_graphics, 0.0);
+    let table_rules = body_table_rules::TableRules::new(&legacy_graphics, &components);
+    infer_positioned_table_from_graphics_with_table_text(
+        parsed,
+        page,
+        page_graphics,
+        &table_rules,
+        &table_text,
+    )
 }
 
 /// 指定 graphics 群を位置付き `OcrTable` へ変換する。
@@ -4738,6 +4760,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     parsed: &ParsedDocument,
     page: usize,
     page_graphics: &[ParsedGraphicElement],
+    table_rules: &body_table_rules::TableRules<'_>,
     table_text: &native_table_text::TableTextSource<'_>,
 ) -> Option<PositionedTable> {
     let horizontal = page_graphics
@@ -4852,6 +4875,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let mut cell_text_bounds = vec![vec![None::<ParsedBounds>; cols]; rows];
     let mut assigned_font_names = Vec::new();
     let mut assigned_font_sizes = Vec::new();
+    let underline_graphics = table_rules.for_underlines(page_graphics);
     for text in parsed
         .text_elements
         .iter()
@@ -4883,7 +4907,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         if directly_owned {
             source_texts.push(text.clone());
         }
-        cell_underlines[row][col] |= parsed_text_has_underline(text, &page_graphics);
+        cell_underlines[row][col] |= parsed_text_has_underline(text, &underline_graphics);
         let bounds = normalized_bounds(text.bounds);
         cell_text_bounds[row][col] = Some(match cell_text_bounds[row][col] {
             Some(existing) => ParsedBounds {
@@ -4953,6 +4977,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .unwrap_or_else(|| docx_table_model_from_ocr_table(&table));
     let mut native_cells = native_table_text::cells_with_geometry(
         table_text,
+        table_rules,
         &xs,
         &ys,
         &cell_source_texts,
@@ -4964,6 +4989,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         geometry = None;
         native_cells = native_table_text::cells_with_geometry(
             table_text,
+            table_rules,
             &xs,
             &ys,
             &cell_source_texts,

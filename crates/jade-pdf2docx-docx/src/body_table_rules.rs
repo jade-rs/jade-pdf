@@ -1,4 +1,6 @@
 //! 本文の下線候補から、実在する閉じた原本表の外側水平辺だけを除く。
+use std::borrow::Cow;
+
 use super::*;
 
 /// 原本文字を照合した表と四辺を確認し、本文の書式候補だけを絞る。
@@ -24,6 +26,101 @@ pub(super) fn remove_outer_frames(
                 || horizontal_edge(graphic, *page, bounds, bounds.y1)
         })
     });
+}
+
+/// 同じ罫線候補を表の構造判定と文字下線の判定で使い分ける。
+pub(super) struct TableRules<'a> {
+    /// 原本ページを整数gridへ投影した罫線。
+    pub(super) all: &'a [ParsedGraphicElement],
+    /// 閉じた外枠に完全に収まる独立した子grid。
+    nested_frames: Vec<(usize, ParsedBounds)>,
+    /// 表候補すべてで再利用する、ページ全体の文字下線候補。
+    pub(super) page_underlines: Cow<'a, [ParsedGraphicElement]>,
+}
+
+impl<'a> TableRules<'a> {
+    /// 互いに接触しない成分から、閉じた外枠と内側の罫線gridを照合する。
+    pub(super) fn new(
+        all: &'a [ParsedGraphicElement],
+        components: &[Vec<ParsedGraphicElement>],
+    ) -> Self {
+        if components.len() < 2 {
+            return Self {
+                all,
+                nested_frames: Vec::new(),
+                page_underlines: Cow::Borrowed(all),
+            };
+        }
+        let frames = components
+            .iter()
+            .filter_map(|component| {
+                let page = component.first()?.page;
+                let bounds = graphics_bounds(component)?;
+                closed(page, bounds, component).then_some((page, bounds, component))
+            })
+            .collect::<Vec<_>>();
+        let nested_frames = frames
+            .iter()
+            .filter(|(page, child, component)| {
+                component.iter().any(|graphic| {
+                    line(graphic, *page).is_some_and(|rule| {
+                        is_vertical_line(&rule)
+                            && rule.x0 > child.x0 + 1.
+                            && rule.x0 < child.x1 - 1.
+                            && close(rule.y0, child.y0)
+                            && close(rule.y1, child.y1)
+                    })
+                }) && frames.iter().any(|(parent_page, parent, _)| {
+                    parent_page == page
+                        && parent.x0 < child.x0
+                        && child.x1 < parent.x1
+                        && parent.y0 < child.y0
+                        && child.y1 < parent.y1
+                })
+            })
+            .map(|(page, bounds, _)| (*page, *bounds))
+            .collect::<Vec<_>>();
+        let page_underlines = without_nested_frames(all, &nested_frames);
+        Self {
+            all,
+            nested_frames,
+            page_underlines,
+        }
+    }
+
+    /// 子grid外枠は表構造に残し、本文の下線候補を作るときだけ除く。
+    pub(super) fn for_underlines<'g>(
+        &self,
+        graphics: &'g [ParsedGraphicElement],
+    ) -> Cow<'g, [ParsedGraphicElement]> {
+        without_nested_frames(graphics, &self.nested_frames)
+    }
+}
+
+/// 原本の同じ線だけを除き、別に描かれた近接線は下線候補に残す。
+fn without_nested_frames<'g>(
+    graphics: &'g [ParsedGraphicElement],
+    frames: &[(usize, ParsedBounds)],
+) -> Cow<'g, [ParsedGraphicElement]> {
+    if frames.is_empty() {
+        return Cow::Borrowed(graphics);
+    }
+    Cow::Owned(
+        graphics
+            .iter()
+            .filter(|graphic| {
+                !frames.iter().any(|(page, frame)| {
+                    line(graphic, *page).is_some_and(|b| {
+                        is_horizontal_line(&b)
+                            && b.x0 == frame.x0
+                            && b.x1 == frame.x1
+                            && (b.y0 == frame.y0 || b.y0 == frame.y1)
+                    })
+                })
+            })
+            .cloned()
+            .collect(),
+    )
 }
 
 /// 整数gridとの端点差を確認し、対向辺の許容範囲が重なる小さい枠は推測しない。
