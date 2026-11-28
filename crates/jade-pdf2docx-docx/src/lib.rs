@@ -2240,6 +2240,7 @@ fn structured_text_runs_from_row(
                     })
                     .map(|_| text.bounds),
                 placement: None,
+                source_stretch: None,
                 baseline_offset: baseline_offsets[index],
             },
         });
@@ -2973,6 +2974,8 @@ struct StructuredTextStyle {
     source_bounds: Option<ParsedBounds>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
     placement: Option<positioned_type1::Placement>,
+    /// 原本と一致した等幅セルrunの水平倍率。
+    source_stretch: Option<u16>,
     /// 確認済みbaselineを持つ小さい文字の、通常行に対する符号付きhalf-point位置。
     baseline_offset: Option<i32>,
 }
@@ -2990,6 +2993,7 @@ impl Default for StructuredTextStyle {
             underlined: false,
             source_bounds: None,
             placement: None,
+            source_stretch: None,
             baseline_offset: None,
         }
     }
