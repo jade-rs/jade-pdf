@@ -1,20 +1,22 @@
 """所有PDFの複数行セルを、実際の製品WASM byte APIで照合する。"""
 
 
-def owned_cell_lines(make_pdf):
+def owned_cell_lines(make_pdf, *, shared_baseline=True):
     """独立した原本座標・文字サイズ・明示空白を持つ一行二列の表を作る。"""
     grid = ' '.join(
         [f'72 {y} m 272 {y} l S' for y in (600, 700)]
         + [f'{x} 600 m {x} 700 l S' for x in (72, 172, 272)]
     )
+    control_y = 680 if shared_baseline else 674
     text = ('BT /F1 10 Tf 82 680 Td (    Alpha  ) Tj ET '
             'BT /F1 14 Tf 92 656 Td (Beta) Tj ET '
-            'BT /F1 10 Tf 182 680 Td (Control) Tj ET')
-    return dict(id='native-cell-lines', data=make_pdf(grid + ' ' + text),
-                body={}, cell_lines=True)
+            f'BT /F1 10 Tf 182 {control_y} Td (Control) Tj ET')
+    identifier = 'native-cell-lines' if shared_baseline else 'native-cell-lines-staggered'
+    return dict(id=identifier, data=make_pdf(grid + ' ' + text),
+                body={}, cell_lines=True, shared_baseline=shared_baseline)
 
 
-def assert_cell_lines(document):
+def assert_cell_lines(document, *, shared_baseline):
     """第一セルの表示行・runサイズと、隣の単一行セルの互換配置を照合する。"""
     ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
     w = '{' + ns['w'] + '}'
@@ -32,10 +34,18 @@ def assert_cell_lines(document):
     spacing = [p.find('w:pPr/w:spacing', ns).attrib for p in paragraphs]
     assert all(s[w + 'lineRule'] == 'exact' for s in spacing), spacing
     assert int(spacing[0][w + 'line']) > 0
-    assert ''.join(t.text or '' for t in cells[1].findall('.//w:t', ns)) == 'Control'
-    assert cells[1].find('w:tcPr/w:vAlign', ns).attrib[w + 'val'] == 'center'
+    control = cells[1]
+    assert ''.join(t.text or '' for t in control.findall('.//w:t', ns)) == 'Control'
+    alignment = control.find('w:tcPr/w:vAlign', ns).attrib[w + 'val']
+    control_spacing = control.find('w:p/w:pPr/w:spacing', ns).attrib
+    before = int(control_spacing.get(w + 'before', '0'))
+    assert alignment == ('top' if shared_baseline else 'center'), alignment
+    assert before == (200 if shared_baseline else 0), control_spacing
+    assert int(control_spacing[w + 'line']) == 200, control_spacing
+    if shared_baseline:
+        assert before == int(spacing[0][w + 'before']), spacing
     return dict(source_lines=actual, font_half_points=sizes,
-                single_line_control='unchanged vertically centered')
+                single_line_alignment=alignment, single_line_before_twips=before)
 
 
 def owned_cell_row_heights(make_pdf):

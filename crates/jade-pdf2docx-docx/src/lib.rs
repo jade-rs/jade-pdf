@@ -38,6 +38,7 @@ mod source_cell_rule_widths;
 mod source_cell_tab_stops;
 mod visible_source_content;
 use prepared_docx::PreparedDocx;
+mod accounting_text_grid;
 mod adjacent_source_tables;
 mod body_table_rules;
 mod embedded_face;
@@ -101,6 +102,7 @@ mod source_prose_columns;
 mod table_monospace_spacing;
 mod table_rule_topology;
 mod text_column_gutter;
+mod text_grid_limits;
 mod text_grid_ownership;
 mod text_row_segments;
 #[cfg(not(target_arch = "wasm32"))]
@@ -3106,6 +3108,8 @@ struct PositionedTable {
     cell_underlines: Vec<Vec<bool>>,
     /// PDF座標から推定したセル内テキストの水平配置。
     cell_alignments: Vec<Vec<ParagraphAlignment>>,
+    /// 全辺を確認した、結合も欠損辺もない原本の罫線grid。
+    plain_source_grid: bool,
     /// DOCX 出力用のセル結合情報。
     docx_table: Option<DocxTableModel>,
     /// 原本と文字照合できたセルの位置・行・run style。
@@ -3690,6 +3694,10 @@ fn docx_table_from_model_with_row_height_and_nested(
         .iter()
         .enumerate()
         .map(|(row_index, row)| {
+            let native_row = parent.and_then(|table| table.native_cells.get(row_index));
+            let row_anchor = parent
+                .filter(|table| table.nested_tables.is_empty())
+                .and_then(|_| native_table_text::multiline_row_anchor(native_row?));
             let mut grid_col = 0usize;
             let cells = row
                 .iter()
@@ -3701,8 +3709,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                         })
                         .unwrap_or_default();
                     let has_nested_tables = !nested_tables.is_empty();
-                    let source_cell = parent
-                        .and_then(|table| table.native_cells.get(row_index))
+                    let source_cell = native_row
                         .and_then(|row| row.get(cell_index))
                         .and_then(Option::as_ref);
                     let nested_paragraphs = match (source_cell, nested_tables.as_slice()) {
@@ -3814,7 +3821,10 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .margin_top(0, WidthType::Dxa)
                             .margin_bottom(0, WidthType::Dxa);
                     }
-                    if let Some(native) = native_cell.and_then(native_table_text::table_cell) {
+                    let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
+                    if let Some(native) =
+                        native_cell.and_then(|cell| native_table_text::table_cell(cell, anchor))
+                    {
                         table_cell = native;
                     }
                     if let Some(rgb) = native_cell.and_then(native_table_text::background) {
@@ -4040,12 +4050,12 @@ fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<Pos
         })
         .collect::<Vec<_>>();
     verified_source_grid_heights::finish_nested(&mut tables);
+    source_cell_diagonals::apply(parsed, &mut tables);
+    source_cell_rule_widths::apply(parsed, &mut tables);
     let mut tables = tables
         .into_iter()
         .map(native_table_text::refine_logical_rows)
         .collect::<Vec<_>>();
-    source_cell_diagonals::apply(parsed, &mut tables);
-    source_cell_rule_widths::apply(parsed, &mut tables);
     tables.sort_by(|a, b| {
         a.page
             .cmp(&b.page)
@@ -4063,31 +4073,18 @@ fn infer_positioned_tables_for_page(
     preserve_source_text: bool,
 ) -> Vec<PositionedTable> {
     if !graphic_tables.is_empty() {
-        if graphic_tables.len() == 1
+        if let [graphic] = graphic_tables.as_slice()
+            && graphic.docx_table.is_none()
             && let Some(best_text_table) =
                 infer_positioned_table_from_text_grid_page(parsed, page, false)
+            && !source_grid_selection::verified(graphic)
         {
-            let has_graphic_span_model = graphic_tables
-                .iter()
-                .any(|table| table.docx_table.is_some());
-            let has_verified_graphic_cells =
-                graphic_tables.iter().any(source_grid_selection::verified);
-            let max_graphic_non_empty = graphic_tables
-                .iter()
-                .map(|table| ocr_table_non_empty_cell_count(&table.table))
-                .max()
-                .unwrap_or(0);
             let best_text_cols = best_text_table.table.col_count().unwrap_or(0);
-            let max_graphic_cols = graphic_tables
-                .iter()
-                .filter_map(|table| table.table.col_count())
-                .max()
-                .unwrap_or(0);
+            let graphic_cols = graphic.table.col_count().unwrap_or(0);
             let text_non_empty = ocr_table_non_empty_cell_count(&best_text_table.table);
-            let text_gain = text_non_empty.saturating_sub(max_graphic_non_empty);
-            if !has_graphic_span_model
-                && !has_verified_graphic_cells
-                && best_text_cols <= max_graphic_cols
+            let graphic_non_empty = ocr_table_non_empty_cell_count(&graphic.table);
+            let text_gain = text_non_empty.saturating_sub(graphic_non_empty);
+            if best_text_cols <= graphic_cols
                 && text_gain > 2
                 && (!preserve_source_text
                     || text_grid_ownership::preserves(parsed, &best_text_table))
@@ -4550,6 +4547,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
         table: OcrTable::new(vec![vec![String::new()]]),
         cell_underlines: vec![vec![false]],
         cell_alignments: vec![vec![ParagraphAlignment::Left]],
+        plain_source_grid: false,
         docx_table: None,
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
@@ -4984,19 +4982,23 @@ fn infer_positioned_table_from_graphics_with_table_text(
         })
         .collect::<Vec<_>>();
     // 行は既に正規PDF座標の上から下へ割り当て済みであり、paint順や数値で反転しない。
-    let docx_table = if text_augmented_columns {
-        None
-    } else {
-        graphic_table_cells::model(
-            page_graphics,
-            &xs,
-            &ys,
-            &cells,
-            &cell_underlines,
-            !horizontal_only,
-        )
-        .filter(|model| model_preserves_grid_cell_texts(model, &cells))
-    };
+    let modeled_grid = (!text_augmented_columns)
+        .then(|| {
+            graphic_table_cells::model(
+                page_graphics,
+                &xs,
+                &ys,
+                &cells,
+                &cell_underlines,
+                !horizontal_only,
+            )
+        })
+        .flatten();
+    let plain_source_grid = !horizontal_only
+        && !text_augmented_columns
+        && modeled_grid.is_none()
+        && !allow_top_origin_text_y;
+    let docx_table = modeled_grid.filter(|model| model_preserves_grid_cell_texts(model, &cells));
     let table = if let Some(model) = docx_table.as_ref() {
         OcrTable::with_spans(cells, ocr_spans_from_docx_table_model(model, rows, cols))
     } else {
@@ -5079,6 +5081,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         table,
         cell_underlines,
         cell_alignments,
+        plain_source_grid,
         docx_table,
         native_cells,
         source_cell_runs: Vec::new(),
@@ -5692,11 +5695,12 @@ fn infer_positioned_table_from_text_grid_page(
     page: usize,
     preserve_source_layout: bool,
 ) -> Option<PositionedTable> {
-    let mut page_texts = parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.page == page && !text.text.trim().is_empty())
-        .collect::<Vec<_>>();
+    let mut page_texts = text_grid_limits::fragments(
+        parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.page == page && !text.text.trim().is_empty()),
+    )?;
     let page_graphics = table_rule_topology::page(parsed, page);
     let has_page_graphics = !page_graphics.is_empty();
     let min_texts = if has_page_graphics { 4 } else { 6 };
@@ -5704,7 +5708,6 @@ fn infer_positioned_table_from_text_grid_page(
     if page_texts.len() < min_texts {
         return None;
     }
-    let page_text_count = page_texts.len();
     let y_increases_in_content_order = page_texts
         .first()
         .zip(page_texts.last())
@@ -5726,18 +5729,7 @@ fn infer_positioned_table_from_text_grid_page(
         });
     }
 
-    let mut rows: Vec<Vec<&ParsedTextElement>> = Vec::new();
-    for text in page_texts {
-        if let Some(row) = rows
-            .iter_mut()
-            .find(|row| (row[0].bounds.y0 - text.bounds.y0).abs() <= 4.0)
-        {
-            row.push(text);
-        } else {
-            rows.push(vec![text]);
-        }
-    }
-
+    let mut rows = text_grid_limits::sorted_rows(page_texts)?;
     let row_cells = rows
         .iter_mut()
         .filter_map(|row| {
@@ -5748,11 +5740,11 @@ fn infer_positioned_table_from_text_grid_page(
     if row_cells.len() < min_rows {
         return None;
     }
-    if text_grid_page_is_dense_article_like(page_text_count, row_cells.len()) {
-        return None;
-    }
-
     let anchors = repeated_column_anchors(&row_cells);
+    if !has_page_graphics && let Some(table) = accounting_text_grid::infer(parsed, page, &row_cells)
+    {
+        return Some(table);
+    }
     if anchors.len() < 2 {
         return None;
     }
@@ -5841,16 +5833,12 @@ fn infer_positioned_table_from_text_grid_page(
         table: OcrTable::new(table_rows),
         cell_underlines: Vec::new(),
         cell_alignments: Vec::new(),
+        plain_source_grid: false,
         docx_table: None,
         native_cells: Vec::new(),
         source_cell_runs,
         nested_tables: Vec::new(),
     })
-}
-
-/// 装飾線の有無によらず長文ページを反復列だけで巨大表に誤分類しないガード。
-fn text_grid_page_is_dense_article_like(text_count: usize, row_count: usize) -> bool {
-    text_count >= 120 || row_count >= 25
 }
 
 /// 行内の別セルとして扱う最小の字面間隔（pt）。
@@ -6339,12 +6327,5 @@ mod tests {
             common_usable_pdf_font_name(["YuMincho-Regular", "YuGothic-Regular"]),
             None
         );
-    }
-
-    #[test]
-    fn text_grid_page_guard_rejects_dense_article_like_pages() {
-        assert!(text_grid_page_is_dense_article_like(120, 3));
-        assert!(text_grid_page_is_dense_article_like(10, 25));
-        assert!(!text_grid_page_is_dense_article_like(7, 3));
     }
 }
