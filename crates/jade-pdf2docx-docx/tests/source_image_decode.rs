@@ -12,18 +12,27 @@ use jade_pdf2docx_parser::ParseOptions;
 #[test]
 fn nonstroking_opacity_is_preserved_in_docx_media() {
     use std::io::Read;
-    for (attributes, samples, bits, expected) in [
+    for (attributes, samples, bits, path_settings, expected) in [
         (
             "/ImageMask true /Filter /FlateDecode",
             vec![0x40],
             1,
+            "",
             [0, 64, 128, 191, 128, 64, 128, 191, 0],
         ),
         (
             "/ColorSpace /DeviceGray /Filter /FlateDecode /SMask 5 0 R",
             vec![64, 192],
             8,
+            "",
             [0, 64, 64, 64, 43, 192, 192, 192, 128],
+        ),
+        (
+            "/ColorSpace /DeviceRGB /Filter /FlateDecode",
+            vec![12, 34, 56, 78, 90, 123],
+            8,
+            "/LW .5 /LC 0 /LJ 2 /ML 10 /FL 1",
+            [0, 12, 34, 56, 128, 78, 90, 123, 128],
         ),
     ] {
         let directory = tempfile::tempdir().unwrap();
@@ -34,7 +43,9 @@ fn nonstroking_opacity_is_preserved_in_docx_media() {
             &fixture::compressed(&samples),
             bits,
             b".25 .5 .75 rg /S gs /Im Do",
-            "<< /XObject << /Im 4 0 R >> /ExtGState << /S << /ca .5 >> >> >>",
+            &format!(
+                "<< /XObject << /Im 4 0 R >> /ExtGState << /S << /ca .5 {path_settings} >> >> >>"
+            ),
             false,
             &[],
         );

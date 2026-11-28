@@ -39,6 +39,37 @@ fn normal_print_defaults_preserve_color_image_samples() {
     );
 }
 
+/// path専用のgsを適用しても、RGBの画素と現在の非stroke alphaは変わらない。
+#[test]
+fn path_settings_preserve_source_image_and_current_opacity() {
+    let input = fixture::image_with_resources(
+        "/ColorSpace /DeviceRGB /Filter /FlateDecode",
+        &fixture::compressed(&[12, 34, 56, 78, 90, 123]),
+        8,
+        b"/Half gs q /Path gs /Im Do Q /Im Do",
+        "<< /XObject << /Im 4 0 R >> /ExtGState << /Half << /ca .5 >> /Path 12 0 R >> >>",
+        true,
+        &[b"<< /F#4C 13 0 R /LW .5 /LC +2 /LJ 1 /ML 10 >>", b"100"],
+    );
+    let parsed = parse_pdf_bytes("owned-path-state-rgb.pdf", &input).unwrap();
+    assert!(
+        !parsed
+            .quality
+            .issues
+            .iter()
+            .any(|issue| matches!(issue, QualityIssue::ImageReplaced { .. })),
+        "{:?}",
+        parsed.quality
+    );
+    assert_eq!(parsed.image_elements.len(), 2);
+    for image in parsed.image_elements {
+        assert_eq!(
+            fixture::scanline(&image.png_bytes),
+            [0, 12, 34, 56, 128, 78, 90, 123, 128]
+        );
+    }
+}
+
 /// stencilの二つのsource bitは、通常の印刷設定でも指定した塗り色と透明部を保持する。
 #[test]
 fn normal_print_defaults_preserve_stencil_color_and_alpha() {
@@ -111,6 +142,16 @@ fn unknown_print_effects_stay_unconfirmed_until_graphics_restore() {
         "/SA 0",
         "/BG2 /Default /B#472 /Default",
         "/TR /Identity",
+        "/FL 101",
+        "/FL -1",
+        "/LW -1",
+        "/LW 1e0",
+        "/LC 3",
+        "/LC 1.0",
+        "/LJ -.5",
+        "/ML .5",
+        "/ML null",
+        "/ML 2 /M#4c 3",
     ] {
         let resource = format!(
             "<< /XObject << /Im 4 0 R >> /ExtGState << /Bad << {bad} >> /Safe << /BG2 /Default /UCR2 /Default /SA false /SM .02 >> >> >>"
@@ -156,27 +197,32 @@ fn print_defaults_do_not_bypass_unconfirmed_device_color_spaces() {
         "/ColorSpace << /DefaultRGB [/CalRGB << /WhitePoint [1 1 1] /Gamma [2 2 2] >>] >>",
         "/ColorSp#61ce << /Def#61ultRGB [/CalRGB << /WhitePoint [1 1 1] >>] >>",
     ] {
-        let resource = format!(
-            "<< /XObject << /Im 4 0 R >> {spaces} /ExtGState << /S << /BG2 /Default /UCR2 /Default /SA false /SM .02 >> >> >>"
-        );
-        let input = fixture::image_with_resources(
-            "/ColorSpace /DeviceRGB /Filter /FlateDecode",
-            &fixture::compressed(&[12, 34, 56, 78, 90, 123]),
-            8,
-            b"/S gs /Im Do",
-            &resource,
-            false,
-            &[],
-        );
-        let parsed = parse_pdf_bytes("owned-default-color-print.pdf", &input).unwrap();
-        assert!(
-            parsed
-                .quality
-                .issues
-                .iter()
-                .any(|q| matches!(q, QualityIssue::ImageReplaced { .. })),
-            "{spaces}"
-        );
+        for settings in [
+            "/BG2 /Default /UCR2 /Default /SA false /SM .02",
+            "/FL 1 /LW .5 /LC 0 /LJ 2 /ML 10",
+        ] {
+            let resource = format!(
+                "<< /XObject << /Im 4 0 R >> {spaces} /ExtGState << /S << {settings} >> >> >>"
+            );
+            let input = fixture::image_with_resources(
+                "/ColorSpace /DeviceRGB /Filter /FlateDecode",
+                &fixture::compressed(&[12, 34, 56, 78, 90, 123]),
+                8,
+                b"/S gs /Im Do",
+                &resource,
+                false,
+                &[],
+            );
+            let parsed = parse_pdf_bytes("owned-default-color-print.pdf", &input).unwrap();
+            assert!(
+                parsed
+                    .quality
+                    .issues
+                    .iter()
+                    .any(|q| matches!(q, QualityIssue::ImageReplaced { .. })),
+                "{spaces}, {settings}"
+            );
+        }
     }
 }
 
