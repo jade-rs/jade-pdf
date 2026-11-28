@@ -113,6 +113,56 @@ fn paragraphs(xml: &str) -> Vec<(String, u32, u32, Vec<u32>)> {
     out
 }
 
+/// 原本罫線表の上に二つの異なるem高の段落を配置する。
+fn leading_table_source(caption_baseline: f32) -> Vec<u8> {
+    owned_pdf_content(&format!(
+        concat!(
+            "1 w 72.25 600.25 m 272.25 600.25 l S 72.25 650.25 m 272.25 650.25 l S ",
+            "72.25 700.25 m 272.25 700.25 l S 72.25 600.25 m 72.25 700.25 l S ",
+            "172.25 600.25 m 172.25 700.25 l S 272.25 600.25 m 272.25 700.25 l S ",
+            "BT /F1 20 Tf 82 744 Td (Heading) Tj ET BT /F1 14 Tf 82 {} Td (Caption) Tj ET ",
+            "BT /F1 10 Tf 82 675 Td (One) Tj ET BT /F1 10 Tf 182 675 Td (Two) Tj ET ",
+            "BT /F1 10 Tf 82 625 Td (Three) Tj ET BT /F1 10 Tf 182 625 Td (Four) Tj ET",
+        ),
+        caption_baseline
+    ))
+}
+
+/// 表の上にある原本基線を保ち、二段落と表を合わせた全体高を変えない。
+#[test]
+fn leading_exact_line_baselines_keep_the_table_anchor() {
+    let source = leading_table_source(722.);
+    let bytes = convert_minimum_pdf_bytes_to_docx_bytes("owned-table-lead.pdf", &source).unwrap();
+    let xml = document_xml(bytes);
+    let (leading, _) = xml.split_once("<w:tbl>").unwrap();
+    assert_eq!(
+        paragraphs(leading),
+        [
+            ("Heading".into(), 400, 80, vec![40]),
+            ("Caption".into(), 280, 136, vec![28]),
+        ]
+    );
+    assert!(leading.contains(r#"<w:spacing w:before="136" w:after="379" w:line="280""#));
+}
+
+/// 表直前の余白が足りない場合は、一部の段落だけを移動しない。
+#[test]
+fn leading_exact_line_baselines_need_room_above_the_table() {
+    let source = leading_table_source(701.25);
+    let bytes =
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-tight-table-lead.pdf", &source).unwrap();
+    let xml = document_xml(bytes);
+    let (leading, _) = xml.split_once("<w:tbl>").unwrap();
+    assert_eq!(
+        paragraphs(leading),
+        [
+            ("Heading".into(), 400, 0, vec![40]),
+            ("Caption".into(), 280, 575, vec![28]),
+        ]
+    );
+    assert!(leading.contains(r#"<w:spacing w:before="575" w:after="20" w:line="280""#));
+}
+
 /// 原本二行を二段落に保ち、セル全体の共通fontへ均さない。
 #[test]
 fn authored_cell_lines_and_font_sizes_remain_distinct() {
