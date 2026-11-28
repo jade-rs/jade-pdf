@@ -3811,7 +3811,9 @@ fn docx_table_from_model_with_row_height_and_nested(
                         .and_then(native_table_text::single_line_horizontal_indent);
                     let source_line_spacing = source_indent.and_then(|_| {
                         parent.filter(|table| {
-                            table.source_rule_grid.is_some() && table.nested_tables.is_empty()
+                            minimums.is_some()
+                                || (table.source_rule_grid.is_some()
+                                    && table.nested_tables.is_empty())
                         })?;
                         native_table_text::single_line_vertical_spacing(native_cell?, cell.borders?)
                     });
@@ -3874,9 +3876,9 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .margin_bottom(0, WidthType::Dxa);
                     }
                     let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
-                    if let Some(native) = native_cell.and_then(|cell| {
-                        native_table_text::table_cell(cell, anchor, minimums.is_some())
-                    }) {
+                    if let Some(native) =
+                        native_cell.and_then(|cell| native_table_text::table_cell(cell, anchor))
+                    {
                         table_cell = native;
                     }
                     if let Some(rgb) = native_cell.and_then(native_table_text::background) {

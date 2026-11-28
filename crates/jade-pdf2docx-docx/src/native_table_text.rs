@@ -106,14 +106,16 @@ pub(super) fn paragraphs_around_nested_table(
     if characters(&inside) != characters(&child_text) {
         return None;
     }
-    if position_to_source {
-        let positioned = positioned_table_layout_bounds(child);
-        if let (Some(above), Some(below)) = (
+    let positioned = positioned_table_layout_bounds(child);
+    if position_to_source
+        && positioned.y1 <= cell.top + 1.0
+        && positioned.y0 >= cell.bottom - 1.0
+        && let (Some(above), Some(below)) = (
             positioned_caption_paragraphs(&above, cell.left, cell.top, Some(positioned.y1)),
             positioned_caption_paragraphs(&below, cell.left, positioned.y0, None),
-        ) {
-            return Some((above, below));
-        }
+        )
+    {
+        return Some((above, below));
     }
     let paragraphs = |lines: Vec<&StructuredTextLine>| {
         lines
@@ -734,16 +736,11 @@ fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
 }
 
 /// セル既定の余白と中央寄せを重ねず、原本の各表示行を編集可能な段落にする。
-pub(super) fn table_cell(
-    cell: &Cell,
-    row_anchor: Option<&Cell>,
-    position_to_source: bool,
-) -> Option<TableCell> {
+pub(super) fn table_cell(cell: &Cell, row_anchor: Option<&Cell>) -> Option<TableCell> {
     if cell.lines.is_empty()
         || (cell.lines.len() < 2
             && cell.logical_row_right_anchor.is_none()
             && cell.source_tabs.is_none()
-            && !(position_to_source && !cell.single_line_runs.is_empty())
             && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor)))
     {
         return None;
