@@ -402,7 +402,10 @@ try {
         const old=await load(gold.old_id),next=await load(gold.new_id);
         return {diff:JSON.parse(window.jadeProbe.compare(old,next)),old_layer:JSON.parse(window.jadeProbe.layer(old,gold.old_page)),new_layer:JSON.parse(window.jadeProbe.layer(next,gold.new_page))};
       },gold);
-      const checks={native:checkScalarRevision(root,gold,native),WASM:checkScalarRevision(root,gold,wasm)};
+      const checks={
+        native:checkScalarRevision(root,gold,native,'native'),
+        WASM:checkScalarRevision(root,gold,wasm,'WASM'),
+      };
       const row={id,passed:checks.native.passed&&checks.WASM.passed,checks};results.push(row);
       console.log((row.passed?'PASS ':'FAIL ')+id);
     } catch(error) {results.push({id,passed:false,error:String(error)});console.log('FAIL '+id+' '+error);}
