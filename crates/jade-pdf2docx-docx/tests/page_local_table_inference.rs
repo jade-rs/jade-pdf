@@ -342,8 +342,16 @@ fn a_text_grid_cannot_replace_a_frame_by_leaving_its_header_outside() {
     let tables = tables_in_xml(&xml);
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0][0], ["Item", "Amount"]);
-    assert!(tables[0][1][0].contains("Cash"));
-    assert!(tables[0][1][0].contains("Other"));
+    assert!(tables[0].iter().all(|row| row.len() == 2), "{tables:?}");
+    let body_column = |column: usize| {
+        tables[0][1..]
+            .iter()
+            .flat_map(|row| row[column].chars())
+            .filter(|character| !character.is_whitespace())
+            .collect::<String>()
+    };
+    assert_eq!(body_column(0), "CashLoansBondsOther", "{tables:?}");
+    assert_eq!(body_column(1), "9,0007,0005,0003,000", "{tables:?}");
     assert_eq!(xml.matches(">Item</w:t>").count(), 1);
     assert!(xml.contains(r#"<w:top w:val="single""#));
 }
