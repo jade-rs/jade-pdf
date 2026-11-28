@@ -4047,31 +4047,18 @@ fn infer_positioned_tables_for_page(
     preserve_source_text: bool,
 ) -> Vec<PositionedTable> {
     if !graphic_tables.is_empty() {
-        if graphic_tables.len() == 1
+        if let [graphic] = graphic_tables.as_slice()
+            && graphic.docx_table.is_none()
             && let Some(best_text_table) =
                 infer_positioned_table_from_text_grid_page(parsed, page, false)
+            && !source_grid_selection::verified(graphic)
         {
-            let has_graphic_span_model = graphic_tables
-                .iter()
-                .any(|table| table.docx_table.is_some());
-            let has_verified_graphic_cells =
-                graphic_tables.iter().any(source_grid_selection::verified);
-            let max_graphic_non_empty = graphic_tables
-                .iter()
-                .map(|table| ocr_table_non_empty_cell_count(&table.table))
-                .max()
-                .unwrap_or(0);
             let best_text_cols = best_text_table.table.col_count().unwrap_or(0);
-            let max_graphic_cols = graphic_tables
-                .iter()
-                .filter_map(|table| table.table.col_count())
-                .max()
-                .unwrap_or(0);
+            let graphic_cols = graphic.table.col_count().unwrap_or(0);
             let text_non_empty = ocr_table_non_empty_cell_count(&best_text_table.table);
-            let text_gain = text_non_empty.saturating_sub(max_graphic_non_empty);
-            if !has_graphic_span_model
-                && !has_verified_graphic_cells
-                && best_text_cols <= max_graphic_cols
+            let graphic_non_empty = ocr_table_non_empty_cell_count(&graphic.table);
+            let text_gain = text_non_empty.saturating_sub(graphic_non_empty);
+            if best_text_cols <= graphic_cols
                 && text_gain > 2
                 && (!preserve_source_text
                     || text_grid_ownership::preserves(parsed, &best_text_table))
