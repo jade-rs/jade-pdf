@@ -180,6 +180,39 @@ fn authored_cell_lines_and_font_sizes_remain_distinct() {
     assert_eq!(p[1].3, [28]);
 }
 
+/// 確認済み罫線セルでは、中央から離れた一行の原本余白を保持する。
+#[test]
+fn single_line_cells_retain_verified_vertical_offsets() {
+    let source = owned_pdf_content(concat!(
+        "1 w 72.2 600.2 m 272.2 600.2 l S 72.2 650.2 m 272.2 650.2 l S ",
+        "72.2 700.2 m 272.2 700.2 l S 72.2 600.2 m 72.2 700.2 l S ",
+        "172.2 600.2 m 172.2 700.2 l S 272.2 600.2 m 272.2 700.2 l S ",
+        "BT /F1 10 Tf 82 689.2 Td (Early) Tj ET BT /F1 10 Tf 182 675.2 Td (Centered) Tj ET ",
+        "BT /F1 10 Tf 82 607.2 Td (Late) Tj ET BT /F1 10 Tf 182 625.2 Td (Control) Tj ET",
+    ));
+    let bytes =
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-cell-positions.pdf", &source).unwrap();
+    let xml = document_xml(bytes);
+    let cells: Vec<_> = xml
+        .split("<w:tc>")
+        .skip(1)
+        .map(|part| part.split_once("</w:tc>").unwrap().0)
+        .collect();
+    assert_eq!(cells.len(), 4);
+    for (cell, text, align, before) in [
+        (cells[0], "Early", "top", 20),
+        (cells[1], "Centered", "center", 0),
+        (cells[2], "Late", "top", 660),
+        (cells[3], "Control", "center", 0),
+    ] {
+        assert!(
+            cell.contains(&format!("<w:vAlign w:val=\"{align}\"")),
+            "{cell}"
+        );
+        assert_eq!(paragraphs(cell), [(text.to_owned(), 200, before, vec![20])]);
+    }
+}
+
 /// 行頭空白をtrimしても描画原点だけが残り、文字を左へ移動させてはならない。
 #[test]
 fn authored_cell_edge_spaces_are_not_trimmed() {

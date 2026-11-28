@@ -5,15 +5,23 @@ use std::io::{Cursor, Read, Seek};
 #[path = "../../jade-pdf2docx-parser/tests/support/page_attribute_pdf.rs"]
 mod fixture;
 
-/// 51ptの狭いセルに、和文・英字・数字を同じ基線で置いた原本を作る。
-fn source() -> Vec<u8> {
-    let content = concat!(
-        "0 g 0 G .5 w 40 400 m 202 400 l S 40 423 m 202 423 l S 40 446 m 202 446 l S ",
-        "40 400 m 40 446 l S 91 400 m 91 446 l S 202 400 m 202 446 l S ",
-        "BT /F 12 Tf 41 429 Td <69D800417B2C003553F7> Tj ET ",
-        "BT /F 12 Tf 41 406 Td <69D800427B2C003653F7> Tj ET ",
-        "BT /L 12 Tf 96 429 Td (First) Tj ET BT /L 12 Tf 96 406 Td (Second) Tj ET"
+/// 和文・英字・数字を同じ原本基線に置き、セル右端だけを変える。
+fn source(edge: u32) -> Vec<u8> {
+    let content = format!(
+        concat!(
+            "0 g 0 G .5 w 40 400 m 202 400 l S 40 423 m 202 423 l S 40 446 m 202 446 l S ",
+            "40 400 m 40 446 l S {} 400 m {} 446 l S 202 400 m 202 446 l S ",
+            "BT /F 12 Tf 41 429 Td <69D800417B2C003553F7> Tj ET ",
+            "BT /F 12 Tf 41 406 Td <69D800427B2C003653F7> Tj ET ",
+            "BT /L 12 Tf 96 429 Td (First) Tj ET BT /L 12 Tf 96 406 Td (Second) Tj ET"
+        ),
+        edge, edge
     );
+    pdf_with_content(&content)
+}
+
+/// 混植のCID幅を固定した、和文とHelveticaの原本を組み立てる。
+fn pdf_with_content(content: &str) -> Vec<u8> {
     fixture::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 612 792] >>".into(),
@@ -29,9 +37,9 @@ fn source() -> Vec<u8> {
 /// 元のセル幅と文字列を保ち、既定の段落書式で自動字間を止める。
 #[test]
 fn converted_mixed_script_table_preserves_source_spacing() {
-    let pdf = source();
+    let pdf = source(91);
     let bytes = convert_minimum_pdf_bytes_to_docx_bytes("owned-mixed-table.pdf", &pdf).unwrap();
-    check_package(Cursor::new(bytes));
+    check_package(Cursor::new(bytes), 1020, Some(980));
 
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -48,12 +56,67 @@ fn converted_mixed_script_table_preserves_source_spacing() {
             clean_output: true,
         })
         .unwrap();
-        check_package(std::fs::File::open(output).unwrap());
+        check_package(std::fs::File::open(output).unwrap(), 1020, Some(980));
+    }
+}
+
+/// 原本の右辺に余裕がある場合は、明示的なrun幅を設定しない。
+#[test]
+fn cells_with_source_clearance_keep_normal_word_advances() {
+    let bytes =
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-wide-table.pdf", &source(94)).unwrap();
+    check_package(Cursor::new(bytes), 1080, None);
+}
+
+/// 罫線のない本文を編集可能な行へ分けても、狭い混植セルの原本幅を保つ。
+#[test]
+fn editable_item_rows_keep_narrow_mixed_script_advances() {
+    for (edge, fitted) in [(91, true), (94, false)] {
+        let pdf = pdf_with_content(&format!(
+            concat!(
+                "0 g 0 G 0.5 w 40 490 m 202 490 l S 40 467 m 202 467 l S 40 380 m 202 380 l S ",
+                "40 380 m 40 490 l S {0} 380 m {0} 490 l S 202 380 m 202 490 l S ",
+                "BT /L 12 Tf 41 473 Td (Item) Tj ET BT /L 12 Tf 100 473 Td (Amount) Tj ET ",
+                "BT /F 12 Tf 41 452 Td <69D800417B2C003553F7> Tj ET ",
+                "BT /F 12 Tf 41 429 Td <69D800427B2C003653F7> Tj ET ",
+                "BT /F 12 Tf 41 406 Td <69D800417B2C003653F7> Tj ET ",
+                "BT /L 12 Tf 156 452 Td (9,000) Tj ET BT /L 12 Tf 156 429 Td (7,000) Tj ET ",
+                "BT /L 12 Tf 156 406 Td (5,000) Tj ET"
+            ),
+            edge
+        ));
+        let bytes = convert_minimum_pdf_bytes_to_docx_bytes("owned-mixed-items.pdf", &pdf).unwrap();
+        let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut document = String::new();
+        archive
+            .by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut document)
+            .unwrap();
+        let rows: Vec<_> = document
+            .split("<w:tr>")
+            .skip(1)
+            .map(|row| row.split_once("</w:tr>").unwrap().0)
+            .collect();
+        assert_eq!(rows.len(), 4);
+        for (row, (label, amount)) in rows[1..].iter().zip([
+            ("様A第5号", "9,000"),
+            ("様B第6号", "7,000"),
+            ("様A第6号", "5,000"),
+        ]) {
+            let (label_cell, amount_cell) = row.split_once("</w:tc>").unwrap();
+            assert!(label_cell.contains(label) && amount_cell.contains(amount));
+            assert_eq!(label_cell.contains("<w:fitText"), fitted);
+            if fitted {
+                assert!(label_cell.contains(r#"<w:fitText w:val="980""#));
+            }
+            assert!(!amount_cell.contains("<w:fitText"));
+        }
     }
 }
 
 /// 変換物のスタイルXMLと表セルを、最終ZIPから読む。
-fn check_package(input: impl Read + Seek) {
+fn check_package(input: impl Read + Seek, cell_width: u32, fitted_width: Option<u32>) {
     let mut archive = zip::ZipArchive::new(input).unwrap();
     let mut read = |name| {
         let mut content = String::new();
@@ -87,7 +150,20 @@ fn check_package(input: impl Read + Seek) {
             .find(|cell| cell.split("</w:tc>").next().unwrap().contains(text))
             .unwrap();
         let cell = cell.split_once("</w:tc>").unwrap().0;
-        assert!(cell.contains(r#"<w:tcW w:w="1020" w:type="dxa""#), "{cell}");
+        assert!(
+            cell.contains(&format!(r#"<w:tcW w:w="{cell_width}" w:type="dxa""#)),
+            "{cell}"
+        );
         assert_eq!(cell.matches("<w:t ").count(), 1, "{cell}");
+        if let Some(width) = fitted_width {
+            assert!(
+                cell.contains(&format!(r#"<w:fitText w:val="{width}""#)),
+                "{cell}"
+            );
+        }
     }
+    assert_eq!(
+        document.matches("<w:fitText").count(),
+        usize::from(fitted_width.is_some()) * 2
+    );
 }
