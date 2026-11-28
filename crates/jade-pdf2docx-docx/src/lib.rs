@@ -79,6 +79,7 @@ mod html_table;
 mod image_anchor;
 mod inline_baseline;
 mod inline_script_rows;
+mod leading_table_paragraphs;
 mod native_baseline;
 mod native_line_pitch;
 mod native_numeric_alignment;
@@ -1128,6 +1129,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             _ => None,
         })
         .collect::<Vec<_>>();
+    let leading_table_spacings = (parsed.page_count == 1
+        && text_column_layout.is_none()
+        && anchored_images.is_empty()
+        && adjacent_tables.iter().all(Option::is_none))
+    .then(|| leading_table_paragraphs::spacings(&blocks, &paragraph_after_spacing))
+    .flatten();
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
     let mut previous_column_index = 0usize;
@@ -1210,9 +1217,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     })
                     .unwrap_or(0);
                 let after = paragraph_after_spacing[block_index].unwrap_or(0);
-                if let Some(spacing) =
-                    native_line_pitch::spacing(structured_line_max_font_size(&line), before, after)
-                {
+                let spacing = leading_table_spacings
+                    .as_ref()
+                    .and_then(|spacings| spacings.get(block_index))
+                    .cloned()
+                    .or_else(|| {
+                        native_line_pitch::spacing(
+                            structured_line_max_font_size(&line),
+                            before,
+                            after,
+                        )
+                    });
+                if let Some(spacing) = spacing {
                     paragraph = paragraph.line_spacing(spacing);
                 } else if before > 0 || after > 0 {
                     paragraph =
