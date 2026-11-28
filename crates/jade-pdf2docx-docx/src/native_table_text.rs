@@ -93,9 +93,6 @@ pub(super) fn paragraphs_around_nested_table(
             return None;
         }
     }
-    if above.is_empty() || below.is_empty() {
-        return None;
-    }
     let child_text: String = child
         .table
         .rows

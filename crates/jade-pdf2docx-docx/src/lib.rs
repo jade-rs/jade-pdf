@@ -87,6 +87,7 @@ mod native_numeric_alignment;
 mod native_spacing;
 mod native_table_rows;
 mod native_table_text;
+mod nested_table_ownership;
 mod numbered_page_footers;
 mod numeric_word_gap;
 mod ocr_reconcile;
@@ -3704,6 +3705,7 @@ fn docx_table_from_model_with_row_height_and_nested(
     row_height_twips: Option<f32>,
     parent: Option<&PositionedTable>,
 ) -> Table {
+    let nested_owners = parent.map(nested_table_ownership::Ownership::new);
     let rows = model
         .rows
         .iter()
@@ -3718,10 +3720,9 @@ fn docx_table_from_model_with_row_height_and_nested(
                 .iter()
                 .enumerate()
                 .map(|(cell_index, cell)| {
-                    let nested_tables = parent
-                        .map(|parent| {
-                            nested_tables_for_cell(parent, row_index, grid_col, cell.grid_span)
-                        })
+                    let nested_tables = nested_owners
+                        .as_ref()
+                        .map(|owners| owners.for_cell(row_index, grid_col, cell.grid_span))
                         .unwrap_or_default();
                     let has_nested_tables = !nested_tables.is_empty();
                     let source_cell = native_row
@@ -3734,7 +3735,11 @@ fn docx_table_from_model_with_row_height_and_nested(
                         _ => None,
                     };
                     let native_cell = source_cell.filter(|_| !has_nested_tables);
-                    let text = cell_text_without_nested_tables(cell.text.as_str(), &nested_tables);
+                    let text = if nested_paragraphs.is_none() {
+                        cell_text_without_nested_tables(cell.text.as_str(), &nested_tables)
+                    } else {
+                        String::new()
+                    };
                     let mut run = text_run(text.as_str());
                     if let Some(font_name) = parent.and_then(|table| table.font_name.as_deref()) {
                         let embedded = parent.is_some_and(|table| table.font_embedded);
@@ -3837,7 +3842,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                             nested_table.bounds.x0,
                         ));
                     }
-                    if let Some(after) = after_nested {
+                    if let Some(after) = after_nested.filter(|paragraphs| !paragraphs.is_empty()) {
                         for paragraph in after {
                             table_cell = table_cell.add_paragraph(paragraph);
                         }
@@ -3887,40 +3892,6 @@ fn docx_table_from_model_with_row_height_and_nested(
         })
         .collect::<Vec<_>>();
     table_opening::keep_with_next(Table::without_borders(rows))
-}
-
-/// 親表セルに含まれる子表を返す。
-fn nested_tables_for_cell(
-    parent: &PositionedTable,
-    row_index: usize,
-    col_index: usize,
-    col_span: usize,
-) -> Vec<&PositionedTable> {
-    let Some(col_count) = parent.table.col_count() else {
-        return Vec::new();
-    };
-    let row_count = parent.table.row_count();
-    if row_count == 0 || col_count == 0 {
-        return Vec::new();
-    }
-    let width = (parent.bounds.x1 - parent.bounds.x0) / col_count as f32;
-    let height = (parent.bounds.y1 - parent.bounds.y0) / row_count as f32;
-    let x0 = parent.bounds.x0 + width * col_index as f32;
-    let x1 = parent.bounds.x0 + width * (col_index + col_span.max(1)).min(col_count) as f32;
-    let y1 = parent.bounds.y1 - height * row_index as f32;
-    let y0 = parent.bounds.y1 - height * (row_index + 1).min(row_count) as f32;
-    parent
-        .nested_tables
-        .iter()
-        .filter(|table| {
-            let center_x = (table.bounds.x0 + table.bounds.x1) / 2.0;
-            let center_y = (table.bounds.y0 + table.bounds.y1) / 2.0;
-            center_x >= x0 - 1.0
-                && center_x <= x1 + 1.0
-                && center_y >= y0 - 1.0
-                && center_y <= y1 + 1.0
-        })
-        .collect()
 }
 
 /// 親セル文字列から子表に割り当て済みの文字を除く。
@@ -4187,34 +4158,8 @@ fn table_bounds_contain_nested_candidate(parent: ParsedBounds, child: ParsedBoun
 /// 子表が親表全体ではなく、親表の単一セルに収まるかを含めて判定する。
 fn positioned_table_can_nest_child(parent: &PositionedTable, child: &PositionedTable) -> bool {
     table_bounds_contain_nested_candidate(parent.bounds, child.bounds)
-        && positioned_table_child_fits_in_single_cell(parent, child.bounds)
-}
-
-/// 子表 bounds が親表の単一列内に収まるか判定する。
-fn positioned_table_child_fits_in_single_cell(
-    parent: &PositionedTable,
-    child: ParsedBounds,
-) -> bool {
-    let Some(col_count) = parent.table.col_count() else {
-        return false;
-    };
-    if parent.table.row_count() == 0 || col_count == 0 {
-        return false;
-    }
-    let parent_bounds = normalized_bounds(parent.bounds);
-    let child = normalized_bounds(child);
-    let width = (parent_bounds.x1 - parent_bounds.x0) / col_count as f32;
-    if child.y0 < parent_bounds.y0 - 3.0 || child.y1 > parent_bounds.y1 + 3.0 {
-        return false;
-    }
-    for col in 0..col_count {
-        let x0 = parent_bounds.x0 + width * col as f32;
-        let x1 = parent_bounds.x0 + width * (col + 1) as f32;
-        if child.x0 >= x0 - 3.0 && child.x1 <= x1 + 3.0 {
-            return true;
-        }
-    }
-    false
+        && parent.table.row_count() > 0
+        && nested_table_ownership::fits_column(parent, child.bounds)
 }
 
 /// 表 bounds の面積を返す。
