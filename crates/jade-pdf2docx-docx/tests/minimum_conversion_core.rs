@@ -2914,12 +2914,28 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
         BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
         BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
         BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
-    for (draw_state, stroke, expected_underline, source_heights) in [
-        (&b""[..], &b""[..], false, &[780, 2960][..]),
-        (b"", b"104 138 m 142 138 l S", true, &[780, 2960]),
-        (b"", b"0.25 w 100 137 m 160 137 l S", true, &[780, 2960]),
-        (b"0.5 w 1 0 0 1.002 0 0 cm\n", b"", false, &[792, 2986]),
-        (b"", b"0 150.25 m 300 150.25 l S", false, &[]),
+    for (draw_state, stroke, expected_underline, source_heights, child_rows) in [
+        (&b""[..], &b""[..], false, &[780, 2960][..], 2),
+        (b"", b"104 138 m 142 138 l S", true, &[780, 2960], 2),
+        (b"", b"0.25 w 100 137 m 160 137 l S", true, &[780, 2960], 2),
+        (b"", b"0.25 w 102 137 m 158 137 l S", true, &[780, 2960], 2),
+        (b"0.5 w 1 0 0 1.002 0 0 cm\n", b"", false, &[792, 2986], 2),
+        (b"", b"0 150.25 m 300 150.25 l S", false, &[], 2),
+        (
+            b"",
+            b"100 137 m 160 137 l S 100 104 m 100 137 l S 130 104 m 130 137 l S 160 104 m 160 137 l S",
+            false,
+            &[780, 2960],
+            3,
+        ),
+        (
+            b"",
+            b"100 137 m 160 137 l S 100 104 m 100 137 l S 130 104 m 130 137 l S 160 104 m 160 137 l S
+                0.25 w 100 138 m 160 138 l S",
+            true,
+            &[780, 2960],
+            3,
+        ),
     ] {
         let mut input = draw_state.to_vec();
         input.extend_from_slice(content);
@@ -2933,7 +2949,7 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
         let _ = fs::remove_file(output);
 
         assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
-        assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "{xml}");
+        assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "extra stroke: {} {xml}", String::from_utf8_lossy(stroke));
         let owner = xml
             .find(">Body Right</w:t>")
             .unwrap_or_else(|| panic!("missing parent caption: {xml}"));
@@ -2963,6 +2979,12 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
         assert!(
             child_xml.contains("w:hRule=\"exact\"") && !child_xml.contains("w:hRule=\"atLeast\""),
             "leaf rows keep their existing exact height rule: {child_xml}"
+        );
+        assert_eq!(
+            child_xml.matches("<w:tr>").count(),
+            child_rows,
+            "only the source row boundaries belong to the child grid (extra stroke: {})",
+            String::from_utf8_lossy(stroke)
         );
         assert!(!xml.contains("</w:tbl></w:tc>"), "{xml}");
         if draw_state.is_empty() && stroke.is_empty() {

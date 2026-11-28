@@ -144,6 +144,8 @@ pub const DEFAULT_AUTO_OCR_MIN_TEXT_CHARS_PER_PAGE: usize = 8;
 
 /// PDF 表罫線の交点に生じる微小な隙間を同一境界として扱う許容幅。
 const TABLE_RULE_JOIN_TOLERANCE_PT: i32 = 3;
+/// 緩い罫線成分へ結合する隙間の上限（pt）。
+const GRAPHIC_COMPONENT_JOIN_TOLERANCE_PT: f32 = 2.0;
 
 /// 1 列でも本文幅の罫線ボックスとして表扱いする最小幅。
 const WIDE_SINGLE_COLUMN_TABLE_MIN_WIDTH_PT: f32 = 180.0;
@@ -4271,10 +4273,14 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     }
     let strict_components = split_graphics_into_components_with_tolerance(&page_graphics, 0.0);
     let table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
+    let grid_graphics = table_rules.for_table_geometry(parsed, &strict_components);
     let loose_component_candidates = positioned_table_candidates_from_graphic_components(
         parsed,
         page,
-        split_graphics_into_components_with_tolerance(&page_graphics, 2.0),
+        split_graphics_into_components_with_tolerance(
+            &grid_graphics,
+            GRAPHIC_COMPONENT_JOIN_TOLERANCE_PT,
+        ),
         &table_rules,
         table_text,
     );
@@ -4311,7 +4317,7 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     if let Some(page_table) = infer_positioned_table_from_graphics_with_table_text(
         parsed,
         page,
-        &page_graphics,
+        &grid_graphics,
         &table_rules,
         table_text,
     ) && positioned_table_is_supported_graphic_table(&page_table)
@@ -4432,7 +4438,7 @@ fn infer_edge_aligned_nested_tables_from_component(
         return Vec::new();
     }
 
-    split_graphics_into_components_with_tolerance(&inner_lines, 2.0)
+    split_graphics_into_components_with_tolerance(&inner_lines, GRAPHIC_COMPONENT_JOIN_TOLERANCE_PT)
         .into_iter()
         .filter_map(|inner_component| {
             if !graphic_component_has_horizontal_and_vertical_lines(&inner_component) {
