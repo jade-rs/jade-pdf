@@ -851,6 +851,57 @@ pub(super) fn single_line_horizontal_indent(cell: &Cell) -> Option<i32> {
     pdf_points_to_indent_twips(line.left_x - cell.left)
 }
 
+/// Wordが罫線中心より内側に確保する左右半幅を引き、原本一行に必要な幅を残す。
+pub(super) fn single_line_fitted_indent(cell: &Cell, model: &DocxTableCellModel) -> Option<i32> {
+    let indent = single_line_horizontal_indent(cell)?;
+    let Some(fitted) = indent_inside_cell_rules(cell, model, indent as usize) else {
+        return Some(indent);
+    };
+    i32::try_from(fitted).ok()
+}
+
+/// 書式と幅が確認済みで、罫線の占める分だけ詰めれば収まる一行を補正する。
+fn indent_inside_cell_rules(
+    cell: &Cell,
+    model: &DocxTableCellModel,
+    indent: usize,
+) -> Option<usize> {
+    let borders = model.borders?;
+    let rule_size = |present, edge: usize| {
+        if present {
+            borders.source_side_sizes[edge].unwrap_or(borders.size_eighths_pt)
+        } else {
+            0
+        }
+    };
+    // 1/8ptをtwipに直し、セル内へ入る左右の半幅を合計する。
+    let rule_twips = ((rule_size(borders.left, 1) + rule_size(borders.right, 3)) * 5).div_ceil(4);
+    if rule_twips == 0 {
+        return None;
+    }
+    let line = cell.lines.first()?;
+    let from = f64::from(line.left_x);
+    let to = f64::from(line.right_x);
+    let text_twips = ((to - from) * 20.).ceil() as usize;
+    let available = model
+        .width_twips?
+        .checked_sub(rule_twips)?
+        .checked_sub(text_twips)?;
+    let excess = indent.checked_sub(available)?;
+    if excess == 0 || excess > rule_twips {
+        return None;
+    }
+    line.runs
+        .iter()
+        .all(|run| {
+            run.text.trim().is_empty()
+                || (run.style.source_bounds.is_some()
+                    && ((run.style.font_embedded && run.style.embedded_face.is_some())
+                        || compatible_ascii_metrics(run, line, cell)))
+        })
+        .then_some(available)
+}
+
 #[cfg(test)]
 #[path = "native_table_merge_tests.rs"]
 mod merged_tests;

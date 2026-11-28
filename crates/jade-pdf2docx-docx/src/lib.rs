@@ -3770,9 +3770,12 @@ fn docx_table_from_model_with_row_height_and_nested(
                             )
                         });
                     let has_native_paragraph = native_paragraph.is_some();
-                    let source_indent = native_cell
-                        .filter(|_| has_native_paragraph)
-                        .and_then(native_table_text::single_line_horizontal_indent);
+                    let source_indent =
+                        native_cell
+                            .filter(|_| has_native_paragraph)
+                            .and_then(|native| {
+                                native_table_text::single_line_fitted_indent(native, cell)
+                            });
                     let source_line_spacing = source_indent.and_then(|_| {
                         parent.filter(|table| {
                             table.source_rule_grid.is_some() && table.nested_tables.is_empty()
