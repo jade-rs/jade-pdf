@@ -513,6 +513,7 @@ pub(super) fn legacy_runs<'a>(
             runs.push(separator);
             run.text = element.text.trim().to_string();
         }
+        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text);
         runs.push(run);
     }
     if text == expected { runs } else { Vec::new() }
@@ -567,16 +568,18 @@ fn source_line(
     let last = (*row.last()?).text.as_str();
     let prefix = &first[..first.len() - first.trim_start().len()];
     let suffix = &last[last.trim_end().len()..];
-    let mut line = structured_text_line_from_segment(
-        &TextRowSegment {
-            texts: row,
-            split_from_row: false,
-        },
-        graphics,
-        page_width,
-    )?;
+    let segment = TextRowSegment {
+        texts: row,
+        split_from_row: false,
+    };
+    let mut line = structured_text_line_from_segment(&segment, graphics, page_width)?;
     line.runs.first_mut()?.text.insert_str(0, prefix);
     line.runs.last_mut()?.text.push_str(suffix);
+    if line.runs.len() == segment.texts.len() {
+        for (run, source) in line.runs.iter_mut().zip(segment.texts) {
+            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text);
+        }
+    }
     line.text = line.runs.iter().map(|run| run.text.as_str()).collect();
     Some(line)
 }
@@ -669,11 +672,13 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
     let mut run = docx_run_from_structured_run(source);
     if !source.style.font_embedded
         && source.style.placement.is_none()
-        && let Some(stretch) = source
-            .style
-            .font_name
-            .as_deref()
-            .and_then(docx_font_stretch_from_pdf_font_name)
+        && let Some(stretch) = source.style.source_stretch.map(i32::from).or_else(|| {
+            source
+                .style
+                .font_name
+                .as_deref()
+                .and_then(docx_font_stretch_from_pdf_font_name)
+        })
     {
         run = run.stretch(stretch);
     }

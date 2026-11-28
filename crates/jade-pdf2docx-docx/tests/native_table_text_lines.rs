@@ -21,12 +21,17 @@ fn source_with_padding(gap: u32, second_size: u32, prefix: &str, suffix: &str) -
 
 /// 描画命令列から、正式xrefと一つのHelvetica resourceを持つ所有PDFを作る。
 fn owned_pdf_content(content: &str) -> Vec<u8> {
+    owned_pdf_content_with_font(content, "Helvetica")
+}
+
+/// 既知のPDF標準fontを選び、字幅を比較できる原本を作る。
+fn owned_pdf_content_with_font(content: &str, font: &str) -> Vec<u8> {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>"),
     ];
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -492,6 +497,43 @@ fn underlined_run_texts(xml: &str) -> Vec<String> {
             }
             Event::Eof => return out,
             _ => {}
+        }
+    }
+}
+
+/// 原本の等幅文字が一行で収まるよう、列幅を変えず実測した横倍率を残す。
+#[test]
+fn courier_cell_preserves_scaled_source_advance() {
+    for (width, scale) in [(45, 80), (65, 80), (55, 100), (63, 110)] {
+        let edge = 20 + width;
+        let other = edge + 5;
+        let content = format!(
+            concat!(
+                "0.5 w 20 120 m 140 120 l S 20 140 m 140 140 l S 20 160 m 140 160 l S ",
+                "20 120 m 20 160 l S {0} 120 m {0} 160 l S 140 120 m 140 160 l S ",
+                "BT /F1 10 Tf 21 146 Td {2} Tz (ABCDEFGHI) Tj ET ",
+                "BT /F1 10 Tf {1} 146 Td 100 Tz (Control) Tj ET ",
+                "BT /F1 10 Tf 25 126 Td (Short) Tj ET BT /F1 10 Tf {1} 126 Td (Next) Tj ET"
+            ),
+            edge, other, scale
+        );
+        let source = owned_pdf_content_with_font(&content, "Courier");
+        let bytes =
+            convert_minimum_pdf_bytes_to_docx_bytes("owned-scaled-cell.pdf", &source).unwrap();
+        let xml = document_xml(bytes);
+        assert_eq!(xml.matches("<w:tr>").count(), 2);
+        let cell = xml
+            .split("<w:tc>")
+            .nth(1)
+            .unwrap()
+            .split_once("</w:tc>")
+            .unwrap()
+            .0;
+        assert!(cell.contains(&format!(r#"<w:tcW w:w="{}" w:type="dxa""#, width * 20)));
+        assert_eq!(paragraphs(cell)[0].0, "ABCDEFGHI");
+        assert_eq!(xml.matches("<w:w ").count(), usize::from(scale != 100));
+        if scale != 100 {
+            assert!(cell.contains(&format!(r#"<w:w w:val="{scale}""#)));
         }
     }
 }
