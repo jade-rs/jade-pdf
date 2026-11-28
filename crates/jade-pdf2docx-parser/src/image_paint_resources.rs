@@ -72,36 +72,11 @@ pub(crate) fn resolve_state<'a>(
         }
     }
     let (state, _) = resolver.resolve(selected?)?;
-    if newly_supported_print_settings(budget, resolver, state)?
-        && !unmodified_device_spaces(budget, resolver, resources?)?
-    {
+    let (parameters, check_device_spaces) = parameters(budget, resolver, state)?;
+    if check_device_spaces && !unmodified_device_spaces(budget, resolver, resources?)? {
         return None;
     }
-    parameters(budget, resolver, state)
-}
-
-/// 新たに許可する通常印刷設定だけを選び、既存の別設定の扱いを変えない。
-fn newly_supported_print_settings<'a>(
-    budget: &DecodeBudget,
-    resolver: &mut ResourceResolver<'_, 'a>,
-    state: &'a [u8],
-) -> Option<bool> {
-    let mut found = false;
-    for (key, value) in metadata::entries(state)? {
-        if budget.is_stopped() {
-            return None;
-        }
-        if ["BG2", "UCR2", "SM"]
-            .iter()
-            .any(|name| resource_name_order(key, name).is_eq())
-        {
-            found = true;
-        } else if resource_name_order(key, "SA").is_eq() {
-            let (value, _) = resolver.resolve(value)?;
-            found |= keyword(value)? == b"false";
-        }
-    }
-    Some(found)
+    Some(parameters)
 }
 
 /// Device色の既定置換・重複Resourceを未確認へ戻し、通常設定から色変換を推測しない。
@@ -150,21 +125,22 @@ pub(crate) fn unmodified_device_spaces<'a>(
     Some(true)
 }
 
-/// 通常合成の非stroke alphaを読み、未知項目・重複・壊れた辞書を拒否する。
+/// 通常合成の非stroke alphaとDevice色の検査要否を、一度の辞書走査で求める。
 fn parameters<'a>(
     budget: &DecodeBudget,
     resolver: &mut ResourceResolver<'_, 'a>,
     state: &'a [u8],
-) -> Option<super::paint::Parameters> {
+) -> Option<(super::paint::Parameters, bool)> {
     if !metadata::dictionary_entries_complete(state) {
         return None;
     }
     let keys = [
         "Type", "OPM", "AIS", "BM", "CA", "OP", "SA", "SMask", "ca", "op", "TK", "BG2", "UCR2",
-        "SM",
+        "SM", "FL", "LW", "LC", "LJ", "ML",
     ];
-    let mut seen = 0u16;
+    let mut seen = 0u32;
     let mut opacity = None;
+    let mut check_device_spaces = false;
     for (key, value) in metadata::entries(state)? {
         if budget.is_stopped() {
             return None;
@@ -177,6 +153,7 @@ fn parameters<'a>(
             return None;
         }
         seen |= 1 << index;
+        check_device_spaces |= index >= 11;
         let valid = match index {
             0 => metadata::is_name(value, b"ExtGState"),
             1 => matches!(
@@ -194,7 +171,11 @@ fn parameters<'a>(
                 true
             }
             // SAはpathのstroke調整であり、画像sampleやstencilの塗りを変更しない。
-            6 => matches!(keyword(value)?, b"true" | b"false"),
+            6 => {
+                let adjust = keyword(value)?;
+                check_device_spaces |= adjust == b"false";
+                matches!(adjust, b"true" | b"false")
+            }
             7 => metadata::is_name(value, b"None"),
             // TKはtext object内のglyph重なりだけを制御し、画像へは影響しない。
             10 => matches!(keyword(value)?, b"true" | b"false"),
@@ -202,13 +183,24 @@ fn parameters<'a>(
             11 | 12 => metadata::is_name(value, b"Default"),
             // SMはsmooth shadingの許容誤差であり、画像のsampleには適用しない。
             13 => alpha(keyword(value)?).is_some(),
+            // path専用の平坦度、線幅、端・接合形状、マイター制限は画像を直接変更しない。
+            14 => (0.0..=100.0).contains(&crate::page_attributes::number_value(value)?),
+            15 => crate::page_attributes::number_value(value)? >= 0.0,
+            16 | 17 => matches!(
+                std::str::from_utf8(keyword(value)?)
+                    .ok()?
+                    .parse::<i32>()
+                    .ok()?,
+                0..=2
+            ),
+            18 => crate::page_attributes::number_value(value)? >= 1.0,
             _ => false,
         };
         if !valid {
             return None;
         }
     }
-    Some(super::paint::Parameters { opacity })
+    Some((super::paint::Parameters { opacity }, check_device_spaces))
 }
 
 /// 空白・コメント以外の余剰tokenを拒否し、単一keywordを借用する。
