@@ -28,6 +28,7 @@ def main():
     cases.append(dict(id='singleton-rgb',data=singleton_rgb_pdf(),body={},pixels=[12,34,56,78,90,123]))
     cases.extend(owned_table_order_cases(pdf))
     cases.append(owned_cell_lines(pdf))
+    cases.append(owned_cell_lines(pdf, shared_baseline=False))
     cases.append(owned_cell_row_heights(pdf))
     cases.append(owned_overfull_cell(pdf))
     cases.append(owned_single_line_styles(pdf))
@@ -64,7 +65,7 @@ def main():
          if 'expected_text' in case:
           actual_text=''.join(t.text or '' for t in doc.findall('.//w:t',n));assert actual_text==case['expected_text'],dict(expected=case['expected_text'],actual=actual_text);checks.append('authored Type1 glyph Unicode and per-code priority')
          if 'rows' in case:checks.append(assert_owned_table_rows(doc,case['rows']))
-         if case.get('cell_lines'):checks.append(assert_cell_lines(doc))
+         if case.get('cell_lines'):checks.append(assert_cell_lines(doc, shared_baseline=case['shared_baseline']))
          if 'single_line_styles' in case:
           cells=doc.findall('.//w:tbl/w:tr/w:tc',n);actual=[[int(s.attrib[W+'val']) for s in c.findall('.//w:sz',n)] for c in cells];assert actual==[[s] for s in case['single_line_styles']],actual;assert all(c.find('w:tcPr/w:vAlign',n).attrib[W+'val']=='center' for c in cells)
           for cell,source_size in zip(cells,case['single_line_styles']):
