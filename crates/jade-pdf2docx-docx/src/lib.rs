@@ -1092,7 +1092,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .iter()
             .find(|source| source.page_number == page.page),
         text_column_layout.is_some(),
-        &table_rule_topology::page(parsed, page.page),
+        || table_rule_topology::page(parsed, page.page),
     );
     let block_count = blocks.len();
     if block_count == 0 {
