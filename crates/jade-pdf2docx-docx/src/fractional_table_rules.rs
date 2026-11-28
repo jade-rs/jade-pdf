@@ -10,22 +10,6 @@ pub(super) struct Grid {
     pub(super) ys: Vec<f32>,
 }
 
-/// 同じ整数キーを持つ異なる原本境界があれば、寸法全体を従来経路へ戻す。
-pub(super) fn grid(
-    graphics: &[ParsedGraphicElement],
-    xs: &[i32],
-    ys: &[i32],
-    page: Option<usize>,
-) -> Option<Grid> {
-    let grid = physical_grid(graphics, xs, ys, page)?;
-    if grid.xs.iter().zip(xs).all(|(a, b)| *a == *b as f32)
-        && grid.ys.iter().zip(ys).all(|(a, b)| *a == *b as f32)
-    {
-        return None;
-    }
-    Some(grid)
-}
-
 /// 整数座標も含め、原本の罫線中心を一意に確認したgridを返す。
 pub(super) fn physical_grid(
     graphics: &[ParsedGraphicElement],
@@ -105,6 +89,12 @@ fn edges(
 }
 
 impl Grid {
+    /// 整数gridから各軸の原本座標がずれる場合だけ、小数配置を検討する。
+    pub(super) fn differs_from_projection(&self, xs: &[i32], ys: &[i32]) -> bool {
+        self.xs.iter().zip(xs).any(|(a, b)| *a != *b as f32)
+            || self.ys.iter().zip(ys).any(|(a, b)| *a != *b as f32)
+    }
+
     /// 原本の表矩形を返し、Word配置も整数キーから独立させる。
     pub(super) fn bounds(&self) -> ParsedBounds {
         ParsedBounds {
@@ -285,8 +275,8 @@ mod tests {
                 stroke_width: 1.,
             });
         }
-        assert!(grid(&graphics, &[0, 1], &[10, 20], None).is_none());
-        assert!(grid(&[], &[0, 20], &[10, 20], None).is_none());
+        assert!(physical_grid(&graphics, &[0, 1], &[10, 20], None).is_none());
+        assert!(physical_grid(&[], &[0, 20], &[10, 20], None).is_none());
     }
 
     proptest! {

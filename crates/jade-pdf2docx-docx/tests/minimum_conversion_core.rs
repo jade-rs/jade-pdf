@@ -2914,15 +2914,18 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
         BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
         BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
         BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
-    for (stroke, expected_underline) in [
-        (&b""[..], false),
-        (b"104 138 m 142 138 l S", true),
-        (b"0.25 w 100 137 m 160 137 l S", true),
+    for (draw_state, stroke, expected_underline, source_heights) in [
+        (&b""[..], &b""[..], false, &[780, 2960][..]),
+        (b"", b"104 138 m 142 138 l S", true, &[780, 2960]),
+        (b"", b"0.25 w 100 137 m 160 137 l S", true, &[780, 2960]),
+        (b"0.5 w 1 0 0 1.002 0 0 cm\n", b"", false, &[792, 2986]),
+        (b"", b"0 150.25 m 300 150.25 l S", false, &[]),
     ] {
-        let mut content = content.to_vec();
-        content.extend_from_slice(b"\n");
-        content.extend_from_slice(stroke);
-        let pdf = flate_pdf_with_page_contents(&[&content]);
+        let mut input = draw_state.to_vec();
+        input.extend_from_slice(content);
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(stroke);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
         let docx = convert_minimum_pdf_bytes_to_docx_bytes("unequal-nested.pdf", &pdf).unwrap();
         let output = temp_file_path("minimum_conversion_unequal_nested", "docx");
         fs::write(&output, docx).unwrap();
@@ -2939,12 +2942,39 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
             owner < child && !xml[owner..child].contains("</w:tc>"),
             "child must follow the caption in the real bottom-right cell: {xml}"
         );
+        let parent_rows = xml[..child]
+            .match_indices("<w:trHeight ")
+            .map(|(start, _)| xml[start..].split_once("/>").unwrap().0.trim_end())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parent_rows,
+            source_heights
+                .iter()
+                .map(|height| format!("<w:trHeight w:val=\"{height}\" w:hRule=\"atLeast\""))
+                .collect::<Vec<_>>(),
+            "only unambiguous source rules provide minimum heights for parent rows (extra stroke: {})",
+            String::from_utf8_lossy(stroke)
+        );
         let child_xml = xml[child..].split_once("</w:tbl>").unwrap().0;
         assert!(
             child_xml.contains("<w:top w:val=\"single\""),
             "the child keeps its top cell border: {child_xml}"
         );
+        assert!(
+            child_xml.contains("w:hRule=\"exact\"") && !child_xml.contains("w:hRule=\"atLeast\""),
+            "leaf rows keep their existing exact height rule: {child_xml}"
+        );
         assert!(!xml.contains("</w:tbl></w:tc>"), "{xml}");
+        if draw_state.is_empty() && stroke.is_empty() {
+            for text in [">Body Left</w:t>", ">Body Right</w:t>"] {
+                let at = xml.find(text).unwrap();
+                let paragraph = xml[..at].rsplit_once("<w:p ").unwrap().1;
+                assert!(
+                    paragraph.contains("w:before=\"40\"") && paragraph.contains("w:line=\"160\""),
+                    "the caption and its sibling keep the source line offset: {paragraph}"
+                );
+            }
+        }
         let run = xml[..owner].rsplit_once("<w:r>").unwrap().1;
         assert_eq!(
             run.contains("<w:u "),

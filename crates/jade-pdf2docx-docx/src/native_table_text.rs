@@ -72,6 +72,7 @@ pub(super) struct Cell {
 pub(super) fn paragraphs_around_nested_table(
     cell: &Cell,
     child: &PositionedTable,
+    position_to_source: bool,
 ) -> Option<(Vec<Paragraph>, Vec<Paragraph>)> {
     let child_bounds = normalized_bounds(child.bounds);
     let mut above = Vec::new();
@@ -103,6 +104,15 @@ pub(super) fn paragraphs_around_nested_table(
     if characters(&inside) != characters(&child_text) {
         return None;
     }
+    if position_to_source {
+        let positioned = positioned_table_layout_bounds(child);
+        if let (Some(above), Some(below)) = (
+            positioned_caption_paragraphs(&above, cell.left, cell.top, Some(positioned.y1)),
+            positioned_caption_paragraphs(&below, cell.left, positioned.y0, None),
+        ) {
+            return Some((above, below));
+        }
+    }
     let paragraphs = |lines: Vec<&StructuredTextLine>| {
         lines
             .into_iter()
@@ -113,6 +123,50 @@ pub(super) fn paragraphs_around_nested_table(
             .collect()
     };
     Some((paragraphs(above), paragraphs(below)))
+}
+
+/// 親表・子表の原点からの余白を段落で保持し、表示行の文字を増やさない。
+fn positioned_caption_paragraphs(
+    lines: &[&StructuredTextLine],
+    left: f32,
+    start: f32,
+    next: Option<f32>,
+) -> Option<Vec<Paragraph>> {
+    let gap =
+        |upper: f32, lower: f32| u32::try_from(pdf_points_to_twips((upper - lower).max(0.0))?).ok();
+    if lines.is_empty() {
+        let mut paragraphs = Vec::new();
+        if let Some(end) = next {
+            let height = gap(start, end)?;
+            if height > 0 {
+                let spacing = native_line_pitch::spacing_twips(i32::try_from(height).ok()?, 0, 0)?;
+                paragraphs.push(Paragraph::new().size(1).line_spacing(spacing));
+            }
+        }
+        return Some(paragraphs);
+    }
+    let mut origin = start;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let before = gap(origin, line.top_y)?;
+            let height = structured_line_max_font_size(line);
+            origin = line.top_y - height;
+            let after = if index + 1 == lines.len() {
+                next.map_or(Some(0), |end| gap(origin, end))?
+            } else {
+                0
+            };
+            let spacing = native_line_pitch::spacing(height, before, after)?;
+            Some(paragraph_from_structured_line(line, left, None, None).line_spacing(spacing))
+        })
+        .collect()
+}
+
+/// 子表のインデントを親セル左端から計算する。
+pub(super) fn left(cell: &Cell) -> f32 {
+    cell.left
 }
 
 /// 従来の整数gridを用いるprivate結合回帰の入口を保持する。
@@ -643,11 +697,16 @@ fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
 }
 
 /// セル既定の余白と中央寄せを重ねず、原本の各表示行を編集可能な段落にする。
-pub(super) fn table_cell(cell: &Cell, row_anchor: Option<&Cell>) -> Option<TableCell> {
+pub(super) fn table_cell(
+    cell: &Cell,
+    row_anchor: Option<&Cell>,
+    position_to_source: bool,
+) -> Option<TableCell> {
     if cell.lines.is_empty()
         || (cell.lines.len() < 2
             && cell.logical_row_right_anchor.is_none()
             && cell.source_tabs.is_none()
+            && !(position_to_source && !cell.single_line_runs.is_empty())
             && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor)))
     {
         return None;

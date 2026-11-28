@@ -88,6 +88,7 @@ mod native_spacing;
 mod native_table_rows;
 mod native_table_text;
 mod nested_table_ownership;
+mod nested_table_row_heights;
 mod numbered_page_footers;
 mod numeric_word_gap;
 mod ocr_reconcile;
@@ -1281,7 +1282,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 } else {
                     origin_x
                 };
-                let output = docx_table_from_structured_table(&table, origin);
+                let output = docx_table_from_structured_table(&table, origin, true);
                 let output = match placement {
                     Some(p) => p.table(output),
                     None => output,
@@ -3118,6 +3119,8 @@ struct PositionedTable {
     row_heights_twips: Vec<f32>,
     /// 子表の割当が決まるまで保持する、精密化前の行高。
     legacy_source_grid_row_heights: Option<Vec<f32>>,
+    /// 書式や折返し容量から独立して確認した、原本の罫線中心間の行高。
+    source_row_heights_twips: Option<Vec<f32>>,
     /// 表セル。
     table: OcrTable,
     /// セル内テキストへ DOCX 下線を付けるか。
@@ -3438,7 +3441,11 @@ fn docx_table_model_from_ocr_table(table: &OcrTable) -> DocxTableModel {
 }
 
 /// 位置付き表モデルから `docx-rs` の表要素を生成する。
-fn docx_table_from_structured_table(table: &PositionedTable, origin_x: f32) -> Table {
+fn docx_table_from_structured_table(
+    table: &PositionedTable,
+    origin_x: f32,
+    is_page_table: bool,
+) -> Table {
     let row_height_twips = if table.nested_tables.is_empty() {
         positioned_table_row_height_twips(table)
     } else {
@@ -3453,7 +3460,12 @@ fn docx_table_from_structured_table(table: &PositionedTable, origin_x: f32) -> T
             let model = docx_table_model_with_cell_underlines(&model, &table.cell_underlines);
             let model = docx_table_model_with_cell_alignments(&model, &table.cell_alignments);
             let model = docx_table_model_with_border_size(&model, border_size);
-            docx_table_from_model_with_row_height_and_nested(&model, row_height_twips, Some(table))
+            docx_table_from_model_with_row_height_and_nested(
+                &model,
+                row_height_twips,
+                Some(table),
+                is_page_table,
+            )
         })
         .unwrap_or_else(|| {
             let model = docx_table_model_with_column_widths(
@@ -3463,7 +3475,12 @@ fn docx_table_from_structured_table(table: &PositionedTable, origin_x: f32) -> T
             let model = docx_table_model_with_cell_underlines(&model, &table.cell_underlines);
             let model = docx_table_model_with_cell_alignments(&model, &table.cell_alignments);
             let model = docx_table_model_with_border_size(&model, border_size);
-            docx_table_from_model_with_row_height_and_nested(&model, row_height_twips, Some(table))
+            docx_table_from_model_with_row_height_and_nested(
+                &model,
+                row_height_twips,
+                Some(table),
+                is_page_table,
+            )
         });
     apply_positioned_table_layout(docx_table, table, origin_x)
 }
@@ -3696,7 +3713,7 @@ fn docx_table_from_model_with_row_height(
     model: &DocxTableModel,
     row_height_twips: Option<f32>,
 ) -> Table {
-    docx_table_from_model_with_row_height_and_nested(model, row_height_twips, None)
+    docx_table_from_model_with_row_height_and_nested(model, row_height_twips, None, false)
 }
 
 /// 結合情報つき表モデルから子表を含めて `docx-rs` の表要素を生成する。
@@ -3704,8 +3721,19 @@ fn docx_table_from_model_with_row_height_and_nested(
     model: &DocxTableModel,
     row_height_twips: Option<f32>,
     parent: Option<&PositionedTable>,
+    is_page_table: bool,
 ) -> Table {
     let nested_owners = parent.map(nested_table_ownership::Ownership::new);
+    let minimums = parent
+        .filter(|table| !table.nested_tables.is_empty())
+        .and_then(|table| nested_table_row_heights::minimums(table, model, is_page_table));
+    let (measured_row_heights, height_rule) = match parent {
+        Some(table) if !table.nested_tables.is_empty() => {
+            (minimums.as_deref().unwrap_or_default(), HeightRule::AtLeast)
+        }
+        Some(table) => (table.row_heights_twips.as_slice(), HeightRule::Exact),
+        None => (&[][..], HeightRule::Exact),
+    };
     let rows = model
         .rows
         .iter()
@@ -3729,12 +3757,15 @@ fn docx_table_from_model_with_row_height_and_nested(
                         .and_then(|row| row.get(cell_index))
                         .and_then(Option::as_ref);
                     let nested_paragraphs = match (source_cell, nested_tables.as_slice()) {
-                        (Some(cell), [child]) => {
-                            native_table_text::paragraphs_around_nested_table(cell, child)
-                        }
+                        (Some(cell), [child]) => native_table_text::paragraphs_around_nested_table(
+                            cell,
+                            child,
+                            minimums.is_some(),
+                        ),
                         _ => None,
                     };
                     let native_cell = source_cell.filter(|_| !has_nested_tables);
+                    let positioned_caption = minimums.is_some() && nested_paragraphs.is_some();
                     let text = if nested_paragraphs.is_none() {
                         cell_text_without_nested_tables(cell.text.as_str(), &nested_tables)
                     } else {
@@ -3817,6 +3848,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                         );
                     }
                     if source_indent.is_some()
+                        || positioned_caption
                         || parent.is_some_and(|table| !table.source_cell_runs.is_empty())
                     {
                         table_cell.property = table_cell
@@ -3825,9 +3857,9 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .margin_right(0, WidthType::Dxa);
                     }
                     let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
-                    if let Some(native) =
-                        native_cell.and_then(|cell| native_table_text::table_cell(cell, anchor))
-                    {
+                    if let Some(native) = native_cell.and_then(|cell| {
+                        native_table_text::table_cell(cell, anchor, minimums.is_some())
+                    }) {
                         table_cell = native;
                     }
                     if let Some(rgb) = native_cell.and_then(native_table_text::background) {
@@ -3837,9 +3869,14 @@ fn docx_table_from_model_with_row_height_and_nested(
                         );
                     }
                     for nested_table in nested_tables {
+                        let origin = source_cell
+                            .filter(|_| positioned_caption)
+                            .map(native_table_text::left)
+                            .unwrap_or(nested_table.bounds.x0);
                         table_cell = table_cell.add_table(docx_table_from_structured_table(
                             nested_table,
-                            nested_table.bounds.x0,
+                            origin,
+                            false,
                         ));
                     }
                     if let Some(after) = after_nested.filter(|paragraphs| !paragraphs.is_empty()) {
@@ -3847,7 +3884,12 @@ fn docx_table_from_model_with_row_height_and_nested(
                             table_cell = table_cell.add_paragraph(paragraph);
                         }
                     } else if has_nested_tables {
-                        table_cell = table_cell.add_paragraph(Paragraph::new());
+                        let trailing = if minimums.is_some() {
+                            page_end::empty_page(None)
+                        } else {
+                            Paragraph::new()
+                        };
+                        table_cell = table_cell.add_paragraph(trailing);
                     }
                     if cell.grid_span > 1 {
                         table_cell = table_cell.grid_span(cell.grid_span);
@@ -3876,9 +3918,8 @@ fn docx_table_from_model_with_row_height_and_nested(
             if parent.is_some() {
                 table_row = table_row.cant_split();
             }
-            let row_height_twips = parent
-                .filter(|table| table.nested_tables.is_empty())
-                .and_then(|table| table.row_heights_twips.get(row_index))
+            let row_height_twips = measured_row_heights
+                .get(row_index)
                 .copied()
                 .or(row_height_twips);
             if let Some(row_height_twips) = row_height_twips
@@ -3886,7 +3927,7 @@ fn docx_table_from_model_with_row_height_and_nested(
             {
                 table_row = table_row
                     .row_height(row_height_twips)
-                    .height_rule(HeightRule::Exact);
+                    .height_rule(height_rule);
             }
             table_row
         })
@@ -4498,6 +4539,10 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
         source_rule_grid: None,
         row_heights_twips: Vec::new(),
         legacy_source_grid_row_heights: None,
+        source_row_heights_twips: table
+            .source_row_heights_twips
+            .as_ref()
+            .map(|heights| vec![heights.iter().sum()]),
         table: OcrTable::new(vec![vec![String::new()]]),
         cell_underlines: vec![vec![false]],
         cell_alignments: vec![vec![ParagraphAlignment::Left]],
@@ -4969,9 +5014,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
     } else {
         OcrTable::new(cells)
     };
-    let mut geometry = (!horizontal_only && !text_augmented_columns && !allow_top_origin_text_y)
-        .then(|| fractional_table_rules::grid(&parsed.graphics, &xs, &ys, Some(page)))
+    let physical_grid = (!horizontal_only && !text_augmented_columns && !allow_top_origin_text_y)
+        .then(|| fractional_table_rules::physical_grid(&parsed.graphics, &xs, &ys, Some(page)))
         .flatten();
+    let source_row_heights_twips = physical_grid
+        .as_ref()
+        .filter(|_| !has_side_framed_rows)
+        .and_then(|grid| grid.heights(0.0));
+    let mut geometry = physical_grid.filter(|grid| grid.differs_from_projection(&xs, &ys));
     let model = docx_table
         .clone()
         .unwrap_or_else(|| docx_table_model_from_ocr_table(&table));
@@ -5045,6 +5095,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
             }),
         source_rule_grid: geometry,
         legacy_source_grid_row_heights: None,
+        source_row_heights_twips,
         table,
         cell_underlines,
         cell_alignments,
@@ -5807,6 +5858,7 @@ fn infer_positioned_table_from_text_grid_page(
         source_rule_grid: None,
         row_heights_twips,
         legacy_source_grid_row_heights: None,
+        source_row_heights_twips: None,
         table: OcrTable::new(table_rows),
         cell_underlines: Vec::new(),
         cell_alignments: Vec::new(),
