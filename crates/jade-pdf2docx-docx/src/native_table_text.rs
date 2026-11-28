@@ -129,6 +129,68 @@ pub(super) fn paragraphs_around_nested_table(
     Some((paragraphs(above), paragraphs(below)))
 }
 
+/// 同じ高さに並ぶ文字でも、原本の文字矩形と子表の全本文を照合して所有を分ける。
+pub(super) fn text_outside_nested_tables(
+    cell: &Cell,
+    children: &[&PositionedTable],
+) -> Option<String> {
+    let runs = cell.single_line_runs.iter().chain(&cell.fallback_runs);
+    if runs.clone().next().is_none() {
+        return None;
+    }
+    let bounds = children
+        .iter()
+        .map(|table| normalized_bounds(positioned_table_layout_bounds(table)))
+        .collect::<Vec<_>>();
+    let mut inside = vec![String::new(); children.len()];
+    let mut outside = String::new();
+    for run in runs {
+        let raw = run.style.source_bounds?;
+        if ![raw.x0, raw.x1, raw.y0, raw.y1]
+            .iter()
+            .all(|v| v.is_finite())
+        {
+            return None;
+        }
+        let text = normalized_bounds(raw);
+        let mut owner = None;
+        for (index, child) in bounds.iter().enumerate() {
+            if text.x0 >= child.x0 - 1.
+                && text.x1 <= child.x1 + 1.
+                && text.y0 >= child.y0 - 1.
+                && text.y1 <= child.y1 + 1.
+            {
+                if owner.replace(index).is_some() {
+                    return None;
+                }
+            } else if text.x0 < child.x1
+                && text.x1 > child.x0
+                && text.y0 < child.y1
+                && text.y1 > child.y0
+            {
+                return None;
+            }
+        }
+        owner
+            .map_or(&mut outside, |index| &mut inside[index])
+            .push_str(&run.text);
+    }
+    children
+        .iter()
+        .zip(&inside)
+        .all(|(child, actual)| {
+            let expected: String = child
+                .table
+                .rows
+                .iter()
+                .flatten()
+                .map(String::as_str)
+                .collect();
+            characters(actual) == characters(&expected)
+        })
+        .then_some(outside)
+}
+
 /// 親表・子表の原点からの余白を段落で保持し、表示行の文字を増やさない。
 fn positioned_caption_paragraphs(
     lines: &[&StructuredTextLine],

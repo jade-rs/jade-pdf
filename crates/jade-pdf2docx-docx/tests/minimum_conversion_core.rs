@@ -3006,6 +3006,51 @@ fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
     }
 }
 
+/// 子表と同じ高さにある親セル本文は、子表文字と同じ文字を含んでも一度ずつ残す。
+#[test]
+fn byte_conversion_keeps_parent_text_beside_child_rows() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 175 125 Tm (Body Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 175 109 Tm (B) Tj ET
+        100 136 m 160 136 l S 100 120 m 160 120 l S 100 104 m 160 104 l S
+        100 104 m 100 136 l S 130 104 m 130 136 l S 160 104 m 160 136 l S
+        BT /F1 7 Tf 1 0 0 1 105 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[content]);
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("beside-nested.pdf", &pdf).unwrap();
+    let output = temp_file_path("minimum_conversion_beside_nested", "docx");
+    fs::write(&output, docx).unwrap();
+    let xml = read_document_xml(&output);
+    let _ = fs::remove_file(output);
+
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+    let child = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
+    let parent_cell = xml[..child].rsplit_once("<w:tc>").unwrap().1;
+    let parent_text = parent_cell
+        .split("<w:t ")
+        .skip(1)
+        .filter_map(|part| {
+            part.split_once('>')
+                .and_then(|(_, text)| text.split_once("</w:t>"))
+        })
+        .map(|(text, _)| text)
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(
+        parent_text.split_whitespace().collect::<Vec<_>>(),
+        ["Body", "Right", "B"],
+        "keep the parent caption, its leading B and the separate B"
+    );
+    assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "{xml}");
+    assert_eq!(xml[child..].matches(">B</w:t>").count(), 1, "{xml}");
+}
+
 /// 子表の上と下の本文を、そのセル内で原本と同じ順序に保つ。
 #[test]
 fn byte_conversion_orders_outer_cell_text_around_a_nested_table() {

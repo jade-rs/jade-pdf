@@ -3769,7 +3769,11 @@ fn docx_table_from_model_with_row_height_and_nested(
                     let native_cell = source_cell.filter(|_| !has_nested_tables);
                     let positioned_caption = minimums.is_some() && nested_paragraphs.is_some();
                     let text = if nested_paragraphs.is_none() {
-                        cell_text_without_nested_tables(cell.text.as_str(), &nested_tables)
+                        cell_text_without_nested_tables(
+                            cell.text.as_str(),
+                            source_cell,
+                            &nested_tables,
+                        )
                     } else {
                         String::new()
                     };
@@ -3956,18 +3960,49 @@ fn docx_table_from_model_with_row_height_and_nested(
     table_opening::keep_with_next(Table::without_borders(rows))
 }
 
-/// 親セル文字列から子表に割り当て済みの文字を除く。
-fn cell_text_without_nested_tables(text: &str, nested_tables: &[&PositionedTable]) -> String {
-    let mut out = text.to_string();
+/// 親セルから、座標または一意な全文で子表へ割り当てを確認した文字だけを除く。
+fn cell_text_without_nested_tables(
+    text: &str,
+    source: Option<&native_table_text::Cell>,
+    nested_tables: &[&PositionedTable],
+) -> String {
+    if nested_tables.is_empty() {
+        return text.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    if let Some(outside) =
+        source.and_then(|cell| native_table_text::text_outside_nested_tables(cell, nested_tables))
+    {
+        return outside.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    let mut out = text.split_whitespace().collect::<Vec<_>>().join(" ");
     for nested_table in nested_tables {
-        for nested_text in nested_table.table.rows.iter().flatten() {
-            let nested_text = nested_text.trim();
-            if !nested_text.is_empty() {
-                out = out.replace(nested_text, "");
-            }
+        let mut child_text = String::new();
+        for cell in nested_table.table.rows.iter().flatten() {
+            let fragment = cell.split_whitespace().collect::<Vec<_>>().join(" ");
+            append_cell_fragment(&mut child_text, &fragment);
+        }
+        if let Some(range) = unique_child_phrase(&out, &child_text) {
+            out.replace_range(range, "");
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// 一意に現れ、前後が原本の空白またはセル端で区切られた子表全文の範囲を返す。
+fn unique_child_phrase(text: &str, phrase: &str) -> Option<std::ops::Range<usize>> {
+    let first = phrase.chars().next()?;
+    let start = text.find(phrase)?;
+    let end = start + phrase.len();
+    // 先頭の一文字から探し直し、同じ句が部分的に重なって繰り返される場合も保留する。
+    if text[start + first.len_utf8()..].contains(phrase) {
+        return None;
+    }
+    (text[..start]
+        .chars()
+        .next_back()
+        .is_none_or(char::is_whitespace)
+        && text[end..].chars().next().is_none_or(char::is_whitespace))
+    .then_some(start..end)
 }
 
 /// セル罫線フラグを DOCX の `w:tcBorders` へ変換する。
@@ -6219,6 +6254,22 @@ fn is_vertical_line(bounds: &ParsedBounds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同じ子表文字が親本文にも現れる場合は、原本座標なしに文字を削除しない。
+    #[test]
+    fn nested_fallback_requires_a_unique_whole_phrase() {
+        assert_eq!(
+            unique_child_phrase("Body Right Detail A B C D", "Detail A B C D"),
+            Some(11..25)
+        );
+        assert_eq!(unique_child_phrase("Body Right", "B"), None);
+        assert_eq!(
+            unique_child_phrase("Alpha Alpha Alpha", "Alpha Alpha"),
+            None
+        );
+        assert_eq!(unique_child_phrase("帳票項目", "項目"), None);
+        assert_eq!(unique_child_phrase("Cafe\u{301}", "Cafe"), None);
+    }
 
     #[test]
     fn ocr_spans_from_docx_model_drops_span_that_crosses_existing_vertical_merge() {
