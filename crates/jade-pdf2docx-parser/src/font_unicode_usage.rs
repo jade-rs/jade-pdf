@@ -3,7 +3,7 @@ use super::{dword, table, word};
 use crate::{ParsedTextElement, decode::DecodeBudget};
 
 /// 全font宣言の検証後、当該fontで実際に使うUnicodeの輪郭を借用lookupする。
-pub(super) fn covers(
+pub(crate) fn covers(
     budget: &DecodeBudget,
     bytes: &[u8],
     name: &str,
