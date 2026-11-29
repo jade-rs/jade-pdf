@@ -224,6 +224,8 @@ fn split(
                     top: edges[index],
                     bottom: edges[index + 1],
                     lines: vec![line.clone()],
+                    // 論理行の細分だけでは、原本の単一物理行の基線を証明しない。
+                    single_source_baseline: None,
                     single_line_runs: line.runs.clone(),
                     fallback_runs: Vec::new(),
                     logical_row_right_anchor: Some(*anchors.as_ref()?.get(source_index)?),
