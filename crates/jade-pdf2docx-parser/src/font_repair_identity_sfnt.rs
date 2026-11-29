@@ -48,15 +48,14 @@ impl<'a> Font<'a> {
             if previous.is_some_and(|previous| previous >= tag)
                 || [
                     b"fvar", b"gvar", b"HVAR", b"MVAR", b"VVAR", b"avar", b"cvar", b"DSIG",
-                    b"CFF ", b"CFF2", b"COLR", b"CPAL", b"CBDT", b"CBLC", b"EBDT", b"EBLC",
-                    b"sbix", b"SVG ",
+                    b"CFF ", b"CFF2", b"COLR", b"CPAL", b"CBDT", b"CBLC", b"sbix", b"SVG ",
                 ]
                 .iter()
                 .any(|bad| tag == *bad)
-                    && !(existing && matches!(tag, b"EBDT" | b"EBLC"))
                 || !existing
                     && [
                         b"GSUB", b"GPOS", b"GDEF", b"kern", b"kerx", b"morx", b"mort", b"feat",
+                        b"EBDT", b"EBLC",
                     ]
                     .iter()
                     .any(|bad| tag == *bad)

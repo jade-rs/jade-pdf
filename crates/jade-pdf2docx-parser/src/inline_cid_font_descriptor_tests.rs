@@ -23,6 +23,25 @@ fn objects(name: &str, font: &[u8]) -> Vec<String> {
     ]
 }
 
+/// 子辞書・配列の参照形だけを変更し、所有関係とprogramは変えない。
+fn descendant_form(objects: &mut Vec<String>, direct: bool, indirect_array: bool) {
+    let child = if direct {
+        let child = objects[5].clone();
+        objects[5] = "<< /Type /OwnedUnused >>".into();
+        child
+    } else {
+        "6 0 R".into()
+    };
+    let array = format!("[{child}]");
+    let replacement = if indirect_array {
+        objects.push(array);
+        format!("{} 0 R", objects.len())
+    } else {
+        array
+    };
+    objects[4] = objects[4].replace("[6 0 R]", &replacement);
+}
+
 /// 外部fontやPDFを保存せず、直接descriptorと正式xrefを持つ一ページを作る。
 fn pdf(name: &str, font: &[u8], replacements: &[(&str, &str)], extra: &[String]) -> Vec<u8> {
     let mut objects = objects(name, font);
@@ -68,19 +87,43 @@ fn direct_descendant_and_direct_descriptor_keep_original_program() {
     let font = program();
     for indirect_array in [false, true] {
         let mut objects = objects("OwnedDirect", &font);
-        let descriptor = objects[5].clone();
-        objects[5] = "<< /Type /OwnedUnused >>".into();
-        let replacement = if indirect_array {
-            objects.push(format!("[{descriptor}]"));
-            "9 0 R".into()
-        } else {
-            format!("[{descriptor}]")
-        };
-        objects[4] = objects[4].replace("[6 0 R]", &replacement);
+        descendant_form(&mut objects, true, indirect_array);
         let input = encode(&objects, &font);
         let parsed = crate::parse_pdf_bytes("owned-direct-descendant.pdf", &input).unwrap();
         assert_eq!(parsed.embedded_fonts.len(), 1);
         assert_eq!(parsed.embedded_fonts[0].bytes, font);
+    }
+}
+
+/// 直接子辞書も、PDF escapeを復号したWord名の衝突や配列の共有を推測で解決しない。
+#[test]
+fn descendant_forms_reject_ambiguous_names_and_shared_arrays() {
+    let font = program();
+    for direct in [false, true] {
+        for indirect_array in [false, true] {
+            let mut source = objects("OwnedDirect", &font);
+            descendant_form(&mut source, direct, indirect_array);
+            source.push(
+                "<< /Type /FontDescriptor /FontName /owne#64direct /Flags 4 /FontFile2 8 0 R >>"
+                    .into(),
+            );
+            let parsed =
+                crate::parse_pdf_bytes("owned-inline-name-collision.pdf", &encode(&source, &font))
+                    .unwrap();
+            assert!(
+                parsed.embedded_fonts.is_empty(),
+                "{direct} {indirect_array}"
+            );
+        }
+    }
+    for direct in [false, true] {
+        let mut source = objects("OwnedDirect", &font);
+        descendant_form(&mut source, direct, true);
+        source.push(source[4].replace("/BaseFont /OwnedDirect", "/BaseFont /OtherOwner"));
+        let parsed =
+            crate::parse_pdf_bytes("owned-shared-inline-array.pdf", &encode(&source, &font))
+                .unwrap();
+        assert!(parsed.embedded_fonts.is_empty(), "{direct}");
     }
 }
 
@@ -229,12 +272,25 @@ proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(32))]
     /// 任意のASCII familyでも直接descriptorの同じ元programと字形を保持する。
     #[test]
-    fn arbitrary_name_preserves_the_same_source_program(suffix in "[A-Za-z]{1,20}") {
+    fn arbitrary_name_preserves_the_same_source_program(suffix in "[A-Za-z]{1,20}", direct in any::<bool>(), indirect_array in any::<bool>()) {
         let name = format!("Owned{suffix}");
         let font = program();
-        let parsed = crate::parse_pdf_bytes("owned-inline-CID.pdf", &pdf(&name, &font, &[], &[])).unwrap();
+        let mut source = objects(&name, &font);
+        descendant_form(&mut source, direct, indirect_array);
+        let parsed = crate::parse_pdf_bytes("owned-inline-CID.pdf", &encode(&source, &font)).unwrap();
         prop_assert_eq!(parsed.embedded_fonts.len(), 1);
         prop_assert_eq!(&parsed.embedded_fonts[0].font_name, &name);
         prop_assert_eq!(&parsed.embedded_fonts[0].bytes, &font);
+    }
+
+    /// 辞書の配置にかかわらず、実CIDの元advanceと異なるPDF幅を拒否する。
+    #[test]
+    fn arbitrary_incompatible_width_keeps_fallback(width in (0u16..=2000).prop_filter("original advance differs", |width| *width != 1000), direct in any::<bool>(), indirect_array in any::<bool>()) {
+        let font = program();
+        let mut source = objects("OwnedDirect", &font);
+        source[5] = source[5].replace("/W [1 [1000]]", &format!("/W [1 [{width}]]"));
+        descendant_form(&mut source, direct, indirect_array);
+        let parsed = crate::parse_pdf_bytes("owned-inline-CID-width.pdf", &encode(&source, &font)).unwrap();
+        prop_assert!(parsed.embedded_fonts.is_empty());
     }
 }
