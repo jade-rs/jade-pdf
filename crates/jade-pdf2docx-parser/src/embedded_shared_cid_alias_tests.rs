@@ -158,6 +158,39 @@ fn different_unicode_scalars_can_share_one_original_alias_glyph() {
     }
 }
 
+/// 親だけが別名で、子は共有descriptorの正式名を保つ場合も元gidを失わない。
+#[test]
+fn alias_parent_can_keep_the_canonical_descendant_name() {
+    let (mut objects, original) = shared_alias_objects(2, 0x672c, false);
+    objects[10] = objects[10].replace("GHIJKL+OwnedCID", "ABCDEF+OwnedCID");
+    let parsed = crate::parse_pdf_bytes(
+        "owned-canonical-descendant.pdf",
+        &encode_alias_pdf(&objects, &original),
+    )
+    .unwrap();
+    assert_eq!(parsed.embedded_fonts.len(), 2);
+    for font in &parsed.embedded_fonts {
+        assert_eq!(cmap_gid(&font.bytes, 0x65e5), 1);
+        assert_eq!(cmap_gid(&font.bytes, 0x672c), 2);
+        assert_eq!(table(&font.bytes, b"glyf"), table(&original, b"glyf"));
+    }
+}
+
+/// 同じfamilyというだけでは、親名と正式descriptor名以外の子名を推測しない。
+#[test]
+fn unknown_descendant_name_does_not_inherit_alias_identity() {
+    for name in ["ZZZZZZ+OwnedCID", "ABCDEF+OtherFace"] {
+        let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
+        objects[10] = objects[10].replace("GHIJKL+OwnedCID", name);
+        let parsed = crate::parse_pdf_bytes(
+            "owned-unknown-descendant.pdf",
+            &encode_alias_pdf(&objects, &program),
+        )
+        .unwrap();
+        assert!(parsed.embedded_fonts.is_empty());
+    }
+}
+
 /// 同じUnicodeを異なる元gidへ結び付けるalias群を、一つのWord書体へ統合しない。
 #[test]
 fn conflicting_alias_unicode_mapping_remains_unusable() {
@@ -240,6 +273,21 @@ fn public_alias_recovery_obeys_zero_font_budget() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 子の正式名・別名表記と描画順序によらず、両親の独立したToUnicodeを保つ。
+    #[test]
+    fn canonical_or_alias_descendant_keeps_each_parent_mapping(canonical in any::<bool>(), reverse in any::<bool>(), unicode in 0x4e00u16..0x65e5) {
+        let (mut objects, program) = shared_alias_objects(2, unicode, reverse);
+        if canonical {
+            objects[10] = objects[10].replace("GHIJKL+OwnedCID", "ABCDEF+OwnedCID");
+        }
+        let parsed = crate::parse_pdf_bytes("owned-descendant-name-order.pdf", &encode_alias_pdf(&objects, &program)).unwrap();
+        prop_assert_eq!(parsed.embedded_fonts.len(), 2);
+        for font in &parsed.embedded_fonts {
+            prop_assert_eq!(cmap_gid(&font.bytes, 0x65e5), 1);
+            prop_assert_eq!(cmap_gid(&font.bytes, unicode), 2);
+        }
+    }
+
     /// PDF名escape・大文字小文字・描画順序によらず、矛盾するWord aliasを公開しない。
     #[test]
     fn word_alias_collision_is_unambiguous(escaped in any::<bool>(), lowercase in any::<bool>(), reverse in any::<bool>()) {
