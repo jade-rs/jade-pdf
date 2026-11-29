@@ -275,18 +275,23 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
     if pages.len() < 2 {
         return plan;
     }
+    // 比較対象の高さは行の探索ごとに引き直さず、同じ原本ページの全候補に再利用する。
+    let pages_with_height = pages
+        .iter()
+        .filter_map(|page| page_height(parsed, page.page).map(|height| (page, height)))
+        .collect::<Vec<_>>();
     for header in [true, false] {
-        let boundary = |page, line: &StructuredTextLine| {
+        let boundary = |height, line: &StructuredTextLine| {
             if header {
-                is_pdf_header_line(parsed, page, line)
+                line.top_y >= height * 0.88
             } else {
-                is_pdf_footer_line(parsed, page, line)
+                line.top_y <= height * 0.12
             }
         };
         let mut counts: BTreeMap<String, BTreeSet<usize>> = BTreeMap::new();
-        for page in pages {
+        for &(page, height) in &pages_with_height {
             for line in &page.lines {
-                if !line.text.trim().is_empty() && boundary(page.page, line) {
+                if boundary(height, line) && !line.text.trim().is_empty() {
                     counts
                         .entry(line.text.trim().into())
                         .or_default()
@@ -301,9 +306,9 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
             continue;
         };
         let mut profiles = BTreeMap::new();
-        for page in pages {
+        for &(page, height) in &pages_with_height {
             for line in &page.lines {
-                if line.text.trim() == text && boundary(page.page, line) {
+                if boundary(height, line) && line.text.trim() == text {
                     profiles
                         .entry(profile(line))
                         .or_insert_with(BTreeSet::new)
@@ -311,11 +316,11 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
                 }
             }
         }
-        for page in pages {
+        for &(page, height) in &pages_with_height {
             let Some(line) = page
                 .lines
                 .iter()
-                .filter(|line| line.text.trim() == text && boundary(page.page, line))
+                .filter(|line| boundary(height, line) && line.text.trim() == text)
                 .filter(|line| profiles[&profile(line)].len() >= 2)
                 .max_by_key(|line| profiles[&profile(line)].len())
             else {
