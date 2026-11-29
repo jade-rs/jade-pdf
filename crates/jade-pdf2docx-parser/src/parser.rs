@@ -3280,10 +3280,15 @@ fn extract_embedded_truetype_fonts(
         return Default::default();
     };
     let stream_offsets = stream_object_offsets(decode_budget, bytes);
+    let cmap_by_font_object =
+        font_object_tounicode_cmaps(decode_budget, bytes, &source, &stream_offsets);
     let descriptor_mappings =
-        font_descriptor_tounicode_mappings(decode_budget, bytes, &source, &stream_offsets);
+        font_descriptor_cmaps::build(decode_budget, source.as_bytes(), |number| {
+            cmap_by_font_object.get(&number)
+        });
     let mut legacy_objects = None;
-    embedded_fonts::build_with_fallback(
+    let mut shared_objects = None;
+    embedded_fonts::build_with_source_aliases(
         decode_budget,
         source.as_bytes(),
         |number| embedded_font_payload(decode_budget, bytes, number, &stream_offsets),
@@ -3315,10 +3320,26 @@ fn extract_embedded_truetype_fonts(
                 payload,
             )
         },
+        |descriptor, program| {
+            if shared_objects.is_none() {
+                shared_objects = Some(crate::object_index::build(
+                    decode_budget,
+                    source.as_bytes(),
+                )?);
+            }
+            crate::font_repair::repair_shared_identity_cid_aliases(
+                decode_budget,
+                shared_objects.as_ref()?,
+                descriptor,
+                program,
+                |number| cmap_by_font_object.get(&number),
+            )
+        },
     )
 }
 
 /// Font objectのDescriptor参照と個別ToUnicode CMapを対応付ける。
+#[cfg(test)]
 fn font_descriptor_tounicode_mappings(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
@@ -3380,7 +3401,7 @@ fn sfnt_font_signature_is_supported(bytes: &[u8]) -> bool {
 
 /// sfntの埋め込み可否を表す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SfntEmbeddingPermission {
+pub(crate) enum SfntEmbeddingPermission {
     /// installableまたはeditable embeddingが明示されている。
     Allowed,
     /// restricted、bitmap-only、または不正なtable構造である。
@@ -3390,7 +3411,7 @@ enum SfntEmbeddingPermission {
 }
 
 /// OS/2 fsTypeからDOCXへの埋め込み可否を判定する。
-fn sfnt_embedding_permission(bytes: &[u8]) -> SfntEmbeddingPermission {
+pub(crate) fn sfnt_embedding_permission(bytes: &[u8]) -> SfntEmbeddingPermission {
     let Some(num_tables) = read_be_u16(bytes, 4).map(usize::from) else {
         return SfntEmbeddingPermission::Prohibited;
     };

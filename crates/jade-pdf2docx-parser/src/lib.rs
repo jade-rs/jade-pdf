@@ -25,6 +25,7 @@ mod form_operands;
 mod form_storage;
 mod form_text_state;
 mod glyph_names;
+mod identity_cid_aliases;
 mod identity_cid_font;
 mod image_color_space;
 mod image_filter;

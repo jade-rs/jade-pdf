@@ -7,6 +7,9 @@ use crate::{
 
 #[path = "font_repair_identity_sfnt.rs"]
 mod sfnt;
+#[path = "font_repair_shared_cid.rs"]
+mod shared;
+pub(crate) use shared::repair as repair_shared;
 
 /// 原本の全対応を検証した後、同じglyph IDを使うUnicode cmapとchecksumを生成する。
 pub(crate) fn repair(

@@ -140,7 +140,7 @@ pub(crate) fn for_descriptor<'a>(
 }
 
 /// 間接配列も最大32段で解決し、唯一の世代0参照だけを受け付ける。
-fn single_descendant<'a>(objects: &Objects<'a>, mut value: &'a [u8]) -> Option<u32> {
+pub(crate) fn single_descendant<'a>(objects: &Objects<'a>, mut value: &'a [u8]) -> Option<u32> {
     let mut seen = [0u32; 32];
     let mut count = 0;
     while let Some((number, generation)) = metadata::reference_with_generation(value) {
@@ -178,19 +178,19 @@ fn single_descendant<'a>(objects: &Objects<'a>, mut value: &'a [u8]) -> Option<u
 }
 
 /// 参照値全体を解析し、未確認世代と番号0を除く。
-fn reference(dictionary: &[u8], key: &[u8]) -> Option<u32> {
+pub(crate) fn reference(dictionary: &[u8], key: &[u8]) -> Option<u32> {
     let (number, generation) =
         metadata::value(dictionary, key).and_then(metadata::reference_with_generation)?;
     (number != 0 && generation == 0).then_some(number)
 }
 
 /// 値全体が一つの指定PDF名であることを確認する。
-fn name(dictionary: &[u8], key: &[u8], expected: &[u8]) -> bool {
+pub(crate) fn name(dictionary: &[u8], key: &[u8], expected: &[u8]) -> bool {
     metadata::value(dictionary, key).is_some_and(|value| metadata::is_name(value, expected))
 }
 
 /// 重複したescape名も含め、完全な辞書の重要属性を一意にする。
-fn unique(dictionary: &[u8], keys: &[&[u8]]) -> bool {
+pub(crate) fn unique(dictionary: &[u8], keys: &[&[u8]]) -> bool {
     metadata::dictionary_entries_complete(dictionary)
         && keys.iter().all(|key| {
             metadata::entries(dictionary).is_some_and(|entries| {
@@ -203,7 +203,7 @@ fn unique(dictionary: &[u8], keys: &[&[u8]]) -> bool {
 }
 
 /// 名前を配列へ複製せず復号し、不正escape同士も同じ名前と見なさない。
-fn same_name(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn same_name(left: &[u8], right: &[u8]) -> bool {
     let mut a = syntax::Lexer {
         bytes: left,
         cursor: 0,

@@ -59,6 +59,7 @@ pub(super) fn build(
 }
 
 /// 検証済みの原本streamを持つ呼出し元だけに、名前欠落時の復元を任せる。
+#[cfg(test)]
 pub(super) fn build_with_fallback(
     budget: &DecodeBudget,
     source: &[u8],
@@ -66,7 +67,35 @@ pub(super) fn build_with_fallback(
     mut mapping: impl FnMut(u32) -> ToUnicodeCMap,
     mut fallback: impl FnMut(&[u8], &mut dyn FnMut(u32) -> Option<Vec<u8>>) -> Option<(String, Vec<u8>)>,
 ) -> Vec<ParsedEmbeddedFont> {
-    collect(budget, source, &mut payload, &mut mapping, &mut fallback).unwrap_or_default()
+    collect(
+        budget,
+        source,
+        &mut payload,
+        &mut mapping,
+        &mut fallback,
+        &mut |_, _| None,
+    )
+    .unwrap_or_default()
+}
+
+/// 完成mapのないsubsetに限り、別途検証した共有別名群を既存候補と同じ予算で受け取る。
+pub(super) fn build_with_source_aliases(
+    budget: &DecodeBudget,
+    source: &[u8],
+    mut payload: impl FnMut(u32) -> Option<Vec<u8>>,
+    mut mapping: impl FnMut(u32) -> ToUnicodeCMap,
+    mut fallback: impl FnMut(&[u8], &mut dyn FnMut(u32) -> Option<Vec<u8>>) -> Option<(String, Vec<u8>)>,
+    mut shared: impl FnMut(u32, &[u8]) -> Option<Vec<ParsedEmbeddedFont>>,
+) -> Vec<ParsedEmbeddedFont> {
+    collect(
+        budget,
+        source,
+        &mut payload,
+        &mut mapping,
+        &mut fallback,
+        &mut shared,
+    )
+    .unwrap_or_default()
 }
 
 /// どの保存・取得・修復段階で停止しても部分候補/出力を公開しない。
@@ -79,6 +108,7 @@ fn collect(
         &[u8],
         &mut dyn FnMut(u32) -> Option<Vec<u8>>,
     ) -> Option<(String, Vec<u8>)>,
+    shared: &mut impl FnMut(u32, &[u8]) -> Option<Vec<ParsedEmbeddedFont>>,
 ) -> Option<Vec<ParsedEmbeddedFont>> {
     if budget.is_stopped() {
         return None;
@@ -164,6 +194,21 @@ fn collect(
         descriptor,
     } in candidates
     {
+        if mapping.is_empty()
+            && name.as_bytes().get(6) == Some(&b'+')
+            && sfnt_embedding_permission(&bytes) == SfntEmbeddingPermission::Allowed
+            && !crate::font_validation::subset_unicode_cmap_is_complete(&bytes)
+        {
+            let group = shared(descriptor, &bytes);
+            if budget.is_stopped() {
+                return None;
+            }
+            if let Some(mut group) = group {
+                prepare_fonts(budget, &mut fonts, group.len())?;
+                fonts.append(&mut group);
+                continue;
+            }
+        }
         let bytes = reusable(
             budget,
             &name,
@@ -177,13 +222,36 @@ fn collect(
             return None;
         }
         if let Some(bytes) = bytes {
+            prepare_fonts(budget, &mut fonts, 1)?;
             fonts.push(ParsedEmbeddedFont {
                 font_name: name,
                 bytes,
             });
         }
     }
+    fonts.sort_unstable_by(|left, right| left.font_name.cmp(&right.font_name));
     Some(fonts)
+}
+
+/// 別名展開後も件数を制限し、完成配列の拡張を確保前にmetadata予算へ数える。
+fn prepare_fonts(
+    budget: &DecodeBudget,
+    fonts: &mut Vec<ParsedEmbeddedFont>,
+    additional: usize,
+) -> Option<()> {
+    let count = fonts.len().checked_add(additional)?;
+    budget.check_embedded_font_count(count)?;
+    if count > fonts.capacity() {
+        let capacity = fonts
+            .capacity()
+            .saturating_mul(2)
+            .max(count)
+            .min(MAX_EMBEDDED_FONT_COUNT);
+        let mut grown = budget.metadata_vector(capacity)?;
+        grown.append(fonts);
+        *fonts = grown;
+    }
+    Some(())
 }
 
 /// 既存の許可・subset検査を保ち、確認済みsymbolic MacとIdentity CIDの対応だけを復元する。
