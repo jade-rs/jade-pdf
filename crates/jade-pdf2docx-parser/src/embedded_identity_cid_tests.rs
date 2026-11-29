@@ -1,0 +1,264 @@
+//! 原本CIDとglyph IDが同じで、Unicode cmapだけが欠けた日本語subsetを検証する。
+use super::{DecodeBudget, ParseLimits, embedded_fonts, font_descriptor_cmaps, text};
+use proptest::prelude::*;
+
+#[path = "../../jade-pdf2docx-docx/src/layout_space/writer.rs"]
+mod owned_writer;
+
+/// 同一のCIDFontを一つのType0だけが所有する、明示Identity-Hの原本metadata。
+const SOURCE: &[u8] = b"1 0 obj << /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+OwnedCID /Encoding /Identity-H /DescendantFonts [2 0 R] /ToUnicode 5 0 R >> endobj\n2 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+OwnedCID /FontDescriptor 3 0 R /CIDToGIDMap /Identity /DW 1000 /W [1 [1000]] >> endobj\n3 0 obj << /Type /FontDescriptor /FontName /ABCDEF+OwnedCID /Flags 4 /FontFile2 4 0 R >> endobj";
+
+/// 単一の明示二byte CIDだけを、指定した一つのUnicode BMP scalarへ結び付ける。
+fn mapping(unicode: u16) -> crate::text::ToUnicodeCMap {
+    let raw = format!(
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar <0001> <{unicode:04X}> endbfchar"
+    );
+    text::parse_tounicode_body(&DecodeBudget::default(), raw.as_bytes())
+}
+
+/// 原本metadata・font program・完成CMapを既存のfont collectorへ渡す。
+fn reuse(source: &[u8], bytes: &[u8], unicode: u16) -> Vec<crate::ParsedEmbeddedFont> {
+    let cmap = mapping(unicode);
+    let budget = DecodeBudget::default();
+    let fonts = embedded_fonts::build(
+        &budget,
+        source,
+        |number| (number == 4).then(|| bytes.to_vec()),
+        |descriptor| {
+            assert_eq!(descriptor, 3);
+            cmap.clone()
+        },
+    );
+    budget.check().unwrap();
+    fonts
+}
+
+/// 所有矩形をgid1へ移し、PDFで省略可能なcmapだけを取り除いた有効なTrueTypeを作る。
+fn owned_cid_font() -> Vec<u8> {
+    let mut original = owned_writer::encode("OwnedCID");
+    let loca = table_offset(&original, b"loca");
+    original[loca + 2..loca + 4].fill(0);
+    let hhea = table_offset(&original, b"hhea");
+    original[hhea + 14..hhea + 16].copy_from_slice(&500u16.to_be_bytes());
+    let count = usize::from(word(&original, 4));
+    let mut tables = Vec::new();
+    for index in 0..count {
+        let at = 12 + index * 16;
+        let tag: [u8; 4] = original[at..at + 4].try_into().unwrap();
+        if tag != *b"cmap" {
+            let mut data = table(&original, &tag).to_vec();
+            if tag == *b"head" {
+                data[8..12].fill(0);
+            }
+            tables.push((tag, data));
+        }
+    }
+    let count = tables.len();
+    let power = count.next_power_of_two() / 2;
+    let mut bytes = vec![0; 12 + count * 16];
+    bytes[..4].copy_from_slice(&[0, 1, 0, 0]);
+    for (at, value) in [
+        (4, count as u16),
+        (6, (power * 16) as u16),
+        (8, power.trailing_zeros() as u16),
+        (10, ((count - power) * 16) as u16),
+    ] {
+        bytes[at..at + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    for (index, (tag, data)) in tables.iter().enumerate() {
+        let at = 12 + index * 16;
+        let offset = bytes.len();
+        bytes[at..at + 4].copy_from_slice(tag);
+        for (relative, value) in [
+            (4, checksum(data)),
+            (8, offset as u32),
+            (12, data.len() as u32),
+        ] {
+            bytes[at + relative..at + relative + 4].copy_from_slice(&value.to_be_bytes());
+        }
+        bytes.extend(data);
+        bytes.resize(bytes.len().next_multiple_of(4), 0);
+    }
+    let head = table_offset(&bytes, b"head");
+    let adjustment = 0xb1b0afbau32.wrapping_sub(checksum(&bytes));
+    bytes[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
+    assert_eq!(checksum(&bytes), 0xb1b0afba);
+    bytes
+}
+
+/// 所有fixtureのbig-endian wordを独立に読む。
+fn word(bytes: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes(bytes[at..at + 2].try_into().unwrap())
+}
+
+/// 所有fixtureのdirectoryから指定tableの先頭を読む。
+fn table_offset(bytes: &[u8], tag: &[u8; 4]) -> usize {
+    (0..usize::from(word(bytes, 4)))
+        .find_map(|index| {
+            let at = 12 + index * 16;
+            (&bytes[at..at + 4] == tag)
+                .then(|| u32::from_be_bytes(bytes[at + 8..at + 12].try_into().unwrap()) as usize)
+        })
+        .unwrap()
+}
+
+/// tableの長さをdirectoryから読み、paddingを除く原本payloadを比較する。
+fn table<'a>(bytes: &'a [u8], tag: &[u8; 4]) -> &'a [u8] {
+    let offset = table_offset(bytes, tag);
+    let at = (0..usize::from(word(bytes, 4)))
+        .map(|index| 12 + index * 16)
+        .find(|&at| &bytes[at..at + 4] == tag)
+        .unwrap();
+    let length = u32::from_be_bytes(bytes[at + 12..at + 16].try_into().unwrap()) as usize;
+    &bytes[offset..offset + length]
+}
+
+/// SFNTのpaddingをゼロとしたword総和を独立に計算する。
+fn checksum(bytes: &[u8]) -> u32 {
+    bytes.chunks(4).fold(0u32, |sum, chunk| {
+        let mut word = [0; 4];
+        word[..chunk.len()].copy_from_slice(chunk);
+        sum.wrapping_add(u32::from_be_bytes(word))
+    })
+}
+
+/// 元の矩形・gid・字幅・名前を残し、明示Unicodeから同じgidへ到達できるようにする。
+#[test]
+fn identity_cid_subset_recovers_its_explicit_unicode_glyph() {
+    let bytes = owned_cid_font();
+    assert!(!crate::font_validation::subset_unicode_cmap_is_complete(
+        &bytes
+    ));
+    let fonts = reuse(SOURCE, &bytes, 0x65e5);
+    assert_eq!(
+        fonts.len(),
+        1,
+        "a verified source CID glyph must remain reusable"
+    );
+    assert_eq!(fonts[0].font_name, "ABCDEF+OwnedCID");
+    let restored = &fonts[0].bytes;
+    assert!(crate::font_validation::subset_unicode_cmap_is_complete(
+        restored
+    ));
+    assert_eq!(checksum(restored), 0xb1b0afba);
+    for tag in [b"glyf", b"loca", b"hmtx", b"name", b"OS/2", b"maxp"] {
+        assert_eq!(table(restored, tag), table(&bytes, tag));
+    }
+    let cmap = table(restored, b"cmap");
+    let offset = (0..usize::from(word(cmap, 2)))
+        .find_map(|index| {
+            let at = 4 + index * 8;
+            (word(cmap, at) == 3 && word(cmap, at + 2) == 1)
+                .then(|| u32::from_be_bytes(cmap[at + 4..at + 8].try_into().unwrap()) as usize)
+        })
+        .unwrap();
+    let sub = &cmap[offset..];
+    assert_eq!(word(sub, 0), 4);
+    let segments = usize::from(word(sub, 6)) / 2;
+    assert_eq!(word(sub, 14), 0x65e5);
+    assert_eq!(0x65e5u16.wrapping_add(word(sub, 16 + segments * 4)), 1);
+}
+
+/// Type0の完成mapを、直接・間接の単一DescendantFontsを介して同じdescriptorへ共有する。
+#[test]
+fn type0_mapping_reaches_its_unique_cid_descriptor() {
+    let map = mapping(0x65e5);
+    for source in [
+        SOURCE.to_vec(),
+        String::from_utf8(SOURCE.to_vec())
+            .unwrap()
+            .replace("/DescendantFonts [2 0 R]", "/DescendantFonts 6 0 R")
+            .into_bytes()
+            .into_iter()
+            .chain(b"\n6 0 obj [2 0 R] endobj".iter().copied())
+            .collect(),
+    ] {
+        let budget = DecodeBudget::default();
+        let maps =
+            font_descriptor_cmaps::build(&budget, &source, |number| (number == 1).then_some(&map));
+        assert!(
+            maps.get(&3)
+                .is_some_and(|value| value.shares_storage_with(&map))
+        );
+        budget.check().unwrap();
+    }
+}
+
+/// 不確かなencoding・種別・共有所有・PDF字幅を、新たな字形対応の根拠にしない。
+#[test]
+fn ambiguous_identity_cid_contexts_keep_the_existing_fallback() {
+    let bytes = owned_cid_font();
+    let original = String::from_utf8(SOURCE.to_vec()).unwrap();
+    for (from, to) in [
+        ("/Identity-H", "/Identity-V"),
+        ("/CIDFontType2", "/CIDFontType0"),
+        ("/CIDToGIDMap /Identity", "/CIDToGIDMap 9 0 R"),
+        ("/CIDToGIDMap /Identity", ""),
+        ("/Flags 4", "/Flags 36"),
+        ("/DescendantFonts [2 0 R]", "/DescendantFonts [2 1 R]"),
+        ("/DescendantFonts [2 0 R]", "/DescendantFonts [2 0 R 2 0 R]"),
+        ("/W [1 [1000]]", "/W [1 [990]]"),
+        ("/W [1 [1000]]", "/W [1 [1e3]]"),
+        (
+            "/Encoding /Identity-H",
+            "/Encoding /Identity-H /#45ncoding /Identity-H",
+        ),
+    ] {
+        assert!(reuse(original.replace(from, to).as_bytes(), &bytes, 0x65e5).is_empty());
+    }
+    let shared = format!(
+        "{original}\n7 0 obj << /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+OwnedCID /Encoding /Identity-H /DescendantFonts [2 0 R] /ToUnicode 5 0 R >> endobj"
+    );
+    assert!(reuse(shared.as_bytes(), &bytes, 0x65e5).is_empty());
+}
+
+/// 元の輪郭を持たないgidや、未許可のfontをUnicode表だけで昇格させない。
+#[test]
+fn missing_glyphs_and_restricted_permissions_stay_unusable() {
+    let bytes = owned_cid_font();
+    let map = text::parse_tounicode_body(
+        &DecodeBudget::default(),
+        b"1 begincodespacerange <0000> <FFFF> endcodespacerange\n1 beginbfchar <0002> <65E5> endbfchar",
+    );
+    assert!(
+        embedded_fonts::build(
+            &DecodeBudget::default(),
+            SOURCE,
+            |_| Some(bytes.clone()),
+            |_| map.clone()
+        )
+        .is_empty()
+    );
+    let mut restricted = bytes;
+    let os2 = table_offset(&restricted, b"OS/2");
+    restricted[os2 + 8..os2 + 10].copy_from_slice(&2u16.to_be_bytes());
+    assert!(reuse(SOURCE, &restricted, 0x65e5).is_empty());
+}
+
+/// 修復後のfont配列を予約できなければ、候補も部分cmapも公開しない。
+#[test]
+fn identity_cid_repair_obeys_the_shared_font_budget() {
+    let bytes = owned_cid_font();
+    let map = mapping(0x65e5);
+    let budget = DecodeBudget::new(&ParseLimits {
+        max_total_embedded_font_bytes: 0,
+        ..Default::default()
+    });
+    assert!(
+        embedded_fonts::build(&budget, SOURCE, |_| Some(bytes.clone()), |_| map.clone()).is_empty()
+    );
+    assert!(budget.is_stopped());
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    /// CJK scalarの値で輪郭やgidが変わらず、PDFが明示した対応だけを追加する。
+    #[test]
+    fn explicit_cjk_scalar_preserves_the_source_outline(unicode in 0x4e00u16..0x9fff) {
+        let bytes = owned_cid_font();
+        let fonts = reuse(SOURCE, &bytes, unicode);
+        prop_assert_eq!(fonts.len(), 1);
+        prop_assert_eq!(table(&fonts[0].bytes, b"glyf"), table(&bytes, b"glyf"));
+        prop_assert_eq!(table(&fonts[0].bytes, b"loca"), table(&bytes, b"loca"));
+    }
+}
