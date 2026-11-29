@@ -98,6 +98,60 @@ fn scoped_aliases_do_not_revive_ambiguous_tracking() {
     );
 }
 
+/// 別名の更新後も、元のページ・座標・本文・fontを変えた要素には字間を渡さない。
+#[test]
+fn scoped_tracking_requires_the_unchanged_source_key() {
+    let (parsed, spacing) = crate::parse_pdf_bytes_for_word_with_spacing(
+        "owned-scoped-cjk-key.pdf",
+        &source(1.25, false, false),
+        &crate::ParseOptions::default(),
+    )
+    .unwrap();
+    assert_spacing(&parsed, &spacing, 25);
+    let original = &parsed.text_elements[0];
+    for change in 0..7 {
+        let mut altered = original.clone();
+        match change {
+            0 => altered.page += 1,
+            1 => altered.bounds.x0 = f32::from_bits(altered.bounds.x0.to_bits() + 1),
+            2 => altered.baseline_y = Some(altered.baseline_y.unwrap() + 0.01),
+            3 => altered.font_size += 0.01,
+            4 => altered.text.push('日'),
+            5 => altered.font_name = Some("OwnedSharedCJK".into()),
+            _ => altered.font_name = original.font_name.as_ref().map(|name| name.to_lowercase()),
+        }
+        assert_eq!(spacing.get(&altered), None, "changed field {change}");
+    }
+}
+
+/// 停止した共有予算で別名を変更しても、確定済みの字間キーを破壊しない。
+#[test]
+fn stopped_budget_does_not_mutate_tracking_font_keys() {
+    let (parsed, mut spacing) = crate::parse_pdf_bytes_for_word_with_spacing(
+        "owned-scoped-cjk-stopped.pdf",
+        &source(1.25, false, false),
+        &crate::ParseOptions::default(),
+    )
+    .unwrap();
+    let element = &parsed.text_elements[0];
+    let budget = crate::decode::DecodeBudget::default();
+    assert!(budget.charge_metadata_workspace_bytes(u64::MAX).is_none());
+    assert_eq!(
+        spacing.rename_font_for_page(
+            &budget,
+            element.page,
+            element.font_name.as_deref().unwrap(),
+            "OtherProgram",
+        ),
+        None
+    );
+    assert_eq!(spacing.get(element), Some(25));
+    assert!(matches!(
+        budget.check(),
+        Err(crate::ParseError::ResourceLimit { .. })
+    ));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// ページの順序と詰め・拡げを変えても、元のTcを別ページへ転用しない。
