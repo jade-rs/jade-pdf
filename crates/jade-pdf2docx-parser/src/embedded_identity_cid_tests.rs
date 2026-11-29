@@ -251,6 +251,37 @@ fn identity_cid_repair_obeys_the_shared_font_budget() {
     assert!(budget.is_stopped());
 }
 
+/// 完成cmapがあっても、実際に抽出した別の可視文字を未使用と読み替えない。
+#[test]
+fn repaired_cid_font_must_cover_actual_visible_unicode() {
+    for (text, retained) in [("日", true), ("日本", false)] {
+        let mut fonts = reuse(SOURCE, &owned_cid_font(), 0x65e5);
+        let element = crate::ParsedTextElement {
+            source_background: None,
+            baseline_y: Some(100.),
+            page: 0,
+            bounds: crate::ParsedBounds {
+                x0: 20.,
+                y0: 100.,
+                x1: 40.,
+                y1: 110.,
+            },
+            font_size: 10.,
+            font_weight: Some(400),
+            fill_stroke_width: None,
+            font_name: Some("ABCDEF+OwnedCID".into()),
+            fill_color: Some("000000".into()),
+            text: text.into(),
+        };
+        embedded_fonts::retain_actual_subset_coverage(
+            &DecodeBudget::default(),
+            &mut fonts,
+            &[element],
+        );
+        assert_eq!(!fonts.is_empty(), retained, "actual text {text}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// CJK scalarの値で輪郭やgidが変わらず、PDFが明示した対応だけを追加する。
