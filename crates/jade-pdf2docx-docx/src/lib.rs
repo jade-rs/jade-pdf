@@ -79,6 +79,7 @@ mod fractional_table_rules;
 mod html_table;
 mod image_anchor;
 mod inline_baseline;
+mod inline_fractions;
 mod inline_script_rows;
 mod leading_table_paragraphs;
 mod native_baseline;
@@ -1884,14 +1885,21 @@ fn text_lines_by_page_from_pdf_text_elements(
             if texts.is_empty() && !has_tables && !has_images {
                 return None;
             }
-            texts.sort_by(|a, b| {
+            let text_order = |a: &&ParsedTextElement, b: &&ParsedTextElement| {
                 native_baseline::line_y(b)
                     .total_cmp(&native_baseline::line_y(a))
                     .then(a.bounds.x0.total_cmp(&b.bounds.x0))
-            });
+            };
+            texts.sort_by(text_order);
             let page_width = page_width_for_layout(parsed, page, &texts);
             let mut page_graphics = table_rule_topology::page(parsed, page);
             body_table_rules::remove_outer_frames(&mut page_graphics, positioned_tables);
+            let fractions =
+                inline_fractions::recover(&mut texts, &mut page_graphics, &parsed.embedded_fonts);
+            if !fractions.is_empty() {
+                texts.extend(&fractions);
+                texts.sort_by(text_order);
+            }
             let mut rows: Vec<Vec<&ParsedTextElement>> = Vec::new();
             for text in texts {
                 // baseline の降順では、新しい行に達した後に前の行の許容範囲へ戻らない。
