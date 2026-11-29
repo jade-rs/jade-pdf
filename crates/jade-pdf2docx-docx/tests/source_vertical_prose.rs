@@ -2,6 +2,7 @@
 use jade_pdf2docx_docx::{
     MinimumPdfToDocxRequest, convert_minimum_pdf_bytes_to_docx_bytes, convert_minimum_pdf_to_docx,
 };
+use std::fmt::Write;
 use std::io::{Cursor, Read};
 
 #[allow(dead_code)]
@@ -145,5 +146,46 @@ fn tightly_aligned_horizontal_rows_keep_their_direction() {
             })
             .collect::<String>();
         assert_eq!(text, "こんにちはさようならこんにちは");
+    }
+}
+
+/// 同じ高さで横に離れて並ぶ長い縦書き列も、本文の向きを保つ。
+#[test]
+fn long_spaced_vertical_columns_stay_prose() {
+    let right = "こんにちは".repeat(6);
+    let left = "さようなら".repeat(6);
+    let content = [
+        glyphs(&left, 40, 370, 0, 11),
+        glyphs(&right, 95, 370, 0, 11),
+        glyphs(&left, 150, 370, 0, 11),
+        glyphs(&right, 205, 370, 0, 11),
+    ]
+    .concat();
+    for docx in convert_both(&source(&content, None)) {
+        let document = xml(&docx, "word/document.xml");
+        assert!(document.contains("w:val=\"tbRl\""));
+        assert!(!document.contains("<w:tbl>"));
+        assert_eq!(document.matches(&right).count(), 2);
+        assert_eq!(document.matches(&left).count(), 2);
+    }
+}
+
+/// 短い和文の項目が横書きで並ぶ長い一覧は、全経路で編集可能な表になる。
+#[test]
+fn long_japanese_item_rows_keep_four_editable_columns() {
+    let mut content = String::new();
+    for row in 0..30 {
+        let y = 370 - row * 11;
+        for (x, text) in [(15, "ABCDE"), (90, "FGHIJ"), (165, "ABCDE"), (240, "FGHIJ")] {
+            writeln!(content, "BT /J 12 Tf {x} {y} Td ({text}) Tj ET").unwrap();
+        }
+    }
+    for docx in convert_both(&source(&content, None)) {
+        let document = xml(&docx, "word/document.xml");
+        assert_eq!(document.matches("<w:tbl>").count(), 1);
+        assert_eq!(document.matches("<w:tr>").count(), 30);
+        assert_eq!(document.matches("<w:tc>").count(), 120);
+        assert_eq!(document.matches("こんにちは").count(), 60);
+        assert_eq!(document.matches("さようなら").count(), 60);
     }
 }
