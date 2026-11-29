@@ -382,7 +382,12 @@ mod tests {
                     parsed.text_elements.push(text);
                 }
             }
-            let table = infer_positioned_table_from_text_grid_page(&parsed, page, true).unwrap();
+            let table = infer_positioned_table_from_text_grid_page(
+                &native_table_text::TableTextSource::new(&parsed),
+                page,
+                true,
+            )
+            .unwrap();
             let cell = &table.source_cell_runs[0][0];
             assert_eq!(cell.runs[0].text, "R0C0");
             assert_eq!(cell.runs[0].style.underlined, page == 1);

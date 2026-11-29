@@ -1,4 +1,6 @@
 //! 原本gridへ割り当てた本文を、セルごとの表示行とstyle付き段落へ戻す。
+use std::cell::OnceCell;
+
 use super::*;
 
 #[path = "nested_table_side_by_side.rs"]
@@ -8,16 +10,20 @@ pub(super) mod side_by_side;
 thread_local! {
     /// 罫線表を比較する際に、文書全体の空白font名を選んだ回数。
     static SPACE_FAMILY_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 表候補のページ選択で読み取った原本文字要素数。
+    pub(super) static TABLE_TEXT_SOURCE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// 同じ文書の罫線表候補で、空白候補と選択済みの空白用フォント名を共有する。
+/// 同じ文書の表候補で、原本文字・空白候補・空白用フォント名を共有する。
 pub(super) struct TableTextSource<'a> {
     /// セルの配置と書式を取り出す原本。
-    parsed: &'a ParsedDocument,
+    pub(super) parsed: &'a ParsedDocument,
+    /// 罫線表と反復列の候補が共有する、描画順で索引化した原本文字。
+    nonempty_by_page: OnceCell<BTreeMap<usize, Vec<&'a ParsedTextElement>>>,
     /// 描画順を維持したページごとの空白候補。
     spaces: native_spacing::PageSpaces<'a>,
     /// セル復元が必要になった時点で選ぶ、文書全体で衝突しないフォント名。
-    space_family: std::cell::OnceCell<String>,
+    space_family: OnceCell<String>,
 }
 
 impl<'a> TableTextSource<'a> {
@@ -30,9 +36,29 @@ impl<'a> TableTextSource<'a> {
         };
         Self {
             parsed,
+            nonempty_by_page: OnceCell::new(),
             spaces,
-            space_family: std::cell::OnceCell::new(),
+            space_family: OnceCell::new(),
         }
+    }
+
+    /// 原本の描画順で、指定ページの空でない文字を返す。
+    pub(super) fn nonempty_texts(
+        &self,
+        page: usize,
+    ) -> impl Iterator<Item = &'a ParsedTextElement> + '_ {
+        let by_page = self.nonempty_by_page.get_or_init(|| {
+            let mut by_page = BTreeMap::<usize, Vec<_>>::new();
+            for text in &self.parsed.text_elements {
+                #[cfg(test)]
+                TABLE_TEXT_SOURCE_VISITS.with(|visits| visits.set(visits.get() + 1));
+                if !text.text.trim().is_empty() {
+                    by_page.entry(text.page).or_default().push(text);
+                }
+            }
+            by_page
+        });
+        by_page.get(&page).into_iter().flatten().copied()
     }
 
     /// 原本のフォント名と照合し、すべての表候補に同じ空白用フォント名を返す。

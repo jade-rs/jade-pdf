@@ -4473,7 +4473,7 @@ fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<Pos
         .into_iter()
         .flat_map(|(page, tables)| {
             infer_positioned_tables_for_page(
-                parsed,
+                &table_text,
                 page,
                 tables,
                 body_column_pages.contains(&page),
@@ -4498,17 +4498,18 @@ fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<Pos
 
 /// 罫線・反復列の選択を同じページ内だけで比較し、別ページの表を上書きしない。
 fn infer_positioned_tables_for_page(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     graphic_tables: Vec<PositionedTable>,
     dense_body_columns: bool,
     preserve_source_text: bool,
 ) -> Vec<PositionedTable> {
+    let parsed = table_text.parsed;
     if !graphic_tables.is_empty() {
         if let [graphic] = graphic_tables.as_slice()
             && graphic.docx_table.is_none()
             && let Some(best_text_table) =
-                infer_positioned_table_from_text_grid_page(parsed, page, false)
+                infer_positioned_table_from_text_grid_page(table_text, page, false)
             && !source_grid_selection::verified(graphic)
         {
             let best_text_cols = best_text_table.table.col_count().unwrap_or(0);
@@ -4528,7 +4529,7 @@ fn infer_positioned_tables_for_page(
     let ordinary = if dense_body_columns {
         None
     } else {
-        infer_positioned_table_from_text_grid_page(parsed, page, preserve_source_text)
+        infer_positioned_table_from_text_grid_page(table_text, page, preserve_source_text)
             .or_else(|| identifier_description_tables::infer(parsed, page))
     };
     ordinary
@@ -4677,7 +4678,7 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     }
     let strict_components = split_graphics_into_components_with_tolerance(&page_graphics, 0.0);
     let table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
-    let grid_graphics = table_rules.for_table_geometry(parsed, &strict_components);
+    let grid_graphics = table_rules.for_table_geometry(table_text, &strict_components);
     let loose_components = split_graphics_into_components_with_tolerance(
         &grid_graphics,
         GRAPHIC_COMPONENT_JOIN_TOLERANCE_PT,
@@ -4801,7 +4802,7 @@ fn positioned_table_candidates_from_graphic_components(
             continue;
         };
         let component_table = positioned_table_with_cell_underlines(
-            parsed,
+            table_text,
             component_table,
             &table_rules.page_underlines,
         );
@@ -4903,7 +4904,11 @@ fn infer_edge_aligned_nested_tables_from_component(
             )
             .filter(positioned_table_is_supported_graphic_table)
             .map(|table| {
-                positioned_table_with_cell_underlines(parsed, table, &table_rules.page_underlines)
+                positioned_table_with_cell_underlines(
+                    table_text,
+                    table,
+                    &table_rules.page_underlines,
+                )
             })
         })
         .collect()
@@ -5016,7 +5021,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
 
 /// ページ全体の graphics を使って表セル内テキスト下線を補う。
 fn positioned_table_with_cell_underlines(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     mut table: PositionedTable,
     graphics: &[ParsedGraphicElement],
 ) -> PositionedTable {
@@ -5046,14 +5051,7 @@ fn positioned_table_with_cell_underlines(
         .collect::<Vec<_>>();
     let x_edges = float_edges_to_i32(&xs);
     let y_edges = float_edges_to_i32(&ys);
-    for text in parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.page == table.page && !text.text.trim().is_empty())
-    {
-        if !parsed_text_has_underline(text, graphics) {
-            continue;
-        }
+    for text in table_text.nonempty_texts(table.page) {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let Some(col) = column_index_for_x(center_x, &x_edges) else {
@@ -5066,6 +5064,8 @@ fn positioned_table_with_cell_underlines(
         if let Some(cell) = cell_underlines
             .get_mut(row)
             .and_then(|row| row.get_mut(col))
+            && !*cell
+            && parsed_text_has_underline(text, graphics)
         {
             *cell = true;
         }
@@ -5327,7 +5327,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
     } else if xs.len() < 2
         && let Some(augmented_xs) =
-            synthesize_xs_from_text_columns_and_graphics(parsed, page, &page_graphics)
+            synthesize_xs_from_text_columns_and_graphics(table_text, page, &page_graphics)
     {
         xs = augmented_xs;
     }
@@ -5337,7 +5337,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         ys = rows.into();
     } else if ys.len() < 2
         && let Some(augmented_ys) =
-            synthesize_ys_from_text_rows_and_graphics(parsed, page, &page_graphics)
+            synthesize_ys_from_text_rows_and_graphics(table_text, page, &page_graphics)
     {
         ys = augmented_ys;
     }
@@ -5361,14 +5361,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
         && !has_side_framed_rows
         // 内側罫線が全行を分ける完成グリッドは、セル内の折返しアンカーで置き換えない。
         && !(xs.len() > 2 && has_grid_lines(&page_graphics, &xs, &ys))
-        && let Some(augmented_xs) = augment_xs_from_text_columns(parsed, page, &xs, &ys)
+        && let Some(augmented_xs) = augment_xs_from_text_columns(table_text, page, &xs, &ys)
     {
         text_augmented_columns = augmented_xs != xs;
         xs = augmented_xs;
     }
     let allow_top_origin_text_y = !horizontal_only
         && grid_accepts_top_origin_text_y(parsed, page, &ys)
-        && !text_directly_intersects_grid(parsed, page, &xs, &ys);
+        && !text_directly_intersects_grid(table_text, page, &xs, &ys);
     if xs.len() < 2
         || ys.len() < 2
         || (!unruled_labels
@@ -5393,11 +5393,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let mut assigned_font_names = Vec::new();
     let mut assigned_font_sizes = Vec::new();
     let underline_graphics = table_rules.for_underlines(page_graphics);
-    for text in parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.page == page && !text.text.trim().is_empty())
-    {
+    for text in table_text.nonempty_texts(page) {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let Some(col) = column_index_for_x(center_x, &xs) else {
@@ -5589,15 +5585,12 @@ fn infer_positioned_table_from_graphics_with_table_text(
 
 /// text bbox が grid 座標へ直接入るか判定する。
 fn text_directly_intersects_grid(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     xs: &[i32],
     ys: &[i32],
 ) -> bool {
-    parsed.text_elements.iter().any(|text| {
-        if text.page != page || text.text.trim().is_empty() {
-            return false;
-        }
+    table_text.nonempty_texts(page).any(|text| {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         column_index_for_x(center_x, xs).is_some() && row_index_for_y(center_y, ys).is_some()
@@ -5804,14 +5797,12 @@ fn docx_model_cell_at_column(
 
 /// 外枠が欠けた表の column 境界を text cluster と部分罫線から合成する。
 fn synthesize_xs_from_text_columns_and_graphics(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     graphics: &[ParsedGraphicElement],
 ) -> Option<Vec<i32>> {
-    let mut centers = parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.page == page && !text.text.trim().is_empty())
+    let mut centers = table_text
+        .nonempty_texts(page)
         .map(|text| (text.bounds.x0 + text.bounds.x1) / 2.0)
         .collect::<Vec<_>>();
     if centers.len() < 4 {
@@ -5844,14 +5835,12 @@ fn synthesize_xs_from_text_columns_and_graphics(
 
 /// 外枠が欠けた表の row 境界を text cluster と部分罫線から合成する。
 fn synthesize_ys_from_text_rows_and_graphics(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     graphics: &[ParsedGraphicElement],
 ) -> Option<Vec<i32>> {
-    let mut centers = parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.page == page && !text.text.trim().is_empty())
+    let mut centers = table_text
+        .nonempty_texts(page)
         .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
         .collect::<Vec<_>>();
     if centers.len() < 4 {
@@ -6068,7 +6057,7 @@ fn has_horizontal_boundary_in_column_band(
 
 /// 欠損した内側縦罫線を text column の中心から補完する。
 fn augment_xs_from_text_columns(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     xs: &[i32],
     ys: &[i32],
@@ -6077,10 +6066,8 @@ fn augment_xs_from_text_columns(
     let max_x = *xs.last()? as f32;
     let min_y = *ys.first()? as f32;
     let max_y = *ys.last()? as f32;
-    let mut centers = parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.page == page && !text.text.trim().is_empty())
+    let mut centers = table_text
+        .nonempty_texts(page)
         .filter_map(|text| {
             let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
             let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
@@ -6114,7 +6101,7 @@ fn augment_xs_from_text_columns(
     if anchors.len() < 2 || anchors.len() > 6 || anchors.len() + 1 <= xs.len() {
         return None;
     }
-    if !text_columns_repeat_across_row_bands(parsed, page, &anchors, xs, ys) {
+    if !text_columns_repeat_across_row_bands(table_text, page, &anchors, xs, ys) {
         return None;
     }
     let mut augmented = Vec::with_capacity(anchors.len() + 1);
@@ -6130,7 +6117,7 @@ fn augment_xs_from_text_columns(
 
 /// 推定した text column が各 row band で繰り返し現れるか判定する。
 fn text_columns_repeat_across_row_bands(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     anchors: &[f32],
     xs: &[i32],
@@ -6150,11 +6137,7 @@ fn text_columns_repeat_across_row_bands(
         let bottom = band[0] as f32;
         let top = band[1] as f32;
         let mut occupied = vec![false; anchors.len()];
-        for text in parsed
-            .text_elements
-            .iter()
-            .filter(|text| text.page == page && !text.text.trim().is_empty())
-        {
+        for text in table_text.nonempty_texts(page) {
             let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
             let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
             if center_x < min_x as f32 - 1.0
@@ -6185,16 +6168,12 @@ fn nearest_text_column_anchor(x: f32, anchors: &[f32]) -> Option<usize> {
 
 /// 指定 page の座標付き text element を反復列の表へ変換する。
 fn infer_positioned_table_from_text_grid_page(
-    parsed: &ParsedDocument,
+    table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     preserve_source_layout: bool,
 ) -> Option<PositionedTable> {
-    let mut page_texts = text_grid_limits::fragments(
-        parsed
-            .text_elements
-            .iter()
-            .filter(|text| text.page == page && !text.text.trim().is_empty()),
-    )?;
+    let parsed = table_text.parsed;
+    let mut page_texts = text_grid_limits::fragments(table_text.nonempty_texts(page))?;
     let page_graphics = table_rule_topology::page(parsed, page);
     let has_page_graphics = !page_graphics.is_empty();
     let min_texts = if has_page_graphics { 4 } else { 6 };

@@ -74,11 +74,7 @@ pub(super) fn infer_with_table_text(
         y1: *ys.last()? as f32,
     };
     let mut texts = vec![vec![Vec::<ParsedTextElement>::new(); width]; height];
-    for text in parsed
-        .text_elements
-        .iter()
-        .filter(|t| t.page == page && !t.text.trim().is_empty())
-    {
+    for text in table_text.nonempty_texts(page) {
         let b = text.bounds;
         if ![b.x0, b.x1, b.y0, b.y1].iter().all(|n| n.is_finite()) || b.x1 <= b.x0 || b.y1 <= b.y0 {
             return None;
