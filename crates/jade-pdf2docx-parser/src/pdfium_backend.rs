@@ -236,6 +236,12 @@ pub(crate) fn parse_pdf(
         &mut parsed.embedded_fonts,
         &parsed.text_elements,
     );
+    crate::parser::page_scoped_cid_fonts::apply(
+        decode_budget,
+        bytes,
+        &mut parsed.embedded_fonts,
+        &mut parsed.text_elements,
+    );
     decode_budget.check()?;
     Ok(parsed)
 }

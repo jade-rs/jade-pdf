@@ -47,7 +47,7 @@ pub struct ParsedTableHeaderRow {
 /// PDF の `FontFile2` stream から抽出した埋め込み TrueType font を表す。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedEmbeddedFont {
-    /// PDF の subset prefix を含む BaseFont 名。
+    /// subset prefixを含むBaseFont名、または所有を検証した文書内別名。本文のfont_nameから対応する。
     pub font_name: String,
     /// 展開済み TrueType/OpenType font バイト列。
     pub bytes: Vec<u8>,
@@ -111,7 +111,7 @@ pub struct ParsedTextElement {
     pub font_weight: Option<u16>,
     /// 同色の不透明なfill-and-stroke描画を確認した実効線幅（font_sizeと同じ単位）。FontDescriptorのweightとは独立し、未確認ではNone。
     pub fill_stroke_width: Option<f32>,
-    /// PDF font resource から解決した BaseFont 名。
+    /// PDF font resourceから解決したBaseFont名。同名・別programの正式ページ所属を確認した場合は、embedded_fontsと共通の文書内別名。
     pub font_name: Option<String>,
     /// PDF fill color から解決した RGB hex 色（例: `FF0000`）。
     pub fill_color: Option<String>,

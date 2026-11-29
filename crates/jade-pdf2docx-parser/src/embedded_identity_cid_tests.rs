@@ -9,6 +9,9 @@ mod shared_aliases;
 #[path = "inline_cid_font_descriptor_tests.rs"]
 mod inline_descriptors;
 
+#[path = "page_scoped_cid_font_tests.rs"]
+mod page_scoped;
+
 #[path = "../../jade-pdf2docx-docx/src/layout_space/writer.rs"]
 mod owned_writer;
 #[allow(dead_code)]

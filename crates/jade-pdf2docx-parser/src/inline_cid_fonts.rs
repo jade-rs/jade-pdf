@@ -8,13 +8,13 @@ use crate::{
 mod source;
 
 /// 完成CMapを持つ一つのType0と、直接descriptor・元streamの対応。
-struct Context<'a> {
+pub(super) struct Context<'a> {
     /// 幅とToUnicodeが属するType0辞書。
-    parent: &'a [u8],
+    pub(super) parent: &'a [u8],
     /// CIDFont内の直接FontDescriptor辞書。
-    descriptor: &'a [u8],
+    pub(super) descriptor: &'a [u8],
     /// 世代0で明示した元FontFile2 stream。
-    file: u32,
+    pub(super) file: u32,
 }
 
 /// 既存font collectorと同じ保存量・件数・metadata上限で、完成済みprogramを追加する。
@@ -136,6 +136,16 @@ fn has_direct(budget: &DecodeBudget, source: &[u8]) -> bool {
 
 /// 全所有者とWord名を走査し、親・子・直接descriptorが一対一の群だけを返す。
 fn context<'a>(budget: &DecodeBudget, objects: &Objects<'a>, number: u32) -> Option<Context<'a>> {
+    scoped_context(budget, objects, number, &[])
+}
+
+/// 正式ページの排他的所属を別途証明した親だけを、Word名の衝突検査から除く。
+pub(super) fn scoped_context<'a>(
+    budget: &DecodeBudget,
+    objects: &Objects<'a>,
+    number: u32,
+    disjoint_page_owners: &[u32],
+) -> Option<Context<'a>> {
     let &(generation, parent) = objects.get(&number)?;
     if generation != 0
         || !metadata::has_type(parent, b"Font")
@@ -157,6 +167,10 @@ fn context<'a>(budget: &DecodeBudget, objects: &Objects<'a>, number: u32) -> Opt
     }
     cid::reference(parent, b"ToUnicode")?;
     let (body, child_number) = source::descendant(objects, parent)?;
+    // ページ別名の新規経路では、別objectの子・descriptorを名前だけで同一視しない。
+    if !disjoint_page_owners.is_empty() && child_number.is_some() {
+        return None;
+    }
     let descriptor = direct_descriptor(body)?;
     if !cid::name(body, b"CIDToGIDMap", b"Identity")
         || !cid::unique(
@@ -201,7 +215,8 @@ fn context<'a>(budget: &DecodeBudget, objects: &Objects<'a>, number: u32) -> Opt
         if budget.is_stopped() {
             return None;
         }
-        if other != number && Some(other) != child_number {
+        if other != number && Some(other) != child_number && !disjoint_page_owners.contains(&other)
+        {
             let other_name = if metadata::has_type(candidate, b"FontDescriptor") {
                 metadata::value(candidate, b"FontName")
             } else if metadata::has_type(candidate, b"Font") {
@@ -220,6 +235,7 @@ fn context<'a>(budget: &DecodeBudget, objects: &Objects<'a>, number: u32) -> Opt
         if metadata::has_type(candidate, b"Font") && cid::name(candidate, b"Subtype", b"Type0") {
             let (target, _) = source::descendant(objects, candidate)?;
             if other != number
+                && !disjoint_page_owners.contains(&other)
                 && direct_descriptor(target)
                     .and_then(|d| metadata::value(d, b"FontName"))
                     .is_some_and(|other_name| cid::same_word_name(other_name, name))

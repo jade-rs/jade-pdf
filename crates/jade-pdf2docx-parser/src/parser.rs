@@ -197,6 +197,8 @@ mod embedded_symbolic_mac_tests;
 mod font_descriptor_cmaps;
 #[path = "inline_cid_fonts.rs"]
 pub(crate) mod inline_cid_fonts;
+#[path = "page_scoped_cid_fonts.rs"]
+pub(crate) mod page_scoped_cid_fonts;
 #[path = "type1_fonts.rs"]
 pub(crate) mod type1_fonts;
 #[path = "type1_positions.rs"]
@@ -501,6 +503,12 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &text_elements,
     );
     inline_cid_fonts::retain_actual(decode_budget, &bytes, &mut embedded_fonts, &text_elements);
+    page_scoped_cid_fonts::apply(
+        decode_budget,
+        &bytes,
+        &mut embedded_fonts,
+        &mut text_elements,
+    );
     decode_budget.check()?;
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));
     if !outlines.is_empty() {
