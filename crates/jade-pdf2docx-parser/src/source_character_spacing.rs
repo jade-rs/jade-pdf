@@ -32,20 +32,20 @@ impl SourceCharacterSpacing {
         self.index(element).map(|i| self.entries[i].spacing)
     }
 
-    /// ページ所属を確認済みのfontだけを付け替え、元の座標・本文・一意性は変えない。
-    pub(crate) fn rename_font_for_page(
+    /// 所属を確認済みのページだけを一走査で付け替え、元の座標・本文・一意性は変えない。
+    pub(crate) fn rename_font_in_pages(
         &mut self,
         budget: &DecodeBudget,
-        page: usize,
         from: &str,
         to: &str,
+        belongs: impl Fn(usize) -> bool,
     ) -> Option<bool> {
         let mut changed = false;
         for entry in &mut self.entries {
             if budget.is_stopped() {
                 return None;
             }
-            if entry.geometry.0 == page
+            if belongs(entry.geometry.0)
                 && entry
                     .font
                     .as_deref()

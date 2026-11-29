@@ -179,24 +179,14 @@ fn apply_checked(
                 if let Some(index) = existing {
                     fonts.remove(index);
                 }
-                for (page, _) in group
-                    .pages
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, font)| **font == Some(owner))
-                {
-                    *renamed |= spacing.rename_font_for_page(budget, page, &alias, &name)?;
-                }
+                *renamed |= spacing.rename_font_in_pages(budget, &alias, &name, |page| {
+                    group.pages.get(page) == Some(&Some(owner))
+                })?;
                 continue;
             }
-            for (page, _) in group
-                .pages
-                .iter()
-                .enumerate()
-                .filter(|(_, font)| **font == Some(owner))
-            {
-                *renamed |= spacing.rename_font_for_page(budget, page, &name, &alias)?;
-            }
+            *renamed |= spacing.rename_font_in_pages(budget, &name, &alias, |page| {
+                group.pages.get(page) == Some(&Some(owner))
+            })?;
             if existing.is_none() {
                 metadata_workspace::try_push(
                     budget,

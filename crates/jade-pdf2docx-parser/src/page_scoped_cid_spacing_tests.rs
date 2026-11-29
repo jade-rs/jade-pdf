@@ -137,11 +137,11 @@ fn stopped_budget_does_not_mutate_tracking_font_keys() {
     let budget = crate::decode::DecodeBudget::default();
     assert!(budget.charge_metadata_workspace_bytes(u64::MAX).is_none());
     assert_eq!(
-        spacing.rename_font_for_page(
+        spacing.rename_font_in_pages(
             &budget,
-            element.page,
             element.font_name.as_deref().unwrap(),
             "OtherProgram",
+            |page| page == element.page,
         ),
         None
     );
