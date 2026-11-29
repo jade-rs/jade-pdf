@@ -28,4 +28,14 @@ CPIは12ページが16ページになり、グラフ線、119文字、表の列�
 
 `707b29464f53b2596e34789c3275f424568d3057`の887個のRust sourceで、CID関連40テスト（14個のproperty testを各32ケース）、通常全体2,991成功・0失敗・42 ignored、179バッチ・190結果群を確認した。workspaceのfeature統合を保ち、default Clippy、全feature・全targetのコンパイル、format、fixture hygieneも成功した。前段の容量不足、誤ったfilterで0件だった試行、test用構造体の初期化漏れによるコンパイル失敗は保存し、semantic Redや成功結果へ読み替えない。
 
-ローカルmanifestは13,271ファイルを固定し、親の5個のmanifestについて17,979個の異なるファイルを再ハッシュした。元のCPI107・労働力調査57・官報52・W3C125/193・BIPM7のgoldと、0.05ptの既存対照は変更していない。検証要約は[validation-shared-cid-source-aliases.json](../corpus/validation-shared-cid-source-aliases.json)に記録する。検証したRust sourceのheadと、その後の説明だけのコミットは区別する。親PR #136に積み、最新mainのルビ対応とはまだ統合していない。
+ローカルmanifestは13,271ファイルを固定し、親の5個のmanifestについて17,979個の異なるファイルを再ハッシュした。元のCPI107・労働力調査57・官報52・W3C125/193・BIPM7のgoldと、0.05ptの既存対照は変更していない。検証要約は[validation-shared-cid-source-aliases.json](../corpus/validation-shared-cid-source-aliases.json)に記録する。検証したRust sourceのheadと、その後の説明だけのコミットは区別する。ここまでの数値は親PR #136へ積んだ`707b294`の履歴であり、main135との統合後の再検証は次のとおりである。
+
+`d17693af416bb19d85d7e8d7fcc79d8b088e3cea`では、main135のルビと親PR #136の`9f48194`を統合した。読みrunにも本文と同じ書式処理を使い、読み自身の検証済みsubset名、埋め込みface、descriptor weight、確認済みの同色Tr2強調を保持する。同族の親文字のsubsetへ読みを取り違えず、埋め込みのない場合は従来の代替fontを使う。
+
+梱包後の`w:rt`を直接検査する4テストは修正前にすべて失敗し、修正後に成功した。このうち埋め込みfaceを任意のdescriptor weightで上書きしないproperty testは32ケースで確認した。所有SFNTは属性検査だけのfixtureであり、実際の読み字形の描画検証とは区別する。通常全体は2,997成功・0失敗・42 ignored、180バッチ・191結果群で、Clippy、全feature・全targetのコンパイル、format、fixture hygieneも成功した。以前のCLI停止テストでは500msの期限までに子PIDの検証用ファイルが作られず失敗した。fixtureの開始待ちを2秒にし、全体5秒制限、実際の子の停止、既存出力の保存という検証は保持した。製品のtimeoutは変更していない。
+
+native252・Chromium260・WebKit260の全772条件、browserの260件のinspection、既知の労働力調査Q3の6条件は、検証済み`707b294`とすべて同じbytesまたはerrorになった。W3Cの12経路も同じ出力を保った。したがって上記の実描画字形・57ページの表示確認と未達を、この完全一致により継承する。新たなルビの実表示や文書全体の合格は推定しない。
+
+統合版のmanifestは3,583ファイルを固定し、以前の8 manifestについて37,037個の異なるファイルを再ハッシュした。統合版manifestのSHA-256は`3fda8c88fadce4cc4bf51f63b22897d599ee51eddbf2b10b7648edc89271731d`で、失敗した統合テストも別に保持している。新たに取得した名古屋地方気象台「東海地方の天候（令和8年10月）」は原本の全3ページを個別確認し、121項目を初回変換前に固定した。この時点で同資料の変換結果や精度はまだ評価しておらず、既知772条件へ含めない。
+
+親PR #136へ積んだPR #138で公開する。リモートの同一headと最新mainの各16チェック、直前のsource・tree・review確認を終えるまでdraftを保つ。Microsoft Wordの実表示、文書全体の未達と`production_ready: false`は継続する。
