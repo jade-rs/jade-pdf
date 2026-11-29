@@ -290,6 +290,18 @@ fn scan<'a>(
                 rectangle = None;
             }
             (b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*", []) => {
+                if vertical
+                    && matches!(word, b"B" | b"B*" | b"b" | b"b*")
+                    && !(state.paint.opaque_black()
+                        && resources::native_device(
+                            resolver,
+                            page_resources,
+                            state.paint.components(),
+                        ))
+                {
+                    // 閉じたpathのjoin・miterを矩形内へ縮めず、未知のstroke遮蔽を取り消す。
+                    occlude(output, page, None);
+                }
                 if !(state.fill.supported()
                     && resources::native_device(resolver, page_resources, state.fill.components()))
                 {
@@ -317,6 +329,17 @@ fn scan<'a>(
                 rectangle = None;
             }
             (b"n" | b"s", []) => {
+                if vertical
+                    && word == b"s"
+                    && !(state.paint.opaque_black()
+                        && resources::native_device(
+                            resolver,
+                            page_resources,
+                            state.paint.components(),
+                        ))
+                {
+                    occlude(output, page, None);
+                }
                 segments.clear();
                 current = None;
                 first = None;
