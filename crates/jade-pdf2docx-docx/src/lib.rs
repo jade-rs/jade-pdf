@@ -3153,6 +3153,8 @@ struct RepeatedPageChrome {
     header: Option<RepeatedPageChromeLine>,
     /// DOCX footer へ移す配置・style 付き反復行。
     footer: Option<RepeatedPageChromeLine>,
+    /// 同じfooterに移す上段の注記と、下段の番号。
+    tabbed_footer: Option<page_chrome::TabbedFooter>,
     /// 先行sectionのheaderを空のpartで明示的に解除する。
     clear_header: bool,
     /// 先行sectionのfooterを空のpartで明示的に解除する。
@@ -3215,6 +3217,12 @@ fn repeated_header(chrome: &RepeatedPageChrome, layout: &SectionProperty) -> Opt
 
 /// 原本見出しか、先行ページからの継承を解除する空footerを作る。
 fn repeated_footer(chrome: &RepeatedPageChrome, layout: &SectionProperty) -> Option<Footer> {
+    if let Some(tabbed) = &chrome.tabbed_footer {
+        return chrome
+            .footer
+            .as_ref()
+            .map(|line| tabbed.build(line, layout));
+    }
     chrome
         .footer
         .as_ref()
