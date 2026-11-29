@@ -2899,6 +2899,230 @@ fn byte_conversion_preserves_nested_tables_inside_outer_cells() {
     let _ = fs::remove_file(output_docx);
 }
 
+/// 幅と高さが不均等でも、子表は原本の右下セルだけに出力する。
+#[test]
+fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 140 Tm (Body Right) Tj ET
+        100 136 m 160 136 l S 100 120 m 160 120 l S 100 104 m 160 104 l S
+        100 104 m 100 136 l S 130 104 m 130 136 l S 160 104 m 160 136 l S
+        BT /F1 7 Tf 1 0 0 1 105 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
+    for (draw_state, stroke, expected_underline, source_heights, child_rows) in [
+        (&b""[..], &b""[..], false, &[780, 2960][..], 2),
+        (b"", b"104 138 m 142 138 l S", true, &[780, 2960], 2),
+        (b"", b"0.25 w 100 137 m 160 137 l S", true, &[780, 2960], 2),
+        (b"", b"0.25 w 102 137 m 158 137 l S", true, &[780, 2960], 2),
+        (b"0.5 w 1 0 0 1.002 0 0 cm\n", b"", false, &[792, 2986], 2),
+        (b"", b"0 150.25 m 300 150.25 l S", false, &[], 2),
+        (
+            b"",
+            b"100 137 m 160 137 l S 100 104 m 100 137 l S 130 104 m 130 137 l S 160 104 m 160 137 l S",
+            false,
+            &[780, 2960],
+            3,
+        ),
+        (
+            b"",
+            b"100 137 m 160 137 l S 100 104 m 100 137 l S 130 104 m 130 137 l S 160 104 m 160 137 l S
+                0.25 w 100 138 m 160 138 l S",
+            true,
+            &[780, 2960],
+            3,
+        ),
+    ] {
+        let mut input = draw_state.to_vec();
+        input.extend_from_slice(content);
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(stroke);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("unequal-nested.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_unequal_nested", "docx");
+        fs::write(&output, docx).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+
+        assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+        assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "extra stroke: {} {xml}", String::from_utf8_lossy(stroke));
+        let owner = xml
+            .find(">Body Right</w:t>")
+            .unwrap_or_else(|| panic!("missing parent caption: {xml}"));
+        let child = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
+        assert!(
+            owner < child && !xml[owner..child].contains("</w:tc>"),
+            "child must follow the caption in the real bottom-right cell: {xml}"
+        );
+        let parent_rows = xml[..child]
+            .match_indices("<w:trHeight ")
+            .map(|(start, _)| xml[start..].split_once("/>").unwrap().0.trim_end())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parent_rows,
+            source_heights
+                .iter()
+                .map(|height| format!("<w:trHeight w:val=\"{height}\" w:hRule=\"atLeast\""))
+                .collect::<Vec<_>>(),
+            "only unambiguous source rules provide minimum heights for parent rows (extra stroke: {})",
+            String::from_utf8_lossy(stroke)
+        );
+        let child_xml = xml[child..].split_once("</w:tbl>").unwrap().0;
+        assert!(
+            child_xml.contains("<w:top w:val=\"single\""),
+            "the child keeps its top cell border: {child_xml}"
+        );
+        assert!(
+            child_xml.contains("w:hRule=\"exact\"") && !child_xml.contains("w:hRule=\"atLeast\""),
+            "leaf rows keep their existing exact height rule: {child_xml}"
+        );
+        assert_eq!(
+            child_xml.matches("<w:tr>").count(),
+            child_rows,
+            "only the source row boundaries belong to the child grid (extra stroke: {})",
+            String::from_utf8_lossy(stroke)
+        );
+        assert!(!xml.contains("</w:tbl></w:tc>"), "{xml}");
+        if draw_state.is_empty() && stroke.is_empty() {
+            for text in [">Body Left</w:t>", ">Body Right</w:t>"] {
+                let at = xml.find(text).unwrap();
+                let paragraph = xml[..at].rsplit_once("<w:p ").unwrap().1;
+                assert!(
+                    paragraph.contains("w:before=\"40\"") && paragraph.contains("w:line=\"160\""),
+                    "the caption and its sibling keep the source line offset: {paragraph}"
+                );
+            }
+        }
+        let run = xml[..owner].rsplit_once("<w:r>").unwrap().1;
+        assert_eq!(
+            run.contains("<w:u "),
+            expected_underline,
+            "only the independent stroke underlines the caption: {run}"
+        );
+    }
+}
+
+/// 子表と同じ高さにある親セル本文は、編集可能な子表の元の右隣へ保つ。
+#[test]
+fn byte_conversion_keeps_parent_text_beside_child_rows() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 175 125 Tm (Body Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 175 109 Tm (B) Tj ET
+        100 136 m 160 136 l S 100 120 m 160 120 l S 100 104 m 160 104 l S
+        100 104 m 100 136 l S 130 104 m 130 136 l S 160 104 m 160 136 l S
+        BT /F1 7 Tf 1 0 0 1 105 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[content]);
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("beside-nested.pdf", &pdf).unwrap();
+    let output = temp_file_path("minimum_conversion_beside_nested", "docx");
+    fs::write(&output, docx).unwrap();
+    let xml = read_document_xml(&output);
+    let _ = fs::remove_file(output);
+
+    assert_eq!(
+        xml.matches("<w:tbl>").count(),
+        3,
+        "parent, borderless layout, and editable child"
+    );
+    let layout = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
+    let child = xml.match_indices("<w:tbl>").nth(2).unwrap().0;
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"200\""),
+        "the 10pt left offset is a spacer column"
+    );
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"1200\""),
+        "the child keeps its 60pt width"
+    );
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"2800\""),
+        "the sibling gets the remaining column"
+    );
+    let (child_xml, after_child) = xml[child..].split_once("</w:tbl>").unwrap();
+    assert_eq!(
+        child_xml.matches(">Detail A</w:t>").count(),
+        1,
+        "{child_xml}"
+    );
+    assert_eq!(child_xml.matches(">B</w:t>").count(), 1, "{child_xml}");
+    let sibling = after_child.split_once("</w:tbl>").unwrap().0;
+    assert!(
+        sibling.contains("w:left=\"300\""),
+        "text is inset 15pt from the right lane's origin"
+    );
+    assert!(
+        sibling.contains(">Body Right</w:t>") && sibling.contains(">B</w:t>"),
+        "keep both source lines: {sibling}"
+    );
+}
+
+/// 子表の両側と上下の文字を保ち、原本行境界を確認できない時も本文を残す。
+#[test]
+fn byte_conversion_keeps_text_on_both_sides_of_a_child_table() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 140 Tm (Upper note) Tj ET
+        BT /F1 8 Tf 1 0 0 1 100 125 Tm (Left note) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 125 Tm (Body Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 109 Tm (B) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 85 Tm (Lower note) Tj ET
+        155 136 m 215 136 l S 155 120 m 215 120 l S 155 104 m 215 104 l S
+        155 104 m 155 136 l S 185 104 m 185 136 l S 215 104 m 215 136 l S
+        BT /F1 7 Tf 1 0 0 1 160 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 190 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 160 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 190 109 Tm (D) Tj ET";
+    for (extra, positioned) in [(&b""[..], true), (b"0 150.25 m 300 150.25 l S", false)] {
+        let mut input = content.to_vec();
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(extra);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
+        let bytes = convert_minimum_pdf_bytes_to_docx_bytes("around-child.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_both_sides_nested", "docx");
+        fs::write(&output, bytes).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+
+        let tables = xml
+            .match_indices("<w:tbl>")
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert_eq!(tables.len(), if positioned { 3 } else { 2 }, "{xml}");
+        let child = *tables.last().unwrap();
+        let (grid, after) = xml[child..].split_once("</w:tbl>").unwrap();
+        assert_eq!(grid.matches(">Detail A</w:t>").count(), 1);
+        assert_eq!(grid.matches(">B</w:t>").count(), 1);
+        if positioned {
+            let wrapper = &xml[tables[1]..child];
+            assert!(wrapper.contains(">Left note</w:t>") && wrapper.contains("w:left=\"200\""));
+            assert!(
+                wrapper.contains("<w:gridCol w:w=\"1300\"")
+                    && wrapper.contains("<w:gridCol w:w=\"1700\"")
+            );
+            let (right, tail) = after.split_once("</w:tbl>").unwrap();
+            assert!(right.contains(">Body Right</w:t>") && right.contains(">B</w:t>"));
+            assert!(right.contains("w:left=\"220\""));
+            assert!(xml[..tables[1]].contains(">Upper note</w:t>"));
+            assert!(tail.contains(">Lower note</w:t>"));
+        } else {
+            assert!(xml[..child].contains(">Upper note Left note Body Right B Lower note</w:t>"));
+        }
+    }
+}
+
 /// 子表の上と下の本文を、そのセル内で原本と同じ順序に保つ。
 #[test]
 fn byte_conversion_orders_outer_cell_text_around_a_nested_table() {
