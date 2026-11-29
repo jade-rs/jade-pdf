@@ -11,9 +11,9 @@ fn source(rows: usize, size: u16, codes: bool) -> (Vec<u8>, String) {
     source_with_columns(rows, size, codes, 2)
 }
 
-/// 未検証の三列境界も同じ所有テキストとPDF構築で比較する。
+/// 同じ所有テキストで二段から四段までの原本を作る。
 fn source_with_columns(rows: usize, size: u16, codes: bool, columns: usize) -> (Vec<u8>, String) {
-    assert!([2, 3].contains(&columns));
+    assert!((2..=4).contains(&columns));
     let mut content = "BT /F1 12 Tf 54 740 Td (Owned prose control) Tj ET".to_string();
     let mut expected = "Owned prose control".to_string();
     for row in 0..rows {
@@ -29,18 +29,20 @@ fn source_with_columns(rows: usize, size: u16, codes: bool, columns: usize) -> (
         };
         let y = 700 - row * if codes { 14 } else { 20 };
         let third = format!("Third complete sentence number {row:02}");
-        let xs: &[u16] = if columns == 2 {
-            &[54, 350]
-        } else {
-            &[54, 250, 446]
+        let fourth = format!("Fourth complete sentence number {row:02}");
+        let xs: &[u16] = match columns {
+            2 => &[54, 350],
+            3 => &[54, 250, 446],
+            _ => &[54, 250, 446, 642],
         };
         for (index, x) in xs.iter().enumerate() {
-            let text = [&left, &right, &third][index];
+            let text = [&left, &right, &third, &fourth][index];
             content.push_str(&format!(" BT /F1 {size} Tf {x} {y} Td ({text}) Tj ET"));
             expected.push_str(text);
         }
     }
-    (pdf(&content, "612 792", "Helvetica"), expected)
+    let paper = if columns == 4 { "810 792" } else { "612 792" };
+    (pdf(&content, paper, "Helvetica"), expected)
 }
 
 /// 用紙サイズと標準fontを指定して、所有の内容を一ページPDFにする。
@@ -201,18 +203,33 @@ fn code_description_rows_keep_their_editable_table() {
     assert_eq!(inventory(&text), inventory(&expected));
 }
 
-/// 三列を未検証の二段組経路へ入れない。旧表推定の外観の正しさは承認しない。
+/// 独立した三段・四段の散文を、原本の段順と改段で編集できる実段組にする。
 #[test]
-fn three_column_prose_keeps_unqualified_legacy_fallback() {
-    let (source, expected) = source_with_columns(10, 8, false, 3);
-    let (tables, rows, columns, text) = properties(&document(&source));
-    assert_eq!(
-        (tables, rows),
-        (1, 10),
-        "retain the existing three-column fallback"
-    );
-    assert!(!columns, "do not reinterpret three source columns as two");
-    assert_eq!(inventory(&text), inventory(&expected));
+fn prose_columns_keep_word_section_and_reading_order() {
+    for count in [3usize, 4] {
+        for size in [8, 9, 10] {
+            let (source, expected) = source_with_columns(10, size, false, count);
+            let xml = document(&source);
+            let (tables, _, two_columns, text) = properties(&xml);
+            assert_eq!(
+                tables, 0,
+                "{count} prose columns at {size} pt must remain body text"
+            );
+            assert!(!two_columns);
+            assert!(xml.contains(&format!(r#"w:num="{count}""#)));
+            assert_eq!(xml.matches("<w:col ").count(), count);
+            assert_eq!(xml.matches(r#"w:type="column""#).count(), count - 1);
+            assert_eq!(inventory(&text), inventory(&expected));
+            let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            let mut ordered = String::from("Ownedprosecontrol");
+            for side in &["Left", "Right", "Third", "Fourth"][..count] {
+                for row in 0..10 {
+                    ordered.push_str(&format!("{side}completesentencenumber{row:02}"));
+                }
+            }
+            assert_eq!(compact, ordered);
+        }
+    }
 }
 
 /// 短い識別子列を無視して、残り二列の説明だけを散文の二段組と誤認しない。
@@ -245,17 +262,19 @@ proptest! {
         prop_assert_eq!(inventory(&text),inventory(&expected));
     }
 
-    /// 行数・文字幅・識別子の有無が変わっても、三列を新しい二列経路へ入れない。
+    /// 行数と文字幅を変えても、三列の散文と識別子を含む表を区別する。
     #[test]
-    fn three_column_fallback_is_not_promoted_to_two_columns(
+    fn three_columns_preserve_source_prose_or_table(
         rows in 8usize..=18,
         size in 8u16..=10,
         codes in any::<bool>(),
     ) {
         let (source,expected)=source_with_columns(rows,size,codes,3);
-        let (tables,actual_rows,columns,text)=properties(&document(&source));
-        prop_assert_eq!((tables,actual_rows),(1,rows));
-        prop_assert!(!columns);
+        let xml=document(&source);
+        let (tables,actual_rows,two_columns,text)=properties(&xml);
+        prop_assert_eq!((tables,actual_rows), if codes { (1,rows) } else { (0,0) });
+        prop_assert!(!two_columns);
+        prop_assert_eq!(xml.contains(r#"w:num="3""#), !codes);
         prop_assert_eq!(inventory(&text),inventory(&expected));
     }
 }

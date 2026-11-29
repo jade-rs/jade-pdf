@@ -163,8 +163,78 @@ pub(super) fn infer(rows: &[Vec<&ParsedTextElement>], width: f32) -> Option<Gutt
     })
 }
 
+/// 八行以上の散文断片が共有し、同じ本文範囲を切る複数の段間を探す。
+pub(super) fn infer_prose_gutters(rows: &[Vec<&ParsedTextElement>], width: f32) -> Vec<Gutter> {
+    if rows.len() < 8 || !width.is_finite() || width <= 0. {
+        return Vec::new();
+    }
+    let prose = |text: &ParsedTextElement| {
+        text.font_size.is_finite()
+            && text.font_size > 0.
+            && text.bounds.x0 >= 0.
+            && text.bounds.x1 <= width
+            && text.bounds.x1 - text.bounds.x0 >= text.font_size * 8.
+            && text.text.split_whitespace().count() >= 3
+            && text.text.chars().any(char::is_lowercase)
+    };
+    let mut gaps = Vec::new();
+    for (index, row) in rows.iter().enumerate() {
+        let Some(first) = row.first() else { continue };
+        if !super::native_baseline::line_y(first).is_finite() {
+            continue;
+        }
+        let mut right = first.bounds.x1;
+        for pair in row.windows(2) {
+            let [left, next] = [pair[0], pair[1]];
+            let x = next.bounds.x0;
+            if x - right >= left.font_size.max(next.font_size) * 1.25 && prose(left) && prose(next)
+            {
+                gaps.push(Gap {
+                    left: right,
+                    right: x,
+                    row: index,
+                    body_evidence: true,
+                });
+            }
+            right = right.max(next.bounds.x1);
+        }
+    }
+    let cuts = supported_cuts(&gaps, width, true, 8);
+    // 段の原点はページ幅の二割を超えて離れるため、五段より多くは元の段推定に入らない。
+    if !(2..=4).contains(&cuts.len()) {
+        return Vec::new();
+    }
+    let gutters = cuts
+        .into_iter()
+        .map(|x| {
+            let (bottom, top) = vertical_span(&gaps, rows, x, true)?;
+            (!crosses(rows, x, bottom, top)).then_some(Gutter {
+                x,
+                bottom,
+                top,
+                cut_outside_body: false,
+                source_rule: false,
+            })
+        })
+        .collect::<Option<Vec<_>>>();
+    gutters
+        .filter(|gutters| {
+            gutters
+                .windows(2)
+                .all(|pair| pair[0].bottom == pair[1].bottom && pair[0].top == pair[1].top)
+        })
+        .unwrap_or_default()
+}
+
 /// 四行以上で共有する空白帯が一つだけあるとき、その帯の最も支持された点を返す。
 fn supported_cut(gaps: &[Gap], width: f32, body_only: bool) -> Option<f32> {
+    let cuts = supported_cuts(gaps, width, body_only, 4);
+    let [cut] = cuts.as_slice() else { return None };
+    Some(*cut)
+}
+
+/// 閾値を満たす連続した各空白帯で、最も多くの行が支持する点を返す。
+fn supported_cuts(gaps: &[Gap], width: f32, body_only: bool, minimum_rows: i32) -> Vec<f32> {
     let mut events = gaps
         .iter()
         .filter(|gap| !body_only || gap.body_evidence)
@@ -172,9 +242,8 @@ fn supported_cut(gaps: &[Gap], width: f32, body_only: bool) -> Option<f32> {
         .collect::<Vec<_>>();
     events.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut active = 0_i32;
-    let mut best = (0_i32, 0_f32);
-    let mut supported_regions = 0;
-    let mut previously_supported = false;
+    let mut best: Option<(i32, f32)> = None;
+    let mut cuts = Vec::new();
     let mut index = 0;
     while index < events.len() {
         let x = events[index].0;
@@ -182,21 +251,24 @@ fn supported_cut(gaps: &[Gap], width: f32, body_only: bool) -> Option<f32> {
             active += events[index].1;
             index += 1;
         }
-        if let Some((next, _)) = events.get(index) {
-            let supported = active >= 4 && *next > x;
-            if supported && !previously_supported {
-                supported_regions += 1;
+        let Some(&(next, _)) = events
+            .get(index)
+            .filter(|(next, _)| *next > x && active >= minimum_rows)
+        else {
+            if let Some((_, centre)) = best.take() {
+                cuts.push(centre);
             }
-            previously_supported = supported;
-            let centre = x / 2.0 + next / 2.0;
-            if active > best.0
-                || (active == best.0 && (centre - width / 2.0).abs() < (best.1 - width / 2.0).abs())
-            {
-                best = (active, centre);
-            }
+            continue;
+        };
+        let centre = x / 2. + next / 2.;
+        if best.is_none_or(|(support, prior)| {
+            active > support
+                || (active == support && (centre - width / 2.).abs() < (prior - width / 2.).abs())
+        }) {
+            best = Some((active, centre));
         }
     }
-    (best.0 >= 4 && supported_regions == 1).then_some(best.1)
+    cuts
 }
 
 /// 選んだ段間を共有する四行以上の、実際のbaseline範囲を返す。
