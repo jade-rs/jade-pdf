@@ -250,9 +250,15 @@ mod tests {
             text_preview: String::new(),
         };
         let regions = BTreeMap::from([(0, Vec::new()), (1, Vec::new())]);
-        let docx =
-            build_structured_docx_with_page_ocr(&parsed, &None, &[], &BTreeMap::new(), &regions)
-                .unwrap();
+        let docx = build_structured_docx_with_page_ocr(
+            &parsed,
+            &None,
+            &[],
+            &BTreeMap::new(),
+            &regions,
+            &Default::default(),
+        )
+        .unwrap();
         let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
         let mut xml = String::new();

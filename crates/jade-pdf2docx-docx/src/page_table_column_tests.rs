@@ -57,7 +57,9 @@ fn table_and_columns(table_page: usize) -> String {
 /// 本文がない表・画像ページも、同じ本番構築・ZIP経路で検証する。
 fn packaged(mut parsed: ParsedDocument, tables: &[PositionedTable]) -> String {
     let summary = tables.first().map(|table| table.table.clone());
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &summary, tables).unwrap();
+    let docx =
+        build_structured_docx_from_owned_images(&mut parsed, &summary, tables, &Default::default())
+            .unwrap();
     let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
     document_xml(bytes)
 }
@@ -69,7 +71,13 @@ fn inferred_table_summary_preserves_other_pages_columns() {
     parsed.text_elements.retain(|text| text.page != 0);
     let table = positioned_table(0);
     let summary = Some(table.table.clone());
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &summary, &[table]).unwrap();
+    let docx = build_structured_docx_from_owned_images(
+        &mut parsed,
+        &summary,
+        &[table],
+        &Default::default(),
+    )
+    .unwrap();
     let xml = document_xml(pack_docx_to_bytes(docx, &[]).unwrap());
     let sections = sections(&xml);
     assert_eq!(
@@ -221,7 +229,9 @@ fn header_only_first_page() -> ParsedDocument {
 #[test]
 fn header_only_page_keeps_source_boundary_before_later_columns() {
     let mut parsed = header_only_first_page();
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &None, &[]).unwrap();
+    let docx =
+        build_structured_docx_from_owned_images(&mut parsed, &None, &[], &Default::default())
+            .unwrap();
     let bytes = pack_docx_to_bytes(docx, &[]);
     assert!(
         bytes.is_ok(),
