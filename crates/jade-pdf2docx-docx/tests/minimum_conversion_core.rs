@@ -2351,6 +2351,36 @@ fn byte_conversion_preserves_mixed_pdf_page_sizes_in_docx_sections() {
     let _ = fs::remove_file(output_docx);
 }
 
+/// 原本一行の字面を、Wordが水平に予約する罫線幅の内側へ納める。
+#[test]
+fn byte_conversion_keeps_a_source_line_inside_the_cell_rules() {
+    let content = b"0 32 m 60 32 l S 0 16 m 60 16 l S 0 0 m 60 0 l S
+        0 0 m 0 32 l S 30 0 m 30 32 l S 60 0 m 60 32 l S
+        BT /F1 7 Tf 1 0 0 1 5 21 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 21 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 5 5 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 5 Tm (D) Tj ET";
+    for (stroke, detail_indent) in [(&b""[..], 89), (b"0.25 w\n", 100)] {
+        let mut input = stroke.to_vec();
+        input.extend_from_slice(content);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("edge-fit.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_ink_at_rule", "docx");
+        fs::write(&output, docx).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+        for (text, indent) in [("Detail A", detail_indent), ("B", 100)] {
+            let at = xml.find(&format!(">{text}</w:t>")).unwrap();
+            let paragraph = xml[..at].rsplit_once("<w:p ").unwrap().1;
+            assert!(
+                paragraph.contains(&format!("w:left=\"{indent}\"")),
+                "{text}: {paragraph}"
+            );
+        }
+        assert_eq!(xml.matches("<w:gridCol w:w=\"600\"").count(), 2);
+    }
+}
+
 /// PDF の直角 page rotation を DOCX の表示ページ寸法と向きへ反映する。
 #[test]
 fn byte_conversion_applies_right_angle_pdf_page_rotations_to_docx_page_size() {
