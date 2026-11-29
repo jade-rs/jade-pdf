@@ -255,7 +255,7 @@ proptest! {
         let limits = crate::ParseLimits { max_total_embedded_font_bytes: limit, ..Default::default() };
         match crate::parse_pdf_bytes_with_limits("owned-alias-budget.pdf", &pdf, &limits) {
             Ok(parsed) => prop_assert_eq!(parsed.embedded_fonts.len(), 2),
-            Err(error) => prop_assert!(matches!(error, crate::ParseError::ResourceLimit { .. })),
+            Err(error) => prop_assert!(matches!(error, crate::ParseError::ResourceLimit { .. }), "font capacity must stop with a resource limit"),
         }
     }
 
