@@ -449,6 +449,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &bytes,
         &tree_source,
         &mut headers,
+        &graphics,
     );
     let mut source_table_header_rows = headers.finish(decode_budget);
     decode_budget.check()?;
@@ -1013,7 +1014,13 @@ fn extract_text_elements_from_pdf_bytes(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
 ) -> Vec<ParsedTextElement> {
-    extract_text_elements_with_paint_resources(decode_budget, bytes, bytes, &mut Default::default())
+    extract_text_elements_with_paint_resources(
+        decode_budget,
+        bytes,
+        bytes,
+        &mut Default::default(),
+        &[],
+    )
 }
 
 /// 文字本文と、検証済み展開metadataから得るpaintの根拠を分けて借用する。
@@ -1022,6 +1029,7 @@ fn extract_text_elements_with_paint_resources(
     bytes: &[u8],
     resource_source: &[u8],
     headers: &mut crate::tagged_table_headers::Headers,
+    source_rules: &[ParsedGraphicElement],
 ) -> Vec<ParsedTextElement> {
     let font_names = parse_font_resource_base_fonts(decode_budget, bytes);
     let font_encodings = parse_font_resource_encodings(decode_budget, bytes);
@@ -1110,6 +1118,7 @@ fn extract_text_elements_with_paint_resources(
                 _ => Default::default(),
             },
             header_text.as_mut(),
+            source_rules,
         );
         if texts.iter().any(|t| t.source_background.is_some())
             && !page_background_group::supported(decode_budget, resource_source, page)
@@ -1285,6 +1294,7 @@ fn extract_form_text_elements(
                     })
                 },
                 None,
+                &[],
             );
             if crate::text_result_storage::append(budget, &mut elements, texts).is_none() {
                 elements.clear();
@@ -2731,6 +2741,7 @@ fn extract_text_elements_from_content_stream(
     outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
     header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
+    source_rules: &[ParsedGraphicElement],
 ) -> Vec<ParsedTextElement> {
     let matrices = crate::form_content::text_matrices(budget, content, [1., 0., 0., 1., 0., 0.]);
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
@@ -2754,6 +2765,7 @@ fn extract_text_elements_from_content_stream(
             })
         },
         header_text,
+        source_rules,
     )
 }
 
@@ -2774,6 +2786,7 @@ fn extract_text_elements_with_matrices<'clip>(
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
     mut header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
+    source_rules: &[ParsedGraphicElement],
 ) -> Vec<ParsedTextElement> {
     let backgrounds = inherited_fonts
         .is_none()
@@ -2978,7 +2991,7 @@ fn extract_text_elements_with_matrices<'clip>(
             && page_matrix
                 .and_then(crate::text_baseline::upright)
                 .is_some();
-        let separate_numeric_position = measured
+        let separate_source_position = measured
             && last_measured
             && source_baseline.is_some()
             && page_matrix.is_some_and(|current| {
@@ -2992,14 +3005,27 @@ fn extract_text_elements_with_matrices<'clip>(
                                     &text,
                                     gap,
                                     state.size,
-                                )
+                                ) || (state.size.is_finite()
+                                    && state.size > 0.
+                                    && gap >= state.size
+                                    && source_baseline.zip(bounds).is_some_and(
+                                        |(baseline, bounds)| {
+                                            crate::ruled_tj_gap::separates(
+                                                budget,
+                                                source_rules,
+                                                previous,
+                                                bounds,
+                                                baseline,
+                                            )
+                                        },
+                                    ))
                             })
                         })
                 })
             });
         let merge = !positioned
             && !last_positioned
-            && !separate_numeric_position
+            && !separate_source_position
             && (last_sequence == Some(sequence) || adjacent)
             && elements.last().is_some_and(|previous| {
                 previous.font_size == font_size
