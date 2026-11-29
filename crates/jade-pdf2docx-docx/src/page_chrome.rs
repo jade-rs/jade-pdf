@@ -18,6 +18,13 @@ impl Plan {
 
     /// 全ページが同じWord見出しと端からの距離を共有できるか判定する。
     pub(super) fn is_uniform(&self) -> bool {
+        if self
+            .pages
+            .values()
+            .any(|chrome| chrome.tabbed_footer.is_some())
+        {
+            return false;
+        }
         let mut keys = self
             .pages
             .values()
@@ -25,6 +32,165 @@ impl Plan {
         let first = keys.next();
         keys.all(|key| Some(key) == first)
     }
+}
+
+/// 反復する下段左側の行と一緒に、検証済みの二段フッターを構成する。
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct TabbedFooter {
+    /// 同じ左端にある一段上の注記。
+    notice: RepeatedPageChromeLine,
+    /// 元の右側に置く各ページ固有の番号文字列。
+    number: StructuredTextLine,
+    /// 原本の行頭間隔。
+    pitch: i32,
+    /// 下段右側の原本の開始座標。
+    number_x: i32,
+}
+
+impl TabbedFooter {
+    /// 原本の二段と下段の横位置を、Wordで編集できる段落とタブへ変換する。
+    pub(super) fn build(
+        &self,
+        prefix: &RepeatedPageChromeLine,
+        layout: &SectionProperty,
+    ) -> Footer {
+        let top = paragraph_from_repeated_page_chrome_line(&self.notice, layout);
+        let top = match native_line_pitch::spacing_twips(self.pitch, 0, 0) {
+            Some(spacing) => top.line_spacing(spacing),
+            None => top,
+        };
+        let bottom = paragraph_from_repeated_page_chrome_line(prefix, layout);
+        let position = (self.number_x - layout.page_margin.left).max(0) as usize;
+        let mut bottom =
+            source_cell_tab_stops::add_tab(bottom, position, docx_rs::TabValueType::Left);
+        bottom
+            .children
+            .extend(structured_line_runs(&self.number).children);
+        let line_height = structured_line_max_font_size(&prefix.line)
+            .max(structured_line_max_font_size(&self.number));
+        let bottom = match native_line_pitch::spacing(line_height, 0, 0) {
+            Some(spacing) => bottom.line_spacing(spacing),
+            None => bottom,
+        };
+        Footer::new().add_paragraph(top).add_paragraph(bottom)
+    }
+}
+
+/// 位置が揃う反復二行と、下段右端の明示的な通し番号が全原本ページにあるか照合する。
+fn tabbed_footers(
+    parsed: &ParsedDocument,
+    pages: &[StructuredTextPage],
+    plan: &Plan,
+) -> Option<Vec<(usize, RepeatedPageChromeLine, TabbedFooter)>> {
+    if pages.len() < 3 || pages.len() != parsed.page_count {
+        return None;
+    }
+    let mut output = Vec::new();
+    let mut repeat = None;
+    for (index, page) in pages.iter().enumerate() {
+        let chrome = plan.page(page.page);
+        let existing = chrome.footer.as_ref()?;
+        let geometry = parsed.pages.iter().find(|p| p.page_number == page.page)?;
+        let (width, height) = parsed_page_display_size_points(geometry);
+        if geometry.rotation.rem_euclid(360) != 0 || parsed_page_size_twips(geometry).is_none() {
+            return None;
+        }
+        let mut lines = page
+            .lines
+            .iter()
+            .filter(|line| line.top_y <= height * 0.065);
+        let (Some(notice), Some(prefix), Some(number)) = (lines.next(), lines.next(), lines.next())
+        else {
+            return None;
+        };
+        if lines.next().is_some()
+            || !sequential_label(&number.text, index + 1, pages.len())
+            || [notice, prefix, number].into_iter().any(|line| {
+                let em = structured_line_max_font_size(line);
+                ![line.top_y, line.left_x, line.right_x]
+                    .into_iter()
+                    .all(f32::is_finite)
+                    || em <= 0.
+                    || line.top_y <= em
+                    || line.left_x < 0.
+                    || line.right_x <= line.left_x
+                    || line.right_x > width
+            })
+            || notice.alignment != ParagraphAlignment::Left
+            || prefix.alignment != ParagraphAlignment::Left
+            || number.alignment != ParagraphAlignment::Right
+            || (notice.left_x - prefix.left_x).abs() > 1.0
+            || (prefix.top_y - number.top_y).abs() > 0.5
+            || (number.left_x - prefix.right_x) < width * 0.25
+            || (existing.line != *notice && existing.line != *prefix)
+            || !page.lines.iter().any(|line| {
+                line.top_y > notice.top_y
+                    && (0.0..=prefix.left_x).contains(&line.left_x)
+                    && chrome
+                        .header
+                        .as_ref()
+                        .is_none_or(|header| header.line != *line)
+            })
+        {
+            return None;
+        }
+        let em = structured_line_max_font_size(notice).max(structured_line_max_font_size(prefix));
+        let pitch = notice.top_y - prefix.top_y;
+        if !(em * 0.8..=em * 2.).contains(&pitch) {
+            return None;
+        }
+        let pitch = pdf_points_to_indent_twips(pitch)?;
+        let number_x = pdf_points_to_indent_twips(number.left_x)?;
+        let notice = occurrence(parsed, page.page, notice, false)?;
+        let prefix = occurrence(parsed, page.page, prefix, false)?;
+        let key = (output_line(&notice), output_line(&prefix));
+        if let Some((first_notice, first_prefix)) = &repeat
+            && (!same_footer_evidence(first_notice, &key.0)
+                || !same_footer_evidence(first_prefix, &key.1))
+        {
+            return None;
+        }
+        repeat.get_or_insert(key);
+        output.push((
+            page.page,
+            prefix,
+            TabbedFooter {
+                notice,
+                number: number.clone(),
+                pitch,
+                number_x,
+            },
+        ));
+    }
+    Some(output)
+}
+
+/// PDFium のページごとの読み取り差は許容し、各行の原本上の位置と書式はそのまま使う。
+fn same_footer_evidence(first: &OutputLine, second: &OutputLine) -> bool {
+    let near = |a: Option<i32>, b: Option<i32>| a.zip(b).is_some_and(|(a, b)| a.abs_diff(b) <= 20);
+    first.style == second.style
+        && first.width == second.width
+        && first.edge.abs_diff(second.edge) <= 60
+        && near(first.left, second.left)
+        && near(first.right, second.right)
+}
+
+/// 「page n of m」の値が原本の出現順・総ページ数に一致するかを照合する。
+fn sequential_label(text: &str, index: usize, count: usize) -> bool {
+    let mut words = text.split_ascii_whitespace();
+    let (Some(page), Some(number), Some(of), Some(total)) =
+        (words.next(), words.next(), words.next(), words.next())
+    else {
+        return false;
+    };
+    page.eq_ignore_ascii_case("page")
+        && of.eq_ignore_ascii_case("of")
+        && [number, total]
+            .into_iter()
+            .all(|word| word.bytes().all(|byte| byte.is_ascii_digit()))
+        && number.parse::<usize>() == Ok(index)
+        && total.parse::<usize>() == Ok(count)
+        && words.next().is_none()
 }
 
 /// 原本の異なるrun分割を正規化した、実際のWord書式と文字列の列。
@@ -60,16 +226,19 @@ struct OutputLine {
 fn output_key(chrome: &RepeatedPageChrome) -> Vec<Option<OutputLine>> {
     [&chrome.header, &chrome.footer]
         .into_iter()
-        .map(|line| {
-            line.as_ref().map(|line| OutputLine {
-                style: profile(&line.line),
-                edge: line.edge_distance_twips,
-                left: pdf_points_to_indent_twips(line.line.left_x),
-                right: pdf_points_to_indent_twips(line.line.right_x),
-                width: line.page_width_twips,
-            })
-        })
+        .map(|line| line.as_ref().map(output_line))
         .collect()
+}
+
+/// 生成される段落IDを除き、同じ原本位置と書式で出力されるかを比較する。
+fn output_line(line: &RepeatedPageChromeLine) -> OutputLine {
+    OutputLine {
+        style: profile(&line.line),
+        edge: line.edge_distance_twips,
+        left: pdf_points_to_indent_twips(line.line.left_x),
+        right: pdf_points_to_indent_twips(line.line.right_x),
+        width: line.page_width_twips,
+    }
 }
 
 /// 原本の一出現について、文字・書式と各ページ端からの距離を共通の方法で保持する。
@@ -163,6 +332,13 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
             }
         }
     }
+    if let Some(selected) = tabbed_footers(parsed, pages, &plan) {
+        for (page, prefix, tabbed) in selected {
+            let target = plan.pages.get_mut(&page).expect("source page exists");
+            target.footer = Some(prefix);
+            target.tabbed_footer = Some(tabbed);
+        }
+    }
     // 既存の反復footerと競合させず、全出現を組み立てられた場合にだけ連番footerを採用する。
     if plan.pages.values().all(|chrome| chrome.footer.is_none()) {
         let mut selected = numbered_page_footers::select(parsed, pages);
@@ -205,6 +381,10 @@ pub(super) fn remove(mut pages: Vec<StructuredTextPage>, plan: &Plan) -> Vec<Str
                         .as_ref()
                         .is_some_and(|selected| selected.line == *line)
                 })
+                && !chrome
+                    .tabbed_footer
+                    .as_ref()
+                    .is_some_and(|tabbed| tabbed.notice.line == *line || tabbed.number == *line)
         });
     }
     pages
