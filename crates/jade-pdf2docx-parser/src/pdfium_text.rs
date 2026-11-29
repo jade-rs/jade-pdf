@@ -84,7 +84,7 @@ pub(crate) fn extract_tagged(
         let mut fill_color = None;
         let mut baseline_y = None;
         if let Some(first) = first_in_rect(characters, segment.bounds()) {
-            font_size = first.scaled_font_size().value;
+            font_size = effective_font_size(&first);
             baseline_y = horizontal_baseline(&first);
             let name = first.font_name();
             font_name = copy(budget, tags.original_name(&name))?;
@@ -198,6 +198,17 @@ fn parsed_bounds_from_pdf_rect(rect: PdfRect) -> ParsedBounds {
         x1: rect.right().value,
         y1: rect.top().value,
     }
+}
+
+/// 文字行列の縦ベクトルの長さから回転に依存しない有効フォントサイズを求める。
+pub(crate) fn effective_font_size(character: &PdfPageTextChar<'_>) -> f32 {
+    let scale = character
+        .matrix()
+        .ok()
+        .map(|matrix| matrix.c().hypot(matrix.d()))
+        .filter(|scale| scale.is_finite() && *scale > 0.0)
+        .unwrap_or(1.0);
+    character.unscaled_font_size().value * scale
 }
 
 /// 回転のない水平glyphでSDKが返す有限の原点だけを、字面矩形と区別して保持する。

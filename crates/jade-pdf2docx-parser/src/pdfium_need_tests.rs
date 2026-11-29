@@ -1,5 +1,6 @@
 //! native抽出要否のheap非確保・旧判定との意味一致を検証する。
 use super::*;
+use crate::parser::parse_pdf_bytes_pure_with_budget;
 use proptest::prelude::*;
 
 use crate::test_allocations as allocations;

@@ -374,6 +374,16 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
 ) -> Result<ParsedDocument, ParseError> {
+    parse_pdf_bytes_with_viewports(path, bytes, limits, decode_budget).map(|(document, _)| document)
+}
+
+/// pureの抽出結果と、native文字に再利用できる同じページ表示矩形を返す。
+pub(crate) fn parse_pdf_bytes_with_viewports(
+    path: PathBuf,
+    bytes: &[u8],
+    limits: &ParseLimits,
+    decode_budget: &DecodeBudget,
+) -> Result<(ParsedDocument, Vec<ParsedPageViewport>), ParseError> {
     decode_budget.check()?;
     check_limit("input bytes", bytes.len() as u64, limits.max_input_bytes)?;
     let path = path.into();
@@ -489,7 +499,7 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
         text_preview,
     };
     crate::quality::refresh_ocr_diagnostics(decode_budget, &mut parsed)?;
-    Ok(parsed)
+    Ok((parsed, page_viewports))
 }
 
 /// 画像の decode/白画像生成より前に、各 Image XObject の寸法を検査する。
@@ -555,7 +565,7 @@ fn count_page_objects(decode_budget: &DecodeBudget, bytes: &[u8]) -> usize {
 
 /// PDF page の表示寸法と、content座標を表示原点へ移すoffsetを表す。
 #[derive(Debug, Clone, PartialEq)]
-struct ParsedPageViewport {
+pub(crate) struct ParsedPageViewport {
     /// 公開IRへ渡す表示ページ情報。
     page: ParsedPage,
     /// content座標上の表示矩形左端。
@@ -692,23 +702,8 @@ fn normalize_elements_to_page_viewports(
         normalize_bounds_for_page(graphic.page, &mut graphic.bounds, viewports)
     });
     text_elements.retain_mut(|text| {
-        let keep = normalize_bounds_for_page(text.page, &mut text.bounds, viewports);
-        if let Some(viewport) = viewports
-            .iter()
-            .find(|viewport| viewport.page.page_number == text.page)
-        {
-            text.baseline_y = crate::text_baseline::in_viewport(
-                text.baseline_y,
-                viewport.origin_y,
-                viewport.page.rotation,
-            );
-        }
-        if let Some(background) = text.source_background.as_mut() {
-            if !normalize_bounds_for_page(text.page, &mut background.bounds, viewports) {
-                text.source_background = None;
-            }
-        }
-        keep
+        viewport_for_page(viewports, text.page)
+            .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
     });
     image_elements
         .retain_mut(|image| normalize_bounds_for_page(image.page, &mut image.bounds, viewports));
@@ -720,12 +715,51 @@ fn normalize_bounds_for_page(
     bounds: &mut ParsedBounds,
     viewports: &[ParsedPageViewport],
 ) -> bool {
-    let Some(viewport) = viewports
-        .iter()
-        .find(|viewport| viewport.page.page_number == page)
-    else {
-        return true;
-    };
+    viewport_for_page(viewports, page)
+        .is_none_or(|viewport| normalize_bounds_for_viewport(bounds, viewport))
+}
+
+/// ページ順で作られた表示矩形から、欠損を許容して該当ページを探す。
+fn viewport_for_page(viewports: &[ParsedPageViewport], page: usize) -> Option<&ParsedPageViewport> {
+    let index = viewports
+        .binary_search_by_key(&page, |viewport| viewport.page.page_number)
+        .ok()?;
+    viewports.get(index)
+}
+
+/// native文字を、pureと同じCropBox・回転基準の表示座標に移す。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn normalize_native_page_text(
+    viewports: &[ParsedPageViewport],
+    page: usize,
+    text: &mut Vec<ParsedTextElement>,
+) {
+    if let Some(viewport) = viewport_for_page(viewports, page) {
+        text.retain_mut(|text| normalize_text_for_viewport(text, viewport));
+    }
+}
+
+/// 文字と背景を一緒に移し、PDF水平原点は水平座標の場合だけ保持する。
+fn normalize_text_for_viewport(
+    text: &mut ParsedTextElement,
+    viewport: &ParsedPageViewport,
+) -> bool {
+    let keep = normalize_bounds_for_viewport(&mut text.bounds, viewport);
+    text.baseline_y = crate::text_baseline::in_viewport(
+        text.baseline_y,
+        viewport.origin_y,
+        viewport.page.rotation,
+    );
+    if let Some(background) = text.source_background.as_mut()
+        && !normalize_bounds_for_viewport(&mut background.bounds, viewport)
+    {
+        text.source_background = None;
+    }
+    keep
+}
+
+/// 表示原点から外れたboundsを対象外にし、表示領域に従って座標を回転する。
+fn normalize_bounds_for_viewport(bounds: &mut ParsedBounds, viewport: &ParsedPageViewport) -> bool {
     let min_x = bounds.x0.min(bounds.x1) - viewport.origin_x;
     let max_x = bounds.x0.max(bounds.x1) - viewport.origin_x;
     let min_y = bounds.y0.min(bounds.y1) - viewport.origin_y;

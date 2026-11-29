@@ -37,7 +37,7 @@ use crate::{
     decode::DecodeBudget,
     limits::{ParseLimits, check_limit},
     model::{ParseError, ParsedDocument, ParsedPage, ParsedTextElement},
-    parser::parse_pdf_bytes_pure_with_budget,
+    parser::{normalize_native_page_text, parse_pdf_bytes_with_viewports},
 };
 
 /// Pdfium を必須バックエンドとして PDF ファイルを解析する。
@@ -52,16 +52,15 @@ pub(crate) fn parse_pdf(
     decode_budget: &DecodeBudget,
 ) -> Result<ParsedDocument, ParseError> {
     let original_length = bytes.len();
-    let initial =
-        parse_pdf_bytes_pure_with_budget(path.to_path_buf(), bytes, limits, decode_budget);
+    let initial = parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget);
     let normalized = if matches!(&initial, Err(ParseError::UnsupportedEncryption { .. })) {
         Some(encryption::normalize(path, bytes, limits, decode_budget)?)
     } else {
         None
     };
     let bytes = normalized.as_deref().unwrap_or(bytes);
-    let mut parsed = if normalized.is_some() {
-        parse_pdf_bytes_pure_with_budget(path.to_path_buf(), bytes, limits, decode_budget)?
+    let (mut parsed, viewports) = if normalized.is_some() {
+        parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget)?
     } else {
         initial?
     };
@@ -220,6 +219,7 @@ pub(crate) fn parse_pdf(
             append_text_preview(decode_budget, &mut text_preview, &preview);
         }
         decode_budget.check()?;
+        normalize_native_page_text(&viewports, page_number, &mut elements);
         crate::text_result_storage::append(decode_budget, &mut text_elements, elements);
         decode_budget.check()?;
     }
