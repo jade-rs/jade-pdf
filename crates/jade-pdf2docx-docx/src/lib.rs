@@ -2172,6 +2172,7 @@ fn text_lines_with_source_layout<'a>(
                     row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
                 }
             }
+            let footer_limit = page_height(parsed, page).map(|height| height * 0.12);
             let lines = rows
                 .iter()
                 .zip(&cuts)
@@ -2196,7 +2197,7 @@ fn text_lines_with_source_layout<'a>(
                             })
                         })
                 })
-                .filter(|line| !is_pdf_page_number_line(parsed, page, line))
+                .filter(|line| !is_pdf_page_number_line(parsed, page, footer_limit, line))
                 .collect::<Vec<_>>();
             // DOCX本文は原本の行順を保持し、実段組が採用された区間だけを出力時に並べ替える。
             (!lines.is_empty() || has_tables || has_images).then_some(StructuredTextPage {
@@ -2324,8 +2325,12 @@ fn structured_text_line_with_guides(
 fn is_pdf_page_number_line(
     parsed: &ParsedDocument,
     page: usize,
+    footer_limit: Option<f32>,
     line: &StructuredTextLine,
 ) -> bool {
+    if !footer_limit.is_some_and(|limit| line.top_y <= limit) || !is_page_number_text(&line.text) {
+        return false;
+    }
     // 連番を照合できない一・二ページの裸の数字は、原本の本文位置へ残す。
     if parsed.page_count < 3
         && line
@@ -2336,13 +2341,7 @@ fn is_pdf_page_number_line(
     {
         return false;
     }
-    let Some(height) = page_height(parsed, page) else {
-        return false;
-    };
-    let footer_limit = height * 0.12;
-    line.top_y <= footer_limit
-        && is_page_number_text(&line.text)
-        && !rotated_body_digit::is_between_body_glyphs(parsed, page, line)
+    !rotated_body_digit::is_between_body_glyphs(parsed, page, line)
 }
 
 /// ページ番号として無視してよい文字列か判定する。
@@ -3258,22 +3257,6 @@ fn append_section_with_repeated_chrome(
         docx = docx.add_section(section.header(header));
     }
     Ok(docx)
-}
-
-/// PDF page 上部にある header らしい行か判定する。
-fn is_pdf_header_line(parsed: &ParsedDocument, page: usize, line: &StructuredTextLine) -> bool {
-    let Some(height) = page_height(parsed, page) else {
-        return false;
-    };
-    line.top_y >= height * 0.88
-}
-
-/// PDF page 下部にある footer らしい行か判定する。
-fn is_pdf_footer_line(parsed: &ParsedDocument, page: usize, line: &StructuredTextLine) -> bool {
-    let Some(height) = page_height(parsed, page) else {
-        return false;
-    };
-    line.top_y <= height * 0.12
 }
 
 /// structured DOCX へ出力する 1 run。
