@@ -7,6 +7,8 @@ mod source_tests;
 
 #[path = "pdfium_reconcile_mapping.rs"]
 mod mapping;
+#[path = "pdfium_reconcile_order.rs"]
+mod order;
 #[path = "pdfium_reconcile_spaces.rs"]
 mod spaces;
 
@@ -44,6 +46,12 @@ struct Page {
     compatible: bool,
     /// 対応しないページのnative要素位置。
     fallback: Vec<usize>,
+    /// 描画順とSDK順の違いを、同一位置にある同一文字片の組として確認したか。
+    source_order_confirmed: bool,
+    /// native側の空白以外を含む文字片数。
+    native_spans: usize,
+    /// pure側の空白以外を含む文字片数。
+    pure_spans: usize,
     /// fallbackページの二重出力を防ぐ。
     emitted: bool,
     /// Formのあるページでは異なる抽出順への置換を拒否する。
@@ -90,6 +98,9 @@ pub(super) fn reconcile(
                 native_elements: 0,
                 compatible: false,
                 fallback: Vec::new(),
+                source_order_confirmed: false,
+                native_spans: 0,
+                pure_spans: 0,
                 emitted: false,
                 form_page: quality.issues.iter().any(|issue| matches!(issue,
                     crate::QualityIssue::UnsupportedXObject { page, reason: crate::UnsupportedXObjectReason::Form, .. }
@@ -98,9 +109,9 @@ pub(super) fn reconcile(
             slot
         };
         pages[slot].native_elements = pages[slot].native_elements.checked_add(1)?;
-        pages[slot].native_count = pages[slot]
-            .native_count
-            .checked_add(nonspace_count(&element.text))?;
+        let count = nonspace_count(&element.text);
+        pages[slot].native_spans += usize::from(count > 0);
+        pages[slot].native_count = pages[slot].native_count.checked_add(count)?;
     }
     for element in pure_elements {
         if budget.is_stopped() {
@@ -110,9 +121,9 @@ pub(super) fn reconcile(
             continue;
         };
         pages[slot].pure_seen = true;
-        pages[slot].pure_count = pages[slot]
-            .pure_count
-            .checked_add(nonspace_count(&element.text))?;
+        let count = nonspace_count(&element.text);
+        pages[slot].pure_spans += usize::from(count > 0);
+        pages[slot].pure_count = pages[slot].pure_count.checked_add(count)?;
         pages[slot].pure_base_count = pages[slot]
             .pure_base_count
             .checked_add(aligned_count(&element.text, true))?;
@@ -170,6 +181,7 @@ pub(super) fn reconcile(
     if !pages.iter().any(|page| page.compatible) {
         return None;
     }
+    order::confirm(budget, pure_elements, native_elements, &index, &mut pages)?;
     spaces::gather(budget, native_elements, &index, &mut pages)?;
     let mut capacity = pure_elements
         .iter()
@@ -200,6 +212,10 @@ pub(super) fn reconcile(
         let page = &mut pages[slot];
         if !page.compatible {
             emit_fallback(budget, page, native_elements, &mut output)?;
+            continue;
+        }
+        if page.source_order_confirmed {
+            output.push(copy_element(budget, element, true)?);
             continue;
         }
         let remaining = &page.characters[page.offset..];

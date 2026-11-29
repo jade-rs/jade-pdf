@@ -1,6 +1,8 @@
 //! 複数の本文行が共有する狭い空白帯を、通常の単語間隔と区別する。
 use jade_pdf2docx_parser::{ParsedGraphicElement, ParsedTextElement};
 
+use super::{PositionedTable, normalized_bounds};
+
 /// 十分な左右本文幅を持つ一行で、段間候補となる水平空白を表す。
 struct Gap {
     /// 空白帯の左端。
@@ -56,6 +58,61 @@ pub(super) fn from_rule(
     graphics: &[ParsedGraphicElement],
 ) -> Option<Gutter> {
     let [rule] = graphics else { return None };
+    from_divider(rows, width, rule, has_label_and_value)
+}
+
+/// 原本表の内部罫線を除いた後にも残る、全幅の表から独立した縦罫線を採用する。
+pub(super) fn from_rule_on_table_page(
+    rows: &[Vec<&ParsedTextElement>],
+    width: f32,
+    graphics: &[ParsedGraphicElement],
+    tables: &[&PositionedTable],
+) -> Option<Gutter> {
+    if tables
+        .iter()
+        .any(|table| !table.stroke_width.is_finite() || table.stroke_width <= 0.)
+    {
+        return None;
+    }
+    // 罫線の整数gridへの投影を含め、端点の1pt差までは表の内部とみなす。
+    let mut outside = graphics.iter().filter(|graphic| {
+        let b = graphic.bounds;
+        !tables.iter().any(|table| {
+            let t = normalized_bounds(table.bounds);
+            b.x0 >= t.x0 - 1. && b.x1 <= t.x1 + 1. && b.y0 >= t.y0 - 1. && b.y1 <= t.y1 + 1.
+        })
+    });
+    let rule = outside.next()?;
+    let b = rule.bounds;
+    if outside.next().is_some()
+        || rule.dashed
+        || tables.iter().any(|table| {
+            let t = normalized_bounds(table.bounds);
+            !(t.x0 < b.x0 && b.x0 < t.x1 && (t.y1 + 1. < b.y0 || b.y1 + 1. < t.y0))
+        })
+    {
+        return None;
+    }
+    from_divider(rows, width, rule, has_body_fragment)
+}
+
+/// 実表と離れた縦罫線の側では、数値付きの項目と十分な幅のある本文を区別せず数える。
+fn has_body_fragment(texts: &[&ParsedTextElement]) -> bool {
+    texts.iter().any(|text| {
+        text.font_size.is_finite()
+            && text.font_size > 0.
+            && text.bounds.x1 - text.bounds.x0 >= text.font_size * 4.
+            && text.text.chars().any(char::is_alphabetic)
+    })
+}
+
+/// 一意の縦罫線に交差する行がなく、左右の組が四行以上ある原本区間を返す。
+fn from_divider(
+    rows: &[Vec<&ParsedTextElement>],
+    width: f32,
+    rule: &ParsedGraphicElement,
+    qualifies: fn(&[&ParsedTextElement]) -> bool,
+) -> Option<Gutter> {
     let b = rule.bounds;
     if b.x0 != b.x1 || b.y0 >= b.y1 || !(width * 0.3..=width * 0.7).contains(&b.x0) {
         return None;
@@ -71,7 +128,7 @@ pub(super) fn from_rule(
         if left.iter().any(|text| text.bounds.x1 > b.x0) {
             return None;
         }
-        paired += usize::from(has_label_and_value(left) && has_label_and_value(right));
+        paired += usize::from(qualifies(left) && qualifies(right));
     }
     (paired >= 4).then_some(Gutter {
         x: b.x0,

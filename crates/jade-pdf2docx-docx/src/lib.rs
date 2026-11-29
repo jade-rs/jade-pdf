@@ -1593,7 +1593,7 @@ fn detected_text_columns_for_page(
         .filter(|table| table.page == page.page)
         .peekable();
     let has_tables = page_tables.peek().is_some();
-    if (columns.len() > 2 || has_tables)
+    if (columns.len() > 2 || (has_tables && page.column_rule_x.is_none()))
         && !source_prose_columns::has_distinct_dense_columns(
             parsed,
             page,
@@ -2111,12 +2111,19 @@ fn text_lines_with_source_layout<'a>(
                 );
                 row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
             }
-            let gutter = (!has_tables && !has_images)
-                .then(|| {
-                    text_column_gutter::from_rule(&rows, page_width, &page_graphics)
-                        .or_else(|| text_column_gutter::infer(&rows, page_width))
-                })
-                .flatten();
+            let gutter = if has_images {
+                None
+            } else if has_tables {
+                text_column_gutter::from_rule_on_table_page(
+                    &rows,
+                    page_width,
+                    &page_graphics,
+                    &tables,
+                )
+            } else {
+                text_column_gutter::from_rule(&rows, page_width, &page_graphics)
+                    .or_else(|| text_column_gutter::infer(&rows, page_width))
+            };
             let column_rule_x = gutter
                 .filter(|gutter| gutter.source_rule)
                 .map(|gutter| gutter.x);
