@@ -996,6 +996,12 @@ fn build_structured_docx_with_image_payloads(
                     positioned_tables,
                     text_column_layout,
                     StructuredPageSectionRefs {
+                        source_table_origin_x: isolated_source_grid_origin::left_x(
+                            parsed,
+                            positioned_tables,
+                            page,
+                            page_chrome.page(page.page),
+                        ),
                         leading_single_column: leading_single_column_section.as_ref(),
                         column_before_trailing: column_section_before_trailing.as_ref(),
                         page_end: None,
@@ -1134,7 +1140,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     if block_count == 0 {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
     }
-    let section_origin_x = structured_page_left_x(parsed, positioned_tables, page);
+    let section_origin_x = section_refs
+        .source_table_origin_x
+        .unwrap_or_else(|| structured_page_left_x(parsed, positioned_tables, page));
     let origin_x = if section_origin_x.is_finite() {
         section_origin_x
     } else {
@@ -1420,6 +1428,7 @@ fn build_multi_page_text_column_docx(
             positioned_tables,
             text_column_layout,
             StructuredPageSectionRefs {
+                source_table_origin_x: None,
                 leading_single_column: sections.leading_single_column.as_ref(),
                 column_before_trailing: sections.column_before_trailing.as_ref(),
                 page_end: (!is_last_page).then_some(&sections.final_section),
@@ -2824,9 +2833,11 @@ struct TextPageSectionProperties {
     final_section: SectionProperty,
 }
 
-/// structured page の段落へ付与する section property 参照群。
+/// structured page の確認済み原点と、段落へ付与するsection property参照群。
 #[derive(Default)]
 struct StructuredPageSectionRefs<'a> {
+    /// 独立した確認済み表の、section原点と同じ基準で使う原本左辺。
+    source_table_origin_x: Option<f32>,
     /// 段組み本文より前の全幅 section property。
     leading_single_column: Option<&'a SectionProperty>,
     /// 末尾の全幅注記より前に閉じる段組み section property。
