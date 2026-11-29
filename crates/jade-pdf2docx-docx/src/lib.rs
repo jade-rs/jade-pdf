@@ -1521,8 +1521,12 @@ fn detected_text_columns_for_page(
         .iter()
         .find(|parsed_page| parsed_page.page_number == page.page)
         .map(|parsed_page| parsed_page_display_size_points(parsed_page).0)?;
-    let columns = layout_column_starts(&page.lines, page_width, page.column_rule_x)
-        .filter(|columns| columns.len() == 2)?;
+    let columns = layout_column_starts(&page.lines, page_width, page.column_rule_x)?;
+    if columns.len() > 2
+        && !source_prose_columns::has_distinct_dense_columns(parsed, page, columns.len())
+    {
+        return None;
+    }
     let leading_single_column_line_count = leading_single_column_line_count(&page.lines);
     let trailing_single_column_line_count = trailing_single_column_line_count(&page.lines);
     let column_line_count = page
@@ -1968,9 +1972,29 @@ fn text_lines_by_page_from_pdf_text_elements(
             let column_rule_x = gutter
                 .filter(|gutter| gutter.source_rule)
                 .map(|gutter| gutter.x);
+            let prose_gutters =
+                if !has_tables && !has_images && !gutter.is_some_and(|g| g.source_rule) {
+                    text_column_gutter::infer_prose_gutters(&rows, page_width)
+                } else {
+                    Vec::new()
+                };
             let cuts = rows
                 .iter()
-                .map(|row| text_row_segments::cuts(row, gutter))
+                .map(|row| {
+                    let mut cuts = text_row_segments::cuts(row, gutter);
+                    if !prose_gutters.is_empty()
+                        && let Some(first) = row.first()
+                    {
+                        cuts.extend(
+                            prose_gutters
+                                .iter()
+                                .filter(|g| g.contains(first))
+                                .map(|g| g.x),
+                        );
+                        cuts.sort_by(f32::total_cmp);
+                    }
+                    cuts
+                })
                 .collect::<Vec<_>>();
             let changed = inline_script_rows::recover(&mut rows, gutter);
             for (row, changed) in rows.iter_mut().zip(changed) {
@@ -2711,15 +2735,18 @@ fn trailing_single_column_line_count(lines: &[StructuredTextLine]) -> usize {
 }
 
 /// 段組とみなせる column 左端を推定する。
-fn infer_text_columns(lines: &[StructuredTextLine], page_width: f32) -> Option<Vec<f32>> {
-    if lines.len() < 4 {
-        return None;
-    }
+fn infer_text_columns<'a>(
+    lines: impl IntoIterator<Item = &'a StructuredTextLine>,
+    page_width: f32,
+) -> Option<Vec<f32>> {
     let mut lefts = lines
-        .iter()
+        .into_iter()
         .filter(|line| line.split_from_row)
         .map(|line| line.left_x)
         .collect::<Vec<_>>();
+    if lefts.len() < 4 {
+        return None;
+    }
     lefts.sort_by(f32::total_cmp);
     let cluster_gap = (page_width * 0.2).max(48.0);
     let mut clusters: Vec<Vec<f32>> = Vec::new();
@@ -4219,7 +4246,10 @@ fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<Pos
                 .any(|(number, tables)| *number == page.page && !tables.is_empty())
                 && ((page.column_rule_x.is_some()
                     && detected_text_columns_for_page(parsed, page, &[]).is_some())
-                    || source_prose_columns::has_two_dense_columns(parsed, page)
+                    || detected_text_columns_for_page(parsed, page, &[]).is_some_and(|layout| {
+                        layout.columns.len() > 2
+                            || source_prose_columns::has_distinct_dense_columns(parsed, page, 2)
+                    })
                     || (has_graphic_tables && has_dense_body_columns(parsed, page)))
         })
         .map(|page| page.page)
@@ -4295,7 +4325,7 @@ fn has_dense_body_columns(parsed: &ParsedDocument, page: &StructuredTextPage) ->
         return false;
     };
     let lines = &page.lines[layout.column_start_index()..layout.column_end_index()];
-    let mut count = [0; 2];
+    let mut count = vec![0; layout.columns.len()];
     for line in lines {
         let size = structured_line_max_font_size(line);
         if !size.is_finite() || size <= 0.0 || line.right_x - line.left_x < size * 8.0 {
