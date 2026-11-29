@@ -1,6 +1,22 @@
 //! 完成した小数gridだけのページで、Wordの罫線外側をsection原点へ合わせる。
 use super::*;
 
+/// section余白と同じ適用条件を確認し、表indentの基準にも原本の小数左辺を渡す。
+pub(super) fn left_x(
+    parsed: &ParsedDocument,
+    tables: &[PositionedTable],
+    page: &StructuredTextPage,
+    chrome: &RepeatedPageChrome,
+) -> Option<f32> {
+    margins(parsed, tables, page, chrome)?;
+    tables
+        .iter()
+        .find(|table| table.page == page.page)?
+        .source_rule_grid
+        .as_ref()
+        .map(|grid| grid.bounds().x0)
+}
+
 /// 本文・画像・子表・結合のない、全セルと原本行高を確認した単一表だけを対象にする。
 pub(super) fn margins(
     parsed: &ParsedDocument,

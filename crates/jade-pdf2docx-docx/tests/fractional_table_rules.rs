@@ -99,6 +99,8 @@ fn isolated_verified_table_uses_source_border_centres() {
         let document = xml(&font_controlled("", "", "Helvetica", 10., width));
         // 原本上辺650.25pt、紙高792pt。Word原点は中心から半罫線だけ外側。
         assert_eq!(section_top_twips(&document), expected_top);
+        // section原点に含めた小数座標を、表のindentへもう一度足さない。
+        assert!(!document.contains("<w:tblInd "));
     }
 }
 
@@ -175,6 +177,21 @@ fn ambiguous_parallel_border_keeps_integer_layout_fallback() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 独立表の平行移動で整数の所有gridが変わっても、表原点へ小数残差を重複加算しない。
+    #[test]
+    fn isolated_origin_uses_one_source_coordinate_basis(dx in -40i16..80, dy in -40i16..80, thin in any::<bool>()) {
+        let dx = f32::from(dx) / 4.;
+        let dy = f32::from(dy) / 4.;
+        let document = xml(&font_controlled(
+            &format!("1 0 0 1 {dx} {dy} cm"),
+            "",
+            "Helvetica",
+            10.,
+            if thin { 0.5 } else { 1. },
+        ));
+        prop_assert!(!document.contains("<w:tblInd "));
+    }
+
     /// 平行移動で整数キーが変わっても、元の二列の幅と上から下の行高は変わらない。
     #[test]
     fn fractional_translation_preserves_source_table_dimensions(dx in -40i16..80,dy in -40i16..80) {
