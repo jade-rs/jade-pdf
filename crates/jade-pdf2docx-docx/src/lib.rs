@@ -41,6 +41,7 @@ mod visible_source_content;
 use prepared_docx::PreparedDocx;
 mod accounting_text_grid;
 mod adjacent_source_tables;
+mod body_fragment_tabs;
 mod body_table_rules;
 mod embedded_face;
 #[cfg(test)]
@@ -1227,6 +1228,17 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             &line,
                             origin,
                             layout.frame.right_edge_twips(column_index)?,
+                        )
+                    })
+                    .or_else(|| {
+                        if column_layout.is_some() {
+                            return None;
+                        }
+                        body_fragment_tabs::paragraph(
+                            &line,
+                            f64::from(pdf_points_to_indent_twips(origin_x)?),
+                            pdf_points_to_twips(page_width?)? as f64,
+                            &parsed.embedded_fonts,
                         )
                     });
                 let mut paragraph = position_structured_paragraph(
@@ -2482,6 +2494,7 @@ fn structured_text_runs_with_guides(
         if value.is_empty() {
             continue;
         }
+        let mut synthetic_separator = false;
         if index > 0 {
             let previous = row[index - 1];
             let gap = text.bounds.x0 - right;
@@ -2496,9 +2509,12 @@ fn structured_text_runs_with_guides(
                     .is_some_and(|run: &StructuredTextRun| run.text.ends_with(char::is_whitespace))
             {
                 value.insert(0, ' ');
+                synthetic_separator = true;
             }
         }
-        let source_spacing = character_spacing.get(text).filter(|_| value == text.text);
+        let source_spacing = character_spacing
+            .get(text)
+            .filter(|_| synthetic_separator || value == text.text);
         runs.push(StructuredTextRun {
             text: value,
             style: StructuredTextStyle {
@@ -2520,6 +2536,7 @@ fn structured_text_runs_with_guides(
                     .map(|_| text.bounds),
                 placement: None,
                 source_spacing,
+                synthetic_separator,
                 source_stretch: None,
                 baseline_offset: baseline_offsets[index],
                 ruby: guides
@@ -2573,7 +2590,9 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
         run = run
             .stretch(placement.stretch)
             .character_spacing(placement.spacing);
-    } else if let Some(spacing) = structured_run.style.source_spacing {
+    } else if !structured_run.style.synthetic_separator
+        && let Some(spacing) = structured_run.style.source_spacing
+    {
         run = run.character_spacing(spacing);
     }
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
@@ -3268,6 +3287,8 @@ struct StructuredTextStyle {
     placement: Option<positioned_type1::Placement>,
     /// 原本で確認した和文の符号付きtwip字間。
     source_spacing: Option<i32>,
+    /// 原本の断片間の空隙を補うため、先頭にASCII空白を追加したか。
+    synthetic_separator: bool,
     /// 原本と一致した等幅セルrunの水平倍率。
     source_stretch: Option<u16>,
     /// 確認済みbaselineを持つ小さい文字の、通常行に対する符号付きhalf-point位置。
@@ -3290,6 +3311,7 @@ impl Default for StructuredTextStyle {
             source_bounds: None,
             placement: None,
             source_spacing: None,
+            synthetic_separator: false,
             source_stretch: None,
             baseline_offset: None,
             ruby: None,
