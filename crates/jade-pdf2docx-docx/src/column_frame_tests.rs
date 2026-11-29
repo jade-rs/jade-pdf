@@ -43,7 +43,7 @@ proptest! {
         let first_end = frame.origin(width as f32, 1).unwrap() - f64::from(DEFAULT_DOCX_COLUMN_SPACE_TWIPS);
         prop_assert!(f64::from(left_end)*20. <= first_end);
         prop_assert!(first_end < f64::from(right_start)*20.);
-        if let Some(widths) = frame.widths {
+        if let Some(widths) = &frame.widths {
             prop_assert!(widths[0] > 0 && widths[1] > 0);
             prop_assert_eq!(frame.left + widths[0] + widths[1] + DEFAULT_DOCX_COLUMN_SPACE_TWIPS as u32, width*20);
         }
@@ -71,6 +71,10 @@ fn safe_equal_columns_keep_xml_bytes() {
 fn mismatched_column_frames_fail_without_partial_rewrite() {
     let frame = Frame::infer(612., 54., 289., 309., 10.).unwrap();
     for (xml, frames) in [
+        (
+            "<w:document><w:cols w:num=\"3\" /></w:document>",
+            vec![frame.clone()],
+        ),
         (
             "<w:document><w:cols w:num=\"1\" /></w:document>",
             vec![frame.clone()],
