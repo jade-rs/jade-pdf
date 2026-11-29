@@ -10,6 +10,8 @@ pub(super) struct Cell {
     before_twips: u32,
     /// 原本の開始位置と、分離した符号の後に置く編集用タブ。
     position: Option<Position>,
+    /// 金額runに指定する原本の字面幅。
+    fitted_amount_width: Option<usize>,
 }
 
 /// 罫線のない金額表で確認したセルの水平位置。
@@ -50,6 +52,7 @@ pub(super) fn cell(
         runs,
         before_twips,
         position: None,
+        fitted_amount_width: None,
     })
 }
 
@@ -85,6 +88,34 @@ pub(super) fn right_aligned_cell(
 ) -> Option<Cell> {
     let mut cell = cell(parsed, &[], texts, expected, row_top)?;
     cell.position = Some(Position::Right(pdf_points_to_indent_twips(right_inset)?));
+    Some(cell)
+}
+
+/// 原本の埋め込み金額を一つの幅に保ち、符号の後ろは金額の右端をタブで指す。
+pub(super) fn fit_accounting_amount(
+    mut cell: Cell,
+    amount: &[&ParsedTextElement],
+    left: f32,
+) -> Option<Cell> {
+    let run = cell.runs.last()?;
+    if !run.style.font_embedded {
+        return Some(cell);
+    }
+    let [amount] = amount else {
+        return None;
+    };
+    if run.text != amount.text.trim() {
+        return None;
+    }
+    let width =
+        pdf_points_to_twips(amount.bounds.x1 - amount.bounds.x0).filter(|width| *width > 0)?;
+    if let Position::Left {
+        tab: tab @ Some(_), ..
+    } = cell.position.as_mut()?
+    {
+        *tab = Some(pdf_points_to_twips(amount.bounds.x1 - left)?);
+    }
+    cell.fitted_amount_width = Some(width);
     Some(cell)
 }
 
@@ -142,13 +173,19 @@ pub(super) fn source_cell(
             runs,
             before_twips,
             position: None,
+            fitted_amount_width: None,
         },
     ))
 }
 
 /// 行内の原本上端までの空きを付けて照合済みセルを出力する。
 pub(super) fn cell_paragraph(cell: &Cell) -> Option<Paragraph> {
-    paragraph(&cell.runs, cell.before_twips, cell.position.as_ref())
+    paragraph(
+        &cell.runs,
+        cell.before_twips,
+        cell.position.as_ref(),
+        cell.fitted_amount_width,
+    )
 }
 
 /// 元セルと区切り空白まで一致する場合だけ、色・font・サイズを持つrunを返す。
@@ -182,6 +219,7 @@ fn paragraph(
     runs: &[StructuredTextRun],
     before_twips: u32,
     position: Option<&Position>,
+    fitted_amount_width: Option<usize>,
 ) -> Option<Paragraph> {
     if runs.is_empty() {
         return None;
@@ -190,8 +228,24 @@ fn paragraph(
         pdf_font_size_to_half_points(run.style.font_size)?;
         Some(height.max(run.style.font_size))
     })?;
-    let paragraph = if let Some(Position::Left { tab: Some(tab), .. }) = position {
-        source_cell_tab_stops::paragraph(runs, &[None, Some(*tab)])
+    let tab = match position {
+        Some(Position::Left { tab, .. }) => *tab,
+        _ => None,
+    };
+    let paragraph = if let Some(width) = fitted_amount_width {
+        let (amount, before) = runs.split_last()?;
+        let paragraph = match (tab, before) {
+            (Some(tab), [sign]) => source_cell_tab_stops::add_tab(
+                Paragraph::new().add_run(native_table_text::cell_run(sign)),
+                tab,
+                docx_rs::TabValueType::Right,
+            ),
+            (None, []) => Paragraph::new(),
+            _ => return None,
+        };
+        paragraph.add_run(native_table_text::fitted_cell_run(amount, width))
+    } else if let Some(tab) = tab {
+        source_cell_tab_stops::paragraph(runs, &[None, Some(tab)])
     } else {
         runs.iter().fold(Paragraph::new(), |paragraph, run| {
             paragraph.add_run(docx_run_from_structured_run(run))
@@ -274,7 +328,7 @@ mod tests {
     /// 空・未確認のem高をWordの既定値に置き換えず、書式段落への変換を拒否する。
     #[test]
     fn empty_and_nonfinite_styles_do_not_get_a_default_paragraph() {
-        assert!(paragraph(&[], 0, None).is_none());
+        assert!(paragraph(&[], 0, None, None).is_none());
         for size in [0., -1., f32::NAN, f32::INFINITY] {
             let run = StructuredTextRun {
                 text: "Owned".into(),
@@ -283,13 +337,13 @@ mod tests {
                     ..Default::default()
                 },
             };
-            assert!(paragraph(&[run], 0, None).is_none());
+            assert!(paragraph(&[run], 0, None, None).is_none());
         }
         let run = StructuredTextRun {
             text: "Owned".into(),
             style: Default::default(),
         };
-        assert!(paragraph(&[run], 0, None).is_some());
+        assert!(paragraph(&[run], 0, None, None).is_some());
     }
 
     /// 同一座標に本文がある二ページでも、原本の下線を別ページのセルへ渡さない。

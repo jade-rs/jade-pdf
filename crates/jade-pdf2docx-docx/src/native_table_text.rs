@@ -1,6 +1,9 @@
 //! 原本gridへ割り当てた本文を、セルごとの表示行とstyle付き段落へ戻す。
 use super::*;
 
+#[path = "nested_table_side_by_side.rs"]
+pub(super) mod side_by_side;
+
 #[cfg(test)]
 thread_local! {
     /// 罫線表を比較する際に、文書全体の空白font名を選んだ回数。
@@ -74,6 +77,7 @@ pub(super) struct Cell {
 pub(super) fn paragraphs_around_nested_table(
     cell: &Cell,
     child: &PositionedTable,
+    position_to_source: bool,
 ) -> Option<(Vec<Paragraph>, Vec<Paragraph>)> {
     let child_bounds = normalized_bounds(child.bounds);
     let mut above = Vec::new();
@@ -95,18 +99,19 @@ pub(super) fn paragraphs_around_nested_table(
             return None;
         }
     }
-    if above.is_empty() || below.is_empty() {
+    if !nested_text_matches(child, &inside) {
         return None;
     }
-    let child_text: String = child
-        .table
-        .rows
-        .iter()
-        .flatten()
-        .map(String::as_str)
-        .collect();
-    if characters(&inside) != characters(&child_text) {
-        return None;
+    let positioned = positioned_table_layout_bounds(child);
+    if position_to_source
+        && positioned.y1 <= cell.top + 1.0
+        && positioned.y0 >= cell.bottom - 1.0
+        && let (Some(above), Some(below)) = (
+            positioned_caption_paragraphs(&above, cell.left, cell.top, Some(positioned.y1)),
+            positioned_caption_paragraphs(&below, cell.left, positioned.y0, None),
+        )
+    {
+        return Some((above, below));
     }
     let paragraphs = |lines: Vec<&StructuredTextLine>| {
         lines
@@ -120,6 +125,117 @@ pub(super) fn paragraphs_around_nested_table(
     Some((paragraphs(above), paragraphs(below)))
 }
 
+/// 子表へ委譲する文字が子表の全文と過不足なく一致するかを確認する。
+fn nested_text_matches(child: &PositionedTable, actual: &str) -> bool {
+    let expected: String = child
+        .table
+        .rows
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    characters(actual) == characters(&expected)
+}
+
+/// 字面位置を確定できるrunだけを子表との照合に使う。
+fn source_run_bounds(run: &StructuredTextRun) -> Option<ParsedBounds> {
+    let raw = run.style.source_bounds?;
+    [raw.x0, raw.x1, raw.y0, raw.y1]
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| normalized_bounds(raw))
+}
+
+/// 同じ高さに並ぶ文字でも、原本の文字矩形と子表の全本文を照合して所有を分ける。
+pub(super) fn text_outside_nested_tables(
+    cell: &Cell,
+    children: &[&PositionedTable],
+) -> Option<String> {
+    let runs = cell.single_line_runs.iter().chain(&cell.fallback_runs);
+    if runs.clone().next().is_none() {
+        return None;
+    }
+    let bounds = children
+        .iter()
+        .map(|table| normalized_bounds(positioned_table_layout_bounds(table)))
+        .collect::<Vec<_>>();
+    let mut inside = vec![String::new(); children.len()];
+    let mut outside = String::new();
+    for run in runs {
+        let text = source_run_bounds(run)?;
+        let mut owner = None;
+        for (index, child) in bounds.iter().enumerate() {
+            if text.x0 >= child.x0 - 1.
+                && text.x1 <= child.x1 + 1.
+                && text.y0 >= child.y0 - 1.
+                && text.y1 <= child.y1 + 1.
+            {
+                if owner.replace(index).is_some() {
+                    return None;
+                }
+            } else if text.x0 < child.x1
+                && text.x1 > child.x0
+                && text.y0 < child.y1
+                && text.y1 > child.y0
+            {
+                return None;
+            }
+        }
+        owner
+            .map_or(&mut outside, |index| &mut inside[index])
+            .push_str(&run.text);
+    }
+    children
+        .iter()
+        .zip(&inside)
+        .all(|(child, actual)| nested_text_matches(child, actual))
+        .then_some(outside)
+}
+
+/// 親表・子表の原点からの余白を段落で保持し、表示行の文字を増やさない。
+fn positioned_caption_paragraphs(
+    lines: &[&StructuredTextLine],
+    left: f32,
+    start: f32,
+    next: Option<f32>,
+) -> Option<Vec<Paragraph>> {
+    let gap =
+        |upper: f32, lower: f32| u32::try_from(pdf_points_to_twips((upper - lower).max(0.0))?).ok();
+    if lines.is_empty() {
+        let mut paragraphs = Vec::new();
+        if let Some(end) = next {
+            let height = gap(start, end)?;
+            if height > 0 {
+                let spacing = native_line_pitch::spacing_twips(i32::try_from(height).ok()?, 0, 0)?;
+                paragraphs.push(Paragraph::new().size(1).line_spacing(spacing));
+            }
+        }
+        return Some(paragraphs);
+    }
+    let mut origin = start;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let before = gap(origin, line.top_y)?;
+            let height = structured_line_max_font_size(line);
+            origin = line.top_y - height;
+            let after = if index + 1 == lines.len() {
+                next.map_or(Some(0), |end| gap(origin, end))?
+            } else {
+                0
+            };
+            let spacing = native_line_pitch::spacing(height, before, after)?;
+            Some(paragraph_from_structured_line(line, left, None, None).line_spacing(spacing))
+        })
+        .collect()
+}
+
+/// 子表のインデントを親セル左端から計算する。
+pub(super) fn left(cell: &Cell) -> f32 {
+    cell.left
+}
+
 /// 従来の整数gridを用いるprivate結合回帰の入口を保持する。
 #[cfg(test)]
 pub(super) fn cells(
@@ -130,19 +246,30 @@ pub(super) fn cells(
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
     let source = TableTextSource::new(parsed);
-    cells_with_geometry(&source, xs, ys, texts, model, None)
+    let graphics = projected_graphics_for_cells(parsed, texts);
+    let rules = body_table_rules::TableRules::new(&graphics, &[]);
+    cells_with_geometry(&source, &rules, xs, ys, texts, model, None)
 }
 
 /// セル所有は既存整数gridで固定し、確認済み原本境界だけを行内配置へ渡す。
 pub(super) fn cells_with_geometry(
     source: &TableTextSource<'_>,
+    rules: &body_table_rules::TableRules<'_>,
     xs: &[i32],
     ys: &[i32],
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
     geometry: Option<&fractional_table_rules::Grid>,
 ) -> Vec<Vec<Option<Cell>>> {
-    cells_impl(source, xs, ys, texts, model, GridKind::Ruled(geometry))
+    cells_impl(
+        source,
+        rules,
+        xs,
+        ys,
+        texts,
+        model,
+        GridKind::Ruled(geometry),
+    )
 }
 
 /// 全非空セルの本文とfontを確認し、未確認の代替字幅を原本の狭い寸法へ押し込まない。
@@ -202,7 +329,23 @@ pub(super) fn boxed_cells(
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
-    cells_impl(source, xs, ys, texts, model, GridKind::ClosedBoxes)
+    let graphics = projected_graphics_for_cells(source.parsed, texts);
+    let rules = body_table_rules::TableRules::new(&graphics, &[]);
+    cells_impl(source, &rules, xs, ys, texts, model, GridKind::ClosedBoxes)
+}
+
+/// 罫線候補を直接受け取らない閉枠経路でも、元ページの線幅を維持する。
+fn projected_graphics_for_cells(
+    parsed: &ParsedDocument,
+    texts: &[Vec<Vec<ParsedTextElement>>],
+) -> Vec<ParsedGraphicElement> {
+    texts
+        .iter()
+        .flatten()
+        .flatten()
+        .next()
+        .map(|text| table_rule_topology::page(parsed, text.page))
+        .unwrap_or_default()
 }
 
 /// 原本の枠の種類と、罫線gridでのみ確認できる端数座標。
@@ -216,6 +359,7 @@ enum GridKind<'a> {
 /// 元のgridに従うセル復元を共有し、添字の復元は呼出側の確認済み範囲に限定する。
 fn cells_impl(
     source: &TableTextSource<'_>,
+    rules: &body_table_rules::TableRules<'_>,
     xs: &[i32],
     ys: &[i32],
     texts: &[Vec<Vec<ParsedTextElement>>],
@@ -234,14 +378,11 @@ fn cells_impl(
         .flatten()
         .next()
         .map(|text| text.page);
-    let legacy_graphics = page
-        .map(|page| table_rule_topology::page(parsed, page))
-        .unwrap_or_default();
     // 添字復元を許す呼出元は全graphicが閉じた枠と確認済みであり、枠の下辺は文字下線ではない。
     let styling_graphics = if closed_boxes {
         &[][..]
     } else {
-        legacy_graphics.as_slice()
+        &rules.page_underlines
     };
     // 一行・複数行・旧配置のいずれも、確認済みgridと同じ端点・高さの線を文字下線にしない。
     let text_graphics = styling_graphics
@@ -249,7 +390,8 @@ fn cells_impl(
         .filter(|graphic| !is_grid_border(graphic, xs, ys))
         .cloned()
         .collect::<Vec<_>>();
-    let edge_width = legacy_graphics
+    let edge_width = rules
+        .all
         .iter()
         .filter(|g| {
             Some(g.page) == page
@@ -551,12 +693,17 @@ fn fitted_mixed_run_width(line: &StructuredTextLine, left: f32, right: f32) -> O
 /// 前進幅を確認した一行だけを整形し、その他のrunには既存の書式を使う。
 fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) -> Paragraph {
     if let (Some(width), [source]) = (fitted_width, runs) {
-        let mut run = docx_run_from_structured_run(source);
-        run.run_property = run.run_property.fit_text(width, None);
-        return Paragraph::new().add_run(run);
+        return Paragraph::new().add_run(fitted_cell_run(source, width));
     }
     runs.iter()
         .fold(Paragraph::new(), |p, run| p.add_run(cell_run(run)))
+}
+
+/// 原本で幅を確認したrunを、編集可能な文字とWordの幅指定で表す。
+pub(super) fn fitted_cell_run(source: &StructuredTextRun, width: usize) -> Run {
+    let mut run = docx_run_from_structured_run(source);
+    run.run_property = run.run_property.fit_text(width, None);
+    run
 }
 
 /// 単一行の文字列と配置を保ち、各runのstyleと原本emの行boxを使う。
@@ -849,6 +996,57 @@ pub(super) fn single_line_horizontal_indent(cell: &Cell) -> Option<i32> {
         return None;
     }
     pdf_points_to_indent_twips(line.left_x - cell.left)
+}
+
+/// Wordが罫線中心より内側に確保する左右半幅を引き、原本一行に必要な幅を残す。
+pub(super) fn single_line_fitted_indent(cell: &Cell, model: &DocxTableCellModel) -> Option<i32> {
+    let indent = single_line_horizontal_indent(cell)?;
+    let Some(fitted) = indent_inside_cell_rules(cell, model, indent as usize) else {
+        return Some(indent);
+    };
+    i32::try_from(fitted).ok()
+}
+
+/// 書式と幅が確認済みで、罫線の占める分だけ詰めれば収まる一行を補正する。
+fn indent_inside_cell_rules(
+    cell: &Cell,
+    model: &DocxTableCellModel,
+    indent: usize,
+) -> Option<usize> {
+    let borders = model.borders?;
+    let rule_size = |present, edge: usize| {
+        if present {
+            borders.source_side_sizes[edge].unwrap_or(borders.size_eighths_pt)
+        } else {
+            0
+        }
+    };
+    // 1/8ptをtwipに直し、セル内へ入る左右の半幅を合計する。
+    let rule_twips = ((rule_size(borders.left, 1) + rule_size(borders.right, 3)) * 5).div_ceil(4);
+    if rule_twips == 0 {
+        return None;
+    }
+    let line = cell.lines.first()?;
+    let from = f64::from(line.left_x);
+    let to = f64::from(line.right_x);
+    let text_twips = ((to - from) * 20.).ceil() as usize;
+    let available = model
+        .width_twips?
+        .checked_sub(rule_twips)?
+        .checked_sub(text_twips)?;
+    let excess = indent.checked_sub(available)?;
+    if excess == 0 || excess > rule_twips {
+        return None;
+    }
+    line.runs
+        .iter()
+        .all(|run| {
+            run.text.trim().is_empty()
+                || (run.style.source_bounds.is_some()
+                    && ((run.style.font_embedded && run.style.embedded_face.is_some())
+                        || compatible_ascii_metrics(run, line, cell)))
+        })
+        .then_some(available)
 }
 
 #[cfg(test)]
