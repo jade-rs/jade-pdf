@@ -117,6 +117,8 @@ mod text_row_segments;
 pub use output::validate_distinct_paths;
 use package::pack_docx_to_bytes;
 #[cfg(test)]
+mod page_body_layout_tests;
+#[cfg(test)]
 mod page_column_isolation_tests;
 mod page_end;
 mod page_ocr;
@@ -1960,7 +1962,20 @@ fn text_lines_by_page_from_pdf_text_elements(
     )
 }
 
-/// 原本ページの文字を一度だけ集め、縦書きの確定ページを水平の行推定から外す。
+/// 本文の行推定に使う、元のページに属する要素。
+#[derive(Default)]
+struct BodyPageInputs<'source, 'tables> {
+    /// 原本の文字。原本順を保ち、後続処理で行にまとめる。
+    texts: Vec<&'source ParsedTextElement>,
+    /// 表の内部にある文字を本文から除くための候補。
+    tables: Vec<&'tables PositionedTable>,
+    /// 整数gridへの投影前の原本罫線。
+    graphics: Vec<ParsedGraphicElement>,
+    /// 文字のない画像ページも出力対象か。
+    has_images: bool,
+}
+
+/// 原本ページの要素を一度だけ集め、縦書きの確定ページを水平の行推定から外す。
 /// 水平のルビは本文の最終出力時だけ親文字へ移し、表・段組の検出には原本の全要素を使う。
 fn text_lines_with_source_layout<'a>(
     parsed: &'a ParsedDocument,
@@ -1970,23 +1985,40 @@ fn text_lines_with_source_layout<'a>(
     character_spacing: &SourceCharacterSpacing,
 ) -> Vec<StructuredTextPage> {
     let space_family = layout_space::family(&parsed.embedded_fonts, &parsed.text_elements);
-    let mut texts_by_page = BTreeMap::<usize, Vec<&ParsedTextElement>>::new();
+    let mut inputs_by_page = BTreeMap::<usize, BodyPageInputs<'_, '_>>::new();
     for text in &parsed.text_elements {
-        texts_by_page.entry(text.page).or_default().push(text);
+        inputs_by_page
+            .entry(text.page)
+            .or_default()
+            .texts
+            .push(text);
     }
-    for page in positioned_tables
-        .iter()
-        .map(|table| table.page)
-        .chain(parsed.image_elements.iter().map(|image| image.page))
-    {
-        texts_by_page.entry(page).or_default();
+    for table in positioned_tables {
+        inputs_by_page
+            .entry(table.page)
+            .or_default()
+            .tables
+            .push(table);
+    }
+    for image in &parsed.image_elements {
+        inputs_by_page.entry(image.page).or_default().has_images = true;
+    }
+    for graphic in &parsed.graphics {
+        if let Some(inputs) = inputs_by_page.get_mut(&graphic.page) {
+            inputs.graphics.push(graphic.clone());
+        }
     }
 
-    texts_by_page
+    inputs_by_page
         .into_iter()
-        .filter_map(|(page, page_texts)| {
-            let has_tables = positioned_tables.iter().any(|table| table.page == page);
-            let has_images = parsed.image_elements.iter().any(|image| image.page == page);
+        .filter_map(|(page, inputs)| {
+            let BodyPageInputs {
+                texts: page_texts,
+                tables,
+                graphics,
+                has_images,
+            } = inputs;
+            let has_tables = !tables.is_empty();
             let mut texts = Vec::new();
             let mut spaces = Vec::new();
             for &text in &page_texts {
@@ -1994,7 +2026,7 @@ fn text_lines_with_source_layout<'a>(
                     if native_spacing::is_space(text) {
                         spaces.push(text);
                     }
-                } else if !positioned_tables
+                } else if !tables
                     .iter()
                     .any(|table| text_element_is_in_table(parsed, text, table))
                 {
@@ -2040,8 +2072,8 @@ fn text_lines_with_source_layout<'a>(
             };
             texts.sort_by(text_order);
             let page_width = page_width_for_layout(parsed, page, &texts);
-            let mut page_graphics = table_rule_topology::page(parsed, page);
-            body_table_rules::remove_outer_frames(&mut page_graphics, positioned_tables);
+            let mut page_graphics = table_rule_topology::merge(graphics);
+            body_table_rules::remove_outer_frames(&mut page_graphics, &tables);
             let fractions =
                 inline_fractions::recover(&mut texts, &mut page_graphics, &parsed.embedded_fonts);
             if !fractions.is_empty() {
@@ -2174,6 +2206,8 @@ fn text_element_is_in_table(
     text: &ParsedTextElement,
     table: &PositionedTable,
 ) -> bool {
+    #[cfg(test)]
+    page_body_layout_tests::record_table_visit();
     if text.page != table.page {
         return false;
     }
