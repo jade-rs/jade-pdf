@@ -116,7 +116,7 @@ impl<'a> TableRules<'a> {
     /// 閉じた子gridに近い独立した下線を、緩い接続による行境界の推定から除く。
     pub(super) fn for_table_geometry(
         &self,
-        parsed: &ParsedDocument,
+        table_text: &native_table_text::TableTextSource<'_>,
         components: &[Vec<ParsedGraphicElement>],
     ) -> Cow<'a, [ParsedGraphicElement]> {
         if self.nested_frames.is_empty() {
@@ -130,7 +130,7 @@ impl<'a> TableRules<'a> {
                 };
                 self.nested_frames
                     .iter()
-                    .any(|frame| is_caption_underline(graphic, frame, &parsed.text_elements))
+                    .any(|frame| is_caption_underline(graphic, frame, table_text))
                     .then_some(graphic)
             })
             .collect::<Vec<_>>();
@@ -159,7 +159,7 @@ impl<'a> TableRules<'a> {
 fn is_caption_underline(
     graphic: &ParsedGraphicElement,
     frame: &NestedFrame,
-    texts: &[ParsedTextElement],
+    table_text: &native_table_text::TableTextSource<'_>,
 ) -> bool {
     let Some(b) = line(graphic, frame.page) else {
         return false;
@@ -182,10 +182,7 @@ fn is_caption_underline(
     if gap <= 0.0 || gap > tolerance {
         return false;
     }
-    texts.iter().any(|text| {
-        if text.page != frame.page || text.text.trim().is_empty() {
-            return false;
-        }
+    table_text.nonempty_texts(frame.page).any(|text| {
         let text_bounds = normalized_bounds(text.bounds);
         text_bounds.y0 >= b.y0
             && (above || text_bounds.y1 <= frame.bounds.y0)
