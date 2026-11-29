@@ -22,6 +22,7 @@ fn prepare_package(
     crate::layout_space::preserve_advance(&mut package)?;
     crate::inline_baseline::apply(&mut package)?;
     crate::normal_weight_package::apply(&mut package)?;
+    crate::ruby_package::apply(&mut package)?;
     crate::word_page_fit::fit(&mut package)?;
     preserve_source_script_spacing(&mut package.styles)?;
     Ok((package, source_fonts))
