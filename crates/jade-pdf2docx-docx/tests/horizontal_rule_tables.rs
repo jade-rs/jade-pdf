@@ -22,8 +22,12 @@ fn source(body: &str) -> Vec<u8> {
 
 /// 公開変換APIが生成した本文XMLを読み取る。
 fn document_xml(body: &str) -> String {
-    let docx = convert_minimum_pdf_bytes_to_docx_bytes("owned-horizontal-rules.pdf", &source(body))
-        .unwrap();
+    xml_from_pdf(&source(body))
+}
+
+/// 所有PDFを実際に変換し、編集可能な表を含む本文を読む。
+fn xml_from_pdf(pdf: &[u8]) -> String {
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("owned-horizontal-rules.pdf", pdf).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
     let mut xml = String::new();
     archive
@@ -125,4 +129,82 @@ fn aligned_rules_without_repeated_columns_keep_prose() {
     );
     assert!(!xml.contains("<w:tbl>"), "{xml}");
     assert!(xml.contains(">Third line of ordinary prose.<"), "{xml}");
+}
+
+/// 右側の金額欄だけを横罫線で区切った原本。
+const AMOUNT_FRAME: &str = concat!(
+    "0.5 w 40 100 m 40 220 l S 180 100 m 180 220 l S 260 100 m 260 220 l S ",
+    "180 220 m 260 220 l S 180 190 m 260 190 l S 180 160 m 260 160 l S ",
+    "180 130 m 260 130 l S 180 100 m 260 100 l S ",
+    "BT /F1 10 Tf 50 203 Td (Rent) Tj ET BT /F1 10 Tf 225 203 Td (1000) Tj ET ",
+    "BT /F1 10 Tf 50 173 Td (Materials) Tj ET BT /F1 10 Tf 231 173 Td (250) Tj ET ",
+    "BT /F1 10 Tf 50 143 Td (Equipment) Tj ET BT /F1 10 Tf 231 143 Td (750) Tj ET ",
+    "BT /F1 10 Tf 50 113 Td (Total) Tj ET BT /F1 10 Tf 225 113 Td (2000) Tj ET"
+);
+
+/// 罫線とセル位置が明示された財務表のあるページを作る。
+fn amount_page(content: &str) -> Vec<u8> {
+    fixture::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 320 260] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".into(),
+        fixture::stream(content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+    ])
+}
+
+/// 科目欄の各行を金額欄の行に対応させ、原本の罫線がある辺だけを出力する。
+fn assert_amount_table(xml: &str) {
+    let (_, table) = xml
+        .split_once("<w:tbl>")
+        .unwrap_or_else(|| panic!("missing table: {xml}"));
+    let table = table.split_once("</w:tbl>").unwrap().0;
+    let rows = table.split("<w:tr>").skip(1).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 4, "{table}");
+    for (row, (label, amount)) in rows.iter().zip([
+        ("Rent", "1000"),
+        ("Materials", "250"),
+        ("Equipment", "750"),
+        ("Total", "2000"),
+    ]) {
+        let cells = row.split("<w:tc>").skip(1).collect::<Vec<_>>();
+        assert_eq!(cells.len(), 2, "{row}");
+        assert!(cells[0].contains(&format!(">{label}<")), "{row}");
+        assert!(cells[1].contains(&format!(">{amount}<")), "{row}");
+        for (cell, horizontal) in [(cells[0], "nil"), (cells[1], "single")] {
+            for edge in ["top", "bottom"] {
+                assert!(
+                    cell.contains(&format!(r#"<w:{edge} w:val="{horizontal}""#)),
+                    "{row}"
+                );
+            }
+            for edge in ["left", "right"] {
+                assert!(
+                    cell.contains(&format!(r#"<w:{edge} w:val="single""#)),
+                    "{row}"
+                );
+            }
+        }
+    }
+}
+
+/// 科目列だけに横罫線がない財務表も、原本の行に対応する二列の編集可能な表にする。
+#[test]
+fn an_amount_frame_keeps_its_labels_in_the_same_rows() {
+    assert_amount_table(&xml_from_pdf(&amount_page(AMOUNT_FRAME)));
+}
+
+/// 同じページの別表を独立させたまま、財務表の科目欄に横罫線を追加しない。
+#[test]
+fn a_separate_table_does_not_displace_an_amount_frame() {
+    let other = concat!(
+        "0.5 w 40 20 m 260 20 l S 40 45 m 260 45 l S 40 70 m 260 70 l S ",
+        "40 20 m 40 70 l S 160 20 m 160 70 l S 260 20 m 260 70 l S ",
+        "BT /F1 10 Tf 50 57 Td (Code) Tj ET BT /F1 10 Tf 171 57 Td (Person) Tj ET ",
+        "BT /F1 10 Tf 50 31 Td (Q24) Tj ET BT /F1 10 Tf 171 31 Td (Jones) Tj ET"
+    );
+    let xml = xml_from_pdf(&amount_page(&format!("{AMOUNT_FRAME} {other}")));
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+    assert_amount_table(&xml);
+    assert_eq!(xml.matches(">Jones<").count(), 1, "{xml}");
 }

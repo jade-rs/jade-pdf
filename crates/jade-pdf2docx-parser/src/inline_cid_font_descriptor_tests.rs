@@ -252,7 +252,7 @@ fn text_revalidation_removes_an_uncovered_visible_character() {
     let font = program();
     let input = pdf("OwnedDirect", &font, &[], &[]);
     let budget = crate::decode::DecodeBudget::default();
-    let (mut parsed, _) = crate::parser::parse_pdf_bytes_with_viewports(
+    let (mut parsed, _, _) = crate::parser::parse_pdf_bytes_with_viewports(
         "owned-inline-revalidation.pdf".into(),
         &input,
         &crate::ParseLimits::default(),

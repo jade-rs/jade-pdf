@@ -13,6 +13,8 @@ mod allocation;
 pub(crate) struct DecodeBudget {
     /// Wordへ書き出す場合に、通常の白い紙と同じ画像を省けるか。
     pub(crate) omit_white_page_images: bool,
+    /// Word向け出力で確認済みの原本字間を別に収集するか。
+    pub(crate) capture_character_spacing: bool,
     /// 解析中の既存停止点で検査する、clone間で共有した停止要求。
     cancellation: Option<crate::ParseCancellation>,
     /// 実効バージョンがPDF 2.0以降かを抽出・診断へ共有する。
@@ -115,6 +117,7 @@ impl DecodeBudget {
     pub(crate) fn new(limits: &ParseLimits) -> Self {
         Self {
             omit_white_page_images: false,
+            capture_character_spacing: false,
             cancellation: None,
             pdf20: Cell::new(false),
             ccitt_repaired_rows: Cell::new(0),

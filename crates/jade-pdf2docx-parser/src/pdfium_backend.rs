@@ -45,12 +45,12 @@ use crate::{
 /// Pdfium が使えない場合は pure Rust 実装へフォールバックせず、呼び出し元へ
 /// `ParseError::Pdfium` を返す。既存 pure Rust parser は graphics/image など
 /// Pdfium IR へ未移植の構造情報を合成する目的でだけ利用する。
-pub(crate) fn parse_pdf(
+pub(crate) fn parse_pdf_with_source_spacing(
     path: &Path,
     bytes: &[u8],
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
-) -> Result<ParsedDocument, ParseError> {
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
     let original_length = bytes.len();
     let initial = parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget);
     let normalized = if matches!(&initial, Err(ParseError::UnsupportedEncryption { .. })) {
@@ -59,7 +59,7 @@ pub(crate) fn parse_pdf(
         None
     };
     let bytes = normalized.as_deref().unwrap_or(bytes);
-    let (mut parsed, viewports) = if normalized.is_some() {
+    let (mut parsed, viewports, spacing) = if normalized.is_some() {
         parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget)?
     } else {
         initial?
@@ -68,7 +68,7 @@ pub(crate) fn parse_pdf(
     let needs_text = needs_pdfium_text_extraction(decode_budget, bytes, &parsed);
     decode_budget.check()?;
     if !needs_text {
-        return Ok(parsed);
+        return Ok((parsed, spacing));
     }
     let needs_type3 = !decode_budget.is_pdf20()
         && parsed.quality.issues.iter().any(|issue| {
@@ -243,7 +243,18 @@ pub(crate) fn parse_pdf(
         &mut parsed.text_elements,
     );
     decode_budget.check()?;
-    Ok(parsed)
+    Ok((parsed, spacing))
+}
+
+/// 既存のnative parser回帰は、変換用字間を有効にせずに確認する。
+#[cfg(test)]
+pub(crate) fn parse_pdf(
+    path: &Path,
+    bytes: &[u8],
+    limits: &ParseLimits,
+    decode_budget: &DecodeBudget,
+) -> Result<ParsedDocument, ParseError> {
+    parse_pdf_with_source_spacing(path, bytes, limits, decode_budget).map(|(parsed, _)| parsed)
 }
 
 /// Pdfiumの文字抽出結果をpure Rust parserのIRへ反映する。

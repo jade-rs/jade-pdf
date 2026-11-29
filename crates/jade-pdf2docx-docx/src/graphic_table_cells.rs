@@ -9,6 +9,7 @@ pub(super) fn model(
     cells: &[Vec<String>],
     underlines: &[Vec<bool>],
     allow_horizontal_merges: bool,
+    unruled_labels: bool,
 ) -> Option<DocxTableModel> {
     if cells.is_empty()
         || cells.len().checked_add(1)? != ys.len()
@@ -111,6 +112,9 @@ pub(super) fn model(
             let span = rows[ri][ci].grid_span;
             let key = (col, span);
             let owner = previous.get(&key).copied().filter(|(root, cell)| {
+                if unruled_labels && col == 0 {
+                    return false;
+                }
                 let a = rows[*root][*cell].borders.expect("source borders assigned");
                 let b = rows[ri][ci].borders.expect("source borders assigned");
                 a.left == b.left
