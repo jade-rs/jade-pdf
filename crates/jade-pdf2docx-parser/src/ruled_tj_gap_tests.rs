@@ -30,6 +30,8 @@ fn measured_tj_fragments_do_not_join_across_a_vertical_rule() {
         "/Normal gs 44.5 100 1 40 re f",
         "q /Invisible gs 44.5 100 1 40 re f Q",
         "44.5 100 1 40 re f q [0.001 1.755] 0 d 70 10 m 80 20 l 90 10 l S Q",
+        "44.5 100 1 40 re f q 0 g 0 G 3 w 45 100 m 45 140 l B Q",
+        "44.5 100 1 40 re f q 0 G 3 w 45 100 m 45 140 l s Q",
     ] {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-ruled-tj.pdf", &pdf).unwrap();
@@ -93,9 +95,7 @@ fn invisible_or_occluded_rules_do_not_split_source_text() {
 #[test]
 fn white_combined_or_closed_strokes_do_not_prove_a_separator() {
     for operator in ["B", "B*", "b", "b*", "s"] {
-        let rule = format!(
-            "44.5 100 1 40 re f q 0 g 1 G 3 w 45 100 m 45 140 l {operator} Q"
-        );
+        let rule = format!("44.5 100 1 40 re f q 0 g 1 G 3 w 45 100 m 45 140 l {operator} Q");
         let pdf = ruled_alias_pdf(&rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-combined-overpaint.pdf", &pdf).unwrap();
         assert!(
