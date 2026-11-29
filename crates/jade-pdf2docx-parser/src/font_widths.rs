@@ -63,6 +63,8 @@ pub(crate) struct Layout {
     pub(crate) right: f32,
     /// 次の glyph 原点までの移動量。
     pub(crate) advance: f32,
+    /// 幅表が受理した符号付きglyphの件数。
+    pub(crate) glyph_count: usize,
 }
 
 impl Layout {
@@ -76,9 +78,11 @@ impl Layout {
             left: f32::INFINITY,
             right: f32::NEG_INFINITY,
             advance: 0.,
+            glyph_count: 0,
         };
         for glyph in glyphs {
             let (width, space) = glyph?;
+            layout.glyph_count += 1;
             let end = layout.advance + width;
             layout.left = layout.left.min(layout.advance.min(end));
             layout.right = layout.right.max(layout.advance.max(end));
@@ -103,6 +107,7 @@ impl Layout {
             left: 0.,
             right: width,
             advance: width,
+            glyph_count: count,
         })
     }
 }

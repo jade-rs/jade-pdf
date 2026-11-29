@@ -113,7 +113,9 @@ fn package(image_page: Option<usize>) -> (String, usize) {
 
 /// 画像の所有権を移した解析結果をZIP化し、画像と本文を検証可能にする。
 fn package_source(mut parsed: ParsedDocument) -> (String, usize) {
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &None, &[]).unwrap();
+    let docx =
+        build_structured_docx_from_owned_images(&mut parsed, &None, &[], &Default::default())
+            .unwrap();
     assert!(
         parsed
             .image_elements
