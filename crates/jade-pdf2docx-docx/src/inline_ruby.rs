@@ -5,6 +5,10 @@ use super::{
 };
 use std::collections::{HashMap, HashSet};
 
+#[cfg(test)]
+#[path = "ruby_source_style_tests.rs"]
+mod source_style_tests;
+
 /// 梱包前の読みrunを識別する予約済みのstyle名。
 pub(super) const MARKER: &str = "JadeSourceRuby_";
 
