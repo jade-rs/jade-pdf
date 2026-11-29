@@ -24,6 +24,8 @@ fn measured_tj_fragments_do_not_join_across_a_vertical_rule() {
     for rule in [
         "1 w 45 100 m 45 140 l S",
         "/Normal gs 1 w 45 100 m 45 140 l S",
+        "1 w 45 100 m 45 140 l S 70 10 m 80 20 l 90 10 l S",
+        "1 w 45 100 m 45 140 l S 70 10 m 75 15 85 15 90 10 c S",
     ] {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-ruled-tj.pdf", &pdf).unwrap();
