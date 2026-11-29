@@ -6,6 +6,9 @@ use proptest::prelude::*;
 #[path = "embedded_shared_cid_alias_tests.rs"]
 mod shared_aliases;
 
+#[path = "inline_cid_font_descriptor_tests.rs"]
+mod inline_descriptors;
+
 #[path = "../../jade-pdf2docx-docx/src/layout_space/writer.rs"]
 mod owned_writer;
 #[allow(dead_code)]
