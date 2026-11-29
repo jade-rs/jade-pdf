@@ -201,6 +201,39 @@ fn checksum(bytes: &[u8]) -> u32 {
     })
 }
 
+/// PDF内でtable間paddingを省略・変更したprogramを、同じpayloadと個別checksumで作る。
+fn packed_font(padding: usize) -> Vec<u8> {
+    let original = owned_cid_font();
+    let count = usize::from(word(&original, 4));
+    let mut bytes = original[..12 + count * 16].to_vec();
+    for index in 0..count {
+        let at = 12 + index * 16;
+        let tag: [u8; 4] = original[at..at + 4].try_into().unwrap();
+        let mut payload = table(&original, &tag).to_vec();
+        if tag == *b"head" {
+            payload[8..12].fill(0);
+        }
+        let offset = bytes.len();
+        bytes[at + 4..at + 8].copy_from_slice(&checksum(&payload).to_be_bytes());
+        bytes[at + 8..at + 12].copy_from_slice(&(offset as u32).to_be_bytes());
+        bytes.extend(payload);
+        bytes.resize(bytes.len() + padding, 0);
+    }
+    bytes
+}
+
+/// 原本PDFのpacked tableを拒まず、payloadを保ってWord用の四byte整列へ再構築する。
+#[test]
+fn packed_pdf_font_tables_retain_their_original_glyphs() {
+    let bytes = packed_font(0);
+    let fonts = reuse(SOURCE, &bytes, 0x65e5);
+    assert_eq!(fonts.len(), 1);
+    for tag in [b"glyf", b"loca", b"hmtx", b"name", b"OS/2"] {
+        assert_eq!(table(&fonts[0].bytes, tag), table(&bytes, tag));
+    }
+    assert_eq!(checksum(&fonts[0].bytes), 0xb1b0afba);
+}
+
 /// 元の矩形・gid・字幅・名前を残し、明示Unicodeから同じgidへ到達できるようにする。
 #[test]
 fn identity_cid_subset_recovers_its_explicit_unicode_glyph() {
@@ -436,5 +469,20 @@ proptest! {
         };
         embedded_fonts::retain_actual_subset_coverage(&DecodeBudget::default(), &mut fonts, &[element]);
         prop_assert_eq!(!fonts.is_empty(), expected);
+    }
+
+    /// 元table間のpadding量にかかわらず、生成directoryと全体checksumはstandalone形式になる。
+    #[test]
+    fn packed_table_padding_does_not_change_original_payloads(padding in 0usize..4) {
+        let bytes = packed_font(padding);
+        let fonts = reuse(SOURCE, &bytes, 0x65e5);
+        prop_assert_eq!(fonts.len(), 1);
+        prop_assert_eq!(table(&fonts[0].bytes, b"glyf"), table(&bytes, b"glyf"));
+        prop_assert_eq!(checksum(&fonts[0].bytes), 0xb1b0afba);
+        for index in 0..usize::from(word(&fonts[0].bytes, 4)) {
+            let at = 12 + index * 16;
+            let offset = u32::from_be_bytes(fonts[0].bytes[at + 8..at + 12].try_into().unwrap());
+            prop_assert_eq!(offset % 4, 0);
+        }
     }
 }
