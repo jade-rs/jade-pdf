@@ -65,11 +65,17 @@ fn scoped_font_aliases_preserve_explicit_cjk_tracking() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn native_scoped_font_aliases_preserve_explicit_cjk_tracking() {
-    let mut file = tempfile::NamedTempFile::new().unwrap();
-    std::io::Write::write_all(&mut file, &source(-1.25, true, false)).unwrap();
-    let (parsed, spacing) =
-        crate::parse_pdf_for_word_with_spacing(file.path(), &crate::ParseOptions::default())
-            .unwrap();
+    let input = source(-1.25, true, false);
+    let limits = crate::ParseLimits::default();
+    let mut budget = crate::decode::DecodeBudget::new(&limits);
+    budget.capture_character_spacing = true;
+    let (parsed, spacing) = crate::pdfium_backend::parse_pdf_with_source_spacing(
+        std::path::Path::new("owned-native-scoped-cjk-tracking.pdf"),
+        &input,
+        &limits,
+        &budget,
+    )
+    .unwrap();
     assert_spacing(&parsed, &spacing, -25);
 }
 
