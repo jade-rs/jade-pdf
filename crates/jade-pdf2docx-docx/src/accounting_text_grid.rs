@@ -1,4 +1,4 @@
-//! 二列の会計表にある分離した符号と金額を、同じセル内の原本位置へ戻す。
+//! 罫線のない二列の会計表で、原本の金額揃えと分離した符号を保持する。
 use super::*;
 
 /// 罫線でなく繰り返す原本座標で照合する、二つの列原点の許容差。
@@ -14,16 +14,18 @@ struct Row<'a, 'source> {
     value: &'a TextGridCell<'source>,
 }
 
-/// 独立列の見出しがなく、左右の字面を再現できる会計表だけを採用する。
+/// 左右の字面と金額の揃えを再現できる会計表だけを採用する。
 pub(super) fn infer(
     parsed: &ParsedDocument,
     page: usize,
     cells: &[Vec<TextGridCell<'_>>],
 ) -> Option<PositionedTable> {
-    let signs = cells
+    let sign_count = cells
         .iter()
-        .filter(|cells| matches!(cells.as_slice(), [_, sign, _] if detached_sign(&sign.text)));
-    if signs.take(2).count() < 2 {
+        .filter(|cells| matches!(cells.as_slice(), [_, sign, _] if detached_sign(&sign.text)))
+        .take(2)
+        .count();
+    if sign_count == 1 {
         return None;
     }
     let mut rows = cells
@@ -31,14 +33,19 @@ pub(super) fn infer(
         .map(|cells| Row::from_cells(cells))
         .collect::<Option<Vec<_>>>()?;
     rows.sort_by(|a, b| b.label.y1.total_cmp(&a.label.y1));
-    let header = usize::from(!amount(&rows.first()?.value.text));
+    let header = usize::from(!rows.first()?.has_amount());
     let body = rows.get(header..)?;
     let left = rows.iter().map(|row| row.label.x0).min_by(f32::total_cmp)?;
-    let sign_left = body
-        .iter()
-        .filter_map(|row| row.sign.map(|sign| sign.x0))
-        .min_by(f32::total_cmp)?;
-    if !verified_columns(&rows, body, left, sign_left) {
+    let mut value_left = if sign_count == 0 {
+        rows.iter().map(|row| row.value.x0).min_by(f32::total_cmp)?
+    } else {
+        body.iter()
+            .filter_map(|row| row.sign.map(|sign| sign.x0))
+            .min_by(f32::total_cmp)?
+    };
+    let right_aligned =
+        verified_value_alignment(body)? == ParagraphAlignment::Right && sign_count == 0;
+    if !verified_columns(&rows, left, value_left) {
         return None;
     }
     let page_width = parsed
@@ -47,18 +54,26 @@ pub(super) fn infer(
         .find(|p| p.page_number == page)
         .map(|p| parsed_page_display_size_points(p).0)?;
     let row_bounds = rows.iter().map(Row::bounds).collect::<Vec<_>>();
-    let right = rows.iter().try_fold(sign_left, |right, row| {
+    let mut right = value_left;
+    let mut label_right = left;
+    for (index, row) in rows.iter().enumerate() {
         let label_end = estimated_end(parsed, row.label)?;
         let value_end = estimated_end(parsed, row.value)?;
-        if label_end >= sign_left
-            || row.sign.is_some_and(|sign| {
-                estimated_end(parsed, sign).is_none_or(|end| end + 0.05 >= row.value.x0)
-            })
-        {
+        if row.sign.is_some_and(|sign| {
+            estimated_end(parsed, sign).is_none_or(|end| end + 0.05 >= row.value.x0)
+        }) {
             return None;
         }
-        Some(right.max(value_end + 0.1))
-    })?;
+        if right_aligned && index >= header {
+            // 右端を原本に揃えても、代替fontの字面全体が入る列幅を確保する。
+            value_left = value_left.min(row.value.x1 - (value_end - row.value.x0) - 0.1);
+        }
+        label_right = label_right.max(label_end);
+        right = right.max(value_end + 0.1);
+    }
+    if label_right >= value_left {
+        return None;
+    }
     let (top, bottom) = (row_bounds.first()?.y1, row_bounds.last()?.y0);
     if ![left, right, top, bottom, page_width]
         .iter()
@@ -68,7 +83,7 @@ pub(super) fn infer(
     {
         return None;
     }
-    let widths = [sign_left - left, right - sign_left]
+    let widths = [value_left - left, right - value_left]
         .into_iter()
         .map(|width| pdf_points_to_twips(width).filter(|w| *w > 0))
         .collect::<Option<Vec<_>>>()?;
@@ -85,7 +100,7 @@ pub(super) fn infer(
         .collect::<Option<Vec<_>>>()?;
     let mut logical_rows = Vec::with_capacity(rows.len());
     let mut styled_rows = Vec::with_capacity(rows.len());
-    for (row, bounds) in rows.iter().zip(row_bounds) {
+    for (index, (row, bounds)) in rows.iter().zip(row_bounds).enumerate() {
         let label = &row.label.text;
         let value = row.sign.map_or_else(
             || row.value.text.clone(),
@@ -97,6 +112,24 @@ pub(super) fn infer(
             fragments.extend_from_slice(&sign.texts);
         }
         fragments.extend_from_slice(&row.value.texts);
+        let value_style = if right_aligned && index >= header {
+            text_grid_cell_styles::right_aligned_cell(
+                parsed,
+                &fragments,
+                &value,
+                bounds.y1,
+                right - row.value.x1,
+            )?
+        } else {
+            text_grid_cell_styles::aligned_accounting_cell(
+                parsed,
+                &fragments,
+                &value,
+                bounds.y1,
+                value_left,
+                row.sign.map(|_| row.value.x0),
+            )?
+        };
         styled_rows.push(vec![
             text_grid_cell_styles::aligned_accounting_cell(
                 parsed,
@@ -106,14 +139,7 @@ pub(super) fn infer(
                 left,
                 None,
             )?,
-            text_grid_cell_styles::aligned_accounting_cell(
-                parsed,
-                &fragments,
-                &value,
-                bounds.y1,
-                sign_left,
-                row.sign.map(|_| row.value.x0),
-            )?,
+            value_style,
         ]);
         logical_rows.push(vec![label.clone(), value]);
     }
@@ -178,6 +204,16 @@ impl<'a, 'source> Row<'a, 'source> {
             .then_some(Self { label, sign, value })
     }
 
+    /// 金額と同じ断片内にある正負符号も、文字を変えずに認識する。
+    fn has_amount(&self) -> bool {
+        let text = self.value.text.as_str();
+        amount(if self.sign.is_none() {
+            text.strip_prefix(['-', '+', '−']).unwrap_or(text)
+        } else {
+            text
+        })
+    }
+
     /// 表の行に収める原本の字面の上下端。
     fn bounds(&self) -> ParsedBounds {
         ParsedBounds {
@@ -189,30 +225,40 @@ impl<'a, 'source> Row<'a, 'source> {
     }
 }
 
-/// 左右いずれかの金額揃えと二行以上の符号反復を、全文字を所有できる範囲で確かめる。
-fn verified_columns(rows: &[Row<'_, '_>], body: &[Row<'_, '_>], left: f32, sign_left: f32) -> bool {
-    let Some(first) = body.first() else {
-        return false;
-    };
-    body.len() >= 3
-        && body.iter().all(|row| amount(&row.value.text))
-        && (body
-            .iter()
-            .all(|row| (row.value.x0 - first.value.x0).abs() <= COLUMN_TOLERANCE)
-            || body
-                .iter()
-                .all(|row| (row.value.x1 - first.value.x1).abs() <= COLUMN_TOLERANCE))
-        && rows.iter().all(|row| {
-            row.label.x0 - left <= COLUMN_TOLERANCE
-                && row.value.x0 >= sign_left
-                && row.sign.is_none_or(|sign| {
-                    sign.x0 - sign_left <= COLUMN_TOLERANCE
-                        && (native_baseline::line_y(sign.texts[0])
-                            - native_baseline::line_y(row.value.texts[0]))
-                        .abs()
-                            <= 1.
-                })
-        })
+/// 金額の左右どちらに原本の列位置が繰り返すかを確認する。
+fn verified_value_alignment(body: &[Row<'_, '_>]) -> Option<ParagraphAlignment> {
+    let first = body.first()?;
+    if body.len() < 3 || !body.iter().all(Row::has_amount) {
+        return None;
+    }
+    if body
+        .iter()
+        .all(|row| (row.value.x0 - first.value.x0).abs() <= COLUMN_TOLERANCE)
+    {
+        Some(ParagraphAlignment::Left)
+    } else if body
+        .iter()
+        .all(|row| (row.value.x1 - first.value.x1).abs() <= COLUMN_TOLERANCE)
+    {
+        Some(ParagraphAlignment::Right)
+    } else {
+        None
+    }
+}
+
+/// 摘要と金額を分け、独立した符号は金額と同じ原本行でだけ扱う。
+fn verified_columns(rows: &[Row<'_, '_>], left: f32, value_left: f32) -> bool {
+    rows.iter().all(|row| {
+        row.label.x0 - left <= COLUMN_TOLERANCE
+            && row.value.x0 >= value_left
+            && row.sign.is_none_or(|sign| {
+                sign.x0 - value_left <= COLUMN_TOLERANCE
+                    && (native_baseline::line_y(sign.texts[0])
+                        - native_baseline::line_y(row.value.texts[0]))
+                    .abs()
+                        <= 1.
+            })
+    })
 }
 
 /// 金額の符号として扱う文字だけを、その原本の字形のまま認識する。

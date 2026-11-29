@@ -14,11 +14,16 @@ pub(super) struct Cell {
 
 /// 罫線のない金額表で確認したセルの水平位置。
 #[derive(Debug, Clone, PartialEq)]
-struct Position {
-    /// セル左端から最初のrunまでの距離。
-    indent: i32,
-    /// 符号の直後に置く、セル左端からのタブ位置。
-    tab: Option<usize>,
+enum Position {
+    /// セル左からの位置と、分離した符号に続くタブ。
+    Left {
+        /// セル左端から最初のrunまでの距離。
+        indent: i32,
+        /// 符号の直後に置く、セル左端からのタブ位置。
+        tab: Option<usize>,
+    },
+    /// セル右端から原本の字面右端までの距離。
+    Right(i32),
 }
 
 /// セルの文字・書式を照合し、行全体ではなくそのセルの元の上端を保持する。
@@ -66,9 +71,23 @@ pub(super) fn aligned_accounting_cell(
         Some(x) => Some(pdf_points_to_twips(x - left)?),
         None => None,
     };
-    cell.position = Some(Position { indent, tab });
+    cell.position = Some(Position::Left { indent, tab });
     Some(cell)
 }
+
+/// 右揃えの字面を原本右端へ戻し、Wordの段落としても右揃えにする。
+pub(super) fn right_aligned_cell(
+    parsed: &ParsedDocument,
+    texts: &[&ParsedTextElement],
+    expected: &str,
+    row_top: f32,
+    right_inset: f32,
+) -> Option<Cell> {
+    let mut cell = cell(parsed, &[], texts, expected, row_top)?;
+    cell.position = Some(Position::Right(pdf_points_to_indent_twips(right_inset)?));
+    Some(cell)
+}
+
 /// 新しいコード説明表では原本の字間から本文を組み、同じrunと上端をセルへ渡す。
 pub(super) fn source_cell(
     parsed: &ParsedDocument,
@@ -171,16 +190,25 @@ fn paragraph(
         pdf_font_size_to_half_points(run.style.font_size)?;
         Some(height.max(run.style.font_size))
     })?;
-    let mut paragraph = if let Some(tab) = position.and_then(|position| position.tab) {
-        source_cell_tab_stops::paragraph(runs, &[None, Some(tab)])
+    let paragraph = if let Some(Position::Left { tab: Some(tab), .. }) = position {
+        source_cell_tab_stops::paragraph(runs, &[None, Some(*tab)])
     } else {
         runs.iter().fold(Paragraph::new(), |paragraph, run| {
             paragraph.add_run(docx_run_from_structured_run(run))
         })
     };
-    if let Some(position) = position.filter(|position| position.indent > 0) {
-        paragraph = paragraph.indent(Some(position.indent), None, None, None);
-    }
+    let paragraph = match position {
+        Some(Position::Left { indent, .. }) if *indent > 0 => {
+            paragraph.indent(Some(*indent), None, None, None)
+        }
+        Some(Position::Right(indent)) => paragraph.align(AlignmentType::Right).indent(
+            None,
+            None,
+            (*indent > 0).then_some(*indent),
+            None,
+        ),
+        _ => paragraph,
+    };
     Some(paragraph.line_spacing(native_line_pitch::spacing(height, before_twips, 0)?))
 }
 
