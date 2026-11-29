@@ -80,6 +80,7 @@ mod html_table;
 mod image_anchor;
 mod inline_baseline;
 mod inline_fractions;
+mod inline_ruby;
 mod inline_script_rows;
 mod leading_table_paragraphs;
 mod native_baseline;
@@ -120,6 +121,7 @@ mod page_ocr_budget;
 mod page_table_bottom;
 mod positioned_ocr;
 mod region_ocr;
+mod ruby_package;
 mod whole_page_ocr;
 mod word_page_fit;
 pub use page_ocr::{
@@ -827,7 +829,7 @@ fn build_structured_docx_with_image_payloads(
     region_lines: &BTreeMap<usize, Vec<StructuredTextLine>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
 ) -> Result<PreparedDocx, ConvertError> {
-    let pages = text_lines_by_page_from_pdf_text_elements(parsed, positioned_tables);
+    let pages = text_lines_by_page_with_ruby(parsed, positioned_tables, true);
     let page_chrome = page_chrome::extract(parsed, &pages);
     let mut pages = page_chrome::remove(pages, &page_chrome);
     region_ocr::merge_lines(&mut pages, region_lines);
@@ -1890,6 +1892,15 @@ fn text_lines_by_page_from_pdf_text_elements(
     parsed: &ParsedDocument,
     positioned_tables: &[PositionedTable],
 ) -> Vec<StructuredTextPage> {
+    text_lines_by_page_with_ruby(parsed, positioned_tables, false)
+}
+
+/// 表・段組の検出には原本の全要素を残し、本文の最終出力時だけ読みを親文字へ移す。
+fn text_lines_by_page_with_ruby(
+    parsed: &ParsedDocument,
+    positioned_tables: &[PositionedTable],
+    recover_ruby: bool,
+) -> Vec<StructuredTextPage> {
     let space_family = layout_space::family(&parsed.embedded_fonts, &parsed.text_elements);
     let mut texts_by_page = BTreeMap::<usize, Vec<&ParsedTextElement>>::new();
     for text in &parsed.text_elements {
@@ -1910,7 +1921,7 @@ fn text_lines_by_page_from_pdf_text_elements(
             let has_images = parsed.image_elements.iter().any(|image| image.page == page);
             let mut texts = Vec::new();
             let mut spaces = Vec::new();
-            for text in page_texts {
+            for &text in &page_texts {
                 if text.text.trim().is_empty() {
                     if native_spacing::is_space(text) {
                         spaces.push(text);
@@ -1925,6 +1936,11 @@ fn text_lines_by_page_from_pdf_text_elements(
             if texts.is_empty() && !has_tables && !has_images {
                 return None;
             }
+            let guides = if recover_ruby {
+                inline_ruby::recover(&page_texts, &mut texts)
+            } else {
+                inline_ruby::Guides::new()
+            };
             let text_order = |a: &&ParsedTextElement, b: &&ParsedTextElement| {
                 native_baseline::line_y(b)
                     .total_cmp(&native_baseline::line_y(a))
@@ -2008,15 +2024,20 @@ fn text_lines_by_page_from_pdf_text_elements(
                     text_row_segments::split(row, gutter, cuts)
                         .into_iter()
                         .filter_map(|segment| {
-                            structured_text_line_from_segment(&segment, &page_graphics, page_width)
-                                .map(|mut line| {
-                                    mark_embedded_fonts_in_line(
-                                        &mut line,
-                                        &parsed.embedded_fonts,
-                                        &space_family,
-                                    );
-                                    line
-                                })
+                            structured_text_line_with_guides(
+                                &segment,
+                                &page_graphics,
+                                page_width,
+                                Some(&guides),
+                            )
+                            .map(|mut line| {
+                                mark_embedded_fonts_in_line(
+                                    &mut line,
+                                    &parsed.embedded_fonts,
+                                    &space_family,
+                                );
+                                line
+                            })
                         })
                 })
                 .filter(|line| !is_pdf_page_number_line(parsed, page, line))
@@ -2097,7 +2118,17 @@ fn structured_text_line_from_segment(
     page_graphics: &[ParsedGraphicElement],
     page_width: f32,
 ) -> Option<StructuredTextLine> {
-    let runs = structured_text_runs_from_row(&segment.texts, page_graphics);
+    structured_text_line_with_guides(segment, page_graphics, page_width, None)
+}
+
+/// 本文の親文字に対応する読みを残して、原本の行を変換する。
+fn structured_text_line_with_guides(
+    segment: &TextRowSegment<'_>,
+    page_graphics: &[ParsedGraphicElement],
+    page_width: f32,
+    guides: Option<&inline_ruby::Guides>,
+) -> Option<StructuredTextLine> {
+    let runs = structured_text_runs_with_guides(&segment.texts, page_graphics, guides);
     if runs.is_empty() {
         return None;
     }
@@ -2206,7 +2237,12 @@ fn paragraph_from_structured_line(
 /// 位置補正に渡す前に、本文行のrunを通常どおり直列化する。
 fn structured_line_runs(line: &StructuredTextLine) -> Paragraph {
     line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
-        paragraph.add_run(docx_run_from_structured_run(run))
+        let paragraph = paragraph.add_run(docx_run_from_structured_run(run));
+        if let Some(guide) = &run.style.ruby {
+            paragraph.add_run(guide.as_ref().clone())
+        } else {
+            paragraph
+        }
     })
 }
 
@@ -2289,6 +2325,15 @@ fn structured_text_runs_from_row(
     row: &[&ParsedTextElement],
     page_graphics: &[ParsedGraphicElement],
 ) -> Vec<StructuredTextRun> {
+    structured_text_runs_with_guides(row, page_graphics, None)
+}
+
+/// 各要素の書式を復元し、対応するルビがあれば親文字runへ付ける。
+fn structured_text_runs_with_guides(
+    row: &[&ParsedTextElement],
+    page_graphics: &[ParsedGraphicElement],
+    guides: Option<&inline_ruby::Guides>,
+) -> Vec<StructuredTextRun> {
     let Some(first) = row.first() else {
         return Vec::new();
     };
@@ -2339,6 +2384,9 @@ fn structured_text_runs_from_row(
                 placement: None,
                 source_stretch: None,
                 baseline_offset: baseline_offsets[index],
+                ruby: guides
+                    .and_then(|guides| guides.get(&std::ptr::from_ref(*text)))
+                    .cloned(),
             },
         });
         right = right.max(text.bounds.x1);
@@ -2372,7 +2420,9 @@ fn mark_embedded_fonts_in_line(
         run.style.font_embedded = font.is_some();
         run.style.embedded_face = font.and_then(|font| embedded_face::Face::read(&font.bytes));
     }
-    positioned_type1::prepare(line, embedded_fonts, space_family);
+    if !line.runs.iter().any(|run| run.style.ruby.is_some()) {
+        positioned_type1::prepare(line, embedded_fonts, space_family);
+    }
 }
 
 /// structured run から DOCX run を作る。
@@ -3080,6 +3130,8 @@ struct StructuredTextStyle {
     source_stretch: Option<u16>,
     /// 確認済みbaselineを持つ小さい文字の、通常行に対する符号付きhalf-point位置。
     baseline_offset: Option<i32>,
+    /// 原本上の位置と本文で結び付けた小さい読みrun。
+    ruby: Option<Box<Run>>,
 }
 
 impl Default for StructuredTextStyle {
@@ -3097,6 +3149,7 @@ impl Default for StructuredTextStyle {
             placement: None,
             source_stretch: None,
             baseline_offset: None,
+            ruby: None,
         }
     }
 }

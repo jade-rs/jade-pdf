@@ -6,6 +6,9 @@ pub(super) fn paragraph(line: &StructuredTextLine, origin: f64, end: f64) -> Opt
     let [label, value] = line.runs.as_slice() else {
         return None;
     };
+    if label.style.ruby.is_some() || value.style.ruby.is_some() {
+        return None;
+    }
     let label_bounds = label.style.source_bounds?;
     let value_bounds = value.style.source_bounds?;
     if !text_row_segments::numeric_fragment(&value.text)
