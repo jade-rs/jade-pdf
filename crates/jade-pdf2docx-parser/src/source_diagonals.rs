@@ -232,9 +232,23 @@ fn scan<'a>(
                 current = None;
             }
             (b"S", []) => {
-                let paint_supported = state.paint.supported()
-                    && resources::native_device(resolver, page_resources, state.paint.components());
-                if !curved && paint_supported {
+                let black_is_preserved = if vertical {
+                    state.paint.opaque_black()
+                        && resources::native_device(
+                            resolver,
+                            page_resources,
+                            state.paint.components(),
+                        )
+                } else {
+                    !curved
+                        && state.paint.supported()
+                        && resources::native_device(
+                            resolver,
+                            page_resources,
+                            state.paint.components(),
+                        )
+                };
+                if !curved && black_is_preserved && state.paint.supported() {
                     if let Some(w) = width(state) {
                         for segment in segments.drain(..) {
                             let emit = if vertical {
@@ -253,7 +267,7 @@ fn scan<'a>(
                             )?;
                         }
                     }
-                } else if vertical && !paint_supported {
+                } else if vertical && !black_is_preserved {
                     // 後続の白strokeも元線を消し得る。未知の曲線・幅では狭い範囲を推測しない。
                     let covered = match (curved, bounds, width(state)) {
                         (false, Some(b), Some(pad)) => Some(ParsedBounds {
