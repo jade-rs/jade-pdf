@@ -7,7 +7,7 @@ fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
     let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
     objects[2] = objects[2].replace(
         "/Resources << /Font",
-        "/Resources << /ExtGState << /Invisible << /Type /ExtGState /CA 0 /ca 1 >> >> /Font",
+        "/Resources << /ExtGState << /Invisible << /Type /ExtGState /CA 0 /ca 1 >> /Normal << /BG2 /Default /UCR2 /Default /SM 0.02 >> /Unknown << /BG2 /Identity >> >> /Font",
     );
     objects[7] = page_attribute_pdf::stream(
         "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <65E5> <0002> <672C> endbfchar",
@@ -21,19 +21,24 @@ fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
 /// 見出しを隔てる実罫線が文字間を通る場合だけ、両セルへ元の文字矩形を渡す。
 #[test]
 fn measured_tj_fragments_do_not_join_across_a_vertical_rule() {
-    let pdf = ruled_alias_pdf("1 w 45 100 m 45 140 l S", 1., 0., 0.);
-    let parsed = crate::parse_pdf_bytes("owned-ruled-tj.pdf", &pdf).unwrap();
-    assert_eq!(parsed.embedded_fonts.len(), 2);
-    let header: Vec<_> = parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.bounds.y0 > 100.)
-        .collect();
-    assert_eq!(header.len(), 2);
-    assert_eq!(header[0].text, "日");
-    assert_eq!(header[1].text, "本");
-    assert!((header[0].bounds.x0 - 20.).abs() < 0.001);
-    assert!((header[1].bounds.x0 - 60.).abs() < 0.001);
+    for rule in [
+        "1 w 45 100 m 45 140 l S",
+        "/Normal gs 1 w 45 100 m 45 140 l S",
+    ] {
+        let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
+        let parsed = crate::parse_pdf_bytes("owned-ruled-tj.pdf", &pdf).unwrap();
+        assert_eq!(parsed.embedded_fonts.len(), 2);
+        let header: Vec<_> = parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.bounds.y0 > 100.)
+            .collect();
+        assert_eq!(header.len(), 2);
+        assert_eq!(header[0].text, "日");
+        assert_eq!(header[1].text, "本");
+        assert!((header[0].bounds.x0 - 20.).abs() < 0.001);
+        assert!((header[1].bounds.x0 - 60.).abs() < 0.001);
+    }
 }
 
 /// 散文のtracking、未stroke・破線・文字に重なる罫線や別行を列の根拠にしない。
@@ -59,6 +64,7 @@ fn invisible_or_occluded_rules_do_not_split_source_text() {
     for rule in [
         "1 G 1 w 45 100 m 45 140 l S",
         "q /Invisible gs 1 w 45 100 m 45 140 l S Q",
+        "q /Unknown gs 1 w 45 100 m 45 140 l S Q",
         "q 0 0 40 200 re W n 1 w 45 100 m 45 140 l S Q",
         "1 w 45 100 m 45 140 l S q 1 g 40 100 10 40 re f Q",
     ] {
@@ -75,8 +81,9 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 正の拡縮・移動によらず、罫線両側の本文と前進幅を同じ座標系で保つ。
     #[test]
-    fn ruled_tj_source_positions_survive_positive_ctm(scale in 0.25f32..1., x in 0f32..20., y in 0f32..20.) {
-        let pdf = ruled_alias_pdf("1 w 45 100 m 45 140 l S", scale, x, y);
+    fn ruled_tj_source_positions_survive_positive_ctm(scale in 0.25f32..1., x in 0f32..20., y in 0f32..20., defaults in any::<bool>()) {
+        let rule = if defaults { "/Normal gs 1 w 45 100 m 45 140 l S" } else { "1 w 45 100 m 45 140 l S" };
+        let pdf = ruled_alias_pdf(rule, scale, x, y);
         let parsed = crate::parse_pdf_bytes("owned-ruled-tj-ctm.pdf", &pdf).unwrap();
         let header: Vec<_> = parsed.text_elements.iter().filter(|text| text.bounds.y0 > 100. * scale + y).collect();
         prop_assert_eq!(header.len(), 2);
