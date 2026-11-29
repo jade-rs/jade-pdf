@@ -2,6 +2,9 @@
 use super::{SOURCE, owned_cid_font, page_attribute_pdf, reuse};
 use proptest::prelude::*;
 
+#[path = "page_scoped_cid_spacing_tests.rs"]
+mod spacing;
+
 /// 所有する矩形字形を、別々のUnicode対応表へ割り当てた二つの完成program。
 fn programs() -> [Vec<u8>; 2] {
     [65, 66].map(|unicode| {
@@ -240,7 +243,7 @@ fn revalidation_removes_a_scoped_program_with_an_uncovered_visible_character() {
     let programs = programs();
     let input = source("CIDFont+F1", false, false, &programs);
     let budget = crate::decode::DecodeBudget::default();
-    let (mut parsed, _) = crate::parser::parse_pdf_bytes_with_viewports(
+    let (mut parsed, _, _) = crate::parser::parse_pdf_bytes_with_viewports(
         "owned-page-CID-revalidation.pdf".into(),
         &input,
         &crate::ParseLimits::default(),
@@ -309,7 +312,7 @@ fn stopped_budget_does_not_restart_page_font_binding() {
     let programs = programs();
     let input = source("CIDFont+F1", false, false, &programs);
     let budget = crate::decode::DecodeBudget::default();
-    let (mut parsed, _) = crate::parser::parse_pdf_bytes_with_viewports(
+    let (mut parsed, _, _) = crate::parser::parse_pdf_bytes_with_viewports(
         "owned-page-CID-stopped.pdf".into(),
         &input,
         &crate::ParseLimits::default(),
