@@ -194,6 +194,7 @@ pub(super) fn infer_with_table_text(
         source_rule_grid: None,
         row_heights_twips: native_table_rows::heights(&ys, 0.),
         legacy_source_grid_row_heights: None,
+        source_row_heights_twips: None,
         table: OcrTable::new(cells),
         cell_underlines: vec![vec![false; width]; height],
         cell_alignments: vec![vec![ParagraphAlignment::Left; width]; height],

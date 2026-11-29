@@ -25,6 +25,7 @@ fn positioned_table(page: usize) -> PositionedTable {
         source_rule_grid: None,
         row_heights_twips: vec![600.; 2],
         legacy_source_grid_row_heights: None,
+        source_row_heights_twips: None,
         table: OcrTable::new(
             (0..2)
                 .map(|row| {
