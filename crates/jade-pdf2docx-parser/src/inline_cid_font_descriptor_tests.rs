@@ -200,6 +200,31 @@ fn direct_font_obeys_zero_font_budget() {
     ));
 }
 
+/// native補完で未対応の可視文字が加わっても、直接descriptorのfontを使い続けない。
+#[test]
+fn text_revalidation_removes_an_uncovered_visible_character() {
+    let font = program();
+    let input = pdf("OwnedDirect", &font, &[], &[]);
+    let budget = crate::decode::DecodeBudget::default();
+    let (mut parsed, _) = crate::parser::parse_pdf_bytes_with_viewports(
+        "owned-inline-revalidation.pdf".into(),
+        &input,
+        &crate::ParseLimits::default(),
+        &budget,
+    )
+    .unwrap();
+    assert_eq!(parsed.embedded_fonts.len(), 1);
+    parsed.text_elements[0].text = "B".into();
+    crate::parser::inline_cid_fonts::retain_actual(
+        &budget,
+        &input,
+        &mut parsed.embedded_fonts,
+        &parsed.text_elements,
+    );
+    assert!(parsed.embedded_fonts.is_empty());
+    budget.check().unwrap();
+}
+
 proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(32))]
     /// 任意のASCII familyでも直接descriptorの同じ元programと字形を保持する。
