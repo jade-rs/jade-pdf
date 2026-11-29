@@ -55,6 +55,7 @@ mod graphic_table_ownership;
 mod horizontal_rule_table;
 mod identifier_description_tables;
 mod layout_space;
+mod long_text_lists;
 mod normal_weight_package;
 mod partially_ruled_amount_table;
 mod positioned_type1;
@@ -4427,11 +4428,14 @@ fn infer_positioned_tables_for_page(
         }
         return attach_nested_positioned_tables(graphic_tables);
     }
-    if dense_body_columns {
-        return Vec::new();
-    }
-    infer_positioned_table_from_text_grid_page(parsed, page, preserve_source_text)
-        .or_else(|| identifier_description_tables::infer(parsed, page))
+    let ordinary = if dense_body_columns {
+        None
+    } else {
+        infer_positioned_table_from_text_grid_page(parsed, page, preserve_source_text)
+            .or_else(|| identifier_description_tables::infer(parsed, page))
+    };
+    ordinary
+        .or_else(|| long_text_lists::infer(parsed, page))
         .into_iter()
         .collect()
 }
@@ -6098,14 +6102,7 @@ fn infer_positioned_table_from_text_grid_page(
         });
     }
 
-    let mut rows = text_grid_limits::sorted_rows(page_texts)?;
-    let row_cells = rows
-        .iter_mut()
-        .filter_map(|row| {
-            row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
-            merge_text_row_into_cells(row)
-        })
-        .collect::<Vec<_>>();
+    let row_cells = text_grid_row_cells(text_grid_limits::sorted_rows(page_texts)?);
     if row_cells.len() < min_rows {
         return None;
     }
@@ -6117,6 +6114,37 @@ fn infer_positioned_table_from_text_grid_page(
     if anchors.len() < 2 {
         return None;
     }
+    positioned_table_from_text_grid(
+        parsed,
+        page,
+        row_cells,
+        &anchors,
+        &page_graphics,
+        min_rows,
+        preserve_source_layout,
+    )
+}
+
+/// 各行の原本文字片を、字面の間隔に従ってセル候補にまとめる。
+fn text_grid_row_cells(rows: Vec<Vec<&ParsedTextElement>>) -> Vec<Vec<TextGridCell<'_>>> {
+    rows.into_iter()
+        .filter_map(|mut row| {
+            row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+            merge_text_row_into_cells(&row)
+        })
+        .collect()
+}
+
+/// 確認済みの反復列から、原本文字と位置を保つ編集可能な表モデルを作る。
+fn positioned_table_from_text_grid(
+    parsed: &ParsedDocument,
+    page: usize,
+    row_cells: Vec<Vec<TextGridCell<'_>>>,
+    anchors: &[f32],
+    page_graphics: &[ParsedGraphicElement],
+    min_rows: usize,
+    preserve_source_layout: bool,
+) -> Option<PositionedTable> {
     let mut table_bounds = None;
     let mut table_rows = Vec::new();
     let mut source_cell_runs = Vec::new();
@@ -6126,7 +6154,7 @@ fn infer_positioned_table_from_text_grid_page(
         let mut source_texts = vec![Vec::new(); anchors.len()];
         let mut row_bounds = None;
         for cell in cells {
-            if let Some(index) = nearest_column_anchor(cell.x0, &anchors) {
+            if let Some(index) = nearest_column_anchor(cell.x0, anchors) {
                 row_bounds = Some(extend_text_grid_bounds(
                     row_bounds,
                     ParsedBounds {
@@ -6154,7 +6182,7 @@ fn infer_positioned_table_from_text_grid_page(
                         .map(|(texts, value)| {
                             text_grid_cell_styles::cell(
                                 parsed,
-                                &page_graphics,
+                                page_graphics,
                                 texts,
                                 value,
                                 row_bounds.y1,
