@@ -245,7 +245,7 @@ pub fn parse_pdf_with_options(
     path: &Path,
     options: &ParseOptions,
 ) -> Result<ParsedDocument, ParseError> {
-    parse_file(path, options, false)
+    parse_file(path, options, false, false).map(|(parsed, _)| parsed)
 }
 
 /// ファイルをWord用に解析し、可視本文の後ろにあると確認済みの白い紙画像を除く。
@@ -253,7 +253,15 @@ pub fn parse_pdf_for_word(
     path: &Path,
     options: &ParseOptions,
 ) -> Result<ParsedDocument, ParseError> {
-    parse_file(path, options, true)
+    parse_file(path, options, true, false).map(|(parsed, _)| parsed)
+}
+
+/// ファイルをWord用に解析し、原本で確認した水平和文の明示字間も返す。
+pub fn parse_pdf_for_word_with_spacing(
+    path: &Path,
+    options: &ParseOptions,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    parse_file(path, options, true, true)
 }
 
 /// ファイル経路で品質判定と、Word専用の画像省略設定を共有する。
@@ -261,19 +269,26 @@ fn parse_file(
     path: &Path,
     options: &ParseOptions,
     omit_white_page_images: bool,
-) -> Result<ParsedDocument, ParseError> {
+    capture_character_spacing: bool,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
     let mut budget =
         DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
     budget.omit_white_page_images = omit_white_page_images;
+    budget.capture_character_spacing = capture_character_spacing;
     budget.check()?;
     let bytes = crate::input::read(fs::File::open(path)?, &options.limits, &budget)?;
     #[cfg(not(target_arch = "wasm32"))]
-    let parsed = crate::pdfium_backend::parse_pdf(path, &bytes, &options.limits, &budget)?;
+    let (parsed, spacing) = crate::pdfium_backend::parse_pdf_with_source_spacing(
+        path,
+        &bytes,
+        &options.limits,
+        &budget,
+    )?;
     #[cfg(target_arch = "wasm32")]
-    let parsed =
-        parse_pdf_bytes_pure_with_budget(path.to_path_buf(), &bytes, &options.limits, &budget)?;
+    let (parsed, _, spacing) =
+        parse_pdf_bytes_with_viewports(path.to_path_buf(), &bytes, &options.limits, &budget)?;
     budget.check()?;
-    check_quality(parsed, options.strict)
+    Ok((check_quality(parsed, options.strict)?, spacing))
 }
 
 /// bytes解析に資源上限・品質方針・任意の協調キャンセルを適用する。
@@ -282,7 +297,7 @@ pub fn parse_pdf_bytes_with_options(
     bytes: &[u8],
     options: &ParseOptions,
 ) -> Result<ParsedDocument, ParseError> {
-    parse_bytes(path.into(), bytes, options, false)
+    parse_bytes(path.into(), bytes, options, false, false).map(|(parsed, _)| parsed)
 }
 
 /// メモリ入力をWord用に解析し、可視本文の後ろにあると確認済みの白い紙画像を除く。
@@ -291,7 +306,16 @@ pub fn parse_pdf_bytes_for_word(
     bytes: &[u8],
     options: &ParseOptions,
 ) -> Result<ParsedDocument, ParseError> {
-    parse_bytes(path.into(), bytes, options, true)
+    parse_bytes(path.into(), bytes, options, true, false).map(|(parsed, _)| parsed)
+}
+
+/// メモリ入力をWord用に解析し、原本で確認した水平和文の明示字間も返す。
+pub fn parse_pdf_bytes_for_word_with_spacing(
+    path: impl Into<PathBuf>,
+    bytes: &[u8],
+    options: &ParseOptions,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    parse_bytes(path.into(), bytes, options, true, true)
 }
 
 /// byte経路で品質判定と、Word専用の画像省略設定を共有する。
@@ -300,13 +324,16 @@ fn parse_bytes(
     bytes: &[u8],
     options: &ParseOptions,
     omit_white_page_images: bool,
-) -> Result<ParsedDocument, ParseError> {
+    capture_character_spacing: bool,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
     let mut budget =
         DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
     budget.omit_white_page_images = omit_white_page_images;
-    let parsed = parse_pdf_bytes_pure_with_budget(path, bytes, &options.limits, &budget)?;
+    budget.capture_character_spacing = capture_character_spacing;
+    let (parsed, _, spacing) =
+        parse_pdf_bytes_with_viewports(path, bytes, &options.limits, &budget)?;
     budget.check()?;
-    check_quality(parsed, options.strict)
+    Ok((check_quality(parsed, options.strict)?, spacing))
 }
 
 /// 資源検査が成功した結果だけを品質方針で判定する。
@@ -379,7 +406,8 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
 ) -> Result<ParsedDocument, ParseError> {
-    parse_pdf_bytes_with_viewports(path, bytes, limits, decode_budget).map(|(document, _)| document)
+    parse_pdf_bytes_with_viewports(path, bytes, limits, decode_budget)
+        .map(|(document, _, _)| document)
 }
 
 /// pureの抽出結果と、native文字に再利用できる同じページ表示矩形を返す。
@@ -388,7 +416,14 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     bytes: &[u8],
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
-) -> Result<(ParsedDocument, Vec<ParsedPageViewport>), ParseError> {
+) -> Result<
+    (
+        ParsedDocument,
+        Vec<ParsedPageViewport>,
+        crate::SourceCharacterSpacing,
+    ),
+    ParseError,
+> {
     decode_budget.check()?;
     check_limit("input bytes", bytes.len() as u64, limits.max_input_bytes)?;
     let path = path.into();
@@ -446,16 +481,24 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     decode_budget.check()?;
     let mut headers =
         crate::tagged_table_headers::Headers::read(decode_budget, bytes, &tree_source);
+    let mut pending = crate::source_character_spacing::Pending::default();
     let mut text_elements = extract_text_elements_with_paint_resources(
         decode_budget,
         &bytes,
         &tree_source,
         &mut headers,
         &graphics,
+        &mut pending,
     );
     let mut source_table_header_rows = headers.finish(decode_budget);
     decode_budget.check()?;
-    let form_text = extract_form_text_elements(decode_budget, bytes, &mut quality);
+    let form_text = extract_form_text_elements(
+        decode_budget,
+        bytes,
+        &mut quality,
+        &mut pending,
+        text_elements.len(),
+    );
     decode_budget.check()?;
     crate::text_result_storage::append(decode_budget, &mut text_elements, form_text);
     decode_budget.check()?;
@@ -470,20 +513,25 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &mut quality,
     );
     decode_budget.check()?;
-    normalize_elements_to_page_viewports(
+    let spacing = normalize_elements_to_page_viewports(
+        decode_budget,
         &page_viewports,
         &mut graphics,
         &mut text_elements,
         &mut image_elements,
+        pending,
     );
+    decode_budget.check()?;
     source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
     for row in &mut source_table_header_rows {
         for cell in &mut row.cells {
             normalize_elements_to_page_viewports(
+                decode_budget,
                 &page_viewports,
                 &mut Vec::new(),
                 cell,
                 &mut Vec::new(),
+                Default::default(),
             );
         }
     }
@@ -530,7 +578,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         text_preview,
     };
     crate::quality::refresh_ocr_diagnostics(decode_budget, &mut parsed)?;
-    Ok((parsed, page_viewports))
+    Ok((parsed, page_viewports, spacing))
 }
 
 /// 画像の decode/白画像生成より前に、各 Image XObject の寸法を検査する。
@@ -724,20 +772,41 @@ fn page_bounds_are_usable(bounds: ParsedBounds) -> bool {
 
 /// 抽出要素をpageの有効表示原点へ移し、表示矩形外を除外する。
 fn normalize_elements_to_page_viewports(
+    budget: &DecodeBudget,
     viewports: &[ParsedPageViewport],
     graphics: &mut Vec<ParsedGraphicElement>,
     text_elements: &mut Vec<ParsedTextElement>,
     image_elements: &mut Vec<ParsedImageElement>,
-) {
+    pending: crate::source_character_spacing::Pending,
+) -> crate::SourceCharacterSpacing {
     graphics.retain_mut(|graphic| {
         normalize_bounds_for_page(graphic.page, &mut graphic.bounds, viewports)
     });
-    text_elements.retain_mut(|text| {
+    let mut spacing = crate::SourceCharacterSpacing::default();
+    let normalize = |text: &mut ParsedTextElement| {
         viewport_for_page(viewports, text.page)
             .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
-    });
+    };
+    if pending.entries.is_empty() {
+        text_elements.retain_mut(normalize);
+    } else {
+        let mut entries = pending.entries.into_iter().peekable();
+        let mut index = 0;
+        text_elements.retain_mut(|text| {
+            let retained = normalize(text);
+            if let Some((_, value)) = entries.next_if(|&(element, _)| element == index)
+                && retained
+            {
+                let _ = spacing.push(budget, text, value);
+            }
+            index += 1;
+            retained
+        });
+        spacing.keep_unique(budget, text_elements);
+    }
     image_elements
         .retain_mut(|image| normalize_bounds_for_page(image.page, &mut image.bounds, viewports));
+    spacing
 }
 
 /// 1要素のboundsを表示原点へ移し、page内に残る場合だけ`true`を返す。
@@ -1022,6 +1091,7 @@ fn extract_text_elements_from_pdf_bytes(
         bytes,
         &mut Default::default(),
         &[],
+        &mut Default::default(),
     )
 }
 
@@ -1032,6 +1102,7 @@ fn extract_text_elements_with_paint_resources(
     resource_source: &[u8],
     headers: &mut crate::tagged_table_headers::Headers,
     source_rules: &[ParsedGraphicElement],
+    pending: &mut crate::source_character_spacing::Pending,
 ) -> Vec<ParsedTextElement> {
     let font_names = parse_font_resource_base_fonts(decode_budget, bytes);
     let font_encodings = parse_font_resource_encodings(decode_budget, bytes);
@@ -1081,8 +1152,10 @@ fn extract_text_elements_with_paint_resources(
             .unwrap_or(&font_cmaps);
         let mut header_text = headers.page(decode_budget, page, stream);
         let rule_proof = ruled_tj_gap::Rules::new(source_rules, resource_source, page, stream);
+        pending.offset = elements.len();
         let mut texts = extract_text_elements_from_content_stream(
             decode_budget,
+            pending,
             page,
             &stream,
             page_font_names,
@@ -1210,6 +1283,8 @@ fn extract_form_text_elements(
     budget: &DecodeBudget,
     bytes: &[u8],
     quality: &mut QualityReport,
+    pending: &mut crate::source_character_spacing::Pending,
+    offset: usize,
 ) -> Vec<ParsedTextElement> {
     let source = parser_source_with_compressed_objects(budget, bytes);
     let Some(objects) = crate::object_index::build(budget, &source) else {
@@ -1277,8 +1352,10 @@ fn extract_form_text_elements(
             if budget.is_stopped() {
                 return;
             }
+            pending.offset = offset.saturating_add(elements.len());
             let texts = extract_text_elements_with_matrices(
                 budget,
+                pending,
                 page,
                 content,
                 &fonts.base_fonts,
@@ -2734,6 +2811,7 @@ fn one_pixel_png_bytes() -> &'static [u8] {
 #[allow(clippy::too_many_arguments)]
 fn extract_text_elements_from_content_stream(
     budget: &DecodeBudget,
+    pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
     font_names: &dyn crate::metadata_map::Lookup<String>,
@@ -2750,6 +2828,7 @@ fn extract_text_elements_from_content_stream(
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
     extract_text_elements_with_matrices(
         budget,
+        pending,
         page,
         content,
         font_names,
@@ -2776,6 +2855,7 @@ fn extract_text_elements_from_content_stream(
 #[allow(clippy::too_many_arguments)]
 fn extract_text_elements_with_matrices<'clip>(
     budget: &DecodeBudget,
+    pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
     font_names: &dyn crate::metadata_map::Lookup<String>,
@@ -2926,35 +3006,35 @@ fn extract_text_elements_with_matrices<'clip>(
                 .is_some_and(|font| !font.is_type3()))
         .then(|| current_geometry.and_then(|g| state.stroke_paint.same_color_width(g.matrix)))
         .flatten();
-        let clipped = geometry
-            .filter(|g| g.needs_glyph_clip(layout.left, layout.right, state.size))
-            .and_then(|geometry| {
-                crate::text_clipping::filter(
-                    budget,
-                    raw,
-                    state.font.as_deref().and_then(|font| metrics.get(font))?,
-                    geometry,
-                    state.size,
-                    state.character_spacing,
-                    state.word_spacing,
-                    derived.map(|(_, cmap)| cmap).unwrap_or_else(|| {
-                        state
-                            .font
-                            .as_deref()
-                            .and_then(|font| font_cmaps.get(font))
-                            .unwrap_or(cmap)
-                    }),
-                    if derived.is_some() {
-                        None
-                    } else {
-                        state
-                            .font
-                            .as_deref()
-                            .and_then(|font| font_encodings.get(font))
-                            .map(String::as_str)
-                    },
-                )
-            });
+        let glyph_clip =
+            geometry.filter(|g| g.needs_glyph_clip(layout.left, layout.right, state.size));
+        let clipped = glyph_clip.and_then(|geometry| {
+            crate::text_clipping::filter(
+                budget,
+                raw,
+                state.font.as_deref().and_then(|font| metrics.get(font))?,
+                geometry,
+                state.size,
+                state.character_spacing,
+                state.word_spacing,
+                derived.map(|(_, cmap)| cmap).unwrap_or_else(|| {
+                    state
+                        .font
+                        .as_deref()
+                        .and_then(|font| font_cmaps.get(font))
+                        .unwrap_or(cmap)
+                }),
+                if derived.is_some() {
+                    None
+                } else {
+                    state
+                        .font
+                        .as_deref()
+                        .and_then(|font| font_encodings.get(font))
+                        .map(String::as_str)
+                },
+            )
+        });
         let bounds = if let Some((visible, bounds)) = clipped {
             text = visible;
             bounds
@@ -2990,6 +3070,17 @@ fn extract_text_elements_with_matrices<'clip>(
         let source_baseline = page_matrix
             .filter(|_| horizontal && font_size.is_finite() && font_size > 0.)
             .and_then(crate::text_baseline::upright);
+        let spacing = if budget.capture_character_spacing
+            && state.character_spacing != 0.
+            && measured
+            && derived.is_none()
+            && glyph_clip.is_none()
+            && source_baseline.is_some()
+        {
+            crate::source_character_spacing::measured(state, page_matrix, &layout, &text)
+        } else {
+            None
+        };
         let positioned = derived.is_some()
             && page_matrix
                 .and_then(crate::text_baseline::upright)
@@ -3150,6 +3241,29 @@ fn extract_text_elements_with_matrices<'clip>(
                     },
                 )
                 .is_none()
+                {
+                    return 0.;
+                }
+            }
+            if budget.capture_character_spacing
+                && (spacing.is_some() || merge && !pending.entries.is_empty())
+            {
+                let continuous = !merge
+                    || !separator
+                        && page_matrix
+                            .zip(last_draw)
+                            .and_then(|(current, (_, previous, advance))| {
+                                crate::text_draws::gap(previous, advance, current)
+                            })
+                            .is_some_and(|gap| gap.abs() <= 0.0001);
+                if pending
+                    .record(
+                        budget,
+                        elements.len() - 1,
+                        spacing.filter(|_| continuous),
+                        merge,
+                    )
+                    .is_none()
                 {
                     return 0.;
                 }

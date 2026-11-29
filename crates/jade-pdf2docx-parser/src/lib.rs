@@ -95,6 +95,7 @@ mod quality;
 mod registered_cid;
 mod resource_cache;
 mod resource_resolver;
+mod source_character_spacing;
 mod stream_index;
 mod structure;
 mod syntax;
@@ -135,11 +136,12 @@ pub use model::{
     ParsedTextBackground, ParsedTextElement, PdfVersion,
 };
 pub use parser::{
-    parse_pdf, parse_pdf_bytes, parse_pdf_bytes_for_word, parse_pdf_bytes_with_limits,
-    parse_pdf_bytes_with_options, parse_pdf_for_word, parse_pdf_with_limits,
-    parse_pdf_with_options,
+    parse_pdf, parse_pdf_bytes, parse_pdf_bytes_for_word, parse_pdf_bytes_for_word_with_spacing,
+    parse_pdf_bytes_with_limits, parse_pdf_bytes_with_options, parse_pdf_for_word,
+    parse_pdf_for_word_with_spacing, parse_pdf_with_limits, parse_pdf_with_options,
 };
 pub use quality::{
     ImageReplacementReason, ParseOptions, QualityIssue, QualityReport, UnsupportedFontReason,
     UnsupportedXObjectReason, image_requires_ocr, text_is_visible,
 };
+pub use source_character_spacing::SourceCharacterSpacing;
