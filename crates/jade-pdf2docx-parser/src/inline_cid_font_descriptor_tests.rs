@@ -9,9 +9,9 @@ fn program() -> Vec<u8> {
     fonts.into_iter().next().unwrap().bytes
 }
 
-/// 外部fontやPDFを保存せず、直接descriptorと正式xrefを持つ一ページを作る。
-fn pdf(name: &str, font: &[u8], replacements: &[(&str, &str)], extra: &[String]) -> Vec<u8> {
-    let mut objects = vec![
+/// 原本辞書の配置を変えても、font payloadとobject番号を固定した素材を返す。
+fn objects(name: &str, font: &[u8]) -> Vec<String> {
+    vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>".into(),
@@ -20,14 +20,24 @@ fn pdf(name: &str, font: &[u8], replacements: &[(&str, &str)], extra: &[String])
         format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /FontDescriptor << /Type /FontDescriptor /FontName /{name} /Flags 4 /FontFile2 8 0 R /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >> /CIDToGIDMap /Identity /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 /W [1 [1000]] >>"),
         page_attribute_pdf::stream("1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <0041> endbfchar"),
         page_attribute_pdf::stream(&"0".repeat(font.len())),
-    ];
+    ]
+}
+
+/// 外部fontやPDFを保存せず、直接descriptorと正式xrefを持つ一ページを作る。
+fn pdf(name: &str, font: &[u8], replacements: &[(&str, &str)], extra: &[String]) -> Vec<u8> {
+    let mut objects = objects(name, font);
     for body in &mut objects {
         for (from, to) in replacements {
             *body = body.replace(from, to);
         }
     }
     objects.extend_from_slice(extra);
-    let mut bytes = page_attribute_pdf::pdf(&objects);
+    encode(&objects, font)
+}
+
+/// バイナリprogramを文字列へ変えず、確定したLengthとxrefの同長placeholderへ入れる。
+fn encode(objects: &[String], font: &[u8]) -> Vec<u8> {
+    let mut bytes = page_attribute_pdf::pdf(objects);
     let marker = format!("8 0 obj\n<< /Length {} >>\nstream\n", font.len());
     let start = bytes
         .windows(marker.len())
@@ -48,6 +58,28 @@ fn complete_unicode_program_survives_direct_cid_descriptor() {
         assert!(parsed.text_elements.iter().any(|text| text.text == "A"));
         assert_eq!(parsed.embedded_fonts.len(), 1, "{name}");
         assert_eq!(parsed.embedded_fonts[0].font_name, name);
+        assert_eq!(parsed.embedded_fonts[0].bytes, font);
+    }
+}
+
+/// CIDFont自体もDescendantFontsの直接辞書である場合に、元programを取りこぼさない。
+#[test]
+fn direct_descendant_and_direct_descriptor_keep_original_program() {
+    let font = program();
+    for indirect_array in [false, true] {
+        let mut objects = objects("OwnedDirect", &font);
+        let descriptor = objects[5].clone();
+        objects[5] = "<< /Type /OwnedUnused >>".into();
+        let replacement = if indirect_array {
+            objects.push(format!("[{descriptor}]"));
+            "9 0 R".into()
+        } else {
+            format!("[{descriptor}]")
+        };
+        objects[4] = objects[4].replace("[6 0 R]", &replacement);
+        let input = encode(&objects, &font);
+        let parsed = crate::parse_pdf_bytes("owned-direct-descendant.pdf", &input).unwrap();
+        assert_eq!(parsed.embedded_fonts.len(), 1);
         assert_eq!(parsed.embedded_fonts[0].bytes, font);
     }
 }
