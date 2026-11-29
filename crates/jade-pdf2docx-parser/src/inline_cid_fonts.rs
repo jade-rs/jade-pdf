@@ -4,6 +4,9 @@ use crate::{
     metadata, metadata_names, object_index::Objects, syntax, text::ToUnicodeCMap,
 };
 
+#[path = "inline_cid_source.rs"]
+mod source;
+
 /// 完成CMapを持つ一つのType0と、直接descriptor・元streamの対応。
 struct Context<'a> {
     /// 幅とToUnicodeが属するType0辞書。
@@ -39,15 +42,10 @@ pub(super) fn append<'m>(
         if !cid::name(parent, b"Subtype", b"Type0") {
             continue;
         }
-        let Some(child) = metadata::value(parent, b"DescendantFonts")
-            .and_then(|value| cid::single_descendant(&objects, value))
-        else {
+        let Some((child, _)) = source::descendant(&objects, parent) else {
             continue;
         };
-        if !objects
-            .get(&child)
-            .is_some_and(|(_, body)| direct_descriptor(body).is_some())
-        {
+        if direct_descriptor(child).is_none() {
             continue;
         }
         // 不正候補を大量に並べても、全所有者の走査は既存font件数上限までにする。
@@ -126,7 +124,10 @@ fn has_direct(budget: &DecodeBudget, source: &[u8]) -> bool {
         if budget.is_stopped() {
             return false;
         }
-        if direct_descriptor(object.body).is_some() {
+        if source::direct_descriptors(budget, object.body)
+            .next()
+            .is_some()
+        {
             return true;
         }
     }
@@ -155,11 +156,9 @@ fn context<'a>(budget: &DecodeBudget, objects: &Objects<'a>, number: u32) -> Opt
         return None;
     }
     cid::reference(parent, b"ToUnicode")?;
-    let child = cid::single_descendant(objects, metadata::value(parent, b"DescendantFonts")?)?;
-    let &(generation, body) = objects.get(&child)?;
+    let (body, child_number) = source::descendant(objects, parent)?;
     let descriptor = direct_descriptor(body)?;
-    if generation != 0
-        || !cid::name(body, b"CIDToGIDMap", b"Identity")
+    if !cid::name(body, b"CIDToGIDMap", b"Identity")
         || !cid::unique(
             body,
             &[
@@ -202,7 +201,7 @@ fn context<'a>(budget: &DecodeBudget, objects: &Objects<'a>, number: u32) -> Opt
         if budget.is_stopped() {
             return None;
         }
-        if other != number && other != child {
+        if other != number && Some(other) != child_number {
             let other_name = if metadata::has_type(candidate, b"FontDescriptor") {
                 metadata::value(candidate, b"FontName")
             } else if metadata::has_type(candidate, b"Font") {
@@ -219,9 +218,15 @@ fn context<'a>(budget: &DecodeBudget, objects: &Objects<'a>, number: u32) -> Opt
             }
         }
         if metadata::has_type(candidate, b"Font") && cid::name(candidate, b"Subtype", b"Type0") {
-            let target =
-                cid::single_descendant(objects, metadata::value(candidate, b"DescendantFonts")?)?;
-            if target == child {
+            let (target, _) = source::descendant(objects, candidate)?;
+            if other != number
+                && direct_descriptor(target)
+                    .and_then(|d| metadata::value(d, b"FontName"))
+                    .is_some_and(|other_name| cid::same_word_name(other_name, name))
+            {
+                return None;
+            }
+            if std::ptr::eq(target, body) {
                 if generation != 0 || other != number {
                     return None;
                 }
@@ -257,9 +262,8 @@ pub(crate) fn retain_actual(
             if budget.is_stopped() {
                 return true;
             }
-            direct_descriptor(object.body)
-                .and_then(|d| metadata::value(d, b"FontName"))
-                .is_some_and(|value| {
+            source::direct_descriptors(budget, object.body).any(|descriptor| {
+                metadata::value(descriptor, b"FontName").is_some_and(|value| {
                     let mut lexer = syntax::Lexer {
                         bytes: value,
                         cursor: 0,
@@ -270,6 +274,7 @@ pub(crate) fn retain_actual(
                     lexer.next().is_none()
                         && metadata_names::name_bytes(raw).eq(font.font_name.bytes().map(Some))
                 })
+            })
         });
         !direct
             || crate::font_validation::complete_unicode_cmap_covers_actual_text(
