@@ -171,6 +171,125 @@ fn partial_height_rule_preserves_the_two_column_reading_order() {
     assert_eq!(compact, expected);
 }
 
+/// 独立した段間の縦罫線と、別の高さにある全幅の実表を一枚に組む。
+fn divided_columns_and_table(table_above: bool, numeric: bool, joined_rule: bool) -> Vec<u8> {
+    let table_top = if table_above { 301 } else { 116 };
+    let body_top = if table_above { 230 } else { 274 };
+    let (rule_bottom, rule_top) = if joined_rule {
+        (
+            (body_top - 87).min(table_top),
+            (body_top + 12).max(table_top),
+        )
+    } else {
+        (body_top - 87, body_top + 12)
+    };
+    let mut content = format!(
+        "0.5 w 198 {rule_bottom} m 198 {rule_top} l S \
+         BT /F1 12 Tf 81 350 Td (Source report across both columns) Tj ET \
+         BT /F1 10 Tf 143 328 Td (Schedule and limits) Tj ET"
+    );
+    for x in [32, 198, 368] {
+        content.push_str(&format!(" {x} {} m {x} {table_top} l S", table_top - 45));
+    }
+    for y in [table_top, table_top - 22, table_top - 45] {
+        content.push_str(&format!(" 32 {y} m 368 {y} l S"));
+    }
+    for row in 0..2 {
+        let y = table_top - 15 - row * 22;
+        content.push_str(&format!(
+            " BT /F1 10 Tf 42 {y} Td (Grid Asset {row}) Tj ET \
+              BT /F1 10 Tf 208 {y} Td (Grid Limit {row}) Tj ET"
+        ));
+    }
+    for row in 0..6 {
+        let y = body_top - row * 16;
+        let unit = if numeric { "Entry" } else { "Column" };
+        content.push_str(&format!(
+            " BT /F1 10 Tf 32 {y} Td (Left {unit} {row}) Tj ET \
+              BT /F1 10 Tf 212 {y} Td (Right {unit} {row}) Tj ET"
+        ));
+        if numeric {
+            for (x, value) in [(130, 101 + row), (323, 201 + row)] {
+                content.push_str(&format!(" BT /F1 10 Tf {x} {y} Td ({value}) Tj ET"));
+            }
+        }
+    }
+    content.push_str(" BT /F1 10 Tf 81 25 Td (Closing note outside both columns) Tj ET");
+    pdf(&content, "400 380", "Courier")
+}
+
+/// 見出し・表・注記を全幅のまま残し、縦罫線の両側だけを編集可能な二段にする。
+#[test]
+fn detached_divider_keeps_two_columns_next_to_a_full_width_table() {
+    for table_above in [false, true] {
+        for numeric in [false, true] {
+            let xml = document(&divided_columns_and_table(table_above, numeric, false));
+            let (tables, rows, columns, text) = properties(&xml);
+            assert_eq!((tables, rows), (1, 2));
+            assert!(
+                columns,
+                "missing column section, table_above={table_above}, numeric={numeric}"
+            );
+            assert!(xml.contains(r#"w:sep="1""#));
+            assert_eq!(xml.matches(r#"w:type="column""#).count(), 1);
+            assert_eq!(
+                xml.matches("<w:tab />").count(),
+                if numeric { 12 } else { 0 }
+            );
+            if numeric {
+                for pos in [1960, 2220] {
+                    assert_eq!(xml.matches(&format!(r#"w:pos="{pos}""#)).count(), 6);
+                }
+            }
+            let unit = if numeric { "Entry" } else { "Column" };
+            let mut expected = String::from("Source report across both columnsSchedule and limits");
+            let heading_end = xml.find("Schedule and limits").unwrap();
+            let heading_start = xml[..heading_end].rfind("<w:p ").unwrap();
+            let first_boundary = xml.find(r#"w:num="1""#).unwrap();
+            let first_body = xml.find(&format!("Left {unit} 0")).unwrap();
+            let columns_end = xml.find(r#"w:num="2""#).unwrap();
+            let last_note = xml.find("Closing note outside both columns").unwrap();
+            let table_start = xml.find("<w:tbl>").unwrap();
+            let table_end = xml.find("</w:tbl>").unwrap();
+            let grid = "Grid Asset 0Grid Limit 0Grid Asset 1Grid Limit 1";
+            // section property はその区間の末尾段落の本文より先に直列化される。
+            assert!(heading_start < first_boundary && first_boundary < first_body);
+            assert!(
+                heading_end < first_body && first_body < columns_end && columns_end < last_note
+            );
+            if table_above {
+                assert!(heading_end < table_start && table_end < first_boundary);
+                expected.push_str(grid);
+            } else {
+                assert!(columns_end < table_start && table_end < last_note);
+            }
+            for (side, start) in [("Left", 101), ("Right", 201)] {
+                for row in 0..6 {
+                    expected.push_str(&format!("{side} {unit} {row}"));
+                    if numeric {
+                        expected.push_str(&(start + row).to_string());
+                    }
+                }
+            }
+            if !table_above {
+                expected.push_str(grid);
+            }
+            expected.push_str("Closing note outside both columns");
+            let compact = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+            assert_eq!(compact(&text), compact(&expected));
+        }
+    }
+}
+
+/// 表の罫線に接する区切りは、独立した段間の根拠に使わない。
+#[test]
+fn divider_connected_to_a_table_does_not_become_a_column_rule() {
+    for table_above in [false, true] {
+        let xml = document(&divided_columns_and_table(table_above, true, true));
+        assert!(!xml.contains(r#"w:sep="1""#));
+    }
+}
+
 /// 一行だけの縦線と横罫線付きの格子では、既存の編集可能な表を保つ。
 #[test]
 fn short_divider_or_table_rules_keep_the_existing_table() {
