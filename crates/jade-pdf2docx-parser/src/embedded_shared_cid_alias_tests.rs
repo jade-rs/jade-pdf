@@ -2,6 +2,9 @@
 use super::{checksum, owned_cid_font, page_attribute_pdf, table, table_offset, word};
 use proptest::prelude::*;
 
+#[path = "ruled_tj_gap_tests.rs"]
+mod ruled_tj_gap_tests;
+
 /// 同じ所有矩形をgid1とgid2へ明示的に配置した、三glyphの原本programを作る。
 fn two_glyph_program() -> Vec<u8> {
     let original = owned_cid_font();

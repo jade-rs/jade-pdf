@@ -1,0 +1,66 @@
+//! 同じTJ内でも、実測文字間の確認済み縦罫線を越えてセル本文を連結しない。
+use super::{encode_alias_pdf, shared_alias_objects};
+use proptest::prelude::*;
+
+/// 二つの原本glyphを広いTJ間隔へ置き、縦罫線と本文を同じ正のCTMで動かす。
+fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
+    let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
+    objects[7] = crate::parser::page_attribute_pdf::stream(
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <65E5> <0002> <672C> endbfchar",
+    );
+    objects[3] = crate::parser::page_attribute_pdf::stream(&format!(
+        "q {scale} 0 0 {scale} {x} {y} cm {rule} BT /F1 10 Tf 20 120 Td [<0001> -3000 <0002>] TJ ET BT /F2 10 Tf 20 80 Td <0002> Tj ET Q"
+    ));
+    encode_alias_pdf(&objects, &program)
+}
+
+/// 見出しを隔てる実罫線が文字間を通る場合だけ、両セルへ元の文字矩形を渡す。
+#[test]
+fn measured_tj_fragments_do_not_join_across_a_vertical_rule() {
+    let pdf = ruled_alias_pdf("1 w 45 100 m 45 140 l S", 1., 0., 0.);
+    let parsed = crate::parse_pdf_bytes("owned-ruled-tj.pdf", &pdf).unwrap();
+    assert_eq!(parsed.embedded_fonts.len(), 2);
+    let header: Vec<_> = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.bounds.y0 > 100.)
+        .collect();
+    assert_eq!(header.len(), 2);
+    assert_eq!(header[0].text, "日");
+    assert_eq!(header[1].text, "本");
+    assert!((header[0].bounds.x0 - 20.).abs() < 0.001);
+    assert!((header[1].bounds.x0 - 60.).abs() < 0.001);
+}
+
+/// 散文のtracking、未stroke・破線・文字に重なる罫線や別行を列の根拠にしない。
+#[test]
+fn unverified_rules_preserve_non_numeric_tj_tracking() {
+    for rule in [
+        "",
+        "1 w 45 100 m 45 140 l n",
+        "1 w [2 2] 0 d 45 100 m 45 140 l S",
+        "1 w 25 100 m 25 140 l S",
+        "1 w 45 20 m 45 60 l S",
+        "1 w 40 100 m 50 140 l S",
+    ] {
+        let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
+        let parsed = crate::parse_pdf_bytes("owned-unverified-ruled-tj.pdf", &pdf).unwrap();
+        assert!(parsed.text_elements.iter().any(|text| text.text == "日本"));
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 正の拡縮・移動によらず、罫線両側の本文と前進幅を同じ座標系で保つ。
+    #[test]
+    fn ruled_tj_source_positions_survive_positive_ctm(scale in 0.25f32..1., x in 0f32..20., y in 0f32..20.) {
+        let pdf = ruled_alias_pdf("1 w 45 100 m 45 140 l S", scale, x, y);
+        let parsed = crate::parse_pdf_bytes("owned-ruled-tj-ctm.pdf", &pdf).unwrap();
+        let header: Vec<_> = parsed.text_elements.iter().filter(|text| text.bounds.y0 > 100. * scale + y).collect();
+        prop_assert_eq!(header.len(), 2);
+        prop_assert_eq!(header[0].text.as_str(), "日");
+        prop_assert_eq!(header[1].text.as_str(), "本");
+        prop_assert!((header[0].bounds.x0 - (20. * scale + x)).abs() < 0.001);
+        prop_assert!((header[1].bounds.x0 - (60. * scale + x)).abs() < 0.001);
+    }
+}
