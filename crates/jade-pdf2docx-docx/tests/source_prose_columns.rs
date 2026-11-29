@@ -286,6 +286,44 @@ fn detached_divider_keeps_two_columns_next_to_a_full_width_table() {
     }
 }
 
+/// 多数の離れた断片があるページでも、中央を横断する本文が残るときは一段の読順を維持する。
+#[test]
+fn rejected_column_candidate_keeps_horizontal_row_order() {
+    let mut text = "BT /F1 12 Tf 32 746 Td (Source review sheet) Tj ET".to_string();
+    for row in 0..27 {
+        let y = 700 - row * 19;
+        text.push_str(&format!(
+            " BT /F1 10 Tf 32 {y} Td (Left record {row:02} short outline) Tj ET \
+              BT /F1 10 Tf 332 {y} Td (Right record {row:02} short outline) Tj ET"
+        ));
+        if row == 12 {
+            text.push_str(&format!(
+                " BT /F1 10 Tf 32 {} Td (A complete source sentence crosses the central part of the report) Tj ET",
+                y - 9
+            ));
+        }
+    }
+    let xml = document(&pdf(&text, "612 792", "Courier"));
+    let (tables, _, columns, body) = properties(&xml);
+    assert_eq!(tables, 0);
+    assert!(!columns);
+    let mut next = 0;
+    for row in 0..27 {
+        for side in ["Left", "Right"] {
+            let label = format!("{side} record {row:02}");
+            let offset = body[next..]
+                .find(&label)
+                .unwrap_or_else(|| panic!("{label} is out of source row order"));
+            next += offset + label.len();
+        }
+        if row == 12 {
+            let label = "A complete source sentence crosses the central part of the report";
+            let offset = body[next..].find(label).unwrap();
+            next += offset + label.len();
+        }
+    }
+}
+
 /// 表の罫線に接する区切りは、独立した段間の根拠に使わない。
 #[test]
 fn divider_connected_to_a_table_does_not_become_a_column_rule() {
