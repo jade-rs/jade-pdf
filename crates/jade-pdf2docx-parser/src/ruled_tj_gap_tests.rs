@@ -7,7 +7,7 @@ fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
     let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
     objects[2] = objects[2].replace(
         "/Resources << /Font",
-        "/Resources << /ExtGState << /Invisible << /Type /ExtGState /CA 0 /ca 1 >> /Normal << /BG2 /Default /UCR2 /Default /SM 0.02 >> /Unknown << /BG2 /Identity >> >> /Font",
+        "/Resources << /ExtGState << /Invisible << /Type /ExtGState /CA 0 /ca 1 >> /InvisibleFill << /Type /ExtGState /CA 1 /ca 0 >> /Normal << /BG2 /Default /UCR2 /Default /SM 0.02 >> /Unknown << /BG2 /Identity >> >> /Font",
     );
     objects[7] = page_attribute_pdf::stream(
         "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <65E5> <0002> <672C> endbfchar",
@@ -26,6 +26,8 @@ fn measured_tj_fragments_do_not_join_across_a_vertical_rule() {
         "/Normal gs 1 w 45 100 m 45 140 l S",
         "1 w 45 100 m 45 140 l S 70 10 m 80 20 l 90 10 l S",
         "1 w 45 100 m 45 140 l S 70 10 m 75 15 85 15 90 10 c S",
+        "44.5 100 1 40 re f",
+        "/Normal gs 44.5 100 1 40 re f",
     ] {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-ruled-tj.pdf", &pdf).unwrap();
@@ -53,6 +55,8 @@ fn unverified_rules_preserve_non_numeric_tj_tracking() {
         "1 w 25 100 m 25 140 l S",
         "1 w 45 20 m 45 60 l S",
         "1 w 40 100 m 50 140 l S",
+        "40 100 10 40 re f",
+        "44.5 100 1 40 re 44.5 100 1 40 re f*",
     ] {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-unverified-ruled-tj.pdf", &pdf).unwrap();
@@ -70,6 +74,9 @@ fn invisible_or_occluded_rules_do_not_split_source_text() {
         "q 0 0 40 200 re W n 1 w 45 100 m 45 140 l S Q",
         "1 w 45 100 m 45 140 l S q 1 g 40 100 10 40 re f Q",
         "1 w 45 100 m 45 140 l S q 1 G 2 w 45 100 m 45 140 l S Q",
+        "q /InvisibleFill gs 44.5 100 1 40 re f Q",
+        "q 0 0 40 200 re W n 44.5 100 1 40 re f Q",
+        "44.5 100 1 40 re f q 1 g 40 100 10 40 re f Q",
     ] {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-invisible-ruled-tj.pdf", &pdf).unwrap();
@@ -93,9 +100,10 @@ proptest! {
 
     /// 正の拡縮・移動によらず、罫線両側の本文と前進幅を同じ座標系で保つ。
     #[test]
-    fn ruled_tj_source_positions_survive_positive_ctm(scale in 0.25f32..1., x in 0f32..20., y in 0f32..20., defaults in any::<bool>()) {
-        let rule = if defaults { "/Normal gs 1 w 45 100 m 45 140 l S" } else { "1 w 45 100 m 45 140 l S" };
-        let pdf = ruled_alias_pdf(rule, scale, x, y);
+    fn ruled_tj_source_positions_survive_positive_ctm(scale in 0.25f32..1., x in 0f32..20., y in 0f32..20., defaults in any::<bool>(), filled in any::<bool>()) {
+        let draw = if filled { "44.5 100 1 40 re f" } else { "1 w 45 100 m 45 140 l S" };
+        let rule = format!("{} {draw}", if defaults { "/Normal gs" } else { "" });
+        let pdf = ruled_alias_pdf(&rule, scale, x, y);
         let parsed = crate::parse_pdf_bytes("owned-ruled-tj-ctm.pdf", &pdf).unwrap();
         let header: Vec<_> = parsed.text_elements.iter().filter(|text| text.bounds.y0 > 100. * scale + y).collect();
         prop_assert_eq!(header.len(), 2);
