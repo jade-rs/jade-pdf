@@ -250,10 +250,7 @@ fn compare_names(left: &[u8], right: &[u8], ignore_case: bool) -> bool {
     loop {
         match (a.next(), b.next()) {
             (Some(Some(a)), Some(Some(b)))
-                if a == b || ignore_case && a.eq_ignore_ascii_case(&b) =>
-            {
-                ()
-            }
+                if a == b || ignore_case && a.eq_ignore_ascii_case(&b) => {}
             (None, None) => return true,
             _ => return false,
         }
