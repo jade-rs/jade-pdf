@@ -6,7 +6,7 @@ use super::*;
 /// 原本文字を照合した表と四辺を確認し、本文の書式候補だけを絞る。
 pub(super) fn remove_outer_frames(
     graphics: &mut Vec<ParsedGraphicElement>,
-    tables: &[PositionedTable],
+    tables: &[&PositionedTable],
 ) {
     let frames = tables
         .iter()
