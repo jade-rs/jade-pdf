@@ -35,6 +35,16 @@ fn two_glyph_program() -> Vec<u8> {
 
 /// 同じdescriptorへ別名のType0とCIDFontを結び、各ToUnicodeを別streamに保存する。
 fn shared_alias_pdf(second_gid: u16, second_unicode: u16, reverse: bool) -> (Vec<u8>, Vec<u8>) {
+    let (objects, program) = shared_alias_objects(second_gid, second_unicode, reverse);
+    (encode_alias_pdf(&objects, &program), program)
+}
+
+/// 原本辞書の破損・別所有者を追加する前に、正式な連番objectを用意する。
+fn shared_alias_objects(
+    second_gid: u16,
+    second_unicode: u16,
+    reverse: bool,
+) -> (Vec<String>, Vec<u8>) {
     let program = two_glyph_program();
     let first = "BT /F1 10 Tf 20 120 Td <0001> Tj ET";
     let second = format!("BT /F2 10 Tf 80 120 Td <{second_gid:04X}> Tj ET");
@@ -43,7 +53,7 @@ fn shared_alias_pdf(second_gid: u16, second_unicode: u16, reverse: bool) -> (Vec
     } else {
         format!("{first}\n{second}")
     };
-    let mut pdf = page_attribute_pdf::pdf(&[
+    let objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 10 0 R >> >> >>".into(),
@@ -56,15 +66,42 @@ fn shared_alias_pdf(second_gid: u16, second_unicode: u16, reverse: bool) -> (Vec
         "<< /Type /Font /Subtype /Type0 /BaseFont /GHIJKL+OwnedCID /Encoding /Identity-H /DescendantFonts [11 0 R] /ToUnicode 12 0 R >>".into(),
         "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /GHIJKL+OwnedCID /FontDescriptor 7 0 R /CIDToGIDMap /Identity /DW 1000 /W [1 [1000 1000]] >>".into(),
         page_attribute_pdf::stream(&format!("1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <{second_gid:04X}> <{second_unicode:04X}> endbfchar")),
-    ]);
+    ];
+    (objects, program)
+}
+
+/// 変更済み辞書のLength・xrefを確定した後、同じ長さの元programを格納する。
+fn encode_alias_pdf(objects: &[String], program: &[u8]) -> Vec<u8> {
+    let mut pdf = page_attribute_pdf::pdf(objects);
     let marker = format!("9 0 obj\n<< /Length {} >>\nstream\n", program.len());
     let start = pdf
         .windows(marker.len())
         .position(|s| s == marker.as_bytes())
         .unwrap()
         + marker.len();
-    pdf[start..start + program.len()].copy_from_slice(&program);
-    (pdf, program)
+    pdf[start..start + program.len()].copy_from_slice(program);
+    pdf
+}
+
+/// 共有aliasと同じWord名を持ち、二つのUnicode対gidだけが逆の別descriptorを追加する。
+fn colliding_alias_pdf(name: &str, reverse: bool) -> Vec<u8> {
+    let (mut objects, program) = shared_alias_objects(2, 0x672c, reverse);
+    objects[2] = objects[2].replace("/F2 10 0 R", "/F2 10 0 R /F3 13 0 R");
+    let content = objects[3]
+        .split_once("\nstream\n")
+        .unwrap()
+        .1
+        .strip_suffix("\nendstream")
+        .unwrap();
+    objects[3] =
+        page_attribute_pdf::stream(&format!("{content}\nBT /F3 10 Tf 140 120 Td <0001> Tj ET"));
+    objects.extend([
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [14 0 R] /ToUnicode 16 0 R >>"),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /FontDescriptor 15 0 R /CIDToGIDMap /Identity /DW 1000 /W [1 [1000 1000]] >>"),
+        format!("<< /Type /FontDescriptor /FontName /{name} /Flags 4 /FontFile2 9 0 R /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>"),
+        page_attribute_pdf::stream("1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <672C> <0002> <65E5> endbfchar"),
+    ]);
+    encode_alias_pdf(&objects, &program)
 }
 
 /// 生成format4の明示一文字segmentを独立に読み、元gidが保たれることを確認する。
@@ -129,8 +166,99 @@ fn conflicting_alias_unicode_mapping_remains_unusable() {
     assert!(parsed.embedded_fonts.is_empty());
 }
 
+/// 同じWord名の別program対応を、可視Unicodeを含むという理由だけで残さない。
+#[test]
+fn alias_name_collision_cannot_promote_an_unrelated_singleton() {
+    for name in ["GHIJKL+OwnedCID", "GHIJKL+ownedcid", "GHIJKL+#4FwnedCID"] {
+        let parsed = crate::parse_pdf_bytes(
+            "owned-alias-collision.pdf",
+            &colliding_alias_pdf(name, false),
+        )
+        .unwrap();
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .any(|text| text.text.contains('日'))
+        );
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .any(|text| text.text.contains('本'))
+        );
+        assert!(
+            parsed.embedded_fonts.is_empty(),
+            "ambiguous Word alias {name} retained a font"
+        );
+    }
+}
+
+/// 未確認Encoding・幅・名前・世代・重複keyを共有の復元根拠にしない。
+#[test]
+fn unverified_alias_contexts_do_not_promote_programs() {
+    for (index, from, to) in [
+        (9, "/Encoding /Identity-H", "/Encoding /Identity-V"),
+        (10, "/W [1 [1000 1000]]", "/W [1 [1000 990]]"),
+        (
+            9,
+            "/BaseFont /GHIJKL+OwnedCID",
+            "/BaseFont /GHIJKL+OtherFace",
+        ),
+        (
+            9,
+            "/Encoding /Identity-H",
+            "/Encoding /Identity-H /#45ncoding /Identity-H",
+        ),
+        (10, "/CIDToGIDMap /Identity", "/CIDToGIDMap 1 0 R"),
+        (9, "/DescendantFonts [11 0 R]", "/DescendantFonts [11 1 R]"),
+    ] {
+        let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
+        assert!(objects[index].contains(from));
+        objects[index] = objects[index].replace(from, to);
+        let result = crate::parse_pdf_bytes(
+            "owned-unverified-alias.pdf",
+            &encode_alias_pdf(&objects, &program),
+        );
+        assert!(result.map_or(true, |parsed| parsed.embedded_fonts.is_empty()));
+    }
+}
+
+/// 共有programの取得・複製も既存のfont容量へ数え、停止時は部分fontを返さない。
+#[test]
+fn public_alias_recovery_obeys_zero_font_budget() {
+    let (pdf, _) = shared_alias_pdf(2, 0x672c, false);
+    let limits = crate::ParseLimits {
+        max_total_embedded_font_bytes: 0,
+        ..Default::default()
+    };
+    assert!(matches!(
+        crate::parse_pdf_bytes_with_limits("owned-alias-limit.pdf", &pdf, &limits),
+        Err(crate::ParseError::ResourceLimit { .. })
+    ));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// PDF名escape・大文字小文字・描画順序によらず、矛盾するWord aliasを公開しない。
+    #[test]
+    fn word_alias_collision_is_unambiguous(escaped in any::<bool>(), lowercase in any::<bool>(), reverse in any::<bool>()) {
+        let name = if lowercase { "GHIJKL+ownedcid" } else if escaped { "GHIJKL+#4FwnedCID" } else { "GHIJKL+OwnedCID" };
+        let parsed = crate::parse_pdf_bytes("owned-alias-case.pdf", &colliding_alias_pdf(name, reverse)).unwrap();
+        prop_assert!(parsed.embedded_fonts.is_empty());
+    }
+
+    /// 容量境界によらず、完成した両aliasか資源上限だけを返し、一方だけ残さない。
+    #[test]
+    fn alias_font_capacity_never_exposes_partial_output(limit in 0u64..8192) {
+        let (pdf, _) = shared_alias_pdf(2, 0x672c, false);
+        let limits = crate::ParseLimits { max_total_embedded_font_bytes: limit, ..Default::default() };
+        match crate::parse_pdf_bytes_with_limits("owned-alias-budget.pdf", &pdf, &limits) {
+            Ok(parsed) => prop_assert_eq!(parsed.embedded_fonts.len(), 2),
+            Err(error) => prop_assert!(matches!(error, crate::ParseError::ResourceLimit { .. })),
+        }
+    }
+
     /// 描画順序と別Unicodeの値を変えても、aliasの一方だけを採用して欠落を隠さない。
     #[test]
     fn compatible_alias_order_keeps_both_source_glyphs(unicode in 0x4e00u16..0x65e5, reverse in any::<bool>()) {
