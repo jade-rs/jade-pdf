@@ -67,6 +67,7 @@ fn invisible_or_occluded_rules_do_not_split_source_text() {
         "q /Unknown gs 1 w 45 100 m 45 140 l S Q",
         "q 0 0 40 200 re W n 1 w 45 100 m 45 140 l S Q",
         "1 w 45 100 m 45 140 l S q 1 g 40 100 10 40 re f Q",
+        "1 w 45 100 m 45 140 l S q 1 G 2 w 45 100 m 45 140 l S Q",
     ] {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-invisible-ruled-tj.pdf", &pdf).unwrap();
@@ -79,6 +80,15 @@ fn invisible_or_occluded_rules_do_not_split_source_text() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 後続の白strokeが元線を全幅で覆うとき、拡縮や線幅によらず分離を取り消す。
+    #[test]
+    fn later_white_stroke_does_not_prove_a_visible_separator(width in 1.1f32..4., scale in 0.25f32..1.) {
+        let rule = format!("1 w 45 100 m 45 140 l S q 1 G {width} w 45 100 m 45 140 l S Q");
+        let pdf = ruled_alias_pdf(&rule, scale, 0., 0.);
+        let parsed = crate::parse_pdf_bytes("owned-overpainted-rule.pdf", &pdf).unwrap();
+        prop_assert!(parsed.text_elements.iter().any(|text| text.text == "日本"));
+    }
+
     /// 正の拡縮・移動によらず、罫線両側の本文と前進幅を同じ座標系で保つ。
     #[test]
     fn ruled_tj_source_positions_survive_positive_ctm(scale in 0.25f32..1., x in 0f32..20., y in 0f32..20., defaults in any::<bool>()) {
