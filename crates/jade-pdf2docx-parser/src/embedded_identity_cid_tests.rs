@@ -1,5 +1,6 @@
 //! 原本CIDとglyph IDが同じで、Unicode cmapだけが欠けた日本語subsetを検証する。
-use super::{DecodeBudget, ParseLimits, embedded_fonts, font_descriptor_cmaps, text};
+use super::{DecodeBudget, ParseLimits, embedded_fonts, font_descriptor_cmaps};
+use crate::text;
 use proptest::prelude::*;
 
 #[path = "../../jade-pdf2docx-docx/src/layout_space/writer.rs"]
