@@ -69,15 +69,10 @@ pub(crate) fn for_type0<'a>(
     }
     reference(dictionary, b"FontFile2")?;
     let flags = metadata::value(dictionary, b"Flags").and_then(syntax::integer)?;
+    let font_name = metadata::value(dictionary, b"FontName")?;
     if !matches!(flags & 36, 4 | 32)
-        || !same_name(
-            metadata::value(parent, b"BaseFont")?,
-            metadata::value(dictionary, b"FontName")?,
-        )
-        || !same_name(
-            metadata::value(descendant, b"BaseFont")?,
-            metadata::value(dictionary, b"FontName")?,
-        )
+        || !same_name(metadata::value(parent, b"BaseFont")?, font_name)
+        || !same_name(metadata::value(descendant, b"BaseFont")?, font_name)
     {
         return None;
     }
@@ -85,6 +80,13 @@ pub(crate) fn for_type0<'a>(
     let mut descriptor_count = 0;
     for (&candidate, &(generation, body)) in objects.iter() {
         if budget.is_stopped() {
+            return None;
+        }
+        // Wordのfamily名だけでは別descriptorのprogramや対応表を選び分けられない。
+        if candidate != descriptor
+            && metadata::has_type(body, b"FontDescriptor")
+            && metadata::value(body, b"FontName").is_some_and(|other| same_name(other, font_name))
+        {
             return None;
         }
         if !metadata::has_type(body, b"Font") {
