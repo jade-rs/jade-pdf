@@ -15,8 +15,8 @@ use docx_rs::{
 };
 use jade_pdf2docx_parser::{
     ParseLimits, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
-    ParsedImageElement, ParsedPage, ParsedTextElement, QualityReport, parse_pdf_bytes_for_word,
-    parse_pdf_for_word, parse_pdf_with_options,
+    ParsedImageElement, ParsedPage, ParsedTextElement, QualityReport, SourceCharacterSpacing,
+    parse_pdf_bytes_for_word_with_spacing, parse_pdf_for_word_with_spacing, parse_pdf_with_options,
 };
 
 pub use jade_pdf2docx_ocr::{
@@ -407,10 +407,13 @@ fn convert_pdf_file_with_check(
     use conversion_control::Stage;
     check(Stage::Start)?;
     output::validate_distinct_paths(&request.input_pdf_path, &request.output_docx_path)?;
-    let mut parsed = if request.clean_output {
-        parse_pdf_for_word(&request.input_pdf_path, options)?
+    let (mut parsed, character_spacing) = if request.clean_output {
+        parse_pdf_for_word_with_spacing(&request.input_pdf_path, options)?
     } else {
-        parse_pdf_with_options(&request.input_pdf_path, options)?
+        (
+            parse_pdf_with_options(&request.input_pdf_path, options)?,
+            SourceCharacterSpacing::default(),
+        )
     };
     let source_content_removed =
         request.clean_output && visible_source_content::retain(&mut parsed);
@@ -441,7 +444,12 @@ fn convert_pdf_file_with_check(
         && request.ocr_text_lines.is_none()
         && (source_content_removed || has_structured_pdf_content(&parsed, &positioned_tables))
     {
-        build_structured_docx_from_owned_images(&mut parsed, &inferred_table, &positioned_tables)?
+        build_structured_docx_from_owned_images(
+            &mut parsed,
+            &inferred_table,
+            &positioned_tables,
+            &character_spacing,
+        )?
     } else if request.clean_output && has_body_content(&request.ocr_text_lines, &inferred_table) {
         build_body_docx(&request.ocr_text_lines, &inferred_table)?.into()
     } else if request.clean_output {
@@ -527,7 +535,8 @@ fn convert_pdf_bytes_with_check(
 ) -> Result<Vec<u8>, ConvertError> {
     use conversion_control::Stage;
     check(Stage::Start)?;
-    let mut parsed = parse_pdf_bytes_for_word(source_name.clone(), pdf_bytes, options)?;
+    let (mut parsed, character_spacing) =
+        parse_pdf_bytes_for_word_with_spacing(source_name.clone(), pdf_bytes, options)?;
     let source_content_removed = visible_source_content::retain(&mut parsed);
     word_page_fit::assess(&mut parsed, options.strict)?;
     check(Stage::Parsed)?;
@@ -549,6 +558,7 @@ fn convert_pdf_bytes_with_check(
             &mut request.parsed,
             &request.ocr_table,
             &request.positioned_tables,
+            &character_spacing,
         )?
     } else {
         build_minimum_docx(&request)?
@@ -779,6 +789,7 @@ fn build_structured_docx_from_parsed(
         positioned_tables,
         &BTreeMap::new(),
         &BTreeMap::new(),
+        &SourceCharacterSpacing::default(),
     )
 }
 
@@ -787,6 +798,7 @@ fn build_structured_docx_from_owned_images(
     parsed: &mut ParsedDocument,
     ocr_table: &Option<OcrTable>,
     positioned_tables: &[PositionedTable],
+    character_spacing: &SourceCharacterSpacing,
 ) -> Result<PreparedDocx, ConvertError> {
     let mut images = Some(
         parsed
@@ -802,6 +814,7 @@ fn build_structured_docx_from_owned_images(
         &BTreeMap::new(),
         &BTreeMap::new(),
         &mut images,
+        character_spacing,
     )
 }
 
@@ -812,6 +825,7 @@ fn build_structured_docx_with_page_ocr(
     positioned_tables: &[PositionedTable],
     recognized: &BTreeMap<usize, whole_page_ocr::Lines>,
     region_lines: &BTreeMap<usize, Vec<StructuredTextLine>>,
+    character_spacing: &SourceCharacterSpacing,
 ) -> Result<PreparedDocx, ConvertError> {
     build_structured_docx_with_image_payloads(
         parsed,
@@ -820,6 +834,7 @@ fn build_structured_docx_with_page_ocr(
         recognized,
         region_lines,
         &mut None,
+        character_spacing,
     )
 }
 
@@ -831,6 +846,7 @@ fn build_structured_docx_with_image_payloads(
     recognized: &BTreeMap<usize, whole_page_ocr::Lines>,
     region_lines: &BTreeMap<usize, Vec<StructuredTextLine>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
+    character_spacing: &SourceCharacterSpacing,
 ) -> Result<PreparedDocx, ConvertError> {
     let mut vertical_pages = BTreeMap::new();
     let use_source_sections = recognized.is_empty()
@@ -842,6 +858,7 @@ fn build_structured_docx_with_image_payloads(
         positioned_tables,
         true,
         use_source_sections.then_some(&mut vertical_pages),
+        character_spacing,
     );
     let page_chrome = page_chrome::extract(parsed, &pages);
     let mut pages = page_chrome::remove(pages, &page_chrome);
@@ -1934,7 +1951,13 @@ fn text_lines_by_page_from_pdf_text_elements(
     parsed: &ParsedDocument,
     positioned_tables: &[PositionedTable],
 ) -> Vec<StructuredTextPage> {
-    text_lines_with_source_layout(parsed, positioned_tables, false, None)
+    text_lines_with_source_layout(
+        parsed,
+        positioned_tables,
+        false,
+        None,
+        &SourceCharacterSpacing::default(),
+    )
 }
 
 /// 原本ページの文字を一度だけ集め、縦書きの確定ページを水平の行推定から外す。
@@ -1944,6 +1967,7 @@ fn text_lines_with_source_layout<'a>(
     positioned_tables: &[PositionedTable],
     recover_ruby: bool,
     mut vertical_pages: Option<&mut BTreeMap<usize, vertical_prose::Page<'a>>>,
+    character_spacing: &SourceCharacterSpacing,
 ) -> Vec<StructuredTextPage> {
     let space_family = layout_space::family(&parsed.embedded_fonts, &parsed.text_elements);
     let mut texts_by_page = BTreeMap::<usize, Vec<&ParsedTextElement>>::new();
@@ -2097,6 +2121,7 @@ fn text_lines_with_source_layout<'a>(
                                 &page_graphics,
                                 page_width,
                                 Some(&guides),
+                                character_spacing,
                             )
                             .map(|mut line| {
                                 mark_embedded_fonts_in_line(
@@ -2186,7 +2211,13 @@ fn structured_text_line_from_segment(
     page_graphics: &[ParsedGraphicElement],
     page_width: f32,
 ) -> Option<StructuredTextLine> {
-    structured_text_line_with_guides(segment, page_graphics, page_width, None)
+    structured_text_line_with_guides(
+        segment,
+        page_graphics,
+        page_width,
+        None,
+        &SourceCharacterSpacing::default(),
+    )
 }
 
 /// 本文の親文字に対応する読みを残して、原本の行を変換する。
@@ -2195,8 +2226,10 @@ fn structured_text_line_with_guides(
     page_graphics: &[ParsedGraphicElement],
     page_width: f32,
     guides: Option<&inline_ruby::Guides>,
+    character_spacing: &SourceCharacterSpacing,
 ) -> Option<StructuredTextLine> {
-    let runs = structured_text_runs_with_guides(&segment.texts, page_graphics, guides);
+    let runs =
+        structured_text_runs_with_guides(&segment.texts, page_graphics, guides, character_spacing);
     if runs.is_empty() {
         return None;
     }
@@ -2393,7 +2426,7 @@ fn structured_text_runs_from_row(
     row: &[&ParsedTextElement],
     page_graphics: &[ParsedGraphicElement],
 ) -> Vec<StructuredTextRun> {
-    structured_text_runs_with_guides(row, page_graphics, None)
+    structured_text_runs_with_guides(row, page_graphics, None, &SourceCharacterSpacing::default())
 }
 
 /// 各要素の書式を復元し、対応するルビがあれば親文字runへ付ける。
@@ -2401,6 +2434,7 @@ fn structured_text_runs_with_guides(
     row: &[&ParsedTextElement],
     page_graphics: &[ParsedGraphicElement],
     guides: Option<&inline_ruby::Guides>,
+    character_spacing: &SourceCharacterSpacing,
 ) -> Vec<StructuredTextRun> {
     let Some(first) = row.first() else {
         return Vec::new();
@@ -2430,6 +2464,7 @@ fn structured_text_runs_with_guides(
                 value.insert(0, ' ');
             }
         }
+        let source_spacing = character_spacing.get(text).filter(|_| value == text.text);
         runs.push(StructuredTextRun {
             text: value,
             style: StructuredTextStyle {
@@ -2450,6 +2485,7 @@ fn structured_text_runs_with_guides(
                     })
                     .map(|_| text.bounds),
                 placement: None,
+                source_spacing,
                 source_stretch: None,
                 baseline_offset: baseline_offsets[index],
                 ruby: guides
@@ -2503,6 +2539,8 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
         run = run
             .stretch(placement.stretch)
             .character_spacing(placement.spacing);
+    } else if let Some(spacing) = structured_run.style.source_spacing {
+        run = run.character_spacing(spacing);
     }
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
         run = run.size(size);
@@ -3194,6 +3232,8 @@ struct StructuredTextStyle {
     source_bounds: Option<ParsedBounds>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
     placement: Option<positioned_type1::Placement>,
+    /// 原本で確認した和文の符号付きtwip字間。
+    source_spacing: Option<i32>,
     /// 原本と一致した等幅セルrunの水平倍率。
     source_stretch: Option<u16>,
     /// 確認済みbaselineを持つ小さい文字の、通常行に対する符号付きhalf-point位置。
@@ -3215,6 +3255,7 @@ impl Default for StructuredTextStyle {
             underlined: false,
             source_bounds: None,
             placement: None,
+            source_spacing: None,
             source_stretch: None,
             baseline_offset: None,
             ruby: None,

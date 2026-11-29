@@ -212,6 +212,7 @@ fn text_elements_discard_partial_results_when_stopped() {
     assert!(
         extract_text_elements_from_content_stream(
             &target,
+            &mut Default::default(),
             0,
             b"BT /F 12 Tf (first) Tj ET q BT (last) Tj ET Q",
             &names,

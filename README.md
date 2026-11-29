@@ -41,6 +41,8 @@ Whole-page OCR preserves supplied line rectangles as page-anchored text frames a
 
 Repeated boundary text keeps its per-page header/footer style and source anchor across section margins. A first-page title with a unique style stays in the editable body, even when later running headers use the same text. See [page chrome behavior and limits](docs/page_chrome.md).
 
+Editable horizontal Japanese paragraphs preserve explicit PDF character spacing when the original full-width glyph advances and text can be verified. See [Word source spacing](docs/development.md#word出力用の原本字間).
+
 Strict mode rejects detected quality loss instead of publishing the output. OCR is opt-in and requires the `ocr-onnx` feature, external model files, and `pdftoppm`; see the [OCR setup guide](docs/ocr_runtime.md).
 
 Source line segments record confirmed PDF stroke patterns in `ParsedGraphicElement.dashed`. Conversion emits an editable Word dashed border for a ruled table cell edge covered by a dashed stroke without a solid overlap. Initialize the field to `false` for hand-built graphics without a verified pattern.
