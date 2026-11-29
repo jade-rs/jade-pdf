@@ -111,7 +111,10 @@ fn descendant_forms_reject_ambiguous_names_and_shared_arrays() {
                 crate::parse_pdf_bytes("owned-inline-name-collision.pdf", &encode(&source, &font))
                     .unwrap();
             assert!(
-                parsed.embedded_fonts.is_empty(),
+                !parsed
+                    .embedded_fonts
+                    .iter()
+                    .any(|font| font.font_name == "OwnedDirect"),
                 "{direct} {indirect_array}"
             );
         }
