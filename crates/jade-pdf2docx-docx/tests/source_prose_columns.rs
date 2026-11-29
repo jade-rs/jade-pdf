@@ -79,6 +79,11 @@ fn pdf(content: &str, size: &str, font: &str) -> Vec<u8> {
 /// 公開byte APIの実際のWord本文XMLを取り出す。
 fn document(source: &[u8]) -> String {
     let bytes = convert_minimum_pdf_bytes_to_docx_bytes("owned-prose-columns.pdf", source).unwrap();
+    document_xml(&bytes)
+}
+
+/// byteとnative fileの両経路で同じWord本文を読む。
+fn document_xml(bytes: &[u8]) -> String {
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
     zip.by_name("word/document.xml")
@@ -287,6 +292,42 @@ fn divider_connected_to_a_table_does_not_become_a_column_rule() {
     for table_above in [false, true] {
         let xml = document(&divided_columns_and_table(table_above, true, true));
         assert!(!xml.contains(r#"w:sep="1""#));
+    }
+}
+
+/// 描画順とPDFiumの読順が異なっても、左右の項目名と数値の原本位置を保つ。
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn native_divided_number_rows_keep_their_original_text_owners() {
+    use jade_pdf2docx_docx::{MinimumPdfToDocxRequest, convert_minimum_pdf_to_docx};
+    let directory = tempfile::tempdir().unwrap();
+    let input = directory.path().join("owned-ruled-columns.pdf");
+    for table_above in [false, true] {
+        std::fs::write(&input, divided_columns_and_table(table_above, true, false)).unwrap();
+        let output = directory.path().join(format!("output-{table_above}.docx"));
+        convert_minimum_pdf_to_docx(&MinimumPdfToDocxRequest {
+            input_pdf_path: input.clone(),
+            output_docx_path: output.clone(),
+            ocr_text_lines: None,
+            ocr_table: None,
+            clean_output: true,
+        })
+        .unwrap();
+        let xml = document_xml(&std::fs::read(output).unwrap());
+        for (side, value, pos) in [("Left", 101, 1960), ("Right", 201, 2220)] {
+            assert_eq!(xml.matches(&format!(r#"w:pos="{pos}""#)).count(), 6);
+            for row in 0..6 {
+                let label = format!("{side} Entry {row}");
+                let paragraph = xml
+                    .split("</w:p>")
+                    .find(|part| part.contains(&label))
+                    .unwrap();
+                assert!(paragraph.contains(&format!(
+                    r#"<w:t xml:space="preserve">{}</w:t>"#,
+                    value + row
+                )));
+            }
+        }
     }
 }
 

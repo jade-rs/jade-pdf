@@ -42,6 +42,41 @@ fn agreeing_unicode_keeps_native_numeric_word_boundaries() {
     );
 }
 
+/// 同じ文字集合でも原本位置の一致がなければ、原本の描画順を採用しない。
+#[test]
+fn reordered_spans_keep_source_only_with_matching_geometry() {
+    let mut left = element("LEFT", 0);
+    left.bounds.x1 = 65.;
+    let mut right = element("RIGHT", 0);
+    right.bounds.x0 = 115.;
+    right.bounds.x1 = 150.;
+    let source = [right.clone(), left.clone()];
+    let native = [left, right];
+    for shifted in [false, true] {
+        let mut native = native.clone();
+        if shifted {
+            native[0].bounds.x0 += 15.;
+            native[0].bounds.x1 += 15.;
+        }
+        let actual = reconcile(
+            &DecodeBudget::default(),
+            &source,
+            &native,
+            &Default::default(),
+        )
+        .unwrap();
+        let texts = actual
+            .iter()
+            .map(|part| part.text.as_str())
+            .collect::<Vec<_>>();
+        if shifted {
+            assert_eq!(texts.concat(), "LEFTRIGHT");
+        } else {
+            assert_eq!(actual, source);
+        }
+    }
+}
+
 /// SDKがselectorを省いても、同順のbase文字に対応するsourceのIVSを落とさない。
 #[test]
 fn agreeing_base_unicode_keeps_source_variation_sequence() {
