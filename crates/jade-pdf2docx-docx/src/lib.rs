@@ -56,6 +56,7 @@ mod horizontal_rule_table;
 mod identifier_description_tables;
 mod layout_space;
 mod normal_weight_package;
+mod partially_ruled_amount_table;
 mod positioned_type1;
 mod roman_fallback;
 #[cfg(test)]
@@ -4657,14 +4658,29 @@ fn positioned_table_candidates_from_graphic_components(
     table_text: &native_table_text::TableTextSource<'_>,
 ) -> Vec<PositionedTable> {
     let mut candidates = Vec::new();
-    for component in components {
-        let Some(component_table) = infer_positioned_table_from_graphics_with_table_text(
-            parsed,
-            page,
-            &component,
-            table_rules,
-            table_text,
-        ) else {
+    for source_component in &components {
+        let expanded =
+            partially_ruled_amount_table::with_detached_label_frame(source_component, &components);
+        let with_labels = expanded.as_deref().and_then(|graphics| {
+            infer_positioned_table_from_graphics_with_table_text(
+                parsed,
+                page,
+                graphics,
+                table_rules,
+                table_text,
+            )
+            .map(|table| (table, graphics))
+        });
+        let Some((component_table, component)) = with_labels.or_else(|| {
+            infer_positioned_table_from_graphics_with_table_text(
+                parsed,
+                page,
+                source_component,
+                table_rules,
+                table_text,
+            )
+            .map(|table| (table, source_component.as_slice()))
+        }) else {
             continue;
         };
         let component_table = positioned_table_with_cell_underlines(
@@ -4676,7 +4692,7 @@ fn positioned_table_candidates_from_graphic_components(
             parsed,
             page,
             &component_table,
-            &component,
+            component,
             table_rules,
             table_text,
         );
@@ -5180,6 +5196,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
     xs.dedup();
     ys.sort();
     ys.dedup();
+    let unruled_labels =
+        partially_ruled_amount_table::matches_frame(&xs, &ys, &vertical, &horizontal);
     if horizontal_only {
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
     } else if xs.len() < 2
@@ -5212,6 +5230,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let has_side_framed_rows = open_edge_rows.is_some() || side_framed_top.is_some();
     let mut text_augmented_columns = false;
     if !horizontal_only
+        && !unruled_labels
         && xs.len() >= 2
         && ys.len() >= 2
         && !has_side_framed_rows
@@ -5227,14 +5246,15 @@ fn infer_positioned_table_from_graphics_with_table_text(
         && !text_directly_intersects_grid(parsed, page, &xs, &ys);
     if xs.len() < 2
         || ys.len() < 2
-        || graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
-        || (!horizontal_only
-            && !has_grid_lines(&page_graphics, &xs, &ys)
-            && !has_partial_grid_lines(&page_graphics, &xs, &ys))
-            && !has_span_grid_lines(&page_graphics, &xs, &ys)
-            && !has_relaxed_span_grid_lines(&page_graphics, &xs, &ys)
-            && !has_borderless_grid_lines(&page_graphics, &xs, &ys)
-            && !has_side_framed_rows
+        || (!unruled_labels
+            && (graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
+                || (!horizontal_only
+                    && !has_grid_lines(&page_graphics, &xs, &ys)
+                    && !has_partial_grid_lines(&page_graphics, &xs, &ys)
+                    && !has_span_grid_lines(&page_graphics, &xs, &ys)
+                    && !has_relaxed_span_grid_lines(&page_graphics, &xs, &ys)
+                    && !has_borderless_grid_lines(&page_graphics, &xs, &ys)
+                    && !has_side_framed_rows)))
     {
         return None;
     }
@@ -5295,6 +5315,9 @@ fn infer_positioned_table_from_graphics_with_table_text(
         }
         assigned_font_sizes.push(text.font_size);
     }
+    if unruled_labels && !partially_ruled_amount_table::has_paired_rows(&cells, &cell_text_bounds) {
+        return None;
+    }
     let cell_alignments = cell_text_bounds
         .iter()
         .map(|row| {
@@ -5328,6 +5351,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                 &cells,
                 &cell_underlines,
                 !horizontal_only,
+                unruled_labels,
             )
         })
         .flatten();
@@ -5871,7 +5895,7 @@ fn docx_table_model_from_grid(
     cells: &[Vec<String>],
     cell_underlines: &[Vec<bool>],
 ) -> Option<DocxTableModel> {
-    graphic_table_cells::model(graphics, xs, ys, cells, cell_underlines, true)
+    graphic_table_cells::model(graphics, xs, ys, cells, cell_underlines, true, false)
 }
 
 /// 欠けた縦罫線を結合として扱ってよいか判定する。
