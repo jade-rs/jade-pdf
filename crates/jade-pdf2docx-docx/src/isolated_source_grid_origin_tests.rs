@@ -68,7 +68,21 @@ fn unverified_font_does_not_enable_precise_page_origin() {
     parsed.embedded_fonts.clear();
     let (margin, table) = margins(&parsed, false);
     assert!(!source_grid_selection::verified(&table));
-    assert_eq!((margin.left, margin.top), (420, 2165));
+    assert!(
+        isolated_source_grid_origin::margins(
+            &parsed,
+            std::slice::from_ref(&table),
+            &StructuredTextPage {
+                page: 0,
+                lines: Vec::new(),
+                column_rule_x: None,
+            },
+            &RepeatedPageChrome::default(),
+        )
+        .is_none()
+    );
+    // 現行mainはflow上端を決めた表だけへ薄罫線補正を適用し、この未検証表を補正しない。
+    assert_eq!((margin.left, margin.top), (420, 2185));
 }
 
 /// 表の外に実線があるページでは、その実線を動かす表専用のsection原点を採用しない。
