@@ -1,15 +1,11 @@
 // 各実行環境の出力へ、同じ独立gold検査をJSON経由で適用する。
 import path from 'node:path';
 import {spawnSync} from 'node:child_process';
+import {restrictRevisionPairs} from './revision_pairs.mjs';
 
-// 独立検証の対象から外れると確定したページ対だけを転送前に除く。
+// 選択ページ対と文字セル証拠を独立検証器へ渡す。
 export function scalarRevisionInput(gold,output) {
-  const {diff}=output;
-  if(!Array.isArray(diff.pages)) return {gold,...output};
-  const pages=diff.pages.filter(pair=>
-    (!Number.isSafeInteger(pair.old_index)||pair.old_index===gold.old_page)&&
-    (!Number.isSafeInteger(pair.new_index)||pair.new_index===gold.new_page));
-  return {gold,...output,diff:{...diff,pages}};
+  return {gold,...output,diff:restrictRevisionPairs(gold,output.diff)};
 }
 
 export function checkScalarRevision(root,gold,output,source='scalar') {
