@@ -12,7 +12,7 @@ use crate::{
 pub(crate) struct Alias<'source, 'map> {
     /// 唯一の所有Type0 object番号。
     pub(crate) number: u32,
-    /// 当該Type0だけが参照するCIDFontType2 object番号。
+    /// 検証済みのType0群が参照するCIDFontType2 object番号。
     pub(crate) child: u32,
     /// 幅の検証に使う原本Type0辞書。
     pub(crate) parent: &'source [u8],
@@ -116,7 +116,7 @@ pub(crate) fn for_descriptor<'source, 'map>(
             || aliases.len() == 32
             || aliases
                 .iter()
-                .any(|alias| alias.child == child || alias.name.eq_ignore_ascii_case(&alias_name))
+                .any(|alias| alias.name.eq_ignore_ascii_case(&alias_name))
         {
             return None;
         }
@@ -169,7 +169,17 @@ pub(crate) fn for_descriptor<'source, 'map>(
             return None;
         }
     }
-    (owners == aliases.len()).then_some(aliases)
+    // 複数の親が同じ子を参照しても、descriptorへの所有参照は子objectごとに数える。
+    let children = aliases
+        .iter()
+        .enumerate()
+        .filter(|(index, alias)| {
+            !aliases[..*index]
+                .iter()
+                .any(|previous| previous.child == alias.child)
+        })
+        .count();
+    (owners == children).then_some(aliases)
 }
 
 /// 正式な六文字の大文字subset prefixと、制御文字を含まないASCII familyを読む。
