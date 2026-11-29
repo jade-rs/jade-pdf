@@ -51,7 +51,7 @@ impl<'a> Font<'a> {
             let start = dword(bytes, at + 8)? as usize;
             let end = start.checked_add(dword(bytes, at + 12)? as usize)?;
             let table = bytes.get(start..end)?;
-            // PDFのsubsetはtable間paddingを省略できる。元payloadの境界とchecksumを検査し、
+            // 原本subsetのtable間paddingが省略されていても、元payloadの境界とchecksumを検査し、
             // standalone fontに必要な四byte整列は、出力を再構築するときに確定する。
             if start < 12 + count * 16 {
                 return None;
