@@ -172,6 +172,24 @@ impl ToUnicodeCMap {
             })
     }
 
+    /// 二byteの明示code spaceに収まる単一BMP scalarだけを、部分欠落なく修復へ渡す。
+    pub(crate) fn is_complete_word_bmp_mapping(&self) -> bool {
+        // format4の各一文字segmentと終端segmentを16bitのtable長へ収める。
+        const MAX_MAPPINGS: usize = (u16::MAX as usize - 16) / 8 - 1;
+        self.registered.is_none()
+            && !self.mappings.is_empty()
+            && self.mappings.entries.len() <= MAX_MAPPINGS
+            && !self.code_space_ranges.is_empty()
+            && self.code_space_ranges.iter().all(|range| range.width == 4)
+            && self.mappings.iter().all(|(key, value)| {
+                let mut chars = value.chars();
+                key.len() == 4
+                    && self.key_is_allowed(key)
+                    && chars.next().is_some_and(|ch| u32::from(ch) < 0xfffe)
+                    && chars.next().is_none()
+            })
+    }
+
     /// 明示WinAnsiの字形照合に限り、全宣言が同じ単byte ASCIIを指すか調べる。
     /// codespaceの有効性や文字lookupを変更・補完する根拠には使わない。
     pub(crate) fn declares_identity_ascii(&self) -> bool {

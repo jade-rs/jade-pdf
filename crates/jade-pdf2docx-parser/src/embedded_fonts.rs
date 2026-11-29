@@ -148,6 +148,7 @@ fn collect(
     }
     candidates.sort_unstable_by(|left, right| left.name.cmp(&right.name));
     let mut fonts = budget.metadata_vector(candidates.len())?;
+    let mut cid_objects = None;
     for Candidate {
         name,
         bytes,
@@ -155,7 +156,15 @@ fn collect(
         descriptor,
     } in candidates
     {
-        let bytes = reusable(budget, &name, bytes, &mapping, source, descriptor);
+        let bytes = reusable(
+            budget,
+            &name,
+            bytes,
+            &mapping,
+            source,
+            descriptor,
+            &mut cid_objects,
+        );
         if budget.is_stopped() {
             return None;
         }
@@ -170,19 +179,32 @@ fn collect(
 }
 
 /// 既存の許可・subset検査を保ち、確認済みsymbolic Macだけ明示Unicode対応を復元する。
-fn reusable(
+fn reusable<'a>(
     budget: &DecodeBudget,
     name: &str,
     bytes: Vec<u8>,
     mapping: &ToUnicodeCMap,
-    source: &[u8],
+    source: &'a [u8],
     descriptor: u32,
+    cid_objects: &mut Option<crate::object_index::Objects<'a>>,
 ) -> Option<Vec<u8>> {
     match sfnt_embedding_permission(&bytes) {
         SfntEmbeddingPermission::Allowed => {
             if name.as_bytes().get(6) == Some(&b'+')
                 && !crate::font_validation::subset_unicode_cmap_is_complete(&bytes)
             {
+                if mapping.is_complete_word_bmp_mapping() {
+                    if cid_objects.is_none() {
+                        *cid_objects = crate::object_index::build(budget, source);
+                    }
+                    return crate::font_repair::repair_identity_cid_unicode_cmap(
+                        budget,
+                        cid_objects.as_ref()?,
+                        descriptor,
+                        &bytes,
+                        mapping,
+                    );
+                }
                 if crate::font_validation::subset_unicode_cmap_covers_source(
                     budget, source, descriptor, &bytes, mapping,
                 ) {
@@ -194,7 +216,9 @@ fn reusable(
             }
             Some(bytes)
         }
-        SfntEmbeddingPermission::Unspecified if !mapping.is_empty() => {
+        SfntEmbeddingPermission::Unspecified
+            if !mapping.is_empty() && !mapping.is_complete_word_bmp_mapping() =>
+        {
             repair_sfnt_unicode_cmap(budget, &bytes, mapping.bmp_scalar_iter())
         }
         _ => None,

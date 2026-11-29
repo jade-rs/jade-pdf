@@ -4,6 +4,9 @@ use crate::decode::DecodeBudget;
 #[path = "font_repair_symbolic_mac.rs"]
 mod symbolic_mac;
 pub(crate) use symbolic_mac::repair as repair_symbolic_mac_unicode_cmap;
+#[path = "font_repair_identity_cid.rs"]
+mod identity_cid;
+pub(crate) use identity_cid::repair as repair_identity_cid_unicode_cmap;
 
 /// 同じ Unicode へ複数 source が対応する場合の先勝ち順序を保持する。
 #[derive(Clone, Copy)]
@@ -167,9 +170,14 @@ fn rebuild_sfnt_with_table(
     if signature == b"ttcf" {
         return None;
     }
-    let num_tables = read_be_u16(bytes, 4)?;
+    let original_count = read_be_u16(bytes, 4)?;
+    if !(1..=128).contains(&original_count) {
+        return None;
+    }
+    let append = sfnt_table(bytes, &replacement_tag).is_none();
+    let num_tables = original_count.checked_add(u16::from(append))?;
     let mut tables = budget.font_vector::<Table<'_>>(usize::from(num_tables))?;
-    for index in 0..usize::from(num_tables) {
+    for index in 0..usize::from(original_count) {
         let record = 12 + index * 16;
         let tag: [u8; 4] = bytes.get(record..record + 4)?.try_into().ok()?;
         let offset = read_be_u32(bytes, record + 8)? as usize;
@@ -190,9 +198,15 @@ fn rebuild_sfnt_with_table(
             offset: 0,
         });
     }
-    if !tables.iter().any(|table| table.tag == replacement_tag)
-        || !tables.iter().any(|table| table.tag == *b"head")
-    {
+    if append {
+        tables.push(Table {
+            tag: replacement_tag,
+            data: replacement,
+            order: usize::from(original_count),
+            offset: 0,
+        });
+    }
+    if !tables.iter().any(|table| table.tag == *b"head") {
         return None;
     }
     tables.sort_unstable_by_key(|table| (table.tag, table.order));
