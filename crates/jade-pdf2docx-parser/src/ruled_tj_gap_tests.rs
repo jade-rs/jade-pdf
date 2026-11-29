@@ -28,6 +28,7 @@ fn measured_tj_fragments_do_not_join_across_a_vertical_rule() {
         "1 w 45 100 m 45 140 l S 70 10 m 75 15 85 15 90 10 c S",
         "44.5 100 1 40 re f",
         "/Normal gs 44.5 100 1 40 re f",
+        "q /Invisible gs 44.5 100 1 40 re f Q",
     ] {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-ruled-tj.pdf", &pdf).unwrap();

@@ -64,6 +64,7 @@ fn scan<'a>(
     let mut curved = false;
     let mut has_segment = false;
     let mut bounds = None;
+    let mut rectangle = None;
     let mut args = [Operand::Other; 6];
     let mut count = 0;
     let mut lexer = Lexer {
@@ -144,7 +145,16 @@ fn scan<'a>(
             (b"w", _) => state.width = f32::NAN,
             (b"gs", [Operand::Name(name)]) => {
                 // stroke用CAの解決をfill用caの根拠へ使わない。Qまでは未確認を保つ。
-                state.fill.state(None);
+                if vertical {
+                    state.fill.state(resources::resolve_fill_with_defaults(
+                        budget,
+                        resolver,
+                        page_resources,
+                        name,
+                    ));
+                } else {
+                    state.fill.state(None);
+                }
                 let parameters = if vertical {
                     resources::resolve_with_defaults(budget, resolver, page_resources, name)
                 } else {
@@ -157,6 +167,7 @@ fn scan<'a>(
                 state.fill.state(None);
             }
             (b"m" | b"l", [Operand::Number(x), Operand::Number(y)]) => {
+                rectangle = None;
                 let next = point(state.matrix, *x, *y);
                 if let Some(p) = next {
                     grow(&mut bounds, p);
@@ -179,6 +190,7 @@ fn scan<'a>(
                 current = next;
             }
             (b"h", []) => {
+                rectangle = None;
                 curved = true;
                 if let (Some(a), Some(b)) = (current, first) {
                     try_push(budget, &mut segments, (a, b))?;
@@ -194,6 +206,11 @@ fn scan<'a>(
                     Operand::Number(h),
                 ],
             ) => {
+                rectangle = if bounds.is_none() && !curved && segments.is_empty() {
+                    super::stroked_rectangles::rectangle(state.matrix, [*x, *y, *w, *h])
+                } else {
+                    None
+                };
                 for (x, y) in [(*x, *y), (*x + *w, *y), (*x, *y + *h), (*x + *w, *y + *h)] {
                     if let Some(p) = point(state.matrix, x, y) {
                         grow(&mut bounds, p);
@@ -205,10 +222,12 @@ fn scan<'a>(
                 first = None;
             }
             (b"m" | b"l" | b"re" | b"h", _) => {
+                rectangle = None;
                 curved = true;
                 current = None;
             }
             (b"c" | b"v" | b"y", _) => {
+                rectangle = None;
                 curved = true;
                 current = None;
             }
@@ -254,12 +273,26 @@ fn scan<'a>(
                 curved = false;
                 has_segment = false;
                 bounds = None;
+                rectangle = None;
             }
             (b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*", []) => {
                 if !(state.fill.supported()
                     && resources::native_device(resolver, page_resources, state.fill.components()))
                 {
                     occlude(output, page, if curved { None } else { bounds });
+                } else if vertical
+                    && matches!(word, b"f" | b"F" | b"f*")
+                    && !curved
+                    && let Some(rectangle) = rectangle
+                {
+                    filled_rules::emit(
+                        budget,
+                        output,
+                        page,
+                        rectangle,
+                        clips.get(span.start),
+                        &page_clip,
+                    )?;
                 }
                 segments.clear();
                 current = None;
@@ -267,6 +300,7 @@ fn scan<'a>(
                 curved = false;
                 has_segment = false;
                 bounds = None;
+                rectangle = None;
             }
             (b"n" | b"s", []) => {
                 segments.clear();
@@ -275,6 +309,7 @@ fn scan<'a>(
                 curved = false;
                 has_segment = false;
                 bounds = None;
+                rectangle = None;
             }
             (b"Do" | b"sh", _) => occlude(output, page, None),
             // Optional Contentの可視性は未確認なので、このページの対角線を推測しない。
@@ -389,3 +424,6 @@ use geometry::{grow, occlude, point, width};
 
 #[path = "source_diagonal_probe.rs"]
 mod probe;
+
+#[path = "source_rule_fill.rs"]
+mod filled_rules;
