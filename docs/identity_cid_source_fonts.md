@@ -1,0 +1,15 @@
+# Identity CIDの元TrueType字形をDOCXへ渡す
+
+官報の[公開対象記事の案内](https://www.kanpo.go.jp/pdf/target_article.pdf)では、日本語のToUnicodeと元の字形が残っていても、font programにUnicode cmapがなかった。このため、文字列を抽出できてもWordでは代替書体になり、文字幅や折り返しが変わっていた。
+
+明示的なIdentity-H、CIDFontType2、CIDToGIDMap Identity、完成した2byte BMP ToUnicodeを持つ、単一の世代0 resourceだけを対象にする。親・子・FontDescriptorの名前と所有関係、重要属性の一意性、埋め込み許可、元の字幅、必要な字形の輪郭と複合参照を確認する。同じUnicodeが異なるgidを指す場合、未確認のEncoding、複雑なshaping・可変・color fontなどはこの復元経路で採用しない。
+
+元のgidをそのままUnicodeへ対応させるcmapだけを追加する。glyf、loca、hmtx、name、OS/2などの元payloadは保持する。table間のpaddingを省いた原本subsetも、各tableの境界・重なり・checksumを検査し、出力時に4byte整列と全体checksumを再構築する。原本PDFを変更したり、文字形を別fontから補ったりしない。実際に抽出した可視文字についてもcmapと輪郭を確認し、宣言だけを根拠にfontを残さない。保存予算・停止判定と既存の権限判定を維持する。
+
+原本の349文字すべてで、出力のgidは元のCIDと一致した。元の11tableはheadのchecksumAdjustment以外がbyte単位で一致し、cmap追加後の263,612byteのfontは全体checksumも一致する。他の2個の埋め込みfont programも原本と同一である。元fontの権利は引き継がれ、外部PDFやfontをtracked fixtureへ追加していない。
+
+`b3e8b78`のnative通常出力を、修正前の`201f92f`と同じLibreOfficeDev26.8.0.0.alpha0・font設定で比較した。両方とも2ページ、元の各ページの1,121文字・501文字が編集可能なXMLと表示PDFに完全一致し、3表を保持した。新出力では日本語1,591文字が元のMS-PGothicで表示され、2ページ目の注記の折り返しが原本に近づいた。全4出力ページと原本2ページを個別確認した。元PDFの暗号化に対するstrict拒否は維持する。
+
+元の52項目は変更しない。新たに見出し基線を測ると原本から2.389pt・1.449ptのずれがあり、従来の未確認2項目を未達として記録した。今回の旧版・新版はともに40成功・11未達・1未確認であり、以前の40成功・9未達・3未確認という評価も保存する。文字サイズ11.04/9.96/10.56ptの丸め、表の位置・行高、フッター、LibreOfficeで見えない斜線4本は残る。タイトル固有のstroke強調は未確認で、本文の※のTr2とは分けて扱う。字形復元を文書全体の精度率の改善として数えない。
+
+失敗するテストから実装を進め、公開bytes API、入力破損、Unicodeの実使用、packed tableの境界をproperty testでも検査した。パーサー単体1,131件、通常CIの全体2,962件が成功し、42件はignoredである。依存・公開API・CLIは追加していない。現時点でこの変更の全772経路の追試、Microsoft Wordでの表示確認、component qualificationは未完了で、production_readyはfalseである。

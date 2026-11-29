@@ -1,0 +1,55 @@
+{
+  "time_utc": "2026-11-29T12:16:17.170946+00:00",
+  "head": "b3e8b7896d36a7a6ece593bcbc47114c3577115d",
+  "Rust_files": 880,
+  "full_default": {
+    "passed": 2962,
+    "failed": 0,
+    "ignored": 42,
+    "groups": 190,
+    "receipt_sha256": "312ea2bc537108fd59777d03e6c76f2c43ecb8a1595e8929b76ed6681ef5791e",
+    "log_sha256": "3b8f9d7a3daf1d21eb08779fef80bf96b7f1afc0a12335ed6dd7ab14e76ba165"
+  },
+  "executed_source_history": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/executed-source-history-v1/receipt.json",
+    "sha256": "3bb180fa045258fa4d7493c8b309769de634ed306084eb43682705424d4b0c17",
+    "source_archives": 11,
+    "executions": 16
+  },
+  "known_Kanpo": {
+    "source_sha256": "70d9b514d2d24aa18d4d6707b3ed91b990d11ae477086f430010cf3123400d77",
+    "original52_gold_sha256": "a8ab7ce04b409134d3a2bd61fb74a1aca974fd761cd9099c7f0ba3e9c39f5815",
+    "products_receipt_sha256": "8e2a5d1907109e3d4dde2a65dcee710dc44a52951402515a724fda19f3331c86",
+    "font_proof_receipt_sha256": "a09168aa1d17646c7324ca6b5fd3da62cad4512f17495a59ab7e512701ab7e59",
+    "audit_receipt_sha256": "590e17a7ed9f07dc871a80856eb08eccfe8ad5f7e3ced551427240773d269d23",
+    "native_DOCX_sha256": "8ea3426ed0bb672948d568658e7b36dab688f11cc5e7ecc4d7d0fdc440289420",
+    "source_program_sha256": "d720cd549e9a8a21590e3ad3a6f634bffae7cfce9f70eca776374f280d9b3c22",
+    "output_program_sha256": "e218d177ad0c15fdfb39e51d1c29a05ad91a004219a91740754383b18c9dcfc5",
+    "all349_gids_preserved": true,
+    "all_original_tables_preserved_except_head_checksum": true,
+    "visible_source_CJK_font_glyphs": 1591,
+    "source_and_output_page_nonwhite": [
+      1121,
+      501
+    ],
+    "fresh_original52": {
+      "verified_pass": 40,
+      "unmet": 11,
+      "unverified": 1
+    },
+    "historical40pass9unmet3unverified_preserved": true,
+    "all4_output_pages_and2_source_pages_individually_viewed": true,
+    "native_strict_encrypted_rejection_preserved": true
+  },
+  "initial_candidate095_RAW_identical_parent_and_held": true,
+  "packed_source_alignment_failure_diagnosed_with_new_semantic_Red_then_Green": true,
+  "three_incomplete_analysis_driver_attempts_retained_not_qualified": true,
+  "fixed772_pending": true,
+  "all_features_check_pending": true,
+  "Microsoft_Word_verified": false,
+  "component_qualified": false,
+  "whole_document_accepted": false,
+  "production_ready": false,
+  "local_as_of_receipt_sha256": "cd96ca1f9b1ccc155e122d4b055352f4708e40ddf98f5ce1f6b63f3aeb2a54a6",
+  "local_evidence_root": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification"
+}
