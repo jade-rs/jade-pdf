@@ -142,18 +142,18 @@ impl<'a> Font<'a> {
     pub(super) fn glyph(&self, id: u16, unicode: u16, work: &mut usize) -> bool {
         let mut path = [0u16; 32];
         let empty = char::from_u32(u32::from(unicode)).is_some_and(char::is_whitespace);
-        self.outline(id, &mut path, 0, work, empty).is_some()
+        self.outline(id, &mut path, 0, work)
+            .is_some_and(|points| points || empty)
     }
 
-    /// 循環・深さ・総処理量を制限し、輪郭中の各componentも元gidで読む。
+    /// 循環・深さ・総処理量を制限し、末端componentにpointがあるかも返す。
     fn outline(
         &self,
         id: u16,
         path: &mut [u16; 32],
         depth: usize,
         work: &mut usize,
-        empty: bool,
-    ) -> Option<()> {
+    ) -> Option<bool> {
         *work = work.checked_add(1)?;
         if *work > self.work_limit
             || id >= self.count
@@ -166,7 +166,7 @@ impl<'a> Font<'a> {
             .glyf
             .get(self.offset(id)?..self.offset(id.checked_add(1)?)?)?;
         if data.is_empty() {
-            return empty.then_some(());
+            return Some(false);
         }
         data.get(..10)?;
         let contours = word(data, 0)? as i16;
@@ -178,10 +178,11 @@ impl<'a> Font<'a> {
         }
         path[depth] = id;
         let mut at = 10;
+        let mut points = false;
         loop {
             let flags = word(data, at)?;
             let component = word(data, at + 2)?;
-            self.outline(component, path, depth + 1, work, true)?;
+            points |= self.outline(component, path, depth + 1, work)?;
             at += 4 + if flags & 1 != 0 { 4 } else { 2 };
             at += if flags & 8 != 0 {
                 2
@@ -197,13 +198,13 @@ impl<'a> Font<'a> {
                 if flags & 256 != 0 {
                     data.get(..at.checked_add(2 + usize::from(word(data, at)?))?)?;
                 }
-                return Some(());
+                return Some(points);
             }
         }
     }
 
     /// simple glyfのpoint終端、命令、圧縮flagと座標配列の境界を検査する。
-    fn simple(&self, data: &[u8], contours: usize, work: &mut usize) -> Option<()> {
+    fn simple(&self, data: &[u8], contours: usize, work: &mut usize) -> Option<bool> {
         let mut previous = None;
         for index in 0..contours {
             let end = word(data, 10 + index * 2)?;
@@ -253,6 +254,6 @@ impl<'a> Font<'a> {
             coordinates = coordinates.checked_add(repeat * (x + y))?;
         }
         data.get(..at.checked_add(coordinates)?)?;
-        Some(())
+        Some(points != 0)
     }
 }
