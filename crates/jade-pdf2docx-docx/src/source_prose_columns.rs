@@ -6,11 +6,14 @@ pub(super) fn has_dense_rows(parsed: &ParsedDocument, page: &StructuredTextPage)
     dense_column_count(parsed, page).is_some()
 }
 
-/// Wordで配置を確認した二列だけを、旧表推定から実段組へ戻す対象にする。
-pub(super) fn has_two_dense_columns(parsed: &ParsedDocument, page: &StructuredTextPage) -> bool {
-    dense_column_count(parsed, page) == Some(2)
-        && source_anchor_count(parsed, page) == Some(2)
-        && detected_text_columns_for_page(parsed, page, &[]).is_some()
+/// 散文の列数と原本の文字位置から得た列数が一致する場合だけ、実段組を採用できる。
+pub(super) fn has_distinct_dense_columns(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    count: usize,
+) -> bool {
+    dense_column_count(parsed, page) == Some(count)
+        && source_anchor_count(parsed, page) == Some(count)
 }
 
 /// 短い識別子列や同じ行へ結合された第三列も数え、二列の散文だけを取り出して誤認しない。
@@ -59,9 +62,8 @@ fn dense_column_count(parsed: &ParsedDocument, page: &StructuredTextPage) -> Opt
                 && line.text.chars().any(char::is_lowercase)
                 && line.right_x - line.left_x >= structured_line_max_font_size(line) * 8.0
         })
-        .cloned()
         .collect::<Vec<_>>();
-    let columns = infer_text_columns(&prose, width)?;
+    let columns = infer_text_columns(prose.iter().copied(), width)?;
     columns
         .iter()
         .enumerate()
