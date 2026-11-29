@@ -1,7 +1,7 @@
 //! 原本の描画順と座標で確認できる本文のルビを親文字へ結び付ける。
 use super::{
-    ParsedTextElement, Run, is_rgb_hex_color, pdf_font_size_to_half_points,
-    run_fonts_from_pdf_font_name, text_run,
+    ParsedEmbeddedFont, ParsedTextElement, Run, StructuredTextRun, StructuredTextStyle,
+    docx_run_from_structured_run, embedded_face, pdf_font_size_to_half_points,
 };
 use std::collections::{HashMap, HashSet};
 
@@ -16,14 +16,18 @@ pub(super) const MARKER: &str = "JadeSourceRuby_";
 pub(super) type Guides = HashMap<*const ParsedTextElement, Box<Run>>;
 
 /// 原本の描画順を一度走査し、本文側に残る一対だけをルビとして回収する。
-pub(super) fn recover(source: &[&ParsedTextElement], body: &mut Vec<&ParsedTextElement>) -> Guides {
+pub(super) fn recover(
+    source: &[&ParsedTextElement],
+    body: &mut Vec<&ParsedTextElement>,
+    embedded_fonts: &[ParsedEmbeddedFont],
+) -> Guides {
     let candidates = source
         .windows(4)
         .filter_map(|window| {
             let [before, base, reading, after] = window else {
                 return None;
             };
-            guide(before, base, reading, after).map(|guide| {
+            guide(before, base, reading, after, embedded_fonts).map(|guide| {
                 (
                     std::ptr::from_ref(*base),
                     std::ptr::from_ref(*reading),
@@ -54,6 +58,7 @@ fn guide(
     base: &ParsedTextElement,
     reading: &ParsedTextElement,
     after: &ParsedTextElement,
+    embedded_fonts: &[ParsedEmbeddedFont],
 ) -> Option<Run> {
     let base_y = base.baseline_y?;
     let raise = reading.baseline_y? - base_y;
@@ -93,18 +98,23 @@ fn guide(
     let base_size = pdf_font_size_to_half_points(base.font_size)?;
     let raise = pdf_font_size_to_half_points(raise)?;
     let style = format!("{MARKER}{align}_{size}_{raise}_{base_size}_{language}");
-    let mut run = text_run(reading_text)
-        .fonts(run_fonts_from_pdf_font_name(font))
-        .size(size)
-        .style(&style);
-    if let Some(color) = reading
-        .fill_color
-        .as_deref()
-        .filter(|color| is_rgb_hex_color(color))
-    {
-        run = run.color(color);
-    }
-    Some(run)
+    let embedded = embedded_fonts
+        .iter()
+        .find(|source| source.font_name == font);
+    let run = docx_run_from_structured_run(&StructuredTextRun {
+        text: reading_text.into(),
+        style: StructuredTextStyle {
+            font_size: reading.font_size,
+            font_name: reading.font_name.clone(),
+            font_weight: reading.font_weight,
+            fill_stroke_width: reading.fill_stroke_width,
+            fill_color: reading.fill_color.clone(),
+            font_embedded: embedded.is_some(),
+            embedded_face: embedded.and_then(|source| embedded_face::Face::read(&source.bytes)),
+            ..Default::default()
+        },
+    });
+    Some(run.style(&style))
 }
 
 /// PDFのsubset名を取り除き、親文字と読みの元のフォントを照合する。

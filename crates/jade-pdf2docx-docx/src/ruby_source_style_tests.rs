@@ -22,7 +22,12 @@ fn reading_xml(selection: Option<u16>, weight: u16, stroke: Option<f32>) -> Stri
         font_weight: Some(weight),
         baseline_y: Some(y),
         page: 0,
-        bounds: ParsedBounds { x0, x1, y0: y, y1: y + font_size },
+        bounds: ParsedBounds {
+            x0,
+            x1,
+            y0: y,
+            y1: y + font_size,
+        },
         font_size,
         font_name: Some(name.into()),
         fill_color: Some("123456".into()),
@@ -42,8 +47,14 @@ fn reading_xml(selection: Option<u16>, weight: u16, stroke: Option<f32>) -> Stri
     let bytes = pack_docx_to_bytes(docx, &parsed.embedded_fonts).unwrap();
     let mut archive = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut xml = String::new();
-    archive.by_name("word/document.xml").unwrap().read_to_string(&mut xml).unwrap();
-    let (_, ruby) = xml.split_once("<w:rt>").expect("owned geometry must produce ruby");
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let (_, ruby) = xml
+        .split_once("<w:rt>")
+        .expect("owned geometry must produce ruby");
     let (reading, _) = ruby.split_once("</w:rt>").unwrap();
     assert!(reading.contains(">かんじ<"), "{reading}");
     assert!(reading.contains("w:color w:val=\"123456\""), "{reading}");
@@ -54,7 +65,12 @@ fn reading_xml(selection: Option<u16>, weight: u16, stroke: Option<f32>) -> Stri
 /// 同族でも異なるsubsetの読みは、自分の埋め込みfontと内部faceを選ぶ。
 #[test]
 fn reading_keeps_embedded_subset_and_intrinsic_face() {
-    for (selection, bold, italic) in [(64, false, false), (32, true, false), (1, false, true), (33, true, true)] {
+    for (selection, bold, italic) in [
+        (64, false, false),
+        (32, true, false),
+        (1, false, true),
+        (33, true, true),
+    ] {
         let xml = reading_xml(Some(selection), if bold { 400 } else { 900 }, None);
         assert!(xml.contains("w:eastAsia=\"GHIJKL+OwnedGothic\""), "{xml}");
         assert!(!xml.contains("ABCDEF+OwnedGothic"), "{xml}");

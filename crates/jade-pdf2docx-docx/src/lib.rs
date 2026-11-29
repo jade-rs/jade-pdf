@@ -1977,7 +1977,7 @@ fn text_lines_by_page_with_ruby(
                 return None;
             }
             let guides = if recover_ruby {
-                inline_ruby::recover(&page_texts, &mut texts)
+                inline_ruby::recover(&page_texts, &mut texts, &parsed.embedded_fonts)
             } else {
                 inline_ruby::Guides::new()
             };
