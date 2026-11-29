@@ -30,6 +30,7 @@ fn margins(parsed: &ParsedDocument, body: bool) -> (PageMargin, PositionedTable)
     let mut page = StructuredTextPage {
         page: 0,
         lines: Vec::new(),
+        column_rule_x: None,
     };
     if body {
         page.lines = text_lines_by_page_from_pdf_text_elements(parsed, &[])[0]
