@@ -146,6 +146,20 @@ pub(super) fn source() -> ParsedDocument {
     }
 }
 
+/// 厳密・許容差あり・ページ全体で同じ完成gridを検出しても、表の復元は一度で済む。
+#[test]
+fn identical_complete_grid_is_rebuilt_only_once() {
+    let parsed = source();
+    GRAPHIC_TABLE_INFERENCE_PASSES.with(|passes| passes.set(0));
+    let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    let [table] = tables.as_slice() else {
+        panic!("one editable table was expected");
+    };
+    assert_eq!(table.table.row_count(), 2);
+    assert_eq!(table.table.col_count(), Some(2));
+    GRAPHIC_TABLE_INFERENCE_PASSES.with(|passes| assert_eq!(passes.get(), 1));
+}
+
 /// 表示行を別セルと数えた文字表の利得だけでは、照合済みの原本表を捨てない。
 #[test]
 fn complete_verified_source_grid_is_not_replaced_by_more_text_rows() {
