@@ -209,6 +209,7 @@ mod tests {
             }],
             graphics,
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
             text_elements: vec![text("A", 30., 75.), text("B", 70., 45.)],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),

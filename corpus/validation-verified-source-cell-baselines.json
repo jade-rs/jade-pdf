@@ -1,0 +1,164 @@
+{
+  "time_utc": "2026-11-27T14:58:24.268833+00:00",
+  "head": "c1d661142b6c10a4150f3a7cde81d1f605b1a5e5",
+  "source_tree": "1c2945fe64c006893224f28c0b621eadc0f15854",
+  "Rust_files": 846,
+  "full_default": {
+    "passed": 2865,
+    "failed": 0,
+    "ignored": 42,
+    "groups": 181,
+    "log_sha256": "d7f1a07ce447a7cf92f3c351b06e1d3b1749873875241e8ea73f6d98ef2d44b8",
+    "receipt_sha256": "143d0def3da215d2117b229f530732c65e83ab8d298dac6354b161997102d438"
+  },
+  "source_archive_sha256": "60179ed71906b0b6a36d4e1eec5d2f86d4fa2f397068f2871164d6960c42f071",
+  "all10_sequential_phases_closed": true,
+  "fmt_passed": true,
+  "fixture_hygiene_tests": 2,
+  "actual_semantic_Red_phases": 4,
+  "historical_source_archives": 7,
+  "all_historical_executed_Rust_bytes_exact": true,
+  "one_failed_Green_formatting_only_uncommitted_blob_reconstructed": true,
+  "TDD_source_archive_classification_sha256": "84dee0ed94dbe71ff349bf4257b97c2f19d33db238ba1f76cde5c41fbfff53eb",
+  "native": {
+    "outcomes": 252,
+    "success": 222,
+    "rejected": 30,
+    "all_RAW_or_errors_exact_qualified_parent": true,
+    "binary_sha256": "3a51ee2f033e6416ae024a81f085c58dfb5bdc22785e9a2cec02fae0ecbfe7b3"
+  },
+  "browsers": [
+    {
+      "engine": "chromium",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all260_RAW_or_errors_exact_qualified_e01_parent_and_a146": true,
+      "all130_inspections_exact": true,
+      "receipt_sha256": "0c3b2454cecbf6dab4394f32917ff7d214e41348f714f38598f69854dcb2c623"
+    },
+    {
+      "engine": "webkit",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all260_RAW_or_errors_exact_qualified_e01_parent_and_a146": true,
+      "all130_inspections_exact": true,
+      "receipt_sha256": "dfd0e057abd15c89261c548d7b1412f4da6fbc247625be46a936a778cef9d67a"
+    }
+  ],
+  "fixed_outcomes": 772,
+  "successful_outputs": 666,
+  "expected_rejections": 106,
+  "all772_RAW_and_statuses_exact_qualified_e01_a5_parent": true,
+  "all772_RAW_and_errors_exact_pre_refactor_a146": true,
+  "statuses_NOT_an_accuracy_rate": true,
+  "W3C_known_outputs_separate_from_fixed772": 12,
+  "W3C_all12_RAW_exact_reviewed_source_outputs": true,
+  "W3C12_receipt_sha256": "69c4e5c51547053c528e61ec894669093df1c781205518c5d0ea52f26a56efd6",
+  "W3C_simple_source125_first": [
+    92,
+    125
+  ],
+  "W3C_simple_qualified_parent": [
+    123,
+    125
+  ],
+  "W3C_simple_prior_metadata_name98_HELD_NOT_relabelled": true,
+  "W3C_simple_current": [
+    124,
+    125
+  ],
+  "W3C_original125_audit_body_byte_exact_after_ignoring_only_trailing_blank_lines": true,
+  "W3C_original125_audit_body_sha256": "9661d9d64761a6d50e7a1acc2f54380680291aaf6bcf9bffb8fe39d5297f9031",
+  "W3C_simple_audit_sha256": "e02a23771878c9b4ec6f64903436d5f9f6a7ab7571fe71509183daa3e4abfbe0",
+  "W3C_simple_unmet": [
+    "header-row"
+  ],
+  "W3C_simple_matched_glyphs": 124,
+  "W3C_simple_max_abs_dx_pt": 0.18475999999998294,
+  "W3C_simple_max_abs_dy_pt": 0.05000000000006821,
+  "W3C_original_glyph_origin_tolerance_pt": 0.5,
+  "W3C_simple_all6_RAW_sha256": "3840f72066e2ffa11f323121ae8daa69a0999e903593d70aafa7b40f55005e94",
+  "W3C_render_receipt_sha256": "e5ac222f2666a10e3f4fe03b51d7193b2cb8932bae090e85e9694eb5c2f21f62",
+  "W3C_all1_changed_output_pages_individually_viewed": true,
+  "W3C_current_c1_outputs_bound_to_viewed_a146_by_RAW_identity": true,
+  "W3C_font_provenance_receipt_sha256": "f09168900315ae8744422883414e9da7362cb75abc16e505e960478c7a6f96ac",
+  "glyph_hints_advance_cmap_table_bytes_unchanged": true,
+  "modified_font_tables_only": [
+    "hhea",
+    "OS/2",
+    "head",
+    "name"
+  ],
+  "source_font_version_selection_embedding_flags_copyright_license_style_names_unchanged": true,
+  "generated_distinct_family_reference_preserves_source_design_suffix": true,
+  "generated_font_bytes_within_each_original_font_storage": true,
+  "expensive_outline_checks_at_most95_distinct_ASCII_per_font": true,
+  "source_font_lookup_indexed_once": true,
+  "W3C_complex_first": [
+    181,
+    193
+  ],
+  "W3C_complex_known": [
+    191,
+    193
+  ],
+  "W3C_complex_all6_RAW_exact_prior_review": true,
+  "original_manifest_count": 90,
+  "original_file_checks": 94063,
+  "unique_original_files_rehashed": 93285,
+  "all_original_golds_unchanged": true,
+  "owned_original_baseline_tolerance_pt": 0.05,
+  "owned_original005pt_failures_NOT_relabelled": true,
+  "NTA_original6of62_NOT_relabelled": true,
+  "raw_release_WASM_sha256": "037768a40dac7a4e2b7af88c46e7702669b82f54fd3eb736b016ebf6467b552b",
+  "fixed_raw_release_WASM": "/Users/bokuweb/.codex/worktrees/pdf-source-cell-top-baseline-calibration/jade-pdf/corpus/wasm-runtime/source-cell-top-baseline-calibration-qualification/component-qualification-v4-bounded-glyphs/fixed-source-release.wasm",
+  "browser_glue_WASM_sha256": "01a0b3994160e2f92e8deb1e360bd2cca801a5365b3c28272672f932a475a017",
+  "no_new_dependencies_public_API_CLI_or_tracked_PDF_font": true,
+  "component_qualified": true,
+  "component_scope": "Preserve source baselines in isolated fully verified single-page single-line ASCII TrueType grids, using source-derived consistent line metrics and distinct face references retaining source design names; preserve glyph/hint/advance/cmap/rights and original dimensions/storage, with bounded unique glyph work.",
+  "Microsoft_Word_verified": false,
+  "published": false,
+  "PR85_and_current_main_CI_gate_still_required": true,
+  "whole_document_accepted": false,
+  "production_ready": false,
+  "remaining": [
+    "W3C simple source header-row semantics still absent.",
+    "Microsoft Word rendering remains unverified; LibreOffice validation is not a Word claim.",
+    "Original owned0.05pt baseline failures and NTA6of62 remain unchanged.",
+    "Kanpo40of52, CPI26of107, labour36of57 and existing Japanese/math/pagination failures retained by RAW identity.",
+    "W3C complex retains two original axis-coordinate failures."
+  ],
+  "qualification_receipt": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-cell-top-baseline-calibration/jade-pdf/corpus/wasm-runtime/source-cell-top-baseline-calibration-qualification/component-qualification-v4-bounded-glyphs/receipt.json",
+    "sha256": "3f75d18d6ae7f6a399e63af97baa2579c028bc5c6251e29c0e4b63ab4fef0dc2"
+  },
+  "qualification_manifest": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-cell-top-baseline-calibration/jade-pdf/corpus/wasm-runtime/source-cell-top-baseline-calibration-qualification/qualification-manifest-as-of-c1d6611.json",
+    "sha256": "abbcc17c5b49cfd787c5b0a2c1407df0e548a67415d30c5c5a7da8f4118730b0",
+    "files": 4884,
+    "bytes": 502081382
+  },
+  "rendering_environment": {
+    "renderer": "/Users/bokuweb/.codex/worktrees/pdf-source-cell-top-baseline-calibration/jade-pdf/corpus/wasm-runtime/source-cell-top-baseline-calibration-qualification/W3C-known-early-render-v2-design-suffix/render_docx.py",
+    "renderer_sha256": "876d5993324e2faaaa96a68a4f7504642e9a07e6df265b385b2baa03b231369e",
+    "fontconfig": "/Users/bokuweb/.codex/worktrees/pdf-native-cell-lines/jade-pdf/corpus/wasm-runtime/native-cell-lines-qualification/private-fonts.conf",
+    "fontconfig_sha256": "d527770303a4b04cf47d05902d3f903f7d15fe57c0dc6cbc732d6c9fb6728d70",
+    "soffice_command": [
+      "/Users/bokuweb/.cache/codex-runtimes/codex-primary-runtime/dependencies/bin/override/soffice",
+      "--version"
+    ],
+    "exit": 0,
+    "version_RAW_sha256": "6d49d29516f9fb3b3f02bf33238f0beae9980c1743128ce831deddcfb69bce89",
+    "version_text": "LibreOfficeDev 26.8.0.0.alpha0 2c87e51eeaa2b413ff4ae097b2705eea1995d8e5",
+    "Microsoft_Word_unverified": true
+  },
+  "original_source_URL": "https://www.w3.org/WAI/WCAG21/working-examples/pdf-table-headers/table-example-repaired.pdf",
+  "original_source_sha256": "45defa986c7f576d1243928126ad7dddc5deb915490a4b42d31c963076cffbe6",
+  "original125_gold_sha256": "0f4e4f5a9a19b2245646960f2231c93d5aa9af529ea90e6ac1d43f6860ad9335",
+  "added_owned_tests": 12,
+  "PBT_properties": 3,
+  "PBT_cases_each": 32,
+  "publication_state": "local component qualification; parent PR85/current-main CI gates pending"
+}

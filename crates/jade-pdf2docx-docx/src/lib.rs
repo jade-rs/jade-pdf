@@ -66,12 +66,23 @@ mod source_grid_selection_tests;
 #[cfg(test)]
 mod source_table_pagination_tests;
 #[cfg(test)]
+mod source_tagged_header_tests;
+#[cfg(test)]
 mod source_typography_tests;
 mod table_opening;
+mod tagged_table_headers;
 mod text_grid_cell_styles;
 #[cfg(test)]
 mod verified_source_grid_height_tests;
 mod verified_source_grid_heights;
+
+mod isolated_source_grid_origin;
+#[cfg(test)]
+mod isolated_source_grid_origin_tests;
+mod source_cell_baseline;
+#[cfg(test)]
+mod source_cell_baseline_tests;
+mod source_cell_font_metrics;
 
 mod bare_page_footers;
 mod cell_line_rounding;
@@ -1000,13 +1011,31 @@ fn build_structured_docx_with_image_payloads(
         table.validate().map_err(ConvertError::InvalidOcrTable)?;
         docx = docx.add_table(docx_table_from_ocr_table(table));
     }
+    let source_fonts = (recognized.is_empty() && region_lines.is_empty())
+        .then(|| pages.first())
+        .flatten()
+        .and_then(|page| {
+            source_cell_baseline::apply(
+                &mut docx,
+                parsed,
+                positioned_tables,
+                page,
+                page_chrome.page(page.page),
+            )
+        });
     Ok(PreparedDocx::new(
         docx,
         document_text_columns
             .into_iter()
             .map(|layout| layout.frame)
             .collect(),
-    ))
+    )
+    .with_source_fonts(source_fonts)
+    .with_header_rows(if recognized.is_empty() && region_lines.is_empty() {
+        tagged_table_headers::plans(parsed, positioned_tables)
+    } else {
+        Vec::new()
+    }))
 }
 
 /// structured page block を追加できる DOCX container を表す。
@@ -1668,6 +1697,8 @@ fn structured_page_layout(
         (display_height - max_y - stroke_adjustment + text_bearing_adjustment).max(0.0),
     )
     .unwrap_or(0);
+    let (left, top) = isolated_source_grid_origin::margins(parsed, positioned_tables, page, chrome)
+        .unwrap_or((left, top));
     let top = top
         - page_table_bottom::additional_top_allowance(
             parsed,
