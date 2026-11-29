@@ -25,6 +25,8 @@ struct State {
     fill: Paint,
     /// 不透明な黒い実線の根拠。
     paint: Paint,
+    /// 後続の文字の描画modeと、自己着色を行わない通常fontの根拠。
+    text: rule_text::State,
 }
 
 /// 同一ページの連続Contentsでpath・q保存・描画順を維持する。
@@ -56,6 +58,7 @@ fn scan<'a>(
         cap: Some(0),
         fill: Default::default(),
         paint: Default::default(),
+        text: rule_text::State::initial(),
     };
     let mut saved = Vec::new();
     let mut segments = Vec::new();
@@ -108,6 +111,30 @@ fn scan<'a>(
         };
         if let Some(fill_word) = fill_word {
             state.fill.apply(fill_word, &args[..count]);
+        }
+        if vertical {
+            state
+                .text
+                .apply(budget, resolver, page_resources, word, &args[..count]);
+            if matches!(word, b"Tj" | b"TJ" | b"'" | b"\"")
+                && !state.text.preserves(
+                    state.fill.opaque_black()
+                        && resources::native_device(
+                            resolver,
+                            page_resources,
+                            state.fill.components(),
+                        ),
+                    state.paint.opaque_black()
+                        && resources::native_device(
+                            resolver,
+                            page_resources,
+                            state.paint.components(),
+                        ),
+                )
+            {
+                // glyphの実塗り範囲が未確認なら、旧罫線との非交差を推測しない。
+                occlude(output, page, None);
+            }
         }
 
         match (word, &args[..count]) {
@@ -464,3 +491,6 @@ mod probe;
 
 #[path = "source_rule_fill.rs"]
 mod filled_rules;
+
+#[path = "source_rule_text.rs"]
+mod rule_text;

@@ -16,7 +16,9 @@ fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
     if rule.contains("/Colored") {
         objects[2] = objects[2].replace("/F2 10 0 R", "/F2 10 0 R /Colored 13 0 R");
         objects.push("<< /Type /Font /Subtype /Type3 /Name /Colored /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /Encoding << /Type /Encoding /Differences [65 /A] >> /FirstChar 65 /LastChar 65 /Widths [1000] /CharProcs << /A 14 0 R >> /Resources << >> >>".into());
-        objects.push(page_attribute_pdf::stream("1000 0 d0 1 g 0 0 1000 1000 re f"));
+        objects.push(page_attribute_pdf::stream(
+            "1000 0 d0 1 g 0 0 1000 1000 re f",
+        ));
     }
     objects[3] = page_attribute_pdf::stream(&format!(
         "q {scale} 0 0 {scale} {x} {y} cm {rule} BT /F1 10 Tf 20 120 Td [<0001> -3000 <0002>] TJ ET BT /F2 10 Tf 20 80 Td <0002> Tj ET Q"
