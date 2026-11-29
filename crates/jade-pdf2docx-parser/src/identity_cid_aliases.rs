@@ -94,10 +94,14 @@ pub(crate) fn for_descriptor<'source, 'map>(
             || !name(descendant, b"Subtype", b"CIDFontType2")
             || !name(parent, b"Encoding", b"Identity-H")
             || !name(descendant, b"CIDToGIDMap", b"Identity")
-            || !same_name(
+            // 子は当該親の別名か、共有descriptorの正式名だけを名乗れる。
+            || !(same_name(
                 metadata::value(parent, b"BaseFont")?,
                 metadata::value(descendant, b"BaseFont")?,
-            )
+            ) || same_name(
+                metadata::value(dictionary, b"FontName")?,
+                metadata::value(descendant, b"BaseFont")?,
+            ))
         {
             return None;
         }
