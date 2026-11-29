@@ -34,6 +34,10 @@ use crate::{
 #[path = "graphics_budget_tests.rs"]
 mod graphics_budget_tests;
 
+#[cfg(test)]
+#[path = "graphics_contents_state_tests.rs"]
+mod graphics_contents_state_tests;
+
 #[path = "graphics_draws.rs"]
 mod graphics_draws;
 #[path = "graphics_merge.rs"]
