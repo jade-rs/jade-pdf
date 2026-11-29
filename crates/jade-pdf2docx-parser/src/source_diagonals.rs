@@ -4,7 +4,7 @@ use super::{
     stroked_rectangles::{drawing_operand, joined, paint::Paint, resources},
 };
 use crate::{
-    ParsedSourceDiagonal,
+    ParsedBounds, ParsedSourceDiagonal,
     decode::DecodeBudget,
     metadata_workspace::try_push,
     resource_resolver::ResourceResolver,
@@ -213,10 +213,10 @@ fn scan<'a>(
                 current = None;
             }
             (b"S", []) => {
-                if !curved
+                let supported = !curved
                     && state.paint.supported()
-                    && resources::native_device(resolver, page_resources, state.paint.components())
-                {
+                    && resources::native_device(resolver, page_resources, state.paint.components());
+                if supported {
                     if let Some(w) = width(state) {
                         for segment in segments.drain(..) {
                             let emit = if vertical {
@@ -235,6 +235,19 @@ fn scan<'a>(
                             )?;
                         }
                     }
+                } else if vertical {
+                    // 後続の白strokeも元線を消し得る。未知の曲線・幅では狭い範囲を推測しない。
+                    let covered = match (curved, bounds, width(state)) {
+                        (false, Some(b), Some(pad)) => Some(ParsedBounds {
+                            x0: b.x0 - pad,
+                            x1: b.x1 + pad,
+                            y0: b.y0 - pad,
+                            y1: b.y1 + pad,
+                        })
+                        .filter(|b| [b.x0, b.x1, b.y0, b.y1].into_iter().all(f32::is_finite)),
+                        _ => None,
+                    };
+                    occlude(output, page, covered);
                 }
                 segments.clear();
                 current = None;
