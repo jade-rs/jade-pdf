@@ -521,7 +521,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &mut quality,
     );
     decode_budget.check()?;
-    let spacing = normalize_elements_to_page_viewports(
+    let mut spacing = normalize_elements_to_page_viewports(
         decode_budget,
         &page_viewports,
         &mut graphics,
@@ -551,11 +551,12 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &text_elements,
     );
     inline_cid_fonts::retain_actual(decode_budget, &bytes, &mut embedded_fonts, &text_elements);
-    page_scoped_cid_fonts::apply(
+    page_scoped_cid_fonts::apply_with_spacing(
         decode_budget,
         &bytes,
         &mut embedded_fonts,
         &mut text_elements,
+        &mut spacing,
     );
     decode_budget.check()?;
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));

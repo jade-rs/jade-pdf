@@ -16,13 +16,29 @@ struct Group {
 }
 
 /// 元programと全実使用文字を検査した後だけ、ページ内の参照名を文書内別名へ結ぶ。
+#[cfg(test)]
 pub(crate) fn apply(
     budget: &DecodeBudget,
     bytes: &[u8],
     fonts: &mut Vec<ParsedEmbeddedFont>,
     texts: &mut [ParsedTextElement],
 ) {
-    let _ = apply_checked(budget, bytes, fonts, texts);
+    apply_with_spacing(budget, bytes, fonts, texts, &mut Default::default());
+}
+
+/// 文字要素と同じ元programへの参照を、確認済み字間の完全一致キーにも反映する。
+pub(crate) fn apply_with_spacing(
+    budget: &DecodeBudget,
+    bytes: &[u8],
+    fonts: &mut Vec<ParsedEmbeddedFont>,
+    texts: &mut [ParsedTextElement],
+    spacing: &mut crate::SourceCharacterSpacing,
+) {
+    let mut renamed = false;
+    let _ = apply_checked(budget, bytes, fonts, texts, spacing, &mut renamed);
+    if renamed && !budget.is_stopped() {
+        spacing.sort_font_keys();
+    }
 }
 
 /// 通常の単一名は無変更とし、停止状態は呼出し元のbudget.checkまで保持する。
@@ -31,6 +47,8 @@ fn apply_checked(
     bytes: &[u8],
     fonts: &mut Vec<ParsedEmbeddedFont>,
     texts: &mut [ParsedTextElement],
+    spacing: &mut crate::SourceCharacterSpacing,
+    renamed: &mut bool,
 ) -> Option<()> {
     if !budget.has_page_tree() {
         return Some(());
@@ -161,7 +179,23 @@ fn apply_checked(
                 if let Some(index) = existing {
                     fonts.remove(index);
                 }
+                for (page, _) in group
+                    .pages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, font)| **font == Some(owner))
+                {
+                    *renamed |= spacing.rename_font_for_page(budget, page, &alias, &name)?;
+                }
                 continue;
+            }
+            for (page, _) in group
+                .pages
+                .iter()
+                .enumerate()
+                .filter(|(_, font)| **font == Some(owner))
+            {
+                *renamed |= spacing.rename_font_for_page(budget, page, &name, &alias)?;
             }
             if existing.is_none() {
                 metadata_workspace::try_push(

@@ -59,7 +59,7 @@ pub(crate) fn parse_pdf_with_source_spacing(
         None
     };
     let bytes = normalized.as_deref().unwrap_or(bytes);
-    let (mut parsed, viewports, spacing) = if normalized.is_some() {
+    let (mut parsed, viewports, mut spacing) = if normalized.is_some() {
         parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget)?
     } else {
         initial?
@@ -236,11 +236,12 @@ pub(crate) fn parse_pdf_with_source_spacing(
         &mut parsed.embedded_fonts,
         &parsed.text_elements,
     );
-    crate::parser::page_scoped_cid_fonts::apply(
+    crate::parser::page_scoped_cid_fonts::apply_with_spacing(
         decode_budget,
         bytes,
         &mut parsed.embedded_fonts,
         &mut parsed.text_elements,
+        &mut spacing,
     );
     decode_budget.check()?;
     Ok((parsed, spacing))
