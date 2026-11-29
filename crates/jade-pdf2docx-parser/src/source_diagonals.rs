@@ -213,10 +213,9 @@ fn scan<'a>(
                 current = None;
             }
             (b"S", []) => {
-                let supported = !curved
-                    && state.paint.supported()
+                let paint_supported = state.paint.supported()
                     && resources::native_device(resolver, page_resources, state.paint.components());
-                if supported {
+                if !curved && paint_supported {
                     if let Some(w) = width(state) {
                         for segment in segments.drain(..) {
                             let emit = if vertical {
@@ -235,7 +234,7 @@ fn scan<'a>(
                             )?;
                         }
                     }
-                } else if vertical {
+                } else if vertical && !paint_supported {
                     // 後続の白strokeも元線を消し得る。未知の曲線・幅では狭い範囲を推測しない。
                     let covered = match (curved, bounds, width(state)) {
                         (false, Some(b), Some(pad)) => Some(ParsedBounds {
