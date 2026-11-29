@@ -89,6 +89,22 @@ fn invisible_or_occluded_rules_do_not_split_source_text() {
     }
 }
 
+/// 塗りとstrokeの合成演算や閉じたstrokeでも、後続の白い線は元の罫線を消す。
+#[test]
+fn white_combined_or_closed_strokes_do_not_prove_a_separator() {
+    for operator in ["B", "B*", "b", "b*", "s"] {
+        let rule = format!(
+            "44.5 100 1 40 re f q 0 g 1 G 3 w 45 100 m 45 140 l {operator} Q"
+        );
+        let pdf = ruled_alias_pdf(&rule, 1., 0., 0.);
+        let parsed = crate::parse_pdf_bytes("owned-combined-overpaint.pdf", &pdf).unwrap();
+        assert!(
+            parsed.text_elements.iter().any(|text| text.text == "日本"),
+            "white stroke must invalidate separator: {operator}"
+        );
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 後続の白strokeが元線を全幅で覆うとき、拡縮や線幅によらず分離を取り消す。
@@ -97,6 +113,15 @@ proptest! {
         let rule = format!("1 w 45 100 m 45 140 l S q 1 G {width} w 45 100 m 45 140 l S Q");
         let pdf = ruled_alias_pdf(&rule, scale, 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-overpainted-rule.pdf", &pdf).unwrap();
+        prop_assert!(parsed.text_elements.iter().any(|text| text.text == "日本"));
+    }
+
+    /// strokeを伴う塗りの演算・正の拡縮・太さによらず、白で隠れた元線は採用しない。
+    #[test]
+    fn combined_white_stroke_occlusion_survives_scaling(width in 1.1f32..4., scale in 0.25f32..1., operator in prop::sample::select(vec!["B", "B*", "b", "b*", "s"])) {
+        let rule = format!("44.5 100 1 40 re f q 0 g 1 G {width} w 45 100 m 45 140 l {operator} Q");
+        let pdf = ruled_alias_pdf(&rule, scale, 0., 0.);
+        let parsed = crate::parse_pdf_bytes("owned-combined-overpaint-scale.pdf", &pdf).unwrap();
         prop_assert!(parsed.text_elements.iter().any(|text| text.text == "日本"));
     }
 
