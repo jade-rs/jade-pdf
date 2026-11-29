@@ -342,6 +342,26 @@ fn cell_line_boxes_exceeding_source_height_keep_legacy_layout() {
     assert_eq!(p[0].0, "Alpha Beta");
 }
 
+/// セル内の二つの基線が確認でき、前余白を1pt詰めれば二行をそのまま編集できる。
+#[test]
+fn tight_cell_preserves_distinct_source_lines() {
+    let source = overfull_cell_source(10, 11);
+    assert_eq!(row_heights(&source), [600]);
+    assert_eq!(
+        paragraphs(&first_cell_from_source(&source)),
+        [
+            ("Alpha".into(), 200, 180, vec![20]),
+            ("Beta".into(), 220, 0, vec![22]),
+        ]
+    );
+
+    let over_limit = overfull_cell_source(10, 12);
+    assert_eq!(
+        paragraphs(&first_cell_from_source(&over_limit)),
+        [("Alpha Beta".into(), 240, 0, vec![20, 24])]
+    );
+}
+
 /// 行boxが収まらず旧配置へ戻っても、照合済みの原本runの文字サイズを失わない。
 #[test]
 fn overfull_source_cell_keeps_native_run_sizes_in_legacy_layout() {
