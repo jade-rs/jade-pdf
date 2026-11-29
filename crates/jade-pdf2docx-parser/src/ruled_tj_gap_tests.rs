@@ -1,14 +1,14 @@
 //! 同じTJ内でも、実測文字間の確認済み縦罫線を越えてセル本文を連結しない。
-use super::{encode_alias_pdf, shared_alias_objects};
+use super::{encode_alias_pdf, page_attribute_pdf, shared_alias_objects};
 use proptest::prelude::*;
 
 /// 二つの原本glyphを広いTJ間隔へ置き、縦罫線と本文を同じ正のCTMで動かす。
 fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
     let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
-    objects[7] = crate::parser::page_attribute_pdf::stream(
+    objects[7] = page_attribute_pdf::stream(
         "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <65E5> <0002> <672C> endbfchar",
     );
-    objects[3] = crate::parser::page_attribute_pdf::stream(&format!(
+    objects[3] = page_attribute_pdf::stream(&format!(
         "q {scale} 0 0 {scale} {x} {y} cm {rule} BT /F1 10 Tf 20 120 Td [<0001> -3000 <0002>] TJ ET BT /F2 10 Tf 20 80 Td <0002> Tj ET Q"
     ));
     encode_alias_pdf(&objects, &program)
