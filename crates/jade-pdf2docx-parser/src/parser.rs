@@ -4488,8 +4488,9 @@ endstream endobj
 
     #[test]
     fn extract_graphics_from_pdf_bytes_reads_contents_array_in_order() {
+        // streamは連続byte列なので、Sと次の数値を別tokenにする空白も本文へ含める。
         let pdf = pdf_with_contents_array_and_decoy_streams(
-            &[b"0 10 m 100 10 l S", b"20 0 m 20 100 l S"],
+            &[b"0 10 m 100 10 l S\n", b"20 0 m 20 100 l S"],
             b"40 0 m 40 100 l S",
         );
 
