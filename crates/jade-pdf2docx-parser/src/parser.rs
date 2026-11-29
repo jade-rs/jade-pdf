@@ -962,6 +962,7 @@ fn extract_graphics_and_diagonals_with_resources(
 ) -> (Vec<ParsedGraphicElement>, Vec<crate::ParsedSourceDiagonal>) {
     let mut segments = Vec::new();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
+    let has_page_contents = !streams.is_empty();
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
             return (Vec::new(), Vec::new());
@@ -981,15 +982,29 @@ fn extract_graphics_and_diagonals_with_resources(
     let mut proof_page = None;
     let mut proof = None;
     let mut offset = 0_usize;
-    for (page, stream) in &streams {
-        if proof_page != Some(*page) {
-            proof_page = Some(*page);
+    let mut stream_index = 0;
+    while stream_index < streams.len() {
+        // Contents配列は一つの本文。既存の共有予算付き結合でbyte境界と描画状態を保つ。
+        // 正式な本文を得られない全stream fallbackは、従来どおり個別に走査する。
+        let (page, stream, end) = if has_page_contents {
+            let Some(group) = stroked_rectangles::joined(decode_budget, &streams, stream_index)
+            else {
+                return (Vec::new(), Vec::new());
+            };
+            group
+        } else {
+            let (page, stream) = &streams[stream_index];
+            (*page, Cow::Borrowed(stream.as_slice()), stream_index + 1)
+        };
+        stream_index = end;
+        if proof_page != Some(page) {
+            proof_page = Some(page);
             proof = None;
             offset = 0;
         }
         let mut confirmed_white = |position| {
             let positions = proof.get_or_insert_with(|| {
-                white_fill_rules::positions(decode_budget, resource_source, *page, &streams)
+                white_fill_rules::positions(decode_budget, resource_source, page, &streams)
             });
             positions
                 .as_ref()
@@ -997,8 +1012,8 @@ fn extract_graphics_and_diagonals_with_resources(
         };
         if graphics_draws::append_filtered(
             decode_budget,
-            *page,
-            stream,
+            page,
+            &stream,
             &mut segments,
             &mut confirmed_white,
         )
