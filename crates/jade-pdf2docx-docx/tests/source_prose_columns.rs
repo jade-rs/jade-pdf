@@ -242,6 +242,81 @@ fn three_column_code_and_prose_rows_keep_their_editable_table() {
     assert_eq!(inventory(&text), inventory(&expected));
 }
 
+/// 実表と二列の散文が同じページにあり、表が段区間の外にある原本を作る。
+fn prose_with_full_width_table(table_above: bool, count: usize) -> Vec<u8> {
+    let table_top = if table_above { 710 } else { 410 };
+    let prose_top = if table_above { 536 } else { 696 };
+    let mut content = "BT /F1 12 Tf 54 744 Td (Owned report heading) Tj ET 0.5 w".to_string();
+    let page_width = if count == 4 { 810 } else { 612 };
+    let right_edge = page_width - 58;
+    let middle = (54 + right_edge) / 2;
+    for x in [54, middle, right_edge] {
+        content.push_str(&format!(" {x} {} m {x} {table_top} l S", table_top - 75));
+    }
+    for row in 0..=3 {
+        let y = table_top - row * 25;
+        content.push_str(&format!(" 54 {y} m {right_edge} {y} l S"));
+        if row < 3 {
+            for (x, label) in [(62, "Item"), (middle + 8, "Value")] {
+                content.push_str(&format!(
+                    " BT /F1 10 Tf {x} {} Td ({label} {row:02}) Tj ET",
+                    y - 17
+                ));
+            }
+        }
+    }
+    for row in 0..10 {
+        let y = prose_top - row * 13;
+        for (column, label) in ["Left", "Middle", "Right", "Fourth"][..count]
+            .iter()
+            .enumerate()
+        {
+            let x = 54 + column * if count == 2 { 296 } else { 196 };
+            content.push_str(&format!(
+                " BT /F1 9 Tf {x} {y} Td ({label} prose document line {row:02}) Tj ET"
+            ));
+        }
+    }
+    content.push_str(" BT /F1 9 Tf 54 240 Td (End of the full-width report) Tj ET");
+    pdf(&content, &format!("{page_width} 792"), "Helvetica")
+}
+
+/// 実表を全幅区間に残し、同じページの散文だけを原本の順序で改段する。
+#[test]
+fn full_width_table_stays_outside_the_prose_columns_on_the_same_page() {
+    for count in 2..=4 {
+        for table_above in [true, false] {
+            let xml = document(&prose_with_full_width_table(table_above, count));
+            let (tables, rows, _, text) = properties(&xml);
+            assert_eq!((tables, rows), (1, 3));
+            let column_count = format!(r#"w:num="{count}""#);
+            let column_end_property = xml.find(&column_count).unwrap_or_else(|| {
+                panic!("missing the {count}-column prose section, table_above={table_above}");
+            });
+            assert_eq!(xml.matches(r#"w:type="column""#).count(), count - 1);
+            let table_start = xml.find("<w:tbl>").unwrap();
+            let table_end = xml.find("</w:tbl>").unwrap();
+            if table_above {
+                let first_full_width_property = xml.find(r#"w:num="1""#).unwrap();
+                assert!(table_end < first_full_width_property);
+                assert!(first_full_width_property < column_end_property);
+            } else {
+                assert!(column_end_property < table_start);
+            }
+            let compact: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+            let mut body = String::new();
+            for label in &["Left", "Middle", "Right", "Fourth"][..count] {
+                for row in 0..10 {
+                    body.push_str(&format!("{label}prosedocumentline{row:02}"));
+                }
+            }
+            assert!(compact.contains(&body), "{compact}");
+            assert_eq!(compact.matches("Item").count(), 3);
+            assert_eq!(compact.matches("Value").count(), 3);
+        }
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig {
         cases: 24,

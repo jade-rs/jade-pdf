@@ -898,7 +898,7 @@ fn build_structured_docx_with_image_payloads(
     let base_section_property = docx.document.section_property.clone();
     let leading_single_column_section = document_text_columns
         .as_ref()
-        .filter(|layout| layout.leading_single_column_line_count > 0)
+        .filter(|layout| layout.has_leading_single_column)
         .map(|_| {
             let mut property = base_section_property.clone();
             property.columns = 1;
@@ -907,24 +907,22 @@ fn build_structured_docx_with_image_payloads(
         });
     let column_section_before_trailing = document_text_columns
         .as_ref()
-        .filter(|layout| layout.trailing_single_column_line_count > 0)
+        .filter(|layout| layout.has_trailing_single_column)
         .map(|layout| {
             let mut property = base_section_property.clone();
             property.columns = layout.columns.len();
             property.section_type =
-                (layout.leading_single_column_line_count > 0).then_some(SectionType::Continuous);
+                (layout.has_leading_single_column).then_some(SectionType::Continuous);
             property
         });
     if let Some(layout) = document_text_columns.as_ref() {
-        let final_column_count = if layout.trailing_single_column_line_count > 0 {
+        let final_column_count = if layout.has_trailing_single_column {
             1
         } else {
             layout.columns.len()
         };
         docx = apply_column_count_to_docx(docx, final_column_count);
-        if layout.leading_single_column_line_count > 0
-            || layout.trailing_single_column_line_count > 0
-        {
+        if layout.has_leading_single_column || layout.has_trailing_single_column {
             docx.document.section_property.section_type = Some(SectionType::Continuous);
         }
     }
@@ -1105,6 +1103,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     if block_count == 0 {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
     }
+    let leading_section_end = text_column_layout
+        .zip(section_refs.leading_single_column)
+        .and_then(|(layout, _)| {
+            blocks.iter().position(|block| {
+                matches!(
+                    block,
+                    StructuredBlock::Paragraph { flow_index, .. }
+                        if *flow_index == layout.column_start_index()
+                )
+            })
+        })
+        .and_then(|first_column_block| first_column_block.checked_sub(1));
     let section_origin_x = structured_page_left_x(parsed, positioned_tables, page);
     let origin_x = if section_origin_x.is_finite() {
         section_origin_x
@@ -1250,8 +1260,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     );
                 }
                 if let Some(section_property) = section_refs.leading_single_column
-                    && text_column_layout
-                        .is_some_and(|layout| flow_index + 1 == layout.column_start_index())
+                    && leading_section_end == Some(block_index)
                 {
                     paragraph = paragraph.section_property(section_property.clone());
                 }
@@ -1311,9 +1320,13 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 if let Some(reservation) = placement.and_then(|p| p.reservation()) {
                     container = container.add_structured_paragraph(reservation);
                 }
-                if let Some(boundary) =
+                if let Some(boundary) = page_end::after_table(
+                    section_refs.leading_single_column,
+                    leading_section_end == Some(block_index),
+                )
+                .or_else(|| {
                     page_end::after_table(section_refs.page_end, block_index + 1 == block_count)
-                {
+                }) {
                     container = container.add_structured_paragraph(boundary);
                 }
                 if gap_after_block[block_index] && placement.is_none_or(|p| p.reserve.is_some()) {
@@ -1426,16 +1439,16 @@ fn text_page_section_properties(
         };
     };
 
-    let leading_single_column = (layout.leading_single_column_line_count > 0).then(|| {
+    let leading_single_column = (layout.has_leading_single_column).then(|| {
         let mut property = base_section.clone();
         property.columns = 1;
         property.section_type = page_start_type;
         property
     });
-    let column_before_trailing = (layout.trailing_single_column_line_count > 0).then(|| {
+    let column_before_trailing = (layout.has_trailing_single_column).then(|| {
         let mut property = base_section.clone();
         property.columns = layout.columns.len();
-        property.section_type = if layout.leading_single_column_line_count > 0 {
+        property.section_type = if layout.has_leading_single_column {
             Some(SectionType::Continuous)
         } else {
             page_start_type
@@ -1443,18 +1456,17 @@ fn text_page_section_properties(
         property
     });
     let mut final_section = base_section.clone();
-    final_section.columns = if layout.trailing_single_column_line_count > 0 {
+    final_section.columns = if layout.has_trailing_single_column {
         1
     } else {
         layout.columns.len()
     };
-    final_section.section_type = if layout.leading_single_column_line_count > 0
-        || layout.trailing_single_column_line_count > 0
-    {
-        Some(SectionType::Continuous)
-    } else {
-        page_start_type
-    };
+    final_section.section_type =
+        if layout.has_leading_single_column || layout.has_trailing_single_column {
+            Some(SectionType::Continuous)
+        } else {
+            page_start_type
+        };
     TextPageSectionProperties {
         leading_single_column,
         column_before_trailing,
@@ -1468,13 +1480,10 @@ fn detected_text_columns_for_page(
     page: &StructuredTextPage,
     positioned_tables: &[PositionedTable],
 ) -> Option<DetectedTextColumnLayout> {
-    if positioned_tables
+    if parsed
+        .image_elements
         .iter()
-        .any(|table| table.page == page.page)
-        || parsed
-            .image_elements
-            .iter()
-            .any(|image| image.page == page.page)
+        .any(|image| image.page == page.page)
     {
         return None;
     }
@@ -1484,37 +1493,63 @@ fn detected_text_columns_for_page(
         .find(|parsed_page| parsed_page.page_number == page.page)
         .map(|parsed_page| parsed_page_display_size_points(parsed_page).0)?;
     let columns = layout_column_starts(&page.lines, page_width, page.column_rule_x)?;
-    if columns.len() > 2
-        && !source_prose_columns::has_distinct_dense_columns(parsed, page, columns.len())
-    {
-        return None;
-    }
     let leading_single_column_line_count = leading_single_column_line_count(&page.lines);
     let trailing_single_column_line_count = trailing_single_column_line_count(&page.lines);
     let column_line_count = page
         .lines
         .len()
         .saturating_sub(leading_single_column_line_count + trailing_single_column_line_count);
+    let column_lines = &page.lines
+        [leading_single_column_line_count..leading_single_column_line_count + column_line_count];
     // 少数の大きな行間だけで列候補ができても、本文が次列へ横断するなら実段組へ入れない。
-    if page
-        .lines
+    if column_lines.iter().any(|line| {
+        let column = layout_column_index(line, &columns, page.column_rule_x);
+        columns
+            .get(column + 1)
+            .is_some_and(|next_left| line.right_x > *next_left)
+    }) {
+        return None;
+    }
+
+    let mut has_leading_single_column = leading_single_column_line_count > 0;
+    let mut has_trailing_single_column = trailing_single_column_line_count > 0;
+    let mut page_tables = positioned_tables
         .iter()
-        .skip(leading_single_column_line_count)
-        .take(column_line_count)
-        .any(|line| {
-            let column = layout_column_index(line, &columns, page.column_rule_x);
-            columns
-                .get(column + 1)
-                .is_some_and(|next_left| line.right_x > *next_left)
-        })
+        .filter(|table| table.page == page.page)
+        .peekable();
+    let has_tables = page_tables.peek().is_some();
+    if (columns.len() > 2 || has_tables)
+        && !source_prose_columns::has_distinct_dense_columns(
+            parsed,
+            page,
+            columns.len(),
+            has_tables.then_some(column_lines),
+        )
     {
         return None;
+    }
+    if has_tables {
+        let (top, _) = text_column_vertical_bounds(column_lines)?;
+        let bottom = column_lines
+            .iter()
+            .map(|line| line.top_y - structured_line_max_font_size(line))
+            .fold(f32::INFINITY, f32::min);
+        // 表を段の前後に置けるときだけ、同じページの散文を実段組へ変える。
+        for table in page_tables {
+            let bounds = positioned_table_layout_bounds(table);
+            if bounds.y0 >= top {
+                has_leading_single_column = true;
+            } else if bounds.y1 <= bottom {
+                has_trailing_single_column = true;
+            } else {
+                return None;
+            }
+        }
     }
     let frame = column_frame::Frame::for_lines(
         page_width,
         structured_page_left_x(parsed, positioned_tables, page),
-        &page.lines[leading_single_column_line_count
-            ..leading_single_column_line_count + column_line_count],
+        column_lines,
         &columns,
         page.column_rule_x,
     )?;
@@ -1524,7 +1559,8 @@ fn detected_text_columns_for_page(
         column_rule_x: page.column_rule_x,
         leading_single_column_line_count,
         column_line_count,
-        trailing_single_column_line_count,
+        has_leading_single_column,
+        has_trailing_single_column,
     })
 }
 
@@ -1932,12 +1968,11 @@ fn text_lines_by_page_from_pdf_text_elements(
             let column_rule_x = gutter
                 .filter(|gutter| gutter.source_rule)
                 .map(|gutter| gutter.x);
-            let prose_gutters =
-                if !has_tables && !has_images && !gutter.is_some_and(|g| g.source_rule) {
-                    text_column_gutter::infer_prose_gutters(&rows, page_width)
-                } else {
-                    Vec::new()
-                };
+            let prose_gutters = if !has_images && !gutter.is_some_and(|g| g.source_rule) {
+                text_column_gutter::infer_prose_gutters(&rows, page_width)
+            } else {
+                Vec::new()
+            };
             let cuts = rows
                 .iter()
                 .map(|row| {
@@ -2806,8 +2841,10 @@ struct DetectedTextColumnLayout {
     leading_single_column_line_count: usize,
     /// 段組本文として出力する行数。
     column_line_count: usize,
-    /// 段組本文より後に置く1段行の数。
-    trailing_single_column_line_count: usize,
+    /// 段組本文より前に全幅の段落または表がある。
+    has_leading_single_column: bool,
+    /// 段組本文より後に全幅の段落または表がある。
+    has_trailing_single_column: bool,
 }
 
 /// 1 PDF ページの開始・段組み切り替え・終了に使う DOCX section property 群。
@@ -4206,7 +4243,9 @@ fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<Pos
                     && detected_text_columns_for_page(parsed, page, &[]).is_some())
                     || detected_text_columns_for_page(parsed, page, &[]).is_some_and(|layout| {
                         layout.columns.len() > 2
-                            || source_prose_columns::has_distinct_dense_columns(parsed, page, 2)
+                            || source_prose_columns::has_distinct_dense_columns(
+                                parsed, page, 2, None,
+                            )
                     })
                     || (has_graphic_tables && has_dense_body_columns(parsed, page)))
         })
