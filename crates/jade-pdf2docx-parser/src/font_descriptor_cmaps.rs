@@ -14,25 +14,24 @@ pub(super) fn build<'a>(
     }
     let mut cid_objects = None;
     for object in crate::metadata::objects(source, None) {
+        let descriptor = crate::metadata::value(object.body, b"FontDescriptor")
+            .and_then(crate::metadata::reference);
+        let is_type0 = crate::metadata::value(object.body, b"Subtype")
+            .is_some_and(|value| crate::metadata::is_name(value, b"Type0"));
         if crate::metadata::has_type(object.body, b"Font")
-            && (crate::metadata::value(object.body, b"FontDescriptor").is_some()
-                || crate::metadata::value(object.body, b"Subtype")
-                    .is_some_and(|value| crate::metadata::is_name(value, b"Type0")))
+            && (descriptor.is_some() || is_type0)
             && let Some(cmap) = cmap(object.number)
             && cmap.bmp_scalar_iter().next().is_some()
-            && let Some(descriptor) = crate::metadata::value(object.body, b"FontDescriptor")
-                .and_then(crate::metadata::reference)
-                .or_else(|| {
-                    if cid_objects.is_none() {
-                        cid_objects = crate::object_index::build(budget, source);
-                    }
-                    crate::identity_cid_font::for_type0(
-                        budget,
-                        cid_objects.as_ref()?,
-                        object.number,
-                    )
+            && let Some(descriptor) = descriptor.or_else(|| {
+                if !cmap.is_complete_word_bmp_mapping() {
+                    return None;
+                }
+                if cid_objects.is_none() {
+                    cid_objects = crate::object_index::build(budget, source);
+                }
+                crate::identity_cid_font::for_type0(budget, cid_objects.as_ref()?, object.number)
                     .map(|context| context.descriptor)
-                })
+            })
             && mappings.get(&descriptor).is_none()
             && mappings.prepare(budget, &descriptor).is_some()
         {

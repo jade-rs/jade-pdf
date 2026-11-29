@@ -5,6 +5,9 @@ use proptest::prelude::*;
 
 #[path = "../../jade-pdf2docx-docx/src/layout_space/writer.rs"]
 mod owned_writer;
+#[allow(dead_code)]
+#[path = "../tests/support/page_attribute_pdf.rs"]
+mod page_attribute_pdf;
 
 /// 同一のCIDFontを一つのType0だけが所有する、明示Identity-Hの原本metadata。
 const SOURCE: &[u8] = b"1 0 obj << /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+OwnedCID /Encoding /Identity-H /DescendantFonts [2 0 R] /ToUnicode 5 0 R >> endobj\n2 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+OwnedCID /FontDescriptor 3 0 R /CIDToGIDMap /Identity /DW 1000 /W [1 [1000]] >> endobj\n3 0 obj << /Type /FontDescriptor /FontName /ABCDEF+OwnedCID /Flags 4 /FontFile2 4 0 R >> endobj";
@@ -282,6 +285,43 @@ fn repaired_cid_font_must_cover_actual_visible_unicode() {
     }
 }
 
+/// 正式なxref・binary font stream・Type0 resourceを、公開parser経由で検証する。
+#[test]
+fn public_parser_reuses_the_verified_cid_program() {
+    let program = owned_cid_font();
+    let mut pdf = page_attribute_pdf::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>".into(),
+        page_attribute_pdf::stream("BT /F 10 Tf 20 100 Td <0001> Tj ET"),
+        "<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+OwnedCID /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 8 0 R >>".into(),
+        "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+OwnedCID /FontDescriptor 7 0 R /CIDToGIDMap /Identity /DW 1000 /W [1 [1000]] >>".into(),
+        "<< /Type /FontDescriptor /FontName /ABCDEF+OwnedCID /Flags 4 /FontFile2 9 0 R /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>".into(),
+        page_attribute_pdf::stream("1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <65E5> endbfchar"),
+        page_attribute_pdf::stream(&"0".repeat(program.len())),
+    ]);
+    let marker = format!("9 0 obj\n<< /Length {} >>\nstream\n", program.len());
+    let start = pdf
+        .windows(marker.len())
+        .position(|bytes| bytes == marker.as_bytes())
+        .unwrap()
+        + marker.len();
+    pdf[start..start + program.len()].copy_from_slice(&program);
+    let parsed = crate::parse_pdf_bytes("owned-identity-cid.pdf", &pdf).unwrap();
+    assert!(
+        parsed
+            .text_elements
+            .iter()
+            .any(|text| text.text.contains('日'))
+    );
+    assert_eq!(parsed.embedded_fonts.len(), 1);
+    assert_eq!(parsed.embedded_fonts[0].font_name, "ABCDEF+OwnedCID");
+    assert_eq!(
+        table(&parsed.embedded_fonts[0].bytes, b"glyf"),
+        table(&program, b"glyf")
+    );
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// CJK scalarの値で輪郭やgidが変わらず、PDFが明示した対応だけを追加する。
@@ -292,5 +332,34 @@ proptest! {
         prop_assert_eq!(fonts.len(), 1);
         prop_assert_eq!(table(&fonts[0].bytes, b"glyf"), table(&bytes, b"glyf"));
         prop_assert_eq!(table(&fonts[0].bytes, b"loca"), table(&bytes, b"loca"));
+    }
+
+    /// directory・checksum・輪郭の任意byteが壊れてもpanicせず、採用時は完成fontだけを返す。
+    #[test]
+    fn damaged_identity_cid_program_never_exposes_partial_repair(at in 0usize..4096, value in any::<u8>()) {
+        let mut bytes = owned_cid_font();
+        let at = at % bytes.len();
+        bytes[at] = value;
+        let fonts = reuse(SOURCE, &bytes, 0x65e5);
+        for font in fonts {
+            prop_assert!(crate::font_validation::subset_unicode_cmap_is_complete(&font.bytes));
+            prop_assert_eq!(checksum(&font.bytes), 0xb1b0afba);
+        }
+    }
+
+    /// 実使用に未対応の文字が一つでもあれば、完成cmapの存在だけでfontを保持しない。
+    #[test]
+    fn actual_unicode_coverage_requires_every_visible_scalar(chars in prop::collection::vec(prop_oneof![Just('日'), any::<char>()], 0..30)) {
+        let mut fonts = reuse(SOURCE, &owned_cid_font(), 0x65e5);
+        let expected = chars.iter().all(|ch| *ch == '日' || ch.is_whitespace() || ch.is_control());
+        let element = crate::ParsedTextElement {
+            source_background: None, baseline_y: None, page: 0,
+            bounds: crate::ParsedBounds { x0: 0., y0: 0., x1: 100., y1: 10. },
+            font_size: 10., font_weight: None, fill_stroke_width: None,
+            font_name: Some("ABCDEF+OwnedCID".into()), fill_color: None,
+            text: chars.into_iter().collect(),
+        };
+        embedded_fonts::retain_actual_subset_coverage(&DecodeBudget::default(), &mut fonts, &[element]);
+        prop_assert_eq!(!fonts.is_empty(), expected);
     }
 }

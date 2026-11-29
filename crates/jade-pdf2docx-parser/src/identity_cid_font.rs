@@ -124,6 +124,10 @@ pub(crate) fn for_descriptor<'a>(
             return None;
         }
         if name(body, b"Subtype", b"Type0")
+            && let Some(child) = metadata::value(body, b"DescendantFonts")
+                .and_then(|value| single_descendant(objects, value))
+            && let Some(&(_, child_body)) = objects.get(&child)
+            && reference(child_body, b"FontDescriptor") == Some(descriptor)
             && let Some(context) = for_type0(budget, objects, number)
             && context.descriptor == descriptor
         {
