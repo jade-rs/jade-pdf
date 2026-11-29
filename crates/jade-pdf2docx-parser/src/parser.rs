@@ -40,6 +40,8 @@ mod graphics_draws;
 mod graphics_merge;
 #[path = "page_background_group.rs"]
 mod page_background_group;
+#[path = "ruled_tj_gap.rs"]
+mod ruled_tj_gap;
 #[path = "source_diagonals.rs"]
 mod source_diagonals;
 #[path = "stroked_rectangles.rs"]
@@ -1078,6 +1080,7 @@ fn extract_text_elements_with_paint_resources(
             .map(|resources| &resources.cmaps as &dyn crate::metadata_map::Lookup<ToUnicodeCMap>)
             .unwrap_or(&font_cmaps);
         let mut header_text = headers.page(decode_budget, page, stream);
+        let rule_proof = ruled_tj_gap::Rules::new(source_rules, resource_source, page, stream);
         let mut texts = extract_text_elements_from_content_stream(
             decode_budget,
             page,
@@ -1118,7 +1121,7 @@ fn extract_text_elements_with_paint_resources(
                 _ => Default::default(),
             },
             header_text.as_mut(),
-            source_rules,
+            Some(&rule_proof),
         );
         if texts.iter().any(|t| t.source_background.is_some())
             && !page_background_group::supported(decode_budget, resource_source, page)
@@ -1294,7 +1297,7 @@ fn extract_form_text_elements(
                     })
                 },
                 None,
-                &[],
+                None,
             );
             if crate::text_result_storage::append(budget, &mut elements, texts).is_none() {
                 elements.clear();
@@ -2741,7 +2744,7 @@ fn extract_text_elements_from_content_stream(
     outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
     header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
-    source_rules: &[ParsedGraphicElement],
+    source_rules: Option<&ruled_tj_gap::Rules<'_>>,
 ) -> Vec<ParsedTextElement> {
     let matrices = crate::form_content::text_matrices(budget, content, [1., 0., 0., 1., 0., 0.]);
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
@@ -2786,7 +2789,7 @@ fn extract_text_elements_with_matrices<'clip>(
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
     mut header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
-    source_rules: &[ParsedGraphicElement],
+    source_rules: Option<&ruled_tj_gap::Rules<'_>>,
 ) -> Vec<ParsedTextElement> {
     let backgrounds = inherited_fonts
         .is_none()
@@ -3010,13 +3013,9 @@ fn extract_text_elements_with_matrices<'clip>(
                                     && gap >= state.size
                                     && source_baseline.zip(bounds).is_some_and(
                                         |(baseline, bounds)| {
-                                            crate::ruled_tj_gap::separates(
-                                                budget,
-                                                source_rules,
-                                                previous,
-                                                bounds,
-                                                baseline,
-                                            )
+                                            source_rules.is_some_and(|rules| {
+                                                rules.separates(budget, previous, bounds, baseline)
+                                            })
                                         },
                                     ))
                             })

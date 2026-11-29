@@ -26,7 +26,7 @@ fn extract(
         &BTreeMap::new(),
         |_| Default::default(),
         None,
-        &[],
+        None,
     );
     (target, results)
 }
@@ -132,7 +132,7 @@ fn later_font_code_failure_discards_prior_text_results() {
             &crate::page_attributes::Objects::new(),
             format!("<< /Subtype /Type1 /BaseFont /{base_font} >>").as_bytes(),
             &DecodeBudget::default(),
-            &[],
+            None,
         );
         let target = DecodeBudget::new(&ParseLimits {
             max_total_metadata_workspace_bytes: MATRIX_BYTES

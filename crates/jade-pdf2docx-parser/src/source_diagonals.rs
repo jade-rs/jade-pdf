@@ -28,6 +28,7 @@ struct State {
 }
 
 /// 同一ページの連続Contentsでpath・q保存・描画順を維持する。
+#[allow(clippy::too_many_arguments)]
 fn scan<'a>(
     budget: &DecodeBudget,
     page: usize,
@@ -35,6 +36,7 @@ fn scan<'a>(
     page_resources: Option<&'a [u8]>,
     resolver: &mut ResourceResolver<'_, 'a>,
     output: &mut Vec<ParsedSourceDiagonal>,
+    vertical: bool,
 ) -> Option<()> {
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
     if budget.is_stopped() {
@@ -143,9 +145,12 @@ fn scan<'a>(
             (b"gs", [Operand::Name(name)]) => {
                 // stroke用CAの解決をfill用caの根拠へ使わない。Qまでは未確認を保つ。
                 state.fill.state(None);
-                state
-                    .paint
-                    .state(resources::resolve(budget, resolver, page_resources, name))
+                let parameters = if vertical {
+                    resources::resolve_with_defaults(budget, resolver, page_resources, name)
+                } else {
+                    resources::resolve(budget, resolver, page_resources, name)
+                };
+                state.paint.state(parameters)
             }
             (b"gs", _) => {
                 state.paint.state(None);
@@ -214,6 +219,11 @@ fn scan<'a>(
                 {
                     if let Some(w) = width(state) {
                         for segment in segments.drain(..) {
+                            let emit = if vertical {
+                                geometry::emit_vertical
+                            } else {
+                                geometry::emit
+                            };
                             emit(
                                 budget,
                                 output,
@@ -313,6 +323,7 @@ pub(super) fn append(
         page_resources.get(page).copied().flatten(),
         &mut resolver,
         output,
+        false,
     )?;
     while index < streams.len() {
         let (page, content, end) = joined(budget, streams, index)?;
@@ -325,16 +336,44 @@ pub(super) fn append(
                 page_resources.get(page).copied().flatten(),
                 &mut resolver,
                 output,
+                false,
             )?;
         }
     }
     Some(())
 }
 
+/// 分離候補が見つかったページだけを再検証し、縦線を公開対角線の配列へ混ぜない。
+pub(super) fn vertical_rules(
+    budget: &DecodeBudget,
+    source: &[u8],
+    page: usize,
+    content: &[u8],
+) -> Option<Vec<ParsedSourceDiagonal>> {
+    if !super::page_background_group::supported(budget, source, page) {
+        return None;
+    }
+    let objects = crate::object_index::build(budget, source)?;
+    let mut resolver = ResourceResolver::new(&objects, budget);
+    let pages = budget.page_resources(source)?;
+    let resources = pages.get(page).copied().flatten();
+    let mut output = Vec::new();
+    scan(
+        budget,
+        page,
+        content,
+        resources,
+        &mut resolver,
+        &mut output,
+        true,
+    )?;
+    Some(output)
+}
+
 #[path = "source_diagonal_geometry.rs"]
 mod geometry;
 pub(super) use geometry::in_viewports;
-use geometry::{emit, grow, occlude, point, width};
+use geometry::{grow, occlude, point, width};
 
 #[path = "source_diagonal_probe.rs"]
 mod probe;

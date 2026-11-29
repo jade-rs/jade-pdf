@@ -79,6 +79,53 @@ pub(super) fn emit(
     clip: Option<&crate::form_clip::Clip>,
     page_clip: &crate::form_clip::Clip,
 ) -> Option<()> {
+    emit_kind(
+        budget,
+        output,
+        page,
+        segment,
+        stroke_width,
+        clip,
+        page_clip,
+        false,
+    )
+}
+
+/// 同じclip・幅・ページ境界検査で、非公開の本文分離用縦strokeだけを保存する。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn emit_vertical(
+    budget: &DecodeBudget,
+    output: &mut Vec<ParsedSourceDiagonal>,
+    page: usize,
+    segment: ([f32; 2], [f32; 2]),
+    stroke_width: f32,
+    clip: Option<&crate::form_clip::Clip>,
+    page_clip: &crate::form_clip::Clip,
+) -> Option<()> {
+    emit_kind(
+        budget,
+        output,
+        page,
+        segment,
+        stroke_width,
+        clip,
+        page_clip,
+        true,
+    )
+}
+
+/// 公開される対角線と、内部の縦線に共通の有限幾何・clip検査を適用する。
+#[allow(clippy::too_many_arguments)]
+fn emit_kind(
+    budget: &DecodeBudget,
+    output: &mut Vec<ParsedSourceDiagonal>,
+    page: usize,
+    segment: ([f32; 2], [f32; 2]),
+    stroke_width: f32,
+    clip: Option<&crate::form_clip::Clip>,
+    page_clip: &crate::form_clip::Clip,
+    vertical: bool,
+) -> Option<()> {
     let (start, end) = segment;
     if !start.iter().chain(&end).all(|v| v.is_finite())
         || !stroke_width.is_finite()
@@ -86,7 +133,11 @@ pub(super) fn emit(
     {
         return Some(());
     }
-    if start[0] == end[0] || start[1] == end[1] {
+    if if vertical {
+        start[0] != end[0] || start[1] == end[1]
+    } else {
+        start[0] == end[0] || start[1] == end[1]
+    } {
         return Some(());
     }
     // square capの斜方向への張り出しも包含する保守的な全線幅padding。

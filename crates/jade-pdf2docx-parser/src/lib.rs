@@ -95,7 +95,6 @@ mod quality;
 mod registered_cid;
 mod resource_cache;
 mod resource_resolver;
-mod ruled_tj_gap;
 mod stream_index;
 mod structure;
 mod syntax;
