@@ -4,7 +4,12 @@ use proptest::prelude::*;
 
 /// 所有する矩形字形をAへ対応させ、独立readerで読めるchecksum付きfontを作る。
 fn owned_font() -> ParsedEmbeddedFont {
-    let mut bytes = layout_space::font("OwnedGridProof");
+    owned_character_font("OwnedGridProof", b'A' as u16)
+}
+
+/// 任意のBMP文字を所有する矩形字形へ対応させたテスト用TrueType。
+pub(super) fn owned_character_font(name: &str, scalar: u16) -> ParsedEmbeddedFont {
+    let mut bytes = layout_space::font(name);
     let (cmap, loca, hhea, head, os2) = {
         let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
         let offset = |tag| {
@@ -23,14 +28,14 @@ fn owned_font() -> ParsedEmbeddedFont {
             offset(b"OS/2"),
         )
     };
-    for (at, value) in [(26, 65u16), (32, 65), (36, (-64i16) as u16)] {
+    for (at, value) in [(26, scalar), (32, scalar), (36, 1u16.wrapping_sub(scalar))] {
         bytes[cmap + at..cmap + at + 2].copy_from_slice(&value.to_be_bytes());
     }
     // 元の矩形をgid1へ移し、.notdefを空にする。字形命令自体は所有するものを使う。
     bytes[loca + 2..loca + 4].copy_from_slice(&0u16.to_be_bytes());
     bytes[hhea + 14..hhea + 16].copy_from_slice(&500u16.to_be_bytes());
     for at in [64, 66] {
-        bytes[os2 + at..os2 + at + 2].copy_from_slice(&65u16.to_be_bytes());
+        bytes[os2 + at..os2 + at + 2].copy_from_slice(&scalar.to_be_bytes());
     }
     bytes[head + 8..head + 12].fill(0);
     let count = usize::from(u16::from_be_bytes(bytes[4..6].try_into().unwrap()));
@@ -45,11 +50,14 @@ fn owned_font() -> ParsedEmbeddedFont {
     bytes[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
     assert_eq!(checksum(&bytes), 0xb1b0afba);
     let face = ttf_parser::Face::parse(&bytes, 0).unwrap();
-    assert_eq!(face.glyph_index('A'), Some(ttf_parser::GlyphId(1)));
+    assert_eq!(
+        face.glyph_index(char::from_u32(u32::from(scalar)).unwrap()),
+        Some(ttf_parser::GlyphId(1))
+    );
     assert!(face.glyph_bounding_box(ttf_parser::GlyphId(1)).is_some());
     assert_eq!(face.glyph_hor_advance(ttf_parser::GlyphId(1)), Some(1000));
     ParsedEmbeddedFont {
-        font_name: "OwnedGridProof".into(),
+        font_name: name.into(),
         bytes,
     }
 }

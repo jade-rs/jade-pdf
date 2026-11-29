@@ -97,6 +97,21 @@ pub(super) fn infer(
             fragments.extend_from_slice(&sign.texts);
         }
         fragments.extend_from_slice(&row.value.texts);
+        let mut amount_style = text_grid_cell_styles::aligned_accounting_cell(
+            parsed,
+            &fragments,
+            &value,
+            bounds.y1,
+            sign_left,
+            row.sign.map(|_| row.value.x0),
+        )?;
+        if amount(&row.value.text) {
+            amount_style = text_grid_cell_styles::fit_accounting_amount(
+                amount_style,
+                &row.value.texts,
+                sign_left,
+            )?;
+        }
         styled_rows.push(vec![
             text_grid_cell_styles::aligned_accounting_cell(
                 parsed,
@@ -106,14 +121,7 @@ pub(super) fn infer(
                 left,
                 None,
             )?,
-            text_grid_cell_styles::aligned_accounting_cell(
-                parsed,
-                &fragments,
-                &value,
-                bounds.y1,
-                sign_left,
-                row.sign.map(|_| row.value.x0),
-            )?,
+            amount_style,
         ]);
         logical_rows.push(vec![label.clone(), value]);
     }
@@ -218,7 +226,7 @@ fn verified_columns(rows: &[Row<'_, '_>], body: &[Row<'_, '_>], left: f32, sign_
 
 /// 金額の符号として扱う文字だけを、その原本の字形のまま認識する。
 fn detached_sign(value: &str) -> bool {
-    matches!(value, "-" | "+" | "−")
+    matches!(value, "-" | "+" | "−" | "△" | "▲")
 }
 
 /// 数字・桁区切り・小数点を含む金額を認識し、孤立した符号や説明は対象外にする。
@@ -238,6 +246,14 @@ fn amount(value: &str) -> bool {
 
 /// Wordの標準代替fontで、セルやタブを越えない保守的な水平方向の到達位置を返す。
 fn estimated_end(parsed: &ParsedDocument, cell: &TextGridCell<'_>) -> Option<f32> {
+    let name = cell.texts.first()?.font_name.as_deref()?;
+    if let Some(font) = parsed
+        .embedded_fonts
+        .iter()
+        .find(|font| font.font_name == name)
+    {
+        return embedded_end(cell, font);
+    }
     let size = cell.texts.iter().try_fold(0_f32, |max_size, text| {
         let name = text.font_name.as_deref()?;
         if parsed
@@ -273,3 +289,22 @@ fn estimated_end(parsed: &ParsedDocument, cell: &TextGridCell<'_>) -> Option<f32
             .max(cell.x0 + size * cell.text.chars().count() as f32),
     )
 }
+
+/// 同じ埋め込みfaceのcmapとadvanceから、和文摘要や三角符号の到達位置を確認する。
+fn embedded_end(cell: &TextGridCell<'_>, font: &ParsedEmbeddedFont) -> Option<f32> {
+    let size = cell.texts.iter().try_fold(0, |size, text| {
+        if text.font_name.as_deref() != Some(font.font_name.as_str())
+            || text.fill_stroke_width.is_some()
+        {
+            return None;
+        }
+        Some(size.max(pdf_font_size_to_half_points(text.font_size)?))
+    })?;
+    let advance = source_cell_tab_stops::simple_advance(&font.bytes, &cell.text)?;
+    let end = cell.x0 + (advance * size as f64 / 2.) as f32;
+    end.is_finite().then(|| cell.x1.max(end))
+}
+
+#[cfg(test)]
+#[path = "accounting_triangle_tests.rs"]
+mod triangle_tests;

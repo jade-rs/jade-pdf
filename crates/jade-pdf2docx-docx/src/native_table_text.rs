@@ -693,12 +693,17 @@ fn fitted_mixed_run_width(line: &StructuredTextLine, left: f32, right: f32) -> O
 /// 前進幅を確認した一行だけを整形し、その他のrunには既存の書式を使う。
 fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) -> Paragraph {
     if let (Some(width), [source]) = (fitted_width, runs) {
-        let mut run = docx_run_from_structured_run(source);
-        run.run_property = run.run_property.fit_text(width, None);
-        return Paragraph::new().add_run(run);
+        return Paragraph::new().add_run(fitted_cell_run(source, width));
     }
     runs.iter()
         .fold(Paragraph::new(), |p, run| p.add_run(cell_run(run)))
+}
+
+/// 原本で幅を確認したrunを、編集可能な文字とWordの幅指定で表す。
+pub(super) fn fitted_cell_run(source: &StructuredTextRun, width: usize) -> Run {
+    let mut run = docx_run_from_structured_run(source);
+    run.run_property = run.run_property.fit_text(width, None);
+    run
 }
 
 /// 単一行の文字列と配置を保ち、各runのstyleと原本emの行boxを使う。

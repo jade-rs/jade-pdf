@@ -105,7 +105,7 @@ pub(super) fn positions(
 }
 
 /// shaping・kerning・可変fontのない単純cmapだけを、Word half-point用に測定する。
-fn simple_advance(bytes: &[u8], text: &str) -> Option<f64> {
+pub(super) fn simple_advance(bytes: &[u8], text: &str) -> Option<f64> {
     use ttf_parser::{Face, Tag};
     let face = Face::parse(bytes, 0).ok()?;
     for tag in [
@@ -128,17 +128,23 @@ fn simple_advance(bytes: &[u8], text: &str) -> Option<f64> {
     (total > 0).then_some(total as f64 / f64::from(face.units_per_em()))
 }
 
+/// タブ位置と行内のタブを同じ段落へ出す。
+pub(super) fn add_tab(
+    paragraph: Paragraph,
+    position: usize,
+    align: docx_rs::TabValueType,
+) -> Paragraph {
+    paragraph
+        .add_tab(docx_rs::Tab::new().val(align).pos(position))
+        .add_run(Run::new().add_tab())
+}
+
 /// タブの境界空白だけを置換し、runの書式と非空白文字をそのまま保持する。
 pub(super) fn paragraph(runs: &[StructuredTextRun], positions: &[Option<usize>]) -> Paragraph {
     let mut paragraph = Paragraph::new();
     for (run, pos) in runs.iter().zip(positions) {
         if let Some(pos) = pos {
-            paragraph = paragraph.add_tab(
-                docx_rs::Tab::new()
-                    .val(docx_rs::TabValueType::Left)
-                    .pos(*pos),
-            );
-            paragraph = paragraph.add_run(Run::new().add_tab());
+            paragraph = add_tab(paragraph, *pos, docx_rs::TabValueType::Left);
             let mut trimmed = run.clone();
             trimmed.text = trimmed.text.trim_start().to_string();
             paragraph = paragraph.add_run(native_table_text::cell_run(&trimmed));
