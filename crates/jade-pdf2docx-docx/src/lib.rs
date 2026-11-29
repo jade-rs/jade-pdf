@@ -1279,12 +1279,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .table
                     .validate()
                     .map_err(ConvertError::InvalidOcrTable)?;
-                let origin = if placement.is_some() {
-                    table.bounds.x0
+                let (origin, table_placement) = if placement.is_some() {
+                    (table.bounds.x0, TablePlacement::Floating)
                 } else {
-                    origin_x
+                    (origin_x, TablePlacement::Inline)
                 };
-                let output = docx_table_from_structured_table(&table, origin, true);
+                let output = docx_table_from_structured_table(&table, origin, table_placement);
                 let output = match placement {
                     Some(p) => p.table(output),
                     None => output,
@@ -3442,11 +3442,22 @@ fn docx_table_model_from_ocr_table(table: &OcrTable) -> DocxTableModel {
     DocxTableModel { rows }
 }
 
+/// 原本位置をWord本文または固定anchorへ渡すときの表の配置。
+#[derive(Clone, Copy)]
+enum TablePlacement {
+    /// 段落と同じ本文flowに置く。
+    Inline,
+    /// ページ上の固定位置に置く。
+    Floating,
+    /// 別の表のセル内に置く。
+    Nested,
+}
+
 /// 位置付き表モデルから `docx-rs` の表要素を生成する。
 fn docx_table_from_structured_table(
     table: &PositionedTable,
     origin_x: f32,
-    is_page_table: bool,
+    placement: TablePlacement,
 ) -> Table {
     let row_height_twips = if table.nested_tables.is_empty() {
         positioned_table_row_height_twips(table)
@@ -3454,36 +3465,23 @@ fn docx_table_from_structured_table(
         None
     };
     let border_size = table_border_size_for_pdf_rule(table.stroke_width);
-    let docx_table = table
-        .docx_table
-        .as_ref()
-        .map(|model| {
-            let model = docx_table_model_with_column_widths(model, &table.column_widths_twips);
-            let model = docx_table_model_with_cell_underlines(&model, &table.cell_underlines);
-            let model = docx_table_model_with_cell_alignments(&model, &table.cell_alignments);
-            let model = docx_table_model_with_border_size(&model, border_size);
-            docx_table_from_model_with_row_height_and_nested(
-                &model,
-                row_height_twips,
-                Some(table),
-                is_page_table,
-            )
-        })
-        .unwrap_or_else(|| {
-            let model = docx_table_model_with_column_widths(
-                &docx_table_model_from_ocr_table(&table.table),
-                &table.column_widths_twips,
-            );
-            let model = docx_table_model_with_cell_underlines(&model, &table.cell_underlines);
-            let model = docx_table_model_with_cell_alignments(&model, &table.cell_alignments);
-            let model = docx_table_model_with_border_size(&model, border_size);
-            docx_table_from_model_with_row_height_and_nested(
-                &model,
-                row_height_twips,
-                Some(table),
-                is_page_table,
-            )
-        });
+    let fallback;
+    let model = match table.docx_table.as_ref() {
+        Some(model) => model,
+        None => {
+            fallback = docx_table_model_from_ocr_table(&table.table);
+            &fallback
+        }
+    };
+    let model = docx_table_model_with_column_widths(model, &table.column_widths_twips);
+    let model = docx_table_model_with_cell_underlines(&model, &table.cell_underlines);
+    let model = docx_table_model_with_cell_alignments(&model, &table.cell_alignments);
+    let model = docx_table_model_with_border_size(&model, border_size);
+    let docx_table = docx_table_from_model_with_row_height_and_nested(
+        &model,
+        row_height_twips,
+        Some((table, placement)),
+    );
     apply_positioned_table_layout(docx_table, table, origin_x)
 }
 
@@ -3715,20 +3713,30 @@ fn docx_table_from_model_with_row_height(
     model: &DocxTableModel,
     row_height_twips: Option<f32>,
 ) -> Table {
-    docx_table_from_model_with_row_height_and_nested(model, row_height_twips, None, false)
+    docx_table_from_model_with_row_height_and_nested(model, row_height_twips, None)
 }
 
 /// 結合情報つき表モデルから子表を含めて `docx-rs` の表要素を生成する。
 fn docx_table_from_model_with_row_height_and_nested(
     model: &DocxTableModel,
     row_height_twips: Option<f32>,
-    parent: Option<&PositionedTable>,
-    is_page_table: bool,
+    positioned: Option<(&PositionedTable, TablePlacement)>,
 ) -> Table {
+    let parent = positioned.map(|(table, _)| table);
     let nested_owners = parent.map(nested_table_ownership::Ownership::new);
-    let minimums = parent
-        .filter(|table| !table.nested_tables.is_empty())
-        .and_then(|table| nested_table_row_heights::minimums(table, model, is_page_table));
+    let minimums = positioned
+        .filter(|(table, _)| !table.nested_tables.is_empty())
+        .and_then(|(table, placement)| {
+            nested_table_row_heights::minimums(
+                table,
+                model,
+                !matches!(placement, TablePlacement::Nested),
+            )
+        });
+    let allow_row_growth = positioned.is_some_and(|(table, placement)| {
+        matches!(placement, TablePlacement::Inline)
+            && native_table_text::has_room_for_editable_rows(table, model)
+    });
     let (measured_row_heights, height_rule) = match parent {
         Some(table) if !table.nested_tables.is_empty() => {
             (minimums.as_deref().unwrap_or_default(), HeightRule::AtLeast)
@@ -3774,7 +3782,11 @@ fn docx_table_from_model_with_row_height_and_nested(
                                 };
                                 (
                                     before,
-                                    docx_table_from_structured_table(child, origin, false),
+                                    docx_table_from_structured_table(
+                                        child,
+                                        origin,
+                                        TablePlacement::Nested,
+                                    ),
                                     after,
                                 )
                             })
@@ -3918,7 +3930,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                             table_cell = table_cell.add_table(docx_table_from_structured_table(
                                 nested_table,
                                 nested_table.bounds.x0,
-                                false,
+                                TablePlacement::Nested,
                             ));
                         }
                     }
@@ -3968,9 +3980,21 @@ fn docx_table_from_model_with_row_height_and_nested(
             if let Some(row_height_twips) = row_height_twips
                 && row_height_twips > 0.0
             {
-                table_row = table_row
-                    .row_height(row_height_twips)
-                    .height_rule(height_rule);
+                let rule = match (native_row, row_anchor) {
+                    (Some(native), Some(anchor))
+                        if allow_row_growth
+                            && native_table_text::can_grow_multiline_row(
+                                row,
+                                native,
+                                anchor,
+                                row_height_twips,
+                            ) =>
+                    {
+                        HeightRule::AtLeast
+                    }
+                    _ => height_rule,
+                };
+                table_row = table_row.row_height(row_height_twips).height_rule(rule);
             }
             table_row
         })
