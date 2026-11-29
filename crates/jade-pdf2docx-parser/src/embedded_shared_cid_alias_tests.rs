@@ -176,6 +176,38 @@ fn alias_parent_can_keep_the_canonical_descendant_name() {
     }
 }
 
+/// 親ごとの完成ToUnicodeは、同じCIDFont子を参照していても独立に検証する。
+#[test]
+fn distinct_type0_aliases_can_share_one_canonical_cid_child() {
+    let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
+    objects[9] = objects[9].replace("[11 0 R]", "[6 0 R]");
+    objects[10] = "<< /Type /OwnedUnused >>".into();
+    let parsed = crate::parse_pdf_bytes(
+        "owned-shared-cid-child.pdf",
+        &encode_alias_pdf(&objects, &program),
+    )
+    .unwrap();
+    assert_eq!(parsed.embedded_fonts.len(), 2);
+    for font in &parsed.embedded_fonts {
+        assert_eq!(cmap_gid(&font.bytes, 0x65e5), 1);
+        assert_eq!(cmap_gid(&font.bytes, 0x672c), 2);
+        assert_eq!(table(&font.bytes, b"hmtx"), table(&program, b"hmtx"));
+    }
+}
+
+/// 同じdescriptorへの未確認の子参照を、親の共有という理由で隠さない。
+#[test]
+fn shared_child_does_not_hide_an_unverified_descriptor_owner() {
+    let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
+    objects[9] = objects[9].replace("[11 0 R]", "[6 0 R]");
+    let parsed = crate::parse_pdf_bytes(
+        "owned-shared-child-foreign-owner.pdf",
+        &encode_alias_pdf(&objects, &program),
+    )
+    .unwrap();
+    assert!(parsed.embedded_fonts.is_empty());
+}
+
 /// 同じfamilyというだけでは、親名と正式descriptor名以外の子名を推測しない。
 #[test]
 fn unknown_descendant_name_does_not_inherit_alias_identity() {
@@ -273,12 +305,16 @@ fn public_alias_recovery_obeys_zero_font_budget() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
-    /// 子の正式名・別名表記と描画順序によらず、両親の独立したToUnicodeを保つ。
+    /// 子の正式名・別名表記・共有と描画順序によらず、各親のToUnicodeを保つ。
     #[test]
-    fn canonical_or_alias_descendant_keeps_each_parent_mapping(canonical in any::<bool>(), reverse in any::<bool>(), unicode in 0x4e00u16..0x65e5) {
+    fn canonical_or_alias_descendant_keeps_each_parent_mapping(canonical in any::<bool>(), shared_child in any::<bool>(), reverse in any::<bool>(), unicode in 0x4e00u16..0x65e5) {
         let (mut objects, program) = shared_alias_objects(2, unicode, reverse);
         if canonical {
             objects[10] = objects[10].replace("GHIJKL+OwnedCID", "ABCDEF+OwnedCID");
+        }
+        if shared_child {
+            objects[9] = objects[9].replace("[11 0 R]", "[6 0 R]");
+            objects[10] = "<< /Type /OwnedUnused >>".into();
         }
         let parsed = crate::parse_pdf_bytes("owned-descendant-name-order.pdf", &encode_alias_pdf(&objects, &program)).unwrap();
         prop_assert_eq!(parsed.embedded_fonts.len(), 2);
