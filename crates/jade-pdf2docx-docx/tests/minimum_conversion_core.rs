@@ -2351,6 +2351,77 @@ fn byte_conversion_preserves_mixed_pdf_page_sizes_in_docx_sections() {
     let _ = fs::remove_file(output_docx);
 }
 
+/// ページ末尾の表は、Wordが外側に描く下罫線とsection終端段落の高さを確保する。
+#[test]
+fn byte_conversion_reserves_page_edge_space_for_a_ruled_table() {
+    let table = "0 32 m 60 32 l S 0 16 m 60 16 l S 0 0 m 60 0 l S
+        0 0 m 0 32 l S 30 0 m 30 32 l S 60 0 m 60 32 l S
+        BT /F1 7 Tf 1 0 0 1 5 21 Tm (Top A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 21 Tm (Top B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 5 5 Tm (End A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 5 Tm (End B) Tj ET";
+    let next = b"BT /F1 11 Tf 1 0 0 1 20 140 Tm (Next source page) Tj ET";
+    let compact = table
+        .replace("0 16 m 60 16 l S", "0 8 m 60 8 l S")
+        .replace("5 5 Tm (End", "5 0.5 Tm (End");
+    let thick_bottom = table.replace("0 0 m 60 0 l S", "2 w 0 0 m 60 0 l S 1 w");
+    for (body, offset, stroke, section, expected, top) in [
+        (table, 0.0, 1.0, None, [320, 300], None),
+        (table, 0.5, 1.0, None, [320, 310], None),
+        (table, 2.0, 1.0, None, [320, 320], None),
+        (table, 0.0, 0.25, None, [320, 320], None),
+        (table, 0.0, 1.0, Some((300, 200)), [320, 280], None),
+        (table, 0.0, 1.0, Some((280, 240)), [320, 280], None),
+        (&compact, 0.0, 1.0, None, [480, 160], Some(3340)),
+        (&compact, 0.0, 1.0, Some((300, 200)), [480, 160], Some(3320)),
+        (&thick_bottom, 0.0, 1.0, None, [320, 280], None),
+        (&thick_bottom, 1.5, 1.0, None, [320, 310], None),
+    ] {
+        let input = format!("1 0 0 1 0 {offset} cm {stroke} w {body}");
+        let pdf = if let Some(next_size) = section {
+            flate_pdf_with_page_contents_base_fonts_and_page_sizes(
+                &[input.as_bytes(), next],
+                &[("F1", "Helvetica")],
+                &[(300, 200), next_size],
+            )
+        } else {
+            flate_pdf_with_page_contents(&[input.as_bytes()])
+        };
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("table-at-edge.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_edge_table", "docx");
+        fs::write(&output, docx).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+        let grid = xml
+            .split_once("<w:tbl>")
+            .unwrap()
+            .1
+            .split_once("</w:tbl>")
+            .unwrap()
+            .0;
+        let heights = grid
+            .match_indices("<w:trHeight ")
+            .map(|(start, _)| grid[start..].split_once("/>").unwrap().0.trim_end())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            heights,
+            expected.map(|height| format!("<w:trHeight w:val=\"{height}\" w:hRule=\"exact\"")),
+            "reserve the deficit only in the last row for offset={offset}, stroke={stroke}, section={section:?}"
+        );
+        assert!(grid.contains(">End A</w:t>") && grid.contains(">End B</w:t>"));
+        if let Some(top) = top {
+            assert!(
+                xml.contains(&format!("<w:pgMar w:top=\"{top}\"")),
+                "a tight final row keeps its height and borrows 1pt of empty top margin"
+            );
+        }
+        if section.is_some() {
+            assert!(xml.contains(">Next source page</w:t>"));
+            assert_eq!(xml.matches("<w:sectPr>").count(), 2);
+        }
+    }
+}
+
 /// 原本一行の字面を、Wordが水平に予約する罫線幅の内側へ納める。
 #[test]
 fn byte_conversion_keeps_a_source_line_inside_the_cell_rules() {

@@ -64,7 +64,7 @@ pub(super) fn apply(
 }
 
 /// 出力モデルの物理行を足し合わせ、結合開始セルも新しい行高と罫線内に収まるかを確認する。
-fn model_cells_fit(
+pub(super) fn model_cells_fit(
     model: &DocxTableModel,
     native_cells: &[Vec<Option<native_table_text::Cell>>],
     heights: &[f32],

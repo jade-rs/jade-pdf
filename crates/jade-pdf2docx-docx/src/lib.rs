@@ -116,6 +116,7 @@ mod page_column_isolation_tests;
 mod page_end;
 mod page_ocr;
 mod page_ocr_budget;
+mod page_table_bottom;
 mod positioned_ocr;
 mod region_ocr;
 mod whole_page_ocr;
@@ -861,9 +862,10 @@ fn build_structured_docx_with_image_payloads(
     let needs_source_table_page_origins = recognized.is_empty()
         && region_lines.is_empty()
         && pages.len() > 1
-        && positioned_tables
+        && (positioned_tables
             .iter()
-            .any(|table| !table.source_cell_runs.is_empty());
+            .any(|table| !table.source_cell_runs.is_empty())
+            || page_table_bottom::needs_sections(parsed, positioned_tables, &pages));
     if can_restore_multi_page_text_columns || needs_source_table_page_origins {
         return build_multi_page_text_column_docx(
             parsed,
@@ -1267,9 +1269,24 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 previous_line = Some(line);
                 previous_nonparagraph_bottom_y = None;
             }
-            StructuredBlock::Table { table, .. } => {
+            StructuredBlock::Table { mut table, .. } => {
                 previous_line = None;
                 let placement = adjacent_tables[block_index];
+                if placement.is_none()
+                    && text_column_layout.is_none()
+                    && block_index + 1 == block_count
+                {
+                    let top_allowance = if block_index == 0 {
+                        thin_table_rule_height_adjustment(table.stroke_width)
+                    } else {
+                        0.0
+                    };
+                    page_table_bottom::reserve(
+                        &mut table,
+                        top_allowance,
+                        section_refs.page_end.is_some(),
+                    );
+                }
                 previous_nonparagraph_bottom_y =
                     Some(placement.map(|p| p.bottom).unwrap_or_else(|| {
                         let bounds = positioned_table_layout_bounds(&table);
@@ -1650,6 +1667,15 @@ fn structured_page_layout(
         (display_height - max_y - stroke_adjustment + text_bearing_adjustment).max(0.0),
     )
     .unwrap_or(0);
+    let top = top
+        - page_table_bottom::additional_top_allowance(
+            parsed,
+            positioned_tables,
+            page,
+            chrome,
+            stroke_adjustment,
+            top,
+        );
     let margin = PageMargin::new()
         .top(top)
         .left(left)
