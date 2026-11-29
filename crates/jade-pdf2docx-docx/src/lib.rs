@@ -4581,39 +4581,55 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     let strict_components = split_graphics_into_components_with_tolerance(&page_graphics, 0.0);
     let table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
     let grid_graphics = table_rules.for_table_geometry(parsed, &strict_components);
+    let loose_components = split_graphics_into_components_with_tolerance(
+        &grid_graphics,
+        GRAPHIC_COMPONENT_JOIN_TOLERANCE_PT,
+    );
+    let same_components = strict_components == loose_components;
+    let single_page_component = matches!(loose_components.as_slice(), [component]
+        if component.as_slice() == grid_graphics.as_ref());
     let loose_component_candidates = positioned_table_candidates_from_graphic_components(
         parsed,
         page,
-        split_graphics_into_components_with_tolerance(
-            &grid_graphics,
-            GRAPHIC_COMPONENT_JOIN_TOLERANCE_PT,
-        ),
+        loose_components,
         &table_rules,
         table_text,
     );
-    let strict_component_candidates = positioned_table_candidates_from_graphic_components(
-        parsed,
-        page,
-        strict_components,
-        &table_rules,
-        table_text,
-    );
-    let loose_nested_component_tables =
-        component_tables_with_nested_parents(&loose_component_candidates);
-    let strict_nested_component_tables =
-        component_tables_with_nested_parents(&strict_component_candidates);
-    let strict_nested_score = nested_parent_gain(
-        &strict_component_candidates,
-        &strict_nested_component_tables,
-    ) + nested_candidate_pair_count(&strict_component_candidates);
-    let loose_nested_score =
-        nested_parent_gain(&loose_component_candidates, &loose_nested_component_tables)
-            + nested_candidate_pair_count(&loose_component_candidates);
-    let component_candidates = if strict_nested_score > loose_nested_score {
-        strict_component_candidates
-    } else {
+    let component_candidates = if same_components {
         loose_component_candidates
+    } else {
+        let strict_component_candidates = positioned_table_candidates_from_graphic_components(
+            parsed,
+            page,
+            strict_components,
+            &table_rules,
+            table_text,
+        );
+        let strict_nested_component_tables =
+            component_tables_with_nested_parents(&strict_component_candidates);
+        let loose_nested_component_tables =
+            component_tables_with_nested_parents(&loose_component_candidates);
+        let strict_nested_score = nested_parent_gain(
+            &strict_component_candidates,
+            &strict_nested_component_tables,
+        ) + nested_candidate_pair_count(&strict_component_candidates);
+        let loose_nested_score =
+            nested_parent_gain(&loose_component_candidates, &loose_nested_component_tables)
+                + nested_candidate_pair_count(&loose_component_candidates);
+        if strict_nested_score > loose_nested_score {
+            strict_component_candidates
+        } else {
+            loose_component_candidates
+        }
     };
+    // 全罫線と同じ単独成分から支持済みの一表を得た場合、ページ候補の再計算で列は増えない。
+    if same_components
+        && single_page_component
+        && let [table] = component_candidates.as_slice()
+        && positioned_table_is_supported_graphic_table(table)
+    {
+        return component_candidates;
+    }
     let component_tables = component_candidates
         .iter()
         .filter(|table| positioned_table_is_supported_graphic_table(table))
@@ -5147,6 +5163,12 @@ fn infer_positioned_table_from_graphics(
     )
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 同一ページの罫線候補から表を組み立てた回数。
+    static GRAPHIC_TABLE_INFERENCE_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 指定 graphics 群を位置付き `OcrTable` へ変換する。
 fn infer_positioned_table_from_graphics_with_table_text(
     parsed: &ParsedDocument,
@@ -5155,6 +5177,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
     table_rules: &body_table_rules::TableRules<'_>,
     table_text: &native_table_text::TableTextSource<'_>,
 ) -> Option<PositionedTable> {
+    #[cfg(test)]
+    GRAPHIC_TABLE_INFERENCE_PASSES.with(|passes| passes.set(passes.get() + 1));
     let horizontal = page_graphics
         .iter()
         .map(|graphic| normalized_bounds(graphic.bounds))
