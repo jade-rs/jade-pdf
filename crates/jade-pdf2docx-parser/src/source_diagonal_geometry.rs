@@ -275,7 +275,7 @@ mod tests {
         let state = |matrix, width| State {
             matrix,
             width,
-            text: super::rule_text::State::initial(),
+            text: super::super::rule_text::State::initial(),
             cap: Some(2),
             fill: Default::default(),
             paint: Default::default(),
