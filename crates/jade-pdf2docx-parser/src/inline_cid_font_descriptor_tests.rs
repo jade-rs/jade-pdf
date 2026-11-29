@@ -303,7 +303,10 @@ fn inline_program_requires_four_byte_table_alignment() {
     }
     let head = table_offset(&font, b"head");
     font[head + 8..head + 12].fill(0);
-    let adjustment = 0xb1b0afbau32.wrapping_sub(checksum(&font));
+    // head自体も非整列なので、全体wordへ跨るfieldのbyte位置を補って調整する。
+    let adjustment = 0xb1b0afbau32
+        .wrapping_sub(checksum(&font))
+        .rotate_left(((head + 8) % 4 * 8) as u32);
     font[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
     assert_eq!(checksum(&font), 0xb1b0afba);
     let parsed = crate::parse_pdf_bytes(
