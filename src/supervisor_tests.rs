@@ -253,13 +253,9 @@ fn assert_unresponsive_supervisor(output_setup_error: bool) {
         debug: false,
         ocr: None,
         memory: None,
-        // 準備失敗のケースは、子の起動・要求通知より先の短い期限を避ける。
+        // 監督と子のPIDを保存してから期限を迎えられるよう、起動の猶予を確保する。
         // 無応答の回収期限とfixture全体の5秒上限は引き続き検査する。
-        timeout: if output_setup_error {
-            Duration::from_secs(2)
-        } else {
-            Duration::from_millis(500)
-        },
+        timeout: Duration::from_secs(2),
     };
     let started = Instant::now();
     let limit = request.timeout;
