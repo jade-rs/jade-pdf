@@ -271,6 +271,49 @@ fn text_revalidation_removes_an_uncovered_visible_character() {
     budget.check().unwrap();
 }
 
+/// 再構築しない経路では、table checksumが正しくても全体調整値の破損を保存しない。
+#[test]
+fn inline_program_requires_original_whole_font_checksum() {
+    let mut font = program();
+    let head = table_offset(&font, b"head");
+    font[head + 8] ^= 1;
+    assert_ne!(checksum(&font), 0xb1b0afba);
+    let parsed = crate::parse_pdf_bytes(
+        "owned-inline-checksum.pdf",
+        &pdf("OwnedDirect", &font, &[], &[]),
+    )
+    .unwrap();
+    assert!(parsed.embedded_fonts.is_empty());
+}
+
+/// 全tableのpayloadとchecksumを保っても、非整列のstandalone programは採用しない。
+#[test]
+fn inline_program_requires_four_byte_table_alignment() {
+    let original = program();
+    let count = usize::from(u16::from_be_bytes(original[4..6].try_into().unwrap()));
+    let directory_end = 12 + count * 16;
+    let mut font = original[..directory_end].to_vec();
+    font.push(0);
+    font.extend_from_slice(&original[directory_end..]);
+    for index in 0..count {
+        let at = 12 + index * 16 + 8;
+        let offset = u32::from_be_bytes(font[at..at + 4].try_into().unwrap());
+        assert_eq!(offset % 4, 0);
+        font[at..at + 4].copy_from_slice(&(offset + 1).to_be_bytes());
+    }
+    let head = table_offset(&font, b"head");
+    font[head + 8..head + 12].fill(0);
+    let adjustment = 0xb1b0afbau32.wrapping_sub(checksum(&font));
+    font[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
+    assert_eq!(checksum(&font), 0xb1b0afba);
+    let parsed = crate::parse_pdf_bytes(
+        "owned-inline-unaligned.pdf",
+        &pdf("OwnedDirect", &font, &[], &[]),
+    )
+    .unwrap();
+    assert!(parsed.embedded_fonts.is_empty());
+}
+
 proptest! {
     #![proptest_config(proptest::test_runner::Config::with_cases(32))]
     /// 任意のASCII familyでも直接descriptorの同じ元programと字形を保持する。
