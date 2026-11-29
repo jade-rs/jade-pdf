@@ -3,6 +3,7 @@ import path from 'node:path';
 import fs from 'node:fs/promises';
 import {createHash} from 'node:crypto';
 import {spawnSync} from 'node:child_process';
+import {restrictRevisionPairs} from './revision_pairs.mjs';
 
 export async function loadPageRevisionGold(root,ref) {
   const file=path.resolve(root,ref.path);
@@ -21,13 +22,20 @@ export async function loadPageRevisionGold(root,ref) {
   return gold;
 }
 
+// 独立検証器へ渡す原本と差分を組み立てる。
+export function pageRevisionInput(gold,diff) {
+  return {gold,diff:restrictRevisionPairs(gold,diff)};
+}
+
 export function checkPageRevision(root,gold,diff) {
   // 有限の原文範囲監査でも、低速なCIでは30秒を超える。CLI取得と同じ
   // 120秒を認め、gold側の文字数・候補数・計算量上限と正誤判定は保持する。
+  const input=JSON.stringify(pageRevisionInput(gold,diff));
   const run=spawnSync('python3',[path.join(root,'tools/audit_page_revision.py'),'--check-json'],
-    {input:JSON.stringify({gold,diff}),encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024});
+    {input,encoding:'utf8',timeout:120000,maxBuffer:4*1024*1024});
   if(![0,1].includes(run.status)||!run.stdout.trim())
-    throw new Error('Independent page checker failed: '+(run.stderr||String(run.error)).slice(0,2000));
+    throw new Error(`Independent page checker failed (${Buffer.byteLength(input)} input bytes): `+
+      (run.stderr||String(run.error)).slice(0,2000));
   const result=JSON.parse(run.stdout);
   if(result.passed!==(run.status===0)) throw new Error('Page checker status disagrees with evidence');
   return result;
