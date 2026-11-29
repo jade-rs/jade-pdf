@@ -31,10 +31,9 @@ def fetch(entry, destination, offline=False):
         raise ValueError(f"{path}: checksum mismatch; remove the corrupt cache and retry")
     if offline:
         raise FileNotFoundError(f"{path}: missing in offline mode")
-    request = urllib.request.Request(
-        entry["url"], headers={"User-Agent": "jade-pdf-corpus/1"}
-    )
-    for attempt in range(2):
+    primary = entry["url"]
+    for attempt, url in enumerate((primary, entry.get("mirror_url", primary))):
+        request = urllib.request.Request(url, headers={"User-Agent": "jade-pdf-corpus/1"})
         try:
             with urllib.request.urlopen(request, timeout=45) as response:
                 data = response.read(MAX_BYTES + 1)

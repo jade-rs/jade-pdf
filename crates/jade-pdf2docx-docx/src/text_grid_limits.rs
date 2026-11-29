@@ -4,8 +4,8 @@ use super::ParsedTextElement;
 /// 長文ページを反復列だけで巨大表に誤分類しないための断片数境界。
 const FRAGMENT_LIMIT: usize = 120;
 
-/// 反復列から表を推定しない行数境界。
-const ROW_LIMIT: usize = 25;
+/// 通常の反復列から表を推定する最大行数。
+pub(super) const MAX_ROWS: usize = 24;
 
 /// 反復列から表を推定できる断片群を構築する。
 pub(super) fn fragments<'a>(
@@ -17,6 +17,14 @@ pub(super) fn fragments<'a>(
 
 /// 座標の昇順または降順で、次の断片が属しうる最後の行だけを比較する。
 pub(super) fn sorted_rows(texts: Vec<&ParsedTextElement>) -> Option<Vec<Vec<&ParsedTextElement>>> {
+    rows_with_limit(texts, MAX_ROWS)
+}
+
+/// 先頭断片から4pt以内を同じ行としてまとめ、指定行数を超えた時点で中止する。
+pub(super) fn rows_with_limit<'a>(
+    texts: impl IntoIterator<Item = &'a ParsedTextElement>,
+    max_rows: usize,
+) -> Option<Vec<Vec<&'a ParsedTextElement>>> {
     let mut rows: Vec<Vec<&ParsedTextElement>> = Vec::new();
     for text in texts {
         if let Some(row) = rows
@@ -25,7 +33,7 @@ pub(super) fn sorted_rows(texts: Vec<&ParsedTextElement>) -> Option<Vec<Vec<&Par
         {
             row.push(text);
         } else {
-            if rows.len() == ROW_LIMIT - 1 {
+            if rows.len() == max_rows {
                 return None;
             }
             rows.push(vec![text]);

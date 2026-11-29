@@ -54,6 +54,27 @@ class FetchTests(unittest.TestCase):
         self.assertEqual((self.root / 'fixture.pdf').read_bytes(), self.data)
         self.assertFalse((self.root / 'fixture.pdf.part').exists())
 
+    def test_timeout_uses_the_configured_mirror_and_installs_verified_bytes(self):
+        mirror = 'https://archive.example.invalid/fixture.pdf'
+        entry = dict(self.entry, mirror_url=mirror)
+        error = urllib.error.URLError(TimeoutError('connect timed out'))
+        with patch('urllib.request.urlopen', side_effect=[error, io.BytesIO(self.data)]) as opening:
+            fetch(entry, self.root)
+        self.assertEqual([call.args[0].full_url for call in opening.call_args_list],
+                         [self.entry['url'], mirror])
+        self.assertTrue(all(call.kwargs == dict(timeout=45) for call in opening.call_args_list))
+        self.assertEqual((self.root / 'fixture.pdf').read_bytes(), self.data)
+
+    def test_mirror_keeps_the_primary_hash_pin(self):
+        entry = dict(self.entry, mirror_url='https://archive.example.invalid/fixture.pdf')
+        error = urllib.error.URLError(TimeoutError('connect timed out'))
+        changed = self.data.replace(b'test', b'fail')
+        with patch('urllib.request.urlopen', side_effect=[error, io.BytesIO(changed)]) as opening:
+            with self.assertRaisesRegex(ValueError, 'unexpected PDF'):
+                fetch(entry, self.root)
+        self.assertEqual(opening.call_args.args[0].full_url, entry['mirror_url'])
+        self.assertEqual(list(self.root.iterdir()), [])
+
     def test_read_timeout_closes_response_and_restarts_download(self):
         response = MagicMock()
         response.__enter__.return_value = response
