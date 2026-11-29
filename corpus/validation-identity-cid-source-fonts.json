@@ -1,55 +1,166 @@
 {
-  "time_utc": "2026-11-29T12:16:17.170946+00:00",
-  "head": "b3e8b7896d36a7a6ece593bcbc47114c3577115d",
+  "time_utc": "2026-11-29T12:47:00.853124+00:00",
+  "head": "5064e87be10b7febdc6dd4590fba6be87bfa3faf",
+  "parent_source201": "201f92f0ff9943d238eac3f8eb295e89d7204681",
   "Rust_files": 880,
   "full_default": {
-    "passed": 2962,
+    "passed": 2965,
     "failed": 0,
     "ignored": 42,
     "groups": 190,
-    "receipt_sha256": "312ea2bc537108fd59777d03e6c76f2c43ecb8a1595e8929b76ed6681ef5791e",
-    "log_sha256": "3b8f9d7a3daf1d21eb08779fef80bf96b7f1afc0a12335ed6dd7ab14e76ba165"
+    "receipt_sha256": "7bd202c1cac2f42c298d9e0e6c2706984e635e61c459def84fd999e4237690e1",
+    "log_sha256": "bbabed53f9717b9dfae8ba5fe5c71ce4867b2ce154fe782ef8fa7becfc541a72"
   },
-  "executed_source_history": {
-    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/executed-source-history-v1/receipt.json",
-    "sha256": "3bb180fa045258fa4d7493c8b309769de634ed306084eb43682705424d4b0c17",
-    "source_archives": 11,
-    "executions": 16
+  "CID_tests": 15,
+  "CID_property_tests": 5,
+  "property_cases_each": 32,
+  "all_features_all_targets_compilation_passed": true,
+  "format_and_fixture_hygiene_passed": true,
+  "executed_source_history_sha256": "4a021a6172f43b5876c6661f35933db063cb9c2735536201c48ccab411d5ce5d",
+  "executions": 24,
+  "source_archives": 13,
+  "source_archive_sha256": "3dd65ab8df4dc4766e89e6d57cfc0f6ec88ea6d5e521c9c632e0ab50d8bb87ef",
+  "sequential10_phase_receipt_sha256": "a29241e86552a049f4605850eb83bfc9138b03b0867e12e8b319615aa313c53b",
+  "native": {
+    "receipt_sha256": "7e18d5702e8fea3285e1a4fa088b0d84c0f99329c7e8589c62b1d78d49795f1d",
+    "outcomes": 252,
+    "success": 222,
+    "rejected": 30,
+    "payload_changes": [
+      {
+        "id": "Statistics-Japan-CPI-2026-10",
+        "mode": "default"
+      },
+      {
+        "id": "Statistics-Japan-Labour-Recent-Trends-2026-09",
+        "mode": "default"
+      },
+      {
+        "id": "Kanpo-public-article-guide",
+        "mode": "default"
+      }
+    ]
   },
-  "known_Kanpo": {
-    "source_sha256": "70d9b514d2d24aa18d4d6707b3ed91b990d11ae477086f430010cf3123400d77",
-    "original52_gold_sha256": "a8ab7ce04b409134d3a2bd61fb74a1aca974fd761cd9099c7f0ba3e9c39f5815",
-    "products_receipt_sha256": "8e2a5d1907109e3d4dde2a65dcee710dc44a52951402515a724fda19f3331c86",
-    "font_proof_receipt_sha256": "a09168aa1d17646c7324ca6b5fd3da62cad4512f17495a59ab7e512701ab7e59",
-    "audit_receipt_sha256": "590e17a7ed9f07dc871a80856eb08eccfe8ad5f7e3ced551427240773d269d23",
-    "native_DOCX_sha256": "8ea3426ed0bb672948d568658e7b36dab688f11cc5e7ecc4d7d0fdc440289420",
-    "source_program_sha256": "d720cd549e9a8a21590e3ad3a6f634bffae7cfce9f70eca776374f280d9b3c22",
-    "output_program_sha256": "e218d177ad0c15fdfb39e51d1c29a05ad91a004219a91740754383b18c9dcfc5",
-    "all349_gids_preserved": true,
-    "all_original_tables_preserved_except_head_checksum": true,
-    "visible_source_CJK_font_glyphs": 1591,
-    "source_and_output_page_nonwhite": [
-      1121,
-      501
-    ],
-    "fresh_original52": {
-      "verified_pass": 40,
-      "unmet": 11,
-      "unverified": 1
+  "browsers": [
+    {
+      "engine": "chromium",
+      "receipt_sha256": "1ea9189a4287d1aff3b9cf99e8bd553bdee469a0a6baf6219fa12c02b9e2a23b",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all130_inspections_exact_source201": true,
+      "payload_changes": [
+        {
+          "id": "Statistics-Japan-CPI-2026-10",
+          "mode": "default"
+        },
+        {
+          "id": "Statistics-Japan-Labour-Recent-Trends-2026-09",
+          "mode": "default"
+        }
+      ]
     },
-    "historical40pass9unmet3unverified_preserved": true,
-    "all4_output_pages_and2_source_pages_individually_viewed": true,
-    "native_strict_encrypted_rejection_preserved": true
+    {
+      "engine": "webkit",
+      "receipt_sha256": "ea746b37b693f10256f9b161ab6ea6886797f30f3e48250c9c8cb939385728b7",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all130_inspections_exact_source201": true,
+      "payload_changes": [
+        {
+          "id": "Statistics-Japan-CPI-2026-10",
+          "mode": "default"
+        },
+        {
+          "id": "Statistics-Japan-Labour-Recent-Trends-2026-09",
+          "mode": "default"
+        }
+      ]
+    }
+  ],
+  "fixed_outcomes": 772,
+  "success_outputs": 666,
+  "expected_rejections": 106,
+  "all772_status_exact_source201": true,
+  "RAW_or_error_results_exact_source201": 765,
+  "changed_outcomes": 7,
+  "changed_source_PDFs": 3,
+  "changed_candidate_DOCX_unique": 4,
+  "six_original_font_program_proofs": {
+    "receipt_sha256": "b9a60a76e95119b29a9a0844e9da29c3fca5fcbb83909b92a5d0607b5f623240",
+    "fonts": 6,
+    "Unicode_CID_gid_mappings": 711,
+    "all_original_tables_preserved_except_head_checksum": true,
+    "only_cmap_added": true,
+    "all_gids_and_embedding_permissions_preserved": true
   },
-  "initial_candidate095_RAW_identical_parent_and_held": true,
-  "packed_source_alignment_failure_diagnosed_with_new_semantic_Red_then_Green": true,
-  "three_incomplete_analysis_driver_attempts_retained_not_qualified": true,
-  "fixed772_pending": true,
-  "all_features_check_pending": true,
-  "Microsoft_Word_verified": false,
+  "source_font_nonwhite_glyph_records_in_native": {
+    "Statistics-Japan-CPI-2026-10": {
+      "NHJKGN+MS-PGothic": 26,
+      "NHJKIO+MS-Mincho": 892
+    },
+    "Statistics-Japan-Labour-Recent-Trends-2026-09": {
+      "LFBEGG+MS-Mincho": 163,
+      "LFKPBC+MS-Gothic": 7,
+      "LFLAIK+MS-PMincho": 102
+    },
+    "Kanpo-public-article-guide": {
+      "ITYWUS+MS-PGothic": 1591
+    }
+  },
+  "changed_render_review": {
+    "receipt_sha256": "fc3c4d09fd470d3ec466ff84c640ecfd8ec27757c77dce2ff717d17f05e4780d",
+    "all70_pages_bound_to27_individually_viewed_PNGs": true,
+    "Kanpo_RAW_exact_prior_reviewed_b3_pair": true,
+    "all_changed_editable_text_and_table_owners_exact_parent201": true
+  },
+  "W3C_known12": {
+    "receipt_sha256": "7af64ff94b1793824ae4945eb37e6cd3b520174bc3952595e763c6622d10205a",
+    "all_source201_RAW_bytes_preserved": true,
+    "known_original125_and193_reviews_inherited_by_RAW_identity": true,
+    "no_new_renderer_score_claimed": true
+  },
+  "original_golds": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-japanese-cpi-table-holdout/jade-pdf/corpus/wasm-runtime/japanese-cpi-table-holdout-qualification/official-source-before-any-product/original-source-gold-before-any-product.json",
+      "sha256": "bbbb44065fe0e7c40d1755c0e200e36ed01457b8a19c37638a0c5490570e67f4",
+      "original_criteria": 107,
+      "first_scores_NOT_relabelled": true
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-japanese-labour-trends-holdout/jade-pdf/corpus/wasm-runtime/japanese-labour-trends-holdout-qualification/original-source-before-first-conversion/original-source-gold-before-any-product.json",
+      "sha256": "2d3be17a60b9dc91a20acc863ec3d3cfc2439160b4175dc4d72bb7c70652fdd2",
+      "original_criteria": 57,
+      "first_scores_NOT_relabelled": true
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-page-viewport-text-baselines/jade-pdf/corpus/wasm-runtime/kanpo-public-article-guide-before-any-product-20261126/original-source-gold-before-any-product.json",
+      "sha256": "a8ab7ce04b409134d3a2bd61fb74a1aca974fd761cd9099c7f0ba3e9c39f5815",
+      "original_criteria": 52,
+      "first_scores_NOT_relabelled": true
+    }
+  ],
+  "original_CPI107_and_Labour57_NOT_rescored": true,
+  "known_whole_document_failures": [
+    "CPI12 source pages remain16, including a blank page",
+    "CPI plotted curves remain absent and250 source characters remain unrendered",
+    "CPI merged/misaligned table headers and row/column layout remain",
+    "Labour2 source pages remain3; vector graph absent and inherited right/bottom clipping remains",
+    "Kanpo4 diagonals, exact font-size classes and source anchors remain unmet"
+  ],
+  "qualified_parent_manifest_sha256": "14bc8de5cedc819b6bead6417e1968cb96393eeccceb1f7fcf9306d0ecc4b65d",
+  "qualified_parent_files_rehashed": 4885,
+  "old_b3_native_as_of_manifest_sha256": "995f4a17a361a8c9d1c1ef0a4736327e3029d05b5fde9852b15d424e7dcb8e54",
+  "failed_or_incomplete_driver_attempts_retained_and_NOT_counted_as_tests": true,
+  "working_tree_documentation_update_pending": true,
+  "local_component_validation_complete": true,
+  "remote_CID_PR_not_yet_published": true,
+  "remote_CI_pending": true,
   "component_qualified": false,
+  "Microsoft_Word_verified": false,
   "whole_document_accepted": false,
   "production_ready": false,
-  "local_as_of_receipt_sha256": "cd96ca1f9b1ccc155e122d4b055352f4708e40ddf98f5ce1f6b63f3aeb2a54a6",
+  "local_as_of_receipt_sha256": "7ab381713b6814a29fc258a59b608548b1608bf18c324e68e7fb6a91419efc71",
   "local_evidence_root": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification"
 }
