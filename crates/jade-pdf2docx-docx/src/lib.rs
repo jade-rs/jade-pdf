@@ -1960,18 +1960,30 @@ fn pdf_points_to_indent_twips(points: f32) -> Option<i32> {
     Some((points * 20.0).round() as i32)
 }
 
-/// PDF text element を page ごとの表示行へ復元する。
+/// PDF text elementを表示行へ復元し、既存のpreviewと表推定用の読順を保つ。
 fn text_lines_by_page_from_pdf_text_elements(
     parsed: &ParsedDocument,
     positioned_tables: &[PositionedTable],
 ) -> Vec<StructuredTextPage> {
-    text_lines_with_source_layout(
+    let mut pages = text_lines_with_source_layout(
         parsed,
         positioned_tables,
         false,
         None,
         &SourceCharacterSpacing::default(),
-    )
+    );
+    let table_pages: BTreeSet<_> = positioned_tables.iter().map(|table| table.page).collect();
+    for page in &mut pages {
+        if !table_pages.contains(&page.page) {
+            page.lines = order_text_lines_for_layout(
+                parsed,
+                page.page,
+                std::mem::take(&mut page.lines),
+                page.column_rule_x,
+            );
+        }
+    }
+    pages
 }
 
 /// 本文の行推定に使う、元のページに属する要素。
@@ -2186,11 +2198,7 @@ fn text_lines_with_source_layout<'a>(
                 })
                 .filter(|line| !is_pdf_page_number_line(parsed, page, line))
                 .collect::<Vec<_>>();
-            let lines = if has_tables {
-                lines
-            } else {
-                order_text_lines_for_layout(parsed, page, lines, column_rule_x)
-            };
+            // DOCX本文は原本の行順を保持し、実段組が採用された区間だけを出力時に並べ替える。
             (!lines.is_empty() || has_tables || has_images).then_some(StructuredTextPage {
                 page,
                 lines,
