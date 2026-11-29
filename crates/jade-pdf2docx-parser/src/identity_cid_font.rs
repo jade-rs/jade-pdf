@@ -85,12 +85,27 @@ pub(crate) fn for_type0<'a>(
         // Wordのfamily名だけでは別descriptorのprogramや対応表を選び分けられない。
         if candidate != descriptor
             && metadata::has_type(body, b"FontDescriptor")
-            && metadata::value(body, b"FontName").is_some_and(|other| same_name(other, font_name))
+            && metadata::entries(body).is_some_and(|entries| {
+                entries
+                    .filter(|(key, _)| syntax::name_is(key, b"FontName"))
+                    .any(|(_, other)| same_word_name(other, font_name))
+            })
         {
             return None;
         }
         if !metadata::has_type(body, b"Font") {
             continue;
+        }
+        // 他descriptorの共有aliasも、FontDescriptorの代表名だけでは見つからない。
+        if candidate != number
+            && candidate != child
+            && metadata::entries(body).is_some_and(|entries| {
+                entries
+                    .filter(|(key, _)| syntax::name_is(key, b"BaseFont"))
+                    .any(|(_, other)| same_word_name(other, font_name))
+            })
+        {
+            return None;
         }
         if metadata::value(body, b"FontDescriptor")
             .and_then(metadata::reference_with_generation)
@@ -204,6 +219,16 @@ pub(crate) fn unique(dictionary: &[u8], keys: &[&[u8]]) -> bool {
 
 /// 名前を配列へ複製せず復号し、不正escape同士も同じ名前と見なさない。
 pub(crate) fn same_name(left: &[u8], right: &[u8]) -> bool {
+    compare_names(left, right, false)
+}
+
+/// PDF名を復号し、WordのASCII大文字小文字の違いだけでは別書体と見なさない。
+pub(crate) fn same_word_name(left: &[u8], right: &[u8]) -> bool {
+    compare_names(left, right, true)
+}
+
+/// 未信頼の名前を追加確保せず走査し、不正escapeを一致と読み替えない。
+fn compare_names(left: &[u8], right: &[u8], ignore_case: bool) -> bool {
     let mut a = syntax::Lexer {
         bytes: left,
         cursor: 0,
@@ -224,7 +249,11 @@ pub(crate) fn same_name(left: &[u8], right: &[u8]) -> bool {
     let mut b = crate::metadata_names::name_bytes(b_name);
     loop {
         match (a.next(), b.next()) {
-            (Some(Some(a)), Some(Some(b))) if a == b => (),
+            (Some(Some(a)), Some(Some(b)))
+                if a == b || ignore_case && a.eq_ignore_ascii_case(&b) =>
+            {
+                ()
+            }
             (None, None) => return true,
             _ => return false,
         }
