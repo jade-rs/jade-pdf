@@ -29,13 +29,21 @@ pub(super) fn retain_actual_subset_coverage(
         }
         font.font_name.as_bytes().get(6) != Some(&b'+')
             || sfnt_embedding_permission(&font.bytes) != SfntEmbeddingPermission::Allowed
-            || crate::font_validation::subset_unicode_cmap_is_complete(&font.bytes)
-            || crate::font_validation::subset_unicode_cmap_covers_actual_text(
-                budget,
-                &font.bytes,
-                &font.font_name,
-                texts,
-            )
+            || if crate::font_validation::subset_unicode_cmap_is_complete(&font.bytes) {
+                crate::font_validation::complete_unicode_cmap_covers_actual_text(
+                    budget,
+                    &font.bytes,
+                    &font.font_name,
+                    texts,
+                )
+            } else {
+                crate::font_validation::subset_unicode_cmap_covers_actual_text(
+                    budget,
+                    &font.bytes,
+                    &font.font_name,
+                    texts,
+                )
+            }
     });
 }
 
@@ -178,7 +186,7 @@ fn collect(
     Some(fonts)
 }
 
-/// 既存の許可・subset検査を保ち、確認済みsymbolic Macだけ明示Unicode対応を復元する。
+/// 既存の許可・subset検査を保ち、確認済みsymbolic MacとIdentity CIDの対応だけを復元する。
 fn reusable<'a>(
     budget: &DecodeBudget,
     name: &str,
