@@ -236,6 +236,7 @@ mod tests {
                         text: text.clone(),
                         style: Default::default(),
                     }],
+                    tab_baseline: None,
                     split_from_row: false,
                     text: text.clone(),
                 }],

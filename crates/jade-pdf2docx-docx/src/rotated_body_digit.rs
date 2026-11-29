@@ -98,6 +98,7 @@ mod tests {
             right_x: digit.bounds.x1,
             alignment: ParagraphAlignment::Left,
             runs: Vec::new(),
+            tab_baseline: None,
             split_from_row: false,
             text: "2".into(),
         };

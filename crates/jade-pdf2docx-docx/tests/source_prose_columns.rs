@@ -303,6 +303,10 @@ fn rejected_column_candidate_keeps_horizontal_row_order() {
             ));
         }
     }
+    text.push_str(
+        " BT /F1 10 Tf 32 160 Td (Left axis mark) Tj ET \
+          BT /F1 10 Tf 332 158 Td (Right axis mark) Tj ET",
+    );
     let xml = document(&pdf(&text, "612 792", "Courier"));
     let (tables, _, columns, body) = properties(&xml);
     assert_eq!(tables, 0);
@@ -322,6 +326,12 @@ fn rejected_column_candidate_keeps_horizontal_row_order() {
             next += offset + label.len();
         }
     }
+    assert_eq!(
+        xml.matches("<w:tab />").count(),
+        27,
+        "only the rows with a shared baseline use editable Word tabs"
+    );
+    assert_eq!(xml.matches(r#"w:pos="6000""#).count(), 27);
 }
 
 /// 表の罫線に接する区切りは、独立した段間の根拠に使わない。

@@ -182,6 +182,7 @@ pub(super) fn structured_line(
             text: text.clone(),
             style: StructuredTextStyle::default(),
         }],
+        tab_baseline: None,
         split_from_row: false,
         text,
     }
