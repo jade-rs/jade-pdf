@@ -83,12 +83,23 @@ fn lower_table_rules_do_not_shift_page_top_anchored_by_text() {
     assert_eq!(section_top_twips(&thin), section_top_twips(&normal));
 }
 
-/// 表の上罫線がページ上端を決めるときは従来の細線補正を保持する。
+/// 表がflow上端を決め、表外にも本文があるときは従来の細線補正を保持する。
 #[test]
 fn table_at_page_top_keeps_thin_rule_adjustment() {
-    let normal = xml(&font_controlled("", "", "Helvetica", 10., 1.));
-    let thin = xml(&font_controlled("", "", "Helvetica", 10., 0.5));
+    let body = "BT /F 10 Tf 72 500 Td (Body below table) Tj ET";
+    let normal = xml(&font_controlled("", body, "Helvetica", 10., 1.));
+    let thin = xml(&font_controlled("", body, "Helvetica", 10., 0.5));
     assert_eq!(section_top_twips(&thin) + 20, section_top_twips(&normal));
+}
+
+/// 独立した確認済み表では、原本の罫線中心と実際のWord罫線半幅から上端を決める。
+#[test]
+fn isolated_verified_table_uses_source_border_centres() {
+    for (width, expected_top) in [(1., 2825), (0.5, 2830)] {
+        let document = xml(&font_controlled("", "", "Helvetica", 10., width));
+        // 原本上辺650.25pt、紙高792pt。Word原点は中心から半罫線だけ外側。
+        assert_eq!(section_top_twips(&document), expected_top);
+    }
 }
 
 /// 縦に結合されたセルも、全文が収まると確認できれば原本の行高に細線補正を加えない。
