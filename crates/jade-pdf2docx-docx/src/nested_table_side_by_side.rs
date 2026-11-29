@@ -186,7 +186,11 @@ pub(crate) fn layout(
     let middle = positioned_caption_paragraphs(&[], b.x0, top, Some(b.y1))?
         .into_iter()
         .fold(middle, TableCell::add_paragraph)
-        .add_table(docx_table_from_structured_table(child, b.x0, false))
+        .add_table(docx_table_from_structured_table(
+            child,
+            b.x0,
+            TablePlacement::Nested,
+        ))
         .add_paragraph(page_end::empty_page(None));
     widths.push(end - start);
     cells.push(middle);

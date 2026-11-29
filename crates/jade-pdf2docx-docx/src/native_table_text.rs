@@ -308,17 +308,22 @@ fn compatible_ascii_metrics(
     line: &StructuredTextLine,
     cell: &Cell,
 ) -> bool {
+    run.style.font_name.as_deref() == Some("Helvetica")
+        && untransformed_ascii(run)
+        && line.left_x >= cell.left
+        && line.right_x <= cell.right
+}
+
+/// 既知の代替fontで照合できる、変形なしの単純ASCII字面。
+fn untransformed_ascii(run: &StructuredTextRun) -> bool {
     let style = &run.style;
-    style.font_name.as_deref() == Some("Helvetica")
-        && !style.font_embedded
+    !style.font_embedded
         && style.fill_stroke_width.is_none()
         && style.font_weight.is_none_or(|weight| weight <= 500)
         && style.font_size.is_finite()
         && style.font_size > 0.
         && (style.font_size * 2.).fract() == 0.
         && run.text.bytes().all(|c| (b' '..=b'~').contains(&c))
-        && line.left_x >= cell.left
-        && line.right_x <= cell.right
 }
 
 /// 全罫線が独立した閉じた枠と確認済みのセルでは、枠を下線とせず小さい添字行を復元する。
@@ -783,6 +788,64 @@ pub(super) fn multiline_row_anchor(row: &[Option<Cell>]) -> Option<&Cell> {
         cell.lines.len() > 1
             && line_spacings(cell).is_some_and(|mut spacings| spacings.all(|s| s.is_some()))
     })
+}
+
+/// 固定高を必要とする子表・結合表や、下罫線が原本ページ下端に近い表を除く。
+pub(super) fn has_room_for_editable_rows(table: &PositionedTable, model: &DocxTableModel) -> bool {
+    if !table.plain_source_grid
+        || !table.nested_tables.is_empty()
+        || table.row_heights_twips.len() != model.rows.len()
+    {
+        return false;
+    }
+    let bottom_rule = model
+        .rows
+        .last()
+        .into_iter()
+        .flatten()
+        .filter_map(|cell| cell.borders)
+        .filter(|borders| borders.bottom)
+        .map(|borders| borders.source_side_sizes[2].unwrap_or(borders.size_eighths_pt))
+        .max()
+        .unwrap_or(0);
+    // 下罫線に加え、次のsectionを始める際の最小行boxも残す。
+    positioned_table_layout_bounds(table).y0 >= bottom_rule as f32 / 8.0 + 1.0
+}
+
+/// 実際に出力する上揃えと段落が、元の高さと罫線の内側に収まる行だけを伸ばせるようにする。
+pub(super) fn can_grow_multiline_row(
+    row: &[DocxTableCellModel],
+    native: &[Option<Cell>],
+    anchor: &Cell,
+    height: f32,
+) -> bool {
+    native.len() == row.len()
+        && row.iter().zip(native).all(|(cell, native)| {
+            if cell.text.trim().is_empty() {
+                return true;
+            }
+            let (Some(native), Some(borders)) = (native, cell.borders) else {
+                return false;
+            };
+            let width = |side: usize| {
+                borders.source_side_sizes[side].unwrap_or(borders.size_eighths_pt) as f32
+            };
+            let inner_height = height - (width(0) + width(2)) * 1.25;
+            (native.lines.len() > 1 || shares_display_line(native, anchor))
+                && fits_height_twips(native, inner_height)
+                && native.lines.iter().all(|line| {
+                    line.left_x >= native.left + width(1) / 8.0
+                        && line.right_x <= native.right - width(3) / 8.0
+                        && line.runs.iter().all(|run| {
+                            run.text.trim().is_empty()
+                                || (run.style.font_embedded && run.style.embedded_face.is_some())
+                                || (matches!(
+                                    run.style.font_name.as_deref(),
+                                    Some("Helvetica" | "Courier")
+                                ) && untransformed_ascii(run))
+                        })
+                })
+        })
 }
 
 /// 同じ行帯内で、単一行の字面とem高が複数行セルの一つの表示行に対応するか照合する。
