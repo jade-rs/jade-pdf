@@ -147,6 +147,48 @@ fn packed_font(padding: usize) -> Vec<u8> {
     bytes
 }
 
+/// 空のsimple輪郭、または空gid0だけを参照するcompositeを、正しいchecksumで作る。
+fn zero_ink_font(composite: bool) -> Vec<u8> {
+    let mut bytes = owned_cid_font();
+    let start = table_offset(&bytes, b"glyf");
+    let length = table(&bytes, b"glyf").len();
+    bytes[start..start + length].fill(0);
+    if composite {
+        bytes[start..start + 2].copy_from_slice(&(-1i16).to_be_bytes());
+    }
+    let head = table_offset(&bytes, b"head");
+    bytes[head + 8..head + 12].fill(0);
+    for index in 0..usize::from(word(&bytes, 4)) {
+        let at = 12 + index * 16;
+        let tag: [u8; 4] = bytes[at..at + 4].try_into().unwrap();
+        let sum = checksum(table(&bytes, &tag));
+        bytes[at + 4..at + 8].copy_from_slice(&sum.to_be_bytes());
+    }
+    let adjustment = 0xb1b0afbau32.wrapping_sub(checksum(&bytes));
+    bytes[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
+    assert_eq!(checksum(&bytes), 0xb1b0afba);
+    bytes
+}
+
+/// 非空のglyf範囲でも、pointを持たない字形を可視文字の復元根拠にしない。
+#[test]
+fn zero_ink_visible_cid_glyphs_remain_unusable() {
+    for composite in [false, true] {
+        assert!(reuse(SOURCE, &zero_ink_font(composite), 0x65e5).is_empty());
+    }
+}
+
+/// 空白は輪郭を持たなくても、元のgid・字幅・Unicode対応を保持できる。
+#[test]
+fn zero_ink_space_keeps_its_original_advance() {
+    for composite in [false, true] {
+        let bytes = zero_ink_font(composite);
+        let fonts = reuse(SOURCE, &bytes, 0x20);
+        assert_eq!(fonts.len(), 1);
+        assert_eq!(table(&fonts[0].bytes, b"hmtx"), table(&bytes, b"hmtx"));
+    }
+}
+
 /// 原本PDFのpacked tableを拒まず、payloadを保ってWord用の四byte整列へ再構築する。
 #[test]
 fn packed_pdf_font_tables_retain_their_original_glyphs() {
@@ -357,6 +399,12 @@ fn public_parser_reuses_the_verified_cid_program() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// scalarや空輪郭の格納形式によらず、可視字形のないfontを新たに埋め込まない。
+    #[test]
+    fn zero_ink_does_not_prove_visible_cjk(unicode in 0x4e00u16..0x9fff, composite in any::<bool>()) {
+        prop_assert!(reuse(SOURCE, &zero_ink_font(composite), unicode).is_empty());
+    }
+
     /// CJK scalarの値で輪郭やgidが変わらず、PDFが明示した対応だけを追加する。
     #[test]
     fn explicit_cjk_scalar_preserves_the_source_outline(unicode in 0x4e00u16..0x9fff) {
