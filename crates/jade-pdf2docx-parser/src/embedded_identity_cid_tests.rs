@@ -189,6 +189,37 @@ fn zero_ink_space_keeps_its_original_advance() {
     }
 }
 
+/// Wordのfamily参照では区別できない、同じ名前を持つ別fontの宣言を加える。
+fn same_name_descriptor_source(escaped: bool, before: bool) -> Vec<u8> {
+    let name = if escaped {
+        "#41BCDEF+OwnedCID"
+    } else {
+        "ABCDEF+OwnedCID"
+    };
+    let duplicate = format!(
+        "7 0 obj << /Type /Font /Subtype /Type0 /BaseFont /{name} /Encoding /Identity-H /DescendantFonts [8 0 R] /ToUnicode 6 0 R >> endobj\n8 0 obj << /Type /Font /Subtype /CIDFontType2 /BaseFont /{name} /FontDescriptor 9 0 R /CIDToGIDMap /Identity /DW 1000 >> endobj\n9 0 obj << /Type /FontDescriptor /FontName /{name} /Flags 4 /FontFile2 10 0 R >> endobj"
+    );
+    let source = std::str::from_utf8(SOURCE).unwrap();
+    if before {
+        format!("{duplicate}\n{source}").into_bytes()
+    } else {
+        format!("{source}\n{duplicate}").into_bytes()
+    }
+}
+
+/// 独立したresourceでも同名のprogramをWordで分離できなければ、新たな再利用を見送る。
+#[test]
+fn same_name_cid_descriptors_keep_the_existing_fallback() {
+    assert!(
+        reuse(
+            &same_name_descriptor_source(false, false),
+            &owned_cid_font(),
+            0x65e5
+        )
+        .is_empty()
+    );
+}
+
 /// 原本PDFのpacked tableを拒まず、payloadを保ってWord用の四byte整列へ再構築する。
 #[test]
 fn packed_pdf_font_tables_retain_their_original_glyphs() {
@@ -399,6 +430,12 @@ fn public_parser_reuses_the_verified_cid_program() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// PDF名escapeとobject順序を変えても、別descriptorの同名fontを同一faceへ結び付けない。
+    #[test]
+    fn same_name_cid_ownership_is_unambiguous(escaped in any::<bool>(), before in any::<bool>()) {
+        prop_assert!(reuse(&same_name_descriptor_source(escaped, before), &owned_cid_font(), 0x65e5).is_empty());
+    }
+
     /// scalarや空輪郭の格納形式によらず、可視字形のないfontを新たに埋め込まない。
     #[test]
     fn zero_ink_does_not_prove_visible_cjk(unicode in 0x4e00u16..0x9fff, composite in any::<bool>()) {
