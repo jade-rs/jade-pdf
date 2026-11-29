@@ -5,6 +5,10 @@ use proptest::prelude::*;
 /// 二つの原本glyphを広いTJ間隔へ置き、縦罫線と本文を同じ正のCTMで動かす。
 fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
     let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
+    objects[2] = objects[2].replace(
+        "/Resources << /Font",
+        "/Resources << /ExtGState << /Invisible << /Type /ExtGState /CA 0 /ca 1 >> >> /Font",
+    );
     objects[7] = page_attribute_pdf::stream(
         "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <65E5> <0002> <672C> endbfchar",
     );
@@ -46,6 +50,24 @@ fn unverified_rules_preserve_non_numeric_tj_tracking() {
         let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
         let parsed = crate::parse_pdf_bytes("owned-unverified-ruled-tj.pdf", &pdf).unwrap();
         assert!(parsed.text_elements.iter().any(|text| text.text == "日本"));
+    }
+}
+
+/// 旧graphicsに残る白・透明・clip外・後続塗りで隠れた線を、可視罫線と誤認しない。
+#[test]
+fn invisible_or_occluded_rules_do_not_split_source_text() {
+    for rule in [
+        "1 G 1 w 45 100 m 45 140 l S",
+        "q /Invisible gs 1 w 45 100 m 45 140 l S Q",
+        "q 0 0 40 200 re W n 1 w 45 100 m 45 140 l S Q",
+        "1 w 45 100 m 45 140 l S q 1 g 40 100 10 40 re f Q",
+    ] {
+        let pdf = ruled_alias_pdf(rule, 1., 0., 0.);
+        let parsed = crate::parse_pdf_bytes("owned-invisible-ruled-tj.pdf", &pdf).unwrap();
+        assert!(
+            parsed.text_elements.iter().any(|text| text.text == "日本"),
+            "unverified rule must preserve source tracking: {rule}"
+        );
     }
 }
 
