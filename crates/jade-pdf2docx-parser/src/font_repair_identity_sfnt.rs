@@ -24,7 +24,17 @@ pub(super) struct Font<'a> {
 impl<'a> Font<'a> {
     /// tableごとのchecksumと境界を検証し、Unicodeを持たない静的TrueTypeだけを借用する。
     pub(super) fn read(bytes: &'a [u8]) -> Option<Self> {
-        if bytes.get(..4)? != [0, 1, 0, 0] || sfnt_table(bytes, b"cmap").is_some() {
+        Self::read_mode(bytes, false)
+    }
+
+    /// 完成cmapを一切変更しない再利用では、元のlayout・bitmap補助tableも保持する。
+    pub(super) fn read_existing(bytes: &'a [u8]) -> Option<Self> {
+        Self::read_mode(bytes, true)
+    }
+
+    /// 修復するfontと、完成済みprogramを借用する場合の許容tableを分けて検査する。
+    fn read_mode(bytes: &'a [u8], existing: bool) -> Option<Self> {
+        if bytes.get(..4)? != [0, 1, 0, 0] || sfnt_table(bytes, b"cmap").is_some() != existing {
             return None;
         }
         let count = usize::from(word(bytes, 4)?);
@@ -37,13 +47,19 @@ impl<'a> Font<'a> {
             let tag = bytes.get(at..at + 4)?;
             if previous.is_some_and(|previous| previous >= tag)
                 || [
-                    b"GSUB", b"GPOS", b"GDEF", b"kern", b"kerx", b"morx", b"mort", b"feat",
                     b"fvar", b"gvar", b"HVAR", b"MVAR", b"VVAR", b"avar", b"cvar", b"DSIG",
                     b"CFF ", b"CFF2", b"COLR", b"CPAL", b"CBDT", b"CBLC", b"EBDT", b"EBLC",
                     b"sbix", b"SVG ",
                 ]
                 .iter()
                 .any(|bad| tag == *bad)
+                    && !(existing && matches!(tag, b"EBDT" | b"EBLC"))
+                || !existing
+                    && [
+                        b"GSUB", b"GPOS", b"GDEF", b"kern", b"kerx", b"morx", b"mort", b"feat",
+                    ]
+                    .iter()
+                    .any(|bad| tag == *bad)
             {
                 return None;
             }

@@ -191,6 +191,8 @@ mod embedded_identity_cid_tests;
 mod embedded_symbolic_mac_tests;
 #[path = "font_descriptor_cmaps.rs"]
 mod font_descriptor_cmaps;
+#[path = "inline_cid_fonts.rs"]
+pub(crate) mod inline_cid_fonts;
 #[path = "type1_fonts.rs"]
 pub(crate) mod type1_fonts;
 #[path = "type1_positions.rs"]
@@ -494,6 +496,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &mut embedded_fonts,
         &text_elements,
     );
+    inline_cid_fonts::retain_actual(decode_budget, &bytes, &mut embedded_fonts, &text_elements);
     decode_budget.check()?;
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));
     if !outlines.is_empty() {
@@ -3313,7 +3316,7 @@ fn extract_embedded_truetype_fonts(
         });
     let mut legacy_objects = None;
     let mut shared_objects = None;
-    embedded_fonts::build_with_source_aliases(
+    let mut fonts = embedded_fonts::build_with_source_aliases(
         decode_budget,
         source.as_bytes(),
         |number| embedded_font_payload(decode_budget, bytes, number, &stream_offsets),
@@ -3360,7 +3363,19 @@ fn extract_embedded_truetype_fonts(
                 |number| cmap_by_font_object.get(&number),
             )
         },
+    );
+    if inline_cid_fonts::append(
+        decode_budget,
+        source.as_bytes(),
+        &mut fonts,
+        |number| embedded_font_payload(decode_budget, bytes, number, &stream_offsets),
+        |number| cmap_by_font_object.get(&number),
     )
+    .is_none()
+    {
+        fonts.clear();
+    }
+    fonts
 }
 
 /// Font objectのDescriptor参照と個別ToUnicode CMapを対応付ける。

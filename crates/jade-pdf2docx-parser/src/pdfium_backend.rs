@@ -230,6 +230,12 @@ pub(crate) fn parse_pdf(
     decode_budget.check()?;
     let normalized = normalized.ok_or_else(|| pdfium_error(path, "preview allocation failed"))?;
     apply_pdfium_text(decode_budget, &mut parsed, normalized, text_elements)?;
+    crate::parser::inline_cid_fonts::retain_actual(
+        decode_budget,
+        bytes,
+        &mut parsed.embedded_fonts,
+        &parsed.text_elements,
+    );
     decode_budget.check()?;
     Ok(parsed)
 }

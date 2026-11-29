@@ -11,6 +11,10 @@ mod sfnt;
 mod shared;
 pub(crate) use shared::repair as repair_shared;
 
+#[path = "font_existing_identity_cid.rs"]
+mod existing;
+pub(crate) use existing::verified as existing_program_is_verified;
+
 /// 原本の全対応を検証した後、同じglyph IDを使うUnicode cmapとchecksumを生成する。
 pub(crate) fn repair(
     budget: &DecodeBudget,
