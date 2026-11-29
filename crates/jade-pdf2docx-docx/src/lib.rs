@@ -36,6 +36,7 @@ mod source_cell_background;
 mod source_cell_diagonals;
 mod source_cell_rule_widths;
 mod source_cell_tab_stops;
+mod vertical_prose;
 mod visible_source_content;
 use prepared_docx::PreparedDocx;
 mod accounting_text_grid;
@@ -829,14 +830,24 @@ fn build_structured_docx_with_image_payloads(
     region_lines: &BTreeMap<usize, Vec<StructuredTextLine>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
 ) -> Result<PreparedDocx, ConvertError> {
-    let pages = text_lines_by_page_with_ruby(parsed, positioned_tables, true);
+    let mut vertical_pages = BTreeMap::new();
+    let use_source_sections = recognized.is_empty()
+        && region_lines.is_empty()
+        // 推定表の互換要約はpositioned_tablesで出力できる。位置不明のOCR表は従来経路で保持する。
+        && (ocr_table.is_none() || !positioned_tables.is_empty());
+    let pages = text_lines_with_source_layout(
+        parsed,
+        positioned_tables,
+        true,
+        use_source_sections.then_some(&mut vertical_pages),
+    );
     let page_chrome = page_chrome::extract(parsed, &pages);
     let mut pages = page_chrome::remove(pages, &page_chrome);
     region_ocr::merge_lines(&mut pages, region_lines);
     let text_columns_by_page = pages
         .iter()
         .map(|page| {
-            if region_lines.contains_key(&page.page) {
+            if region_lines.contains_key(&page.page) || vertical_pages.contains_key(&page.page) {
                 None
             } else {
                 detected_text_columns_for_page(parsed, page, positioned_tables)
@@ -848,6 +859,7 @@ fn build_structured_docx_with_image_payloads(
         .flatten();
     let has_lines = !recognized.is_empty()
         || !region_lines.is_empty()
+        || !vertical_pages.is_empty()
         || pages
             .iter()
             .any(|page| page.lines.iter().any(|line| !line.text.trim().is_empty()));
@@ -856,12 +868,8 @@ fn build_structured_docx_with_image_payloads(
             .add_paragraph(Paragraph::new().add_run(text_run("(no extractable content)")))
             .into());
     }
-    let can_restore_multi_page_text_columns = recognized.is_empty()
-        && region_lines.is_empty()
-        && pages.len() > 1
-        && text_columns_by_page.iter().any(Option::is_some)
-        // 推定表はpositioned_tablesと互換要約の両方で渡される。位置のないOCR表だけを除外する。
-        && (ocr_table.is_none() || !positioned_tables.is_empty());
+    let can_restore_multi_page_text_columns =
+        use_source_sections && pages.len() > 1 && text_columns_by_page.iter().any(Option::is_some);
     let needs_source_table_page_origins = recognized.is_empty()
         && region_lines.is_empty()
         && pages.len() > 1
@@ -869,13 +877,17 @@ fn build_structured_docx_with_image_payloads(
             .iter()
             .any(|table| !table.source_cell_runs.is_empty())
             || page_table_bottom::needs_sections(parsed, positioned_tables, &pages));
-    if can_restore_multi_page_text_columns || needs_source_table_page_origins {
-        return build_multi_page_text_column_docx(
+    if can_restore_multi_page_text_columns
+        || needs_source_table_page_origins
+        || !vertical_pages.is_empty()
+    {
+        return build_docx_with_page_sections(
             parsed,
             &pages,
             positioned_tables,
             &page_chrome,
             &text_columns_by_page,
+            &vertical_pages,
             image_payloads,
         );
     }
@@ -1363,13 +1375,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     Ok(container)
 }
 
-/// 複数 PDF ページの1段・2段構成をページ単位の DOCX section として組み立てる。
-fn build_multi_page_text_column_docx(
+/// ページごとの段組み・縦書き・表の配置をDOCX sectionとして組み立てる。
+fn build_docx_with_page_sections(
     parsed: &ParsedDocument,
     pages: &[StructuredTextPage],
     positioned_tables: &[PositionedTable],
     page_chrome: &page_chrome::Plan,
     text_columns_by_page: &[Option<DetectedTextColumnLayout>],
+    vertical_pages: &BTreeMap<usize, vertical_prose::Page<'_>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
 ) -> Result<PreparedDocx, ConvertError> {
     let last_page = pages
@@ -1384,11 +1397,30 @@ fn build_multi_page_text_column_docx(
     for (page_index, page) in pages.iter().enumerate() {
         let chrome = page_chrome.page(page.page);
         // 各ページの見出しを登録し、その参照を同ページ内の全段組区間へ渡す。
+        let clear_header =
+            page_index > 0 && docx.document.section_property.header_reference.is_some();
+        let clear_footer =
+            page_index > 0 && docx.document.section_property.footer_reference.is_some();
+        let follows_vertical =
+            page_index > 0 && vertical_pages.contains_key(&pages[page_index - 1].page);
         docx.document.section_property =
             structured_docx_with_page_layout(parsed, positioned_tables, page, chrome)
                 .document
                 .section_property;
-        docx = add_repeated_page_chrome_to_docx(docx, chrome);
+        let vertical = vertical_pages.get(&page.page);
+        docx = match vertical {
+            Some(vertical) => vertical.apply_layout(docx),
+            None => add_repeated_page_chrome_to_docx(docx, chrome),
+        };
+        // ページ固有の水平見出しを後続セクションへ継承させない。
+        if follows_vertical || vertical.is_some() {
+            if clear_header && docx.document.section_property.header_reference.is_none() {
+                docx = docx.header(Header::new().add_paragraph(Paragraph::new()));
+            }
+            if clear_footer && docx.document.section_property.footer_reference.is_none() {
+                docx = docx.footer(Footer::new().add_paragraph(Paragraph::new()));
+            }
+        }
         let base_section = docx.document.section_property.clone();
         let text_column_layout = text_columns_by_page
             .get(page_index)
@@ -1398,6 +1430,14 @@ fn build_multi_page_text_column_docx(
         let is_last_page = page_index + 1 == pages.len();
         if is_last_page {
             docx.document.section_property = sections.final_section.clone();
+        }
+        if let Some(vertical) = vertical {
+            docx = vertical.add_paragraphs(
+                docx,
+                &parsed.embedded_fonts,
+                (!is_last_page).then_some(&sections.final_section),
+            );
+            continue;
         }
         docx = add_structured_page_blocks(
             docx,
@@ -1892,14 +1932,16 @@ fn text_lines_by_page_from_pdf_text_elements(
     parsed: &ParsedDocument,
     positioned_tables: &[PositionedTable],
 ) -> Vec<StructuredTextPage> {
-    text_lines_by_page_with_ruby(parsed, positioned_tables, false)
+    text_lines_with_source_layout(parsed, positioned_tables, false, None)
 }
 
-/// 表・段組の検出には原本の全要素を残し、本文の最終出力時だけ読みを親文字へ移す。
-fn text_lines_by_page_with_ruby(
-    parsed: &ParsedDocument,
+/// 原本ページの文字を一度だけ集め、縦書きの確定ページを水平の行推定から外す。
+/// 水平のルビは本文の最終出力時だけ親文字へ移し、表・段組の検出には原本の全要素を使う。
+fn text_lines_with_source_layout<'a>(
+    parsed: &'a ParsedDocument,
     positioned_tables: &[PositionedTable],
     recover_ruby: bool,
+    mut vertical_pages: Option<&mut BTreeMap<usize, vertical_prose::Page<'a>>>,
 ) -> Vec<StructuredTextPage> {
     let space_family = layout_space::family(&parsed.embedded_fonts, &parsed.text_elements);
     let mut texts_by_page = BTreeMap::<usize, Vec<&ParsedTextElement>>::new();
@@ -1936,6 +1978,30 @@ fn text_lines_by_page_with_ruby(
             if texts.is_empty() && !has_tables && !has_images {
                 return None;
             }
+            if !has_tables
+                && !has_images
+                && let Some(plans) = vertical_pages.as_deref_mut()
+                && let Some(source_page) = parsed
+                    .pages
+                    .iter()
+                    .find(|source| source.page_number == page)
+                && let Some(vertical) = vertical_prose::Page::detect(
+                    source_page,
+                    &texts,
+                    &parsed.embedded_fonts,
+                    &space_family,
+                )
+            {
+                let lines = vertical.margin_lines();
+                plans.insert(page, vertical);
+                return Some(StructuredTextPage {
+                    page,
+                    lines,
+                    column_rule_x: None,
+                });
+            }
+            // 水平行は、このページ内で合成する分数要素への参照も保持する。
+            let mut texts = texts;
             let guides = if recover_ruby {
                 inline_ruby::recover(&page_texts, &mut texts)
             } else {
