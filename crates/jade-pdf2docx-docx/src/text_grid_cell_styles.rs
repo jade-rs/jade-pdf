@@ -19,6 +19,8 @@ struct Position {
     indent: i32,
     /// 符号の直後に置く、セル左端からのタブ位置。
     tab: Option<usize>,
+    /// 原本で確認した埋め込み金額の幅。指定があればタブは右端へ合わせる。
+    fitted_amount_width: Option<usize>,
 }
 
 /// セルの文字・書式を照合し、行全体ではなくそのセルの元の上端を保持する。
@@ -66,9 +68,40 @@ pub(super) fn aligned_accounting_cell(
         Some(x) => Some(pdf_points_to_twips(x - left)?),
         None => None,
     };
-    cell.position = Some(Position { indent, tab });
+    cell.position = Some(Position {
+        indent,
+        tab,
+        fitted_amount_width: None,
+    });
     Some(cell)
 }
+
+/// 原本の埋め込み金額を一つの幅に保ち、符号の後ろは金額の右端をタブで指す。
+pub(super) fn fit_accounting_amount(
+    mut cell: Cell,
+    amount: &[&ParsedTextElement],
+    left: f32,
+) -> Option<Cell> {
+    let run = cell.runs.last()?;
+    if !run.style.font_embedded {
+        return Some(cell);
+    }
+    let [amount] = amount else {
+        return None;
+    };
+    if run.text != amount.text.trim() {
+        return None;
+    }
+    let width =
+        pdf_points_to_twips(amount.bounds.x1 - amount.bounds.x0).filter(|width| *width > 0)?;
+    let position = cell.position.as_mut()?;
+    if position.tab.is_some() {
+        position.tab = Some(pdf_points_to_twips(amount.bounds.x1 - left)?);
+    }
+    position.fitted_amount_width = Some(width);
+    Some(cell)
+}
+
 /// 新しいコード説明表では原本の字間から本文を組み、同じrunと上端をセルへ渡す。
 pub(super) fn source_cell(
     parsed: &ParsedDocument,
@@ -171,12 +204,30 @@ fn paragraph(
         pdf_font_size_to_half_points(run.style.font_size)?;
         Some(height.max(run.style.font_size))
     })?;
-    let mut paragraph = if let Some(tab) = position.and_then(|position| position.tab) {
-        source_cell_tab_stops::paragraph(runs, &[None, Some(tab)])
-    } else {
-        runs.iter().fold(Paragraph::new(), |paragraph, run| {
+    let mut paragraph = match position {
+        Some(Position {
+            tab,
+            fitted_amount_width: Some(width),
+            ..
+        }) => {
+            let (amount, before) = runs.split_last()?;
+            let paragraph = match (tab, before) {
+                (Some(tab), [sign]) => source_cell_tab_stops::add_tab(
+                    Paragraph::new().add_run(native_table_text::cell_run(sign)),
+                    *tab,
+                    docx_rs::TabValueType::Right,
+                ),
+                (None, []) => Paragraph::new(),
+                _ => return None,
+            };
+            paragraph.add_run(native_table_text::fitted_cell_run(amount, *width))
+        }
+        Some(Position { tab: Some(tab), .. }) => {
+            source_cell_tab_stops::paragraph(runs, &[None, Some(*tab)])
+        }
+        _ => runs.iter().fold(Paragraph::new(), |paragraph, run| {
             paragraph.add_run(docx_run_from_structured_run(run))
-        })
+        }),
     };
     if let Some(position) = position.filter(|position| position.indent > 0) {
         paragraph = paragraph.indent(Some(position.indent), None, None, None);
