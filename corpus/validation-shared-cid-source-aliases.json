@@ -1,0 +1,277 @@
+{
+  "time_utc": "2026-11-29T16:38:17.069963+00:00",
+  "validated_source_head": "707b29464f53b2596e34789c3275f424568d3057",
+  "parent_qualified_head": "37075295dee4b1641b26a4fe8caff249b687bec4",
+  "Rust_files": 887,
+  "CID_tests": 40,
+  "CID_property_tests": 14,
+  "property_cases_each": 32,
+  "full_default": {
+    "counts": [
+      2991,
+      0,
+      42
+    ],
+    "groups": 190,
+    "commands": 179,
+    "receipt": {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/serial-default-full-v5-text-paint-occlusion/receipt.json",
+      "sha256": "090f37f2621a5f6e68e52d4ea6e93bcb36ebba07a0cbad6763ba87620b158a2c",
+      "bytes": 459025
+    }
+  },
+  "required_checks": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/shared-CID-default-clippy-v5-text-paint-occlusion-receipt.json",
+      "sha256": "0a86fcc83275f557edc573974f9b2cee6621e93294a11162266403a72c07ed46",
+      "bytes": 228292
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/shared-CID-all-features-v5-text-paint-occlusion-receipt.json",
+      "sha256": "b1c675d73d5bede20f569b458ec881a1037e1745fd013ffce27a7ceb5d348d64",
+      "bytes": 228275
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/shared-CID-format-v5-text-paint-occlusion-receipt.json",
+      "sha256": "19da96f67e0d42ed7411b8d913eb3f9ddc1ae0a65a291a987191b45d431d030c",
+      "bytes": 228233
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/shared-CID-fixture-hygiene-v5-text-paint-occlusion-receipt.json",
+      "sha256": "7e091a0d773dc0ef129840d087c7ee9f7e81def8baa8b31f286e56a6f69552b6",
+      "bytes": 228309
+    }
+  ],
+  "source_archive": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/before-text-paint-occlusion-Green-source-gate-v2-geometry-fixture/receipt.json",
+    "sha256": "47e0361eefeb99ccc7860feff969f45650870fcae288ef2594ad35716cc9bf3f",
+    "bytes": 114531
+  },
+  "source_archive_tar_sha256": "abc162f19edc4acf2327f72136c226475cbbb332497633a3b8aff18ec785d190",
+  "runtime": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/sequential-shared-CID-runtime-v4-text-paint/receipt.json",
+    "sha256": "d348828516d406b41a9cb0522dcfff9982fac5ecb5084f25d1445084ff8dbdc8",
+    "bytes": 7465
+  },
+  "known772": {
+    "success_outputs": 666,
+    "expected_rejections": 106,
+    "statuses_exact_parent370": true,
+    "RAW_or_error_unchanged_parent370": 766,
+    "changed_outcomes": 6
+  },
+  "native": {
+    "receipt": {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/qualified-native252-v5-text-paint/receipt.json",
+      "sha256": "79c01005147dc7898a9a8b2b5a8f975172c59ee982c3b98c1c336d69f3d4a772",
+      "bytes": 833811
+    },
+    "success": 222,
+    "rejected": 30,
+    "changed_outcomes": 2
+  },
+  "browsers": [
+    {
+      "engine": "chromium",
+      "receipt": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/qualified-browser130-v4-text-paint-chromium/receipt.json",
+        "sha256": "98d5b752582a3908adab8fa11b559a8adddfb61418ecd14aff72bdf71b6ad91b",
+        "bytes": 628829
+      },
+      "success": 222,
+      "rejected": 38,
+      "changed_outcomes": 2,
+      "changed_inspections": [
+        "Statistics-Japan-CPI-2026-10"
+      ]
+    },
+    {
+      "engine": "webkit",
+      "receipt": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/qualified-browser130-v4-text-paint-webkit/receipt.json",
+        "sha256": "4ef97f42c8d0869e06df8373d1c6ccf8a0cb7e55a0eef54928ccc1d1005407b5",
+        "bytes": 627547
+      },
+      "success": 222,
+      "rejected": 38,
+      "changed_outcomes": 2,
+      "changed_inspections": [
+        "Statistics-Japan-CPI-2026-10"
+      ]
+    }
+  ],
+  "all778_byte_identity_to_reviewed77": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/source707-all778-byte-identity-to-reviewed77-v1/receipt.json",
+    "sha256": "02951ded83bc5184e0e8e57e6e0814cfba4c281ee12014eb1bef4fd3413ed4ed",
+    "bytes": 514968
+  },
+  "W3C_known12": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/W3C-known-two-sources-six-each-v4-text-paint/receipt.json",
+    "sha256": "bd067c9d4c8aeccdeee81e1a44504c8bba7bbcba3d22f201b181a64e9fb335db",
+    "bytes": 24600
+  },
+  "source_program_proofs": [
+    {
+      "receipt": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/current77-CPI-sixteen-alias-program-proofs-v2/receipt.json",
+        "sha256": "3ef0e621f817fa5bbe859d6bf7358bb91041b4a1b39269fcf8a28bc40ce2d4fc",
+        "bytes": 31812
+      },
+      "aliases": 16,
+      "programs": 4
+    },
+    {
+      "receipt": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/current77-Labour-two-alias-program-proofs-v1/receipt.json",
+        "sha256": "4fe37cc2dffacf2e8db785ea8734456b29d2093a8bb658b75ec5734a589b6d2a",
+        "bytes": 4595
+      },
+      "aliases": 2,
+      "programs": 1
+    }
+  ],
+  "actual_rendered_glyph_proofs": [
+    {
+      "receipt": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/current77-rendered-source-glyph-proof-v1/receipt.json",
+        "sha256": "25b800b30cc2bf6c2de4036ec3d7965283ab0d9845047359144675ba85319db8",
+        "bytes": 327227
+      },
+      "verified_nonwhite_occurrences": 19005
+    },
+    {
+      "receipt": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/current77-CPI-browser-rendered-source-glyph-proof-v1/receipt.json",
+        "sha256": "035a63c8ed5f7dea5ae005cb52977324dfdf9ca308c2c85a410b5d4bcc2448fe",
+        "bytes": 327227
+      },
+      "verified_nonwhite_occurrences": 19005
+    },
+    {
+      "receipt": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/current77-Labour-rendered-source-glyph-proof-v1/receipt.json",
+        "sha256": "98b4a0163d0037d82737e721fdaf76c8c4990b236e7c0efaa62eaf637fbb5d30",
+        "bytes": 125658
+      },
+      "verified_nonwhite_occurrences": 892
+    }
+  ],
+  "changed_render_review": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/current77-changed-product-source-and-render-review-v2-chromium-key/receipt.json",
+    "sha256": "f48f8c6dee9ae46ba7fdc151ea2626e30fe4bbae8426abc67030c149f66cfe96",
+    "bytes": 77289
+  },
+  "CPI": {
+    "original_nonwhite": 22665,
+    "previous_rendered_nonwhite": 22415,
+    "current_rendered_nonwhite": 22546,
+    "regressed_visible_characters": 0,
+    "newly_rendered_original_characters": 131,
+    "still_missing_original_characters": 119,
+    "source_pages": 12,
+    "rendered_pages": 16,
+    "all_original107_criteria_NOT_rescored": true
+  },
+  "Labour": {
+    "original_nonwhite": 1164,
+    "current_rendered_nonwhite": 1164,
+    "new_source_font_glyph_occurrences_verified": 892,
+    "source_pages": 2,
+    "rendered_pages": 3,
+    "original57_criteria_NOT_rescored": true
+  },
+  "new_Q3": {
+    "original161_gold": {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/new-Statistics-Japan-Labour-Q3-basic-2026-before-any-product-v1/prospective-original-gold-before-first-conversion-v1/prospective-gold-before-first-conversion.json",
+      "sha256": "75f0ec85b2da8d16701242ead844da8a2af6d4e37d46ef1b251f97aab577604f",
+      "bytes": 99911
+    },
+    "original_first_audit": {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/new-Statistics-Japan-Labour-Q3-basic-2026-before-any-product-v1/first-original161-audit-v1/receipt.json",
+      "sha256": "d7447f355fb07e400a77a562a597eb91e90a1149bbb21e7d8e2c11f541c2a267",
+      "bytes": 6390
+    },
+    "known_current_audit": {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/new-Statistics-Japan-Labour-Q3-basic-2026-before-any-product-v1/known-current77-original161-audit-v1/receipt.json",
+      "sha256": "118347010bc82c6c4e2b9581475152182c2a5f7620af1205821a25ae3d6b4b37",
+      "bytes": 6817
+    },
+    "current_metadata_correction": {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/new-Statistics-Japan-Labour-Q3-basic-2026-before-any-product-v1/known-current77-original161-metadata-correction-v1/receipt.json",
+      "sha256": "f9676b5ab0d3ea65df7772b502a96665ce6bd93dc0eb95ebfcb428c540979454",
+      "bytes": 4162
+    },
+    "current_score": [
+      6,
+      141,
+      14
+    ],
+    "same_publisher_NOT_independent_unseen": true
+  },
+  "original_golds_and_005pt_gates_unchanged": true,
+  "executed_source_history": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/final-local-evidence-as-of-707b294-v1/executed-source-history.json",
+    "sha256": "e31ec8cf133ee4cc9aa2a70b1810f7f93870a733de5e4e814b1e7b9a57dd0f10",
+    "bytes": 45530
+  },
+  "local_manifest": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/local772-manifest-as-of-707b294-v1.json",
+    "sha256": "4fcb3ab62910dc3059f2c2576bf43d268893a36475d50ef63a6948aa5abd2f0b",
+    "bytes": 4753489
+  },
+  "local_manifest_files": 13271,
+  "verified_parent_manifests": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main131/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main131-qualification/local772-manifest-as-of-201f92f-v1.json",
+      "sha256": "14bc8de5cedc819b6bead6417e1968cb96393eeccceb1f7fcf9306d0ecc4b65d",
+      "files_rehashed": 4885,
+      "verified_entries": 4885
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/local772-manifest-as-of-5064e87-v1.json",
+      "sha256": "046fb19824ff6479d763c8a7879366e1c26d98663e2dbcc357efa8068ad61b42",
+      "files_rehashed": 2640,
+      "verified_entries": 2640
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/local772-manifest-as-of-8f23d9e-v2.json",
+      "sha256": "0481b066d970d1c1425c1cb3a78daa6a5afcb107f52de076c0590830fedba5e5",
+      "files_rehashed": 5036,
+      "verified_entries": 5036
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main134/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main134-qualification/local772-manifest-as-of-b26f21d-v2.json",
+      "sha256": "a8461c68dd338353546835b4e61a3b7501313affa38e05c4c28bb1e2cc675dcd",
+      "verified_entries": 5213
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap-main134/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-main134-qualification/local772-manifest-as-of-3707529-v2.json",
+      "sha256": "7f57779ccec77d2a2aff71de4d90e1ca711f9125a4bf93bbc2df681a7ea5cf15",
+      "verified_entries": 2845
+    }
+  ],
+  "unique_parent_files_rehashed": 17979,
+  "final_local_evidence_receipt": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/final-local-evidence-as-of-707b294-v1/receipt.json",
+    "sha256": "bbd6dddb761fccbdf40039a73efcaa286dfd228710a7358bbac1dc730fbb137a"
+  },
+  "documentation_commit_not_claimed_built": true,
+  "local_component_validation_complete": true,
+  "latest_main135_NOT_integrated": true,
+  "remote_exact_PR16_and_latest_main16_checks_still_required": true,
+  "reference_repository": "bokuweb/lawrenceanum",
+  "reference_commit": "8322ad7895d8e15f7002c80e3f67c993edce99fd",
+  "custom_license_code_NOT_copied": true,
+  "public_API_CLI_dependencies_and_tracked_PDF_fonts_NOT_added": true,
+  "known_whole_document_failures": [
+    "CPI119 missing glyphs,12 to16 pages, absent graph curves and table geometry",
+    "Labour2 to3 pages and absent graph",
+    "New Q3 original161:6 PASS141 FAIL14 HELD,2 to4 pages and absent bars",
+    "Kanpo, BIPM and original0.05pt gates remain unmet"
+  ],
+  "Word_connected_session_inventory_empty_observed_this_turn": true,
+  "Microsoft_Word_verified": false,
+  "component_qualified": false,
+  "whole_document_accepted": false,
+  "production_ready": false
+}

@@ -1,0 +1,31 @@
+# 共有CID書体と、罫線をまたぐTJの分離
+
+同じFontDescriptorとTrueType programを、異なるsubset名のType0 fontが共有するPDFを扱う。文字ごとのToUnicodeは残っていてもUnicode cmapがないと、DOCXでは代替書体になり、文字幅や折り返しが変わる。各aliasの正式な所有関係と元字形を確認し、一貫した対応だけを同じprogramへ追加する。
+
+対象は世代0の明示Identity-H、CIDFontType2、CIDToGIDMap Identity、完成した2byte BMP ToUnicodeを持つ最大32件の群である。親と子が同じsubset名を持つ場合に加え、複数の親が同じ子を共有し、子がFontDescriptorの正式名を名乗る場合も認める。descriptorを参照するすべての子と、それらを使う親を確認する。未解決の所有者、重複した重要属性、名前の不一致、Wordで衝突する大文字小文字やPDF名escape、同じUnicodeから異なるgidへの対応は採用しない。
+
+各ToUnicodeのすべての対応で、元のgid、非空の可視輪郭、元のadvanceとPDFの宣言幅を照合する。可視文字でない空白の既存処理や、元からある整数幅の丸め条件を緩めない。埋め込み許可、font数・保存量・作業量・停止判定を維持し、途中の失敗や停止で群の一部だけを公開しない。元のglyf、loca、hmtx、name、OS/2などは保ち、Unicode cmapだけを追加する。headのchecksumAdjustmentと全体checksum、table整列を再構成する。
+
+書体が戻ると、以前から誤って同じセルへ連結されていた見出しが折り返され、文字が隠れる場合があった。このため、同じBT・TJ内の断片でも、実測した文字矩形と互換baselineを持ち、1em以上の正の間隔に確認済みの縦罫線がある場合だけ分離する。通常の散文trackingや、単なる広い空白を列の根拠にしない。
+
+既存graphicsは候補の選択に使い、候補のあるページだけ原本の描画順を再検証する。黒い不透明な実線、または単一の細い黒塗り矩形について、座標変換、線の全幅、MediaBox・CropBox・clip、既定色空間、ExtGStateを確認する。後続の白・未知の塗り、stroke、画像・Formなどが遮蔽し得る場合は取り消す。不透明な黒い破線グラフは以前の黒い罫線を消さないが、その破線自体を新しい実線の根拠にはしない。文字による遮蔽は通常fontの描画modeとfill・strokeを確認し、自己着色するType3や未解決fontは黒と推測しない。公開graphicsや対角線の配列へ内部の縦線を混ぜない。
+
+以下は`77cbcfc`で固定した出力の実測である。遮蔽判定を補強した`707b294`でも、772条件と追加PDFの6条件のすべてで同じDOCX bytesまたはerrorを保持した。
+
+- 総務省CPIでは16alias・4個の元programを復元した。元のtable payloadはheadのchecksumAdjustment以外が一致し、すべての元gidを保持した。幅が一致しない別のMS-Mincho群は引き続き採用していない。
+- 労働力調査の最近の動向では2alias・1個の元programを追加した。既存の3書体は保持した。
+- 固定したLibreOfficeDev 26.8の表示PDFで、CPIの19,005文字と労働力調査の892文字を、実際の描画codeとToUnicodeから元gidへ対応付けた。TrueTypeの展開後の輪郭座標、輪郭境界、on-curve flag、advance、left side bearingが原本と一致した。書体名だけを根拠に字形の一致を数えていない。この件数は文字の種類数や文書の精度率ではない。
+- CPIの編集可能な22,665文字を保ち、nativeとbrowserの表示文字は22,415から22,546へ増えた。従来表示された文字の欠落はなく、原本との差は250から119文字になった。「寄与度」見出しの一部も原本の罫線の両側へ分かれた。変更した75セルすべての所有や文書全体の合格を、この部分検証から推定しない。
+- 労働力調査は1,164文字を保持した。新たに復元した字形による表示の変化を確認したが、表示文字の総数やセル本文は従来と同じである。
+
+native252、Chromium260、WebKit260の既知772条件では、666成功・106想定拒否の状態を維持した。766結果のDOCX bytesまたはerrorは親と同じで、変更6結果は上記2資料の通常出力だけである。CPIのinspectionは文字断片の分離に伴って変わる。追加のW3C表2資料は各6経路で既知の出力bytesを保持した。既知資料・自作対照の再実行を、未知PDFの精度率として数えない。
+
+新たに取得した労働力調査2026年7～9月期の資料は、変換前に原本の全2ページを確認し、120個のデータ値と棒・軸の幾何など161項目を固定した。最初のnativeとbrowserの評価は6成功・141未達・14未確認であり、今回の再実行でも同じだった。元の2ページが4ページになり、棒グラフと枠線が欠け、地域別パネルの配置も崩れる。原本・初回出力・初回点数・許容差を保持し、取得後は既知資料として扱う。同じ統計局の資料なので、独立した発行者の未知資料とは呼ばない。
+
+CPIは12ページが16ページになり、グラフ線、119文字、表の列・結合・一部の右端のはみ出しが残る。労働力調査は2ページが3ページになり、グラフと配置の未達が残る。元のCPI107項目・初回26項目成功、労働力調査57項目・初回36項目成功を再定義しない。官報・BIPMや0.05pt位置精度の未達も、この変更で解消したとは扱わない。
+
+`bokuweb/lawrenceanum`の固定コミット`8322ad7895d8e15f7002c80e3f67c993edce99fd`にあるkanpo-parser/kanpo-docxは、原本の書式情報と編集可能な表を対応させる観点の参考にした。独自ライセンスのコードはコピーしていない。実装はpure Rustで、依存・公開API・CLI・tracked PDF/fontの追加はない。外部PDF/font、固定出力、原本評価と失敗ログはignoredの検証領域へ保存する。Microsoft Wordの実表示とremote CIは別に確認が必要で、production_readyはfalseである。
+
+`707b29464f53b2596e34789c3275f424568d3057`の887個のRust sourceで、CID関連40テスト（14個のproperty testを各32ケース）、通常全体2,991成功・0失敗・42 ignored、179バッチ・190結果群を確認した。workspaceのfeature統合を保ち、default Clippy、全feature・全targetのコンパイル、format、fixture hygieneも成功した。前段の容量不足、誤ったfilterで0件だった試行、test用構造体の初期化漏れによるコンパイル失敗は保存し、semantic Redや成功結果へ読み替えない。
+
+ローカルmanifestは13,271ファイルを固定し、親の5個のmanifestについて17,979個の異なるファイルを再ハッシュした。元のCPI107・労働力調査57・官報52・W3C125/193・BIPM7のgoldと、0.05ptの既存対照は変更していない。検証要約は[validation-shared-cid-source-aliases.json](../corpus/validation-shared-cid-source-aliases.json)に記録する。検証したRust sourceのheadと、その後の説明だけのコミットは区別する。親PR #136に積み、最新mainのルビ対応とはまだ統合していない。
