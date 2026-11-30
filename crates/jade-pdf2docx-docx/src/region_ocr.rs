@@ -203,6 +203,8 @@ pub(super) fn merge_lines(
                         page,
                         lines: Vec::new(),
                         column_rule_x: None,
+                        has_charts: false,
+                        positioned_report: false,
                     },
                 );
                 index

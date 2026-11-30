@@ -227,6 +227,8 @@ mod tests {
             pages.push(StructuredTextPage {
                 page,
                 column_rule_x: None,
+                has_charts: false,
+                positioned_report: false,
                 lines: vec![StructuredTextLine {
                     top_y: 712.0,
                     left_x: 72.0,

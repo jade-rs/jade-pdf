@@ -37,6 +37,7 @@ mod source_cell_background;
 mod source_cell_diagonals;
 mod source_cell_rule_widths;
 mod source_cell_tab_stops;
+mod source_chart_labels;
 mod source_widget_tabs;
 mod vertical_prose;
 mod visible_source_content;
@@ -1199,6 +1200,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && adjacent_tables.iter().all(Option::is_none))
     .then(|| leading_table_paragraphs::spacings(&blocks, &paragraph_after_spacing))
     .flatten();
+    let source_chart_page = if page.has_charts && text_column_layout.is_none() {
+        parsed
+            .pages
+            .iter()
+            .find(|source| source.page_number == page.page)
+    } else {
+        None
+    };
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
     let mut previous_column_index = 0usize;
@@ -1209,6 +1218,46 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 mut line,
                 ..
             } => {
+                if (block_index != 0 || page.positioned_report)
+                    && let Some(paragraphs) = source_chart_page.and_then(|source| {
+                        source_chart_labels::paragraphs(&line, source).or_else(|| {
+                            if !page.positioned_report {
+                                return None;
+                            }
+                            let baseline = source_widget_tabs::baseline(&line)?;
+                            let (width, height) = parsed_page_display_size_points(source);
+                            let widget = source_widget_tabs::paragraph(&mut line, origin_x, width)?;
+                            let widget = position_structured_paragraph(
+                                widget,
+                                &line,
+                                origin_x,
+                                Some(width),
+                                Some(section_origin_x),
+                            );
+                            source_chart_labels::frame(
+                                widget,
+                                origin_x,
+                                width,
+                                baseline,
+                                structured_line_max_font_size(&line),
+                                height,
+                            )
+                            .map(|frame| vec![frame])
+                        })
+                    })
+                {
+                    if block_index == 0 {
+                        container = container.add_structured_paragraph(page_end::empty_page(None));
+                    }
+                    for paragraph in paragraphs {
+                        container = container.add_structured_paragraph(paragraph);
+                    }
+                    if block_index + 1 == block_count && section_refs.page_end.is_some() {
+                        container = container
+                            .add_structured_paragraph(page_end::empty_page(section_refs.page_end));
+                    }
+                    continue;
+                }
                 let column_layout =
                     text_column_layout.filter(|layout| layout.contains_column_line(flow_index));
                 let column_index = column_layout
@@ -2093,6 +2142,8 @@ fn text_lines_with_source_layout<'a>(
                     page,
                     lines,
                     column_rule_x: None,
+                    has_charts: false,
+                    positioned_report: false,
                 });
             }
             // 水平行は、このページ内で合成する分数要素への参照も保持する。
@@ -2109,6 +2160,18 @@ fn text_lines_with_source_layout<'a>(
             };
             texts.sort_by(text_order);
             let page_width = page_width_for_layout(parsed, page, &texts);
+            let chart_layout = (recover_ruby && !has_tables && !has_images)
+                .then(|| source_chart_labels::detect(&graphics, page_width))
+                .flatten()
+                .filter(|_| {
+                    parsed
+                        .pages
+                        .iter()
+                        .any(|source| source.page_number == page && source.rotation == 0)
+                });
+            let positioned_report = chart_layout
+                .as_ref()
+                .is_some_and(source_chart_labels::Layout::has_report_bands);
             let mut page_graphics = table_rule_topology::merge(graphics);
             body_table_rules::remove_outer_frames(&mut page_graphics, &tables);
             let fractions =
@@ -2199,6 +2262,9 @@ fn text_lines_with_source_layout<'a>(
                                 page_width,
                                 Some(&guides),
                                 character_spacing,
+                                chart_layout
+                                    .as_ref()
+                                    .map(|layout| (layout, positioned_report)),
                             )
                             .map(|mut line| {
                                 mark_embedded_fonts_in_line(
@@ -2217,6 +2283,8 @@ fn text_lines_with_source_layout<'a>(
                 page,
                 lines,
                 column_rule_x,
+                has_charts: chart_layout.is_some(),
+                positioned_report,
             })
         })
         .collect()
@@ -2292,6 +2360,7 @@ fn structured_text_line_from_segment(
         page_width,
         None,
         &SourceCharacterSpacing::default(),
+        None,
     )
 }
 
@@ -2302,9 +2371,15 @@ fn structured_text_line_with_guides(
     page_width: f32,
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
+    chart_layout: Option<(&source_chart_labels::Layout, bool)>,
 ) -> Option<StructuredTextLine> {
-    let runs =
-        structured_text_runs_with_guides(&segment.texts, page_graphics, guides, character_spacing);
+    let runs = structured_text_runs_with_guides(
+        &segment.texts,
+        page_graphics,
+        guides,
+        character_spacing,
+        chart_layout,
+    );
     if runs.is_empty() {
         return None;
     }
@@ -2499,7 +2574,13 @@ fn structured_text_runs_from_row(
     row: &[&ParsedTextElement],
     page_graphics: &[ParsedGraphicElement],
 ) -> Vec<StructuredTextRun> {
-    structured_text_runs_with_guides(row, page_graphics, None, &SourceCharacterSpacing::default())
+    structured_text_runs_with_guides(
+        row,
+        page_graphics,
+        None,
+        &SourceCharacterSpacing::default(),
+        None,
+    )
 }
 
 /// 各要素の書式を復元し、対応するルビがあれば親文字runへ付ける。
@@ -2508,6 +2589,7 @@ fn structured_text_runs_with_guides(
     page_graphics: &[ParsedGraphicElement],
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
+    chart_layout: Option<(&source_chart_labels::Layout, bool)>,
 ) -> Vec<StructuredTextRun> {
     let Some(first) = row.first() else {
         return Vec::new();
@@ -2563,7 +2645,15 @@ fn structured_text_runs_with_guides(
                     .map(|_| text.bounds),
                 placement: None,
                 source_spacing,
-                source_widget: character_spacing.widget_anchor(text).map(Box::new),
+                source_anchor: character_spacing
+                    .widget_anchor(text)
+                    .map(StructuredSourceAnchor::Widget)
+                    .or_else(|| {
+                        chart_layout
+                            .and_then(|(layout, report)| layout.anchor(text, report))
+                            .map(StructuredSourceAnchor::Chart)
+                    })
+                    .map(Box::new),
                 synthetic_separator,
                 source_stretch: None,
                 baseline_offset: baseline_offsets[index],
@@ -3063,6 +3153,10 @@ struct StructuredTextPage {
     lines: Vec<StructuredTextLine>,
     /// 左右の本文を分ける原本の独立した縦罫線の横位置。
     column_rule_x: Option<f32>,
+    /// 座標を確認したグラフのラベルを持つ。
+    has_charts: bool,
+    /// 原本の複数パネルに合わせ、同じページのフォーム行も用紙に固定する。
+    positioned_report: bool,
 }
 
 /// 単一ページ内で検出した段組本文と、その前後にある全幅行を表す。
@@ -3282,6 +3376,15 @@ struct StructuredTextRun {
     style: StructuredTextStyle,
 }
 
+/// 本文文字と一意に結び付く表示位置。
+#[derive(Debug, Clone, PartialEq)]
+enum StructuredSourceAnchor {
+    /// PDFフォーム欄の整列と位置。
+    Widget(SourceWidgetAnchor),
+    /// 確認済みのグラフ領域で使う原本基線と左右端。
+    Chart(ParsedBounds),
+}
+
 /// structured DOCX へ反映する text style。
 #[derive(Debug, Clone, PartialEq)]
 struct StructuredTextStyle {
@@ -3307,8 +3410,8 @@ struct StructuredTextStyle {
     placement: Option<positioned_type1::Placement>,
     /// 原本で確認した和文の符号付きtwip字間。
     source_spacing: Option<i32>,
-    /// 同じ座標と値を持つと確認したフォーム欄の配置。
-    source_widget: Option<Box<SourceWidgetAnchor>>,
+    /// 同じ座標と値を持つと確認した表示位置。
+    source_anchor: Option<Box<StructuredSourceAnchor>>,
     /// 原本の断片間の空隙を補うため、先頭にASCII空白を追加したか。
     synthetic_separator: bool,
     /// 原本と一致した等幅セルrunの水平倍率。
@@ -3333,7 +3436,7 @@ impl Default for StructuredTextStyle {
             source_bounds: None,
             placement: None,
             source_spacing: None,
-            source_widget: None,
+            source_anchor: None,
             synthetic_separator: false,
             source_stretch: None,
             baseline_offset: None,

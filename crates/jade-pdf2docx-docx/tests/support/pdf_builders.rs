@@ -2,11 +2,16 @@
 
 /// 正確な Length・xref offset を持つ単一ページ PDF を作る。
 pub fn pdf(contents: &str, font: bool) -> String {
+    pdf_with_page(contents, font, 200, 200)
+}
+
+/// テストで指定したサイズの単一ページPDFを作る。
+pub fn pdf_with_page(contents: &str, font: bool, width: u32, height: u32) -> String {
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R {} >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 4 0 R {} >>",
             if font {
                 "/Resources << /Font << /F1 5 0 R >> >>"
             } else {
