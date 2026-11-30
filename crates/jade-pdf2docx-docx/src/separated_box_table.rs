@@ -194,6 +194,7 @@ pub(super) fn infer_with_table_text(
         cell_underlines: vec![vec![false; width]; height],
         cell_alignments: vec![vec![ParagraphAlignment::Left; width]; height],
         plain_source_grid: false,
+        row_heights_are_minimums: false,
         docx_table: Some(model),
         native_cells,
         source_cell_runs: Vec::new(),

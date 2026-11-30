@@ -7,6 +7,8 @@ pub(super) struct Options<'a> {
     pub(super) allow_horizontal_merges: bool,
     /// 原本に罫線がない見出し列を別セルとして保つ。
     pub(super) unruled_labels: bool,
+    /// 共通基線で独立を確認した各行と、最上段の横結合を保つ。
+    pub(super) open_side_rows: bool,
     /// 一つの論理境界へまとめた二重罫線。
     pub(super) doubles: &'a double_table_rules::DoubleRules,
 }
@@ -76,6 +78,7 @@ pub(super) fn model(
     let Options {
         allow_horizontal_merges,
         unruled_labels,
+        open_side_rows,
         doubles,
     } = options;
     if cells.is_empty()
@@ -109,7 +112,8 @@ pub(super) fn model(
             while allow_horizontal_merges
                 && col + span < row.len()
                 && !rules.vertical(xs[col + span], bottom, top)
-                && should_merge_across_missing_vertical_boundary(row, col, span)
+                && (open_side_rows && ri == 0
+                    || should_merge_across_missing_vertical_boundary(row, col, span))
                 && uniform_horizontal(&rules, xs, top, col, span + 1)
                 && uniform_horizontal(&rules, xs, bottom, col, span + 1)
             {
@@ -182,7 +186,7 @@ pub(super) fn model(
             let span = rows[ri][ci].grid_span;
             let key = (col, span);
             let owner = previous.get(&key).copied().filter(|(root, cell)| {
-                if unruled_labels && col == 0 {
+                if open_side_rows || unruled_labels && col == 0 {
                     return false;
                 }
                 let a = rows[*root][*cell].borders.expect("source borders assigned");
@@ -316,6 +320,7 @@ mod tests {
                 Options {
                     allow_horizontal_merges: true,
                     unruled_labels: false,
+                    open_side_rows: false,
                     doubles: &double_table_rules::DoubleRules::default(),
                 }
             )
