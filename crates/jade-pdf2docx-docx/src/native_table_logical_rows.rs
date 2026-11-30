@@ -12,7 +12,7 @@ struct Split {
 }
 
 /// 原本との対応が完全な罫線表だけを対象に、本文行を局所的に細分する。
-pub(super) fn refine(mut table: PositionedTable) -> PositionedTable {
+pub(super) fn refine(table: PositionedTable) -> PositionedTable {
     if !table.nested_tables.is_empty()
         || !table.source_cell_runs.is_empty()
         || !table.native_cells.iter().any(|row| {
@@ -41,9 +41,6 @@ pub(super) fn refine(mut table: PositionedTable) -> PositionedTable {
     {
         return table;
     }
-    let Some(cols) = table.table.col_count() else {
-        return table;
-    };
     let mut rows = Vec::new();
     let mut cells = Vec::new();
     let mut heights = Vec::new();
@@ -69,6 +66,31 @@ pub(super) fn refine(mut table: PositionedTable) -> PositionedTable {
         return table;
     }
     let model = DocxTableModel { rows };
+    with_rows(table, model, cells, heights)
+}
+
+/// 元の表範囲と総高を保つ検証済みの行モデルを、本文・span・nativeセルへ一緒に反映する。
+pub(super) fn with_rows(
+    mut table: PositionedTable,
+    model: DocxTableModel,
+    cells: Vec<Vec<Option<Cell>>>,
+    heights: Vec<f32>,
+) -> PositionedTable {
+    let Some(cols) = table.table.col_count() else {
+        return table;
+    };
+    if model.rows.len() != cells.len()
+        || model.rows.len() != heights.len()
+        || model
+            .rows
+            .iter()
+            .zip(&cells)
+            .any(|(row, cells)| row.len() != cells.len())
+        || heights.iter().any(|v| !v.is_finite() || *v <= 0.)
+        || (heights.iter().sum::<f32>() - table.row_heights_twips.iter().sum::<f32>()).abs() > 0.01
+    {
+        return table;
+    }
     let mut text = vec![vec![String::new(); cols]; model.rows.len()];
     let mut underlines = vec![vec![false; cols]; model.rows.len()];
     let mut alignments = vec![vec![ParagraphAlignment::Left; cols]; model.rows.len()];

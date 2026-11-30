@@ -348,6 +348,27 @@ pub(super) fn cells_with_geometry(
     )
 }
 
+/// 明示baselineから分けた行帯を使う。追加した境界を原本の横罫線とは扱わない。
+pub(super) fn cells_in_source_bands(
+    source: &TableTextSource<'_>,
+    rules: &body_table_rules::TableRules<'_>,
+    xs: &[i32],
+    ys: &[i32],
+    texts: &[Vec<Vec<ParsedTextElement>>],
+    model: &DocxTableModel,
+    source_ys: &[f32],
+) -> Vec<Vec<Option<Cell>>> {
+    cells_impl(
+        source,
+        rules,
+        xs,
+        ys,
+        texts,
+        model,
+        GridKind::SourceBands(source_ys),
+    )
+}
+
 /// 全非空セルの本文とfontを確認し、未確認の代替字幅を原本の狭い寸法へ押し込まない。
 pub(super) fn fractional_geometry_is_safe(
     cells: &[Vec<Option<Cell>>],
@@ -435,6 +456,8 @@ enum GridKind<'a> {
     Ruled(Option<&'a fractional_table_rules::Grid>),
     /// 独立した閉じた枠の反復。
     ClosedBoxes,
+    /// 表の列を変えず、明示baselineの上端から確認した論理行の境界。
+    SourceBands(&'a [f32]),
 }
 
 /// 元のgridに従うセル復元を共有し、添字の復元は呼出側の確認済み範囲に限定する。
@@ -447,9 +470,14 @@ fn cells_impl(
     model: &DocxTableModel,
     grid: GridKind<'_>,
 ) -> Vec<Vec<Option<Cell>>> {
-    let (closed_boxes, geometry) = match grid {
-        GridKind::Ruled(geometry) => (false, geometry),
-        GridKind::ClosedBoxes => (true, None),
+    let (closed_boxes, source_xs, source_ys) = match grid {
+        GridKind::Ruled(geometry) => (
+            false,
+            geometry.map(|g| g.xs.as_slice()),
+            geometry.map(|g| g.ys.as_slice()),
+        ),
+        GridKind::ClosedBoxes => (true, None, None),
+        GridKind::SourceBands(ys) => (false, None, Some(ys)),
     };
     let parsed = source.parsed;
     let family = source.space_family();
@@ -511,11 +539,11 @@ fn cells_impl(
                     let bottom_band = ys
                         .len()
                         .checked_sub(row_index.checked_add(row_span)?.checked_add(1)?)?;
-                    let top = geometry.map_or(*ys.get(band + 1)? as f32, |g| g.ys[band + 1]);
+                    let top = source_ys.map_or(*ys.get(band + 1)? as f32, |ys| ys[band + 1]);
                     let bottom =
-                        geometry.map_or(*ys.get(bottom_band)? as f32, |g| g.ys[bottom_band]);
-                    let left = geometry.map_or(*xs.get(start)? as f32, |g| g.xs[start]);
-                    let right = geometry.map_or(*xs.get(col)? as f32, |g| g.xs[col]);
+                        source_ys.map_or(*ys.get(bottom_band)? as f32, |ys| ys[bottom_band]);
+                    let left = source_xs.map_or(*xs.get(start)? as f32, |xs| xs[start]);
+                    let right = source_xs.map_or(*xs.get(col)? as f32, |xs| xs[col]);
                     let selected = texts
                         .get(row_index..row_index.checked_add(row_span)?)?
                         .iter()
@@ -1283,6 +1311,16 @@ mod logical_rows;
 /// 原本の罫線を維持し、確認できた本文の反復行だけを編集可能なWord行へ分ける。
 pub(super) fn refine_logical_rows(table: PositionedTable) -> PositionedTable {
     logical_rows::refine(table)
+}
+
+/// 原本断片から復元した行を、既存の総高・列幅の整合検査へ通す。
+pub(super) fn with_source_rows(
+    table: PositionedTable,
+    model: DocxTableModel,
+    cells: Vec<Vec<Option<Cell>>>,
+    heights: Vec<f32>,
+) -> PositionedTable {
+    logical_rows::with_rows(table, model, cells, heights)
 }
 
 /// 別々に量子化する横辺・縦辺の端点差は1ptまで、高さは従来の半point以内でgridと照合する。

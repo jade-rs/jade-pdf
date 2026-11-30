@@ -58,6 +58,7 @@ mod identifier_description_tables;
 mod layout_space;
 mod long_text_lists;
 mod normal_weight_package;
+mod open_side_source_rows;
 mod open_side_table_grid;
 mod partially_ruled_amount_table;
 mod positioned_type1;
@@ -5665,6 +5666,19 @@ fn infer_positioned_table_from_graphics_with_table_text(
         nested_tables: Vec::new(),
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
+    if has_open_side_columns && !allow_top_origin_text_y {
+        positioned = open_side_source_rows::refine(
+            positioned,
+            &open_side_source_rows::Source {
+                text: table_text,
+                rules: table_rules,
+                graphics: page_graphics,
+                xs: &xs,
+                ys: &ys,
+                texts: &cell_source_texts,
+            },
+        );
+    }
     (!horizontal_only
         || (positioned.docx_table.is_some() && text_grid_ownership::preserves(parsed, &positioned)))
     .then_some(positioned)

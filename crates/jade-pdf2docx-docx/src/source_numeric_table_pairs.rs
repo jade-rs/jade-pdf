@@ -96,7 +96,7 @@ fn column(text: &ParsedTextElement, xs: &[i32]) -> Option<usize> {
 }
 
 /// 原本の短い十進数だけを裏付けにし、空白を含む文字列や不正区切りを使わない。
-fn decimal(value: &str) -> bool {
+pub(super) fn decimal(value: &str) -> bool {
     if value.is_empty() || value.len() > 32 || value.trim() != value {
         return false;
     }
