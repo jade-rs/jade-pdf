@@ -2673,17 +2673,11 @@ fn is_pdf_page_number_line(
     !rotated_body_digit::is_between_body_glyphs(parsed, page, line)
 }
 
-/// ページ番号として無視してよい文字列か判定する。
+/// 従来の裸の数字除外に該当するか判定し、移動先がない装飾付き数字を削除しない。
 fn is_page_number_text(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let normalized = trimmed
-        .trim_matches(|ch: char| ch == '-' || ch == '－' || ch.is_whitespace())
-        .trim();
-    !normalized.is_empty()
-        && normalized
+    !trimmed.is_empty()
+        && trimmed
             .chars()
             .all(|ch| ch.is_ascii_digit() || matches!(ch, '０'..='９'))
 }

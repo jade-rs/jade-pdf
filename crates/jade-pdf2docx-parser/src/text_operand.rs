@@ -104,6 +104,13 @@ pub(crate) fn decode_bytes(
             return String::from_utf8(output).ok();
         }
     }
+    // UniJISのUTF-16 codeは文字列構文に依存せず、奇数byteや不正surrogateを部分復号しない。
+    if encoding == Some("UniJIS-UTF16-H") {
+        if !bytes.len().is_multiple_of(2) {
+            return None;
+        }
+        return utf16(budget, bytes, false);
+    }
     if literal {
         return collect(budget, |emit| {
             for part in LossyChunks::new(bytes) {

@@ -2,6 +2,13 @@
 use super::*;
 use docx_rs::BuildXML;
 
+#[path = "partial_decorated_footers.rs"]
+mod partial_decorated_footers;
+
+#[cfg(test)]
+#[path = "partial_decorated_footer_tests.rs"]
+mod partial_decorated_footer_tests;
+
 /// 各原本ページから実際に移すheader/footerの一覧。
 pub(super) struct Plan {
     /// ページ番号ごとの移動対象行。
@@ -359,9 +366,27 @@ pub(super) fn extract(
         if selected.is_empty() {
             selected = bare_page_footers::select(parsed, pages);
         }
+        let selected = if selected.is_empty() {
+            partial_decorated_footers::select(parsed, pages)
+        } else {
+            selected
+                .into_iter()
+                .map(|(page, line)| partial_decorated_footers::Candidate {
+                    page,
+                    line,
+                    baseline: None,
+                })
+                .collect()
+        };
         let occurrences = selected
             .iter()
-            .map(|(page, line)| occurrence(parsed, *page, line, false).map(|c| (*page, c)))
+            .map(|selected| {
+                let mut chrome = occurrence(parsed, selected.page, &selected.line, false)?;
+                if let Some(baseline) = selected.baseline {
+                    chrome.edge_distance_twips = pdf_points_to_floor_twips(baseline)?;
+                }
+                Some((selected.page, chrome))
+            })
             .collect::<Option<Vec<_>>>();
         if let Some(occurrences) = occurrences {
             for (page, footer) in occurrences {

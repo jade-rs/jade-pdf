@@ -1,0 +1,210 @@
+{
+  "qualified_code_head": "ddd29947213851b3b4697eb271b3cf4797f5a5a4",
+  "qualified_code_tree": "bec37b90ff9f2c9f5bca8c24b9ec7ff1382b08d7",
+  "parent_documentation_head": "10cde5214ec1436bbdb84c12358ebd8f7f685eac",
+  "qualified_comparison_code_head": "7325d8c3628e9001390aa59cc06e92a944eb29d9",
+  "parent_component_PR": "https://github.com/jade-rs/jade-pdf/pull/175",
+  "all_tracked_Rust_files": 926,
+  "all_tracked_Rust_exact_frozen_git_archive": true,
+  "frozen_source_archive_sha256": "aab26087456d3d98950b0569785536f40d504fdcf190102a86acdc083c81446c",
+  "new_tests_vs_parent": 24,
+  "UTF16_initial_Red": {
+    "PASS": 2,
+    "FAIL": 6
+  },
+  "UTF16_Green": {
+    "PASS": 8,
+    "FAIL": 0
+  },
+  "writing_mode_Red": {
+    "PASS": 1,
+    "FAIL": 4
+  },
+  "writing_mode_Green": {
+    "PASS": 5,
+    "FAIL": 0
+  },
+  "unrelocated_numbers_Red": {
+    "PASS": 0,
+    "FAIL": 4
+  },
+  "unrelocated_numbers_Green": {
+    "PASS": 4,
+    "FAIL": 0
+  },
+  "partial_footer_initial_Red": {
+    "PASS": 2,
+    "FAIL": 2
+  },
+  "partial_footer_additional_proof_Red": {
+    "PASS": 4,
+    "FAIL": 3
+  },
+  "partial_footer_final_Green": {
+    "PASS": 7,
+    "FAIL": 0
+  },
+  "parser_library": {
+    "PASS": 1217,
+    "FAIL": 0,
+    "ignored": 27
+  },
+  "DOCX_library": {
+    "PASS": 342,
+    "FAIL": 0
+  },
+  "full_default_converter_workspace_feature_union": {
+    "PASS": 3107,
+    "FAIL": 0,
+    "ignored": 42,
+    "commands": 184,
+    "result_groups": 195
+  },
+  "full_default_excludes_jade_pdf_diff": true,
+  "all_features_all_targets_compile_includes_jade_pdf_diff": true,
+  "all5_local_checks_closed": true,
+  "default_Clippy_all_targets_passed": true,
+  "all_features_all_targets_compile_passed": true,
+  "format_all_passed": true,
+  "fixture_hygiene": {
+    "PASS": 2,
+    "FAIL": 0
+  },
+  "debug_assertions_overflow_checks_and_test_scope_preserved": true,
+  "no_tests_removed_filtered_or_newly_ignored": true,
+  "two_legacy_owned_deletion_expectations_preserved_then_strengthened": true,
+  "native_producer_receipt_sha256": "ccaf50133dab8393383b89c5f401d49775236e0205d2780e63be7c12f930121e",
+  "WASM_producer_receipt_sha256": "925ebd7a913ea0f59c55fbb58fde75ac9992541524eaef06c4aced80a071090d",
+  "native_fixed_binary_sha256": "4a968b363bc90fdcfeaa39f2bc2a28ef0da1f95b4676ad940ef499a65c682369",
+  "raw_WASM_sha256": "30bfdcaa0c4fc818e10d8a2a177ea6826a96a6600d9385dcee59271a2db383f4",
+  "native_pool": {
+    "outcomes": 252,
+    "output": 222,
+    "refusal": 30
+  },
+  "each_browser_pool": {
+    "outcomes": 260,
+    "output": 222,
+    "refusal": 38
+  },
+  "all772_statuses_and_payloads_or_errors_exact_qualified_parent": true,
+  "all260_browser_inspections_exact_qualified_parent": true,
+  "supplemental_sources": 13,
+  "supplemental_outcomes": 78,
+  "all78_supplemental_statuses_and_payloads_exact_qualified_parent": true,
+  "supplemental_receipt_sha256": "720c37bedbe05626cf40c50f4a9202ec5a50065e700975654e8bdc7692fa370c",
+  "known_compatibility_outcomes_NOT_accuracy_rate": 850,
+  "owned_font_outline_and_advance_proofs_reused_only_on_exact_DOCX": true,
+  "Q3_JMA_Wakayama_and_other_existing_original_golds_NOT_rescored": true,
+  "public_source": "https://www.stat.go.jp/data/jinsui/pdf/202611.pdf",
+  "public_source_landing": "https://www.stat.go.jp/data/jinsui/2.htm",
+  "public_source_rights": "https://www.stat.go.jp/info/riyou.html",
+  "public_source_sha256": "0a08e0d31829a2fccdb73b3b4ebdde21257125a5cbeb11c42cc3946aabaf01ba",
+  "public_source_pages": 6,
+  "original240_gold_and_tolerances_fixed_before_first_product": true,
+  "reused_known_original_NOT_new_unseen_holdout": true,
+  "first_native240": {
+    "PASS": 16,
+    "FAIL": 206,
+    "UNVERIFIED": 18
+  },
+  "first_each_browser240": {
+    "PASS": 17,
+    "FAIL": 205,
+    "UNVERIFIED": 18
+  },
+  "parent_PR175_native240": {
+    "PASS": 16,
+    "FAIL": 206,
+    "UNVERIFIED": 18
+  },
+  "parent_PR175_each_browser240": {
+    "PASS": 19,
+    "FAIL": 203,
+    "UNVERIFIED": 18
+  },
+  "current_native240": {
+    "PASS": 19,
+    "FAIL": 203,
+    "UNVERIFIED": 18
+  },
+  "current_each_browser240": {
+    "PASS": 19,
+    "FAIL": 203,
+    "UNVERIFIED": 18
+  },
+  "current_editable_nonwhite_characters": 14895,
+  "missing_editable_characters": 0,
+  "extra_editable_characters": 0,
+  "all5_literal_folios_retained_once_in_unique_editable_footer_parts": true,
+  "unlabelled_suffix_footer_inheritance_cleared": true,
+  "publication_schedule_native_row_associations_before": [
+    14,
+    16
+  ],
+  "publication_schedule_native_row_associations_current": [
+    16,
+    16
+  ],
+  "publication_schedule_each_browser_row_associations_current": [
+    16,
+    16
+  ],
+  "native_physical_pages": 9,
+  "each_browser_physical_pages": 9,
+  "parent_PR175_each_browser_physical_pages": 11,
+  "original_physical_pages": 6,
+  "native_DOCX_sha256": "7b104ae1ced03352f7c7bd418f62b6ee12e718ff293e2ee2b83c6121df5578aa",
+  "each_browser_DOCX_sha256": "7b295c82f8afce3c7bc9e2d105a2850fab6bc417a5f57a6cb1afcc4b152f4be7",
+  "native_all9_render_and240_reused_only_for_byte_exact_DOCX": true,
+  "each_browser_all9_unique_rendered_pages_individually_reviewed": true,
+  "current_population240_audit_receipt_sha256": "f18874f469237110e3e41d754ffaedf62e73b172f5a2b6a5510ddcdb4c536cf6",
+  "actual_current_default_strict_population_outcomes": 6,
+  "all3_strict_refusals_NOT_fidelity_passes": true,
+  "main13_10_11_column_tables_and_pagination_still_fail": true,
+  "rendered_missing_characters": {
+    ".": 3,
+    "0": 1,
+    "4": 3,
+    "6": 2
+  },
+  "rendered_extra_characters": {
+    "-": 6,
+    "人": 2,
+    "口": 2,
+    "推": 2,
+    "計": 2,
+    "3": 1
+  },
+  "no_new_glyph_size_advance_or_emphasis_proof": true,
+  "only_explicit_UniJIS_UTF16_H_added": true,
+  "ToUnicode_precedence_and_decoding_budget_preserved": true,
+  "no_Unicode_as_CID_width_guess": true,
+  "footer_partial_selector_page_range": [
+    3,
+    32
+  ],
+  "footer_partial_selector_requires_leading_consecutive_labels_and_optional_unlabelled_suffix": true,
+  "unverified_decorated_numbers_retained_in_body": true,
+  "legacy_bare_number_path_remains": true,
+  "no_new_dependency_public_field_or_CLI": true,
+  "tracked_public_PDFs": 3,
+  "reference_repository": "bokuweb/lawrenceanum",
+  "reference_commit": "8322ad7895d8e15f7002c80e3f67c993edce99fd",
+  "reference_implementation_code_NOT_copied": true,
+  "Adobe_CMap_reference_commit": "f5cf3bca7fdfeaceb77aa82847e974f2306c20b4",
+  "original_inputs_golds_first_products_scores_tolerances_failures_and_HELDs_immutable": true,
+  "final_local_seal_directory": "corpus/wasm-runtime/unijis-utf16-footer-qualification/sourceddd2994-final-local-qualification-seal-v1",
+  "final_local_receipt_sha256": "ba45056cbeba8bd3702a057f63024c7c5cfedbc6de767bcc6350a24988cd237d",
+  "final_local_manifest_sha256": "f8b2367001791e5c78295be3fc6650f2b9d26c8e4ce952405ceef729471910fe",
+  "final_local_protected_files": 11793,
+  "original_input_files_rehashed_after_all_phases": 153,
+  "all_required_local_build_runtime_render_and_visual_review_phases_closed": true,
+  "ready_for_draft_publication": true,
+  "remote_exact_head16_latest_main16_and_fresh_review_gates_required": true,
+  "component_ready_for_merge": false,
+  "renderer": "LibreOffice 26",
+  "Microsoft_Word_verified": false,
+  "whole_document_accepted": false,
+  "production_ready": false
+}
