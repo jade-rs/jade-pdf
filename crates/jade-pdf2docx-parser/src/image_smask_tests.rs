@@ -200,8 +200,50 @@ fn ccitt_soft_mask_preserves_alpha_and_rejects_failure() {
     );
 }
 
+/// source DecodeがRGBを変える場合は、合成後も変換とalphaの両方を保つ。
+#[test]
+fn composed_alpha_keeps_nonidentity_source_mapping() {
+    let budget = DecodeBudget::default();
+    let pdf = mask_pdf(MASK, &compressed(&[0, 87]));
+    cache_mask_streams(&budget, &pdf);
+    let mask =
+        image_smask::decode(&budget, &pdf, std::str::from_utf8(IMAGE).unwrap(), 2, 1).unwrap();
+    let mapping =
+        image_sample_decode::SampleDecode::read_rgb(&budget, b"", b"<< /Decode [1 0 0 1 1 0] >>")
+            .unwrap();
+    assert_eq!(
+        mask.combine_rgb(&budget, &[10, 20, 30, 40, 50, 60], Some(&mapping))
+            .unwrap(),
+        [245, 20, 225, 0, 215, 50, 195, 87]
+    );
+    assert!(mask.combine_rgb(&budget, &[0; 3], None).is_none());
+
+    let token = crate::ParseCancellation::new();
+    let stopped = DecodeBudget::with_cancellation(&ParseLimits::default(), Some(&token));
+    token.cancel();
+    assert!(mask.combine_rgb(&stopped, &[0; 6], None).is_none());
+    assert!(matches!(stopped.check(), Err(ParseError::Cancelled)));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// Matteなしのidentityでは、完全に透明な画素のRGBも丸め直さず保持する。
+    #[test]
+    fn composed_alpha_keeps_identity_rgb(rgb in any::<[u8;6]>(), alpha in any::<[u8;2]>()) {
+        let budget = DecodeBudget::default();
+        let pdf = mask_pdf(MASK, &compressed(&alpha));
+        cache_mask_streams(&budget, &pdf);
+        let mask = image_smask::decode(&budget, &pdf, std::str::from_utf8(IMAGE).unwrap(), 2, 1)
+            .unwrap();
+        let expected = [rgb[0], rgb[1], rgb[2], alpha[0], rgb[3], rgb[4], rgb[5], alpha[1]];
+        let identity = image_sample_decode::SampleDecode::read_rgb(
+            &budget, b"", b"<< /Decode [0 1 0 1 0 1] >>",
+        ).unwrap();
+        for decode in [None, Some(&identity)] {
+            prop_assert_eq!(mask.combine_rgb(&budget, &rgb, decode).unwrap(), expected);
+        }
+    }
+
     /// Decodeの既定/明示identity/反転は全8 bit alphaに一致する。
     #[test]
     fn soft_mask_decode_matches_alpha_model(alpha in any::<[u8;2]>(), inverted in any::<bool>()) {
