@@ -127,6 +127,35 @@ fn source_with_sparse_label(
     ])
 }
 
+/// 丸める前の実線と注記位置を独立に指定し、一文字分離れた参照番号を描く。
+fn source_with_fractional_note(note_x: f32) -> Vec<u8> {
+    let mut content = String::from("0.5 w ");
+    for y in [10.24, 80.24, 100.24] {
+        content.push_str(&format!("10.24 {y} m 130.24 {y} l S "));
+    }
+    content.push_str("50.48 10.24 m 50.48 100.24 l S 90.48 80.24 m 90.48 100.24 l S ");
+    for x in [14, 59, 100] {
+        content.push_str(&format!("BT /F 6 Tf {x} 85 Td (H) Tj ET "));
+    }
+    for (y, values) in [
+        (60, ["Y", "123", "456"]),
+        (45, ["A", "789", "111"]),
+        (30, ["B", "222", "333"]),
+    ] {
+        for (x, text) in [14, 59, 100].into_iter().zip(values) {
+            content.push_str(&format!("BT /F 10 Tf {x} {y} Td ({text}) Tj ET "));
+        }
+    }
+    content.push_str(&format!("BT /F 6 Tf {note_x} 63 Td (1\x5c)) Tj ET "));
+    fixture::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 160 130] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>".into(),
+        fixture::stream(&content),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{}] >>", vec!["500"; 95].join(" ")),
+    ])
+}
+
 /// 描画後の文字位置を推測せず、実際のWord行・セル・runから読む結果。
 #[derive(Default)]
 struct Observation {
@@ -268,6 +297,55 @@ fn source_note_keeps_its_cell_font_size_and_baseline_rise() {
     assert_eq!(result.notes.len(), 1);
     assert_eq!(result.notes[0].1, Some(10));
     assert_eq!(result.notes[0].2, Some(8));
+}
+
+/// 一文字分離れた小注記も、独立数値行と同じ原本列で一意なら元の書式を保つ。
+#[test]
+fn source_note_after_one_em_retains_its_numeric_row_and_style() {
+    let result = inspect(&source_with_fractional_note(84.));
+    assert_eq!(result.rows.len(), 4);
+    assert_eq!(
+        result.rows[1]
+            .cells
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Y", "1231)", "456"]
+    );
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].1, Some(12));
+    assert_eq!(result.notes[0].2, Some(6));
+}
+
+/// 実線の内側にある注記を、列端の整数化による小さいはみ出しで捨てない。
+#[test]
+fn source_note_inside_unrounded_rule_keeps_its_numeric_owner() {
+    let result = inspect(&source_with_fractional_note(84.24));
+    assert_eq!(result.rows.len(), 4);
+    assert_eq!(
+        result.rows[1]
+            .cells
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Y", "1231)", "456"]
+    );
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].1, Some(12));
+    assert_eq!(result.notes[0].2, Some(6));
+}
+
+/// 実際の列境界を越える注記は、近い数値があっても確定した本文行へ戻さない。
+#[test]
+fn source_note_crossing_the_actual_rule_does_not_prove_row_ownership() {
+    let result = inspect(&source_with_fractional_note(84.6));
+    assert!(!result.rows.iter().any(|row| {
+        row.cells
+            .iter()
+            .map(|c| c.text.as_str())
+            .collect::<Vec<_>>()
+            == ["Y", "1231)", "456"]
+    }));
 }
 
 /// 拡大で四pointの旧分割閾値を超えた注記も、同じセルで元の字高と基線差を保持する。
