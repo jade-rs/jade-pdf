@@ -1,6 +1,6 @@
 //! PDFで明示された和文のTcを、未変更の水平文字要素と照合する。
 use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_draws::State};
-use std::cmp::Ordering;
+use std::{cmp::Ordering, ops::Range};
 
 /// Wordへ渡す、正規化後の文字にひも付く原本の字間とフォーム欄の横位置。
 #[derive(Default)]
@@ -11,6 +11,8 @@ pub struct SourceCharacterSpacing {
     widget_anchors: Vec<WidgetEntry>,
     /// 原本のグラフ内で確認済みの描画順を保持する。
     pub(crate) chart_vectors: Vec<crate::SourceChartPath>,
+    /// 正規化後に連続する、同じTJで描いた確認済みグラフラベル。
+    pub(crate) chart_label_groups: Vec<Range<usize>>,
 }
 
 /// PDFのフォーム欄で確認済みの文字の整列。
@@ -74,6 +76,22 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 元の同じTJでつながった左右のspanを、正規化後の要素番号でまとめる。
+    pub(crate) fn add_chart_break(&mut self, budget: &DecodeBudget, right: usize) -> Option<()> {
+        if let Some(group) = self.chart_label_groups.last_mut()
+            && group.end == right
+        {
+            group.end += 1;
+        } else {
+            crate::metadata_workspace::try_push(
+                budget,
+                &mut self.chart_label_groups,
+                right - 1..right + 1,
+            )?;
+        }
+        Some(())
+    }
+
     /// Wordへ出力できるグラフの可視ベクターを描画順で返す。
     pub fn chart_vectors(&self) -> &[crate::SourceChartPath] {
         &self.chart_vectors
@@ -212,10 +230,14 @@ fn compare(entry: &Entry, geometry: Geometry, element: &ParsedTextElement) -> Or
 /// Contents・Formを連結する前の文字要素番号と、有効な明示字間。
 #[derive(Default)]
 pub(crate) struct Pending {
+    /// 実際にプロットを確認できたページの、位置判定用グリッド。
+    pub(crate) chart_grids: Vec<(usize, Vec<crate::SourceChartGrid>)>,
     /// 現在のstreamより前に追加済みの文字要素の数。
     pub(crate) offset: usize,
     /// 元の文字要素番号順の符号付き字間。通常入力では空のまま。
     pub(crate) entries: Vec<(usize, i32)>,
+    /// 確認したTJの空きを持つ右側spanの、正規化前の要素番号。
+    pub(crate) chart_breaks: Vec<usize>,
 }
 
 impl Pending {

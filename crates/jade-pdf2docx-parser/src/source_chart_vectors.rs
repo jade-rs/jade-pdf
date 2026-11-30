@@ -573,6 +573,25 @@ fn has_chart_marks<'a>(paths: impl IntoIterator<Item = &'a SourceChartPath>) -> 
     false
 }
 
+/// 出力できるグラフのベクターと、同じ確認を通過した元グリッド。
+#[derive(Default)]
+pub(super) struct Collection {
+    /// 原本の表示位置に置く可視ベクター。
+    pub(super) paths: Vec<SourceChartPath>,
+    /// page順の、ラベル位置にも使う確認済みグリッド。
+    pub(super) label_grids: Vec<(usize, Vec<SourceChartGrid>)>,
+}
+
+/// 元のページ番号をキーにグラフの確認済みグリッドを借用する。
+pub(super) fn label_grids_for_page(
+    grids: &[(usize, Vec<SourceChartGrid>)],
+    page: usize,
+) -> &[SourceChartGrid] {
+    grids
+        .binary_search_by_key(&page, |(number, _)| *number)
+        .map_or(&[], |index| &grids[index].1)
+}
+
 /// ページ本文の既展開データを再利用し、実際にグリッドがあるページだけ走査する。
 pub(super) fn collect(
     budget: &DecodeBudget,
@@ -580,8 +599,8 @@ pub(super) fn collect(
     streams: &[(usize, Vec<u8>)],
     graphics: &[ParsedGraphicElement],
     viewports: &[ParsedPageViewport],
-) -> Option<Vec<SourceChartPath>> {
-    let mut output = Vec::new();
+) -> Option<Collection> {
+    let mut output = Collection::default();
     if graphics.len() < 8 || !budget.has_page_tree() {
         return Some(output);
     }
@@ -631,10 +650,10 @@ pub(super) fn collect(
         let rgb = resources::native_device(&mut resolver, page_resources, Some(3));
         for dimension in [viewport.page.width, viewport.page.height] {
             if !dimension.is_finite() || dimension <= 0. {
-                return Some(Vec::new());
+                return Some(Collection::default());
             }
         }
-        let start = output.len();
+        let start = output.paths.len();
         scan(
             budget,
             &content,
@@ -643,9 +662,9 @@ pub(super) fn collect(
             &page_clip,
             gray,
             rgb,
-            &mut output,
+            &mut output.paths,
         )?;
-        let paths = &output[start..];
+        let paths = &output.paths[start..];
         let has_data = if plan.independent_scale_frame.is_some() {
             grids.iter().all(|grid| {
                 has_chart_marks(paths.iter().filter(|p| {
@@ -655,9 +674,19 @@ pub(super) fn collect(
         } else {
             has_chart_marks(paths)
         };
-        if !has_data {
-            output.truncate(start);
+        if has_data {
+            // 既に作った計画を再計算せず、文字抽出まで延長する分を予約する。
+            let bytes = grids.capacity() as u64 * std::mem::size_of::<SourceChartGrid>() as u64
+                + grids
+                    .iter()
+                    .map(|grid| grid.levels.capacity() as u64 * 4)
+                    .sum::<u64>();
+            budget.charge_metadata_workspace_bytes(bytes)?;
+            try_push(budget, &mut output.label_grids, (page, grids))?;
+        } else {
+            output.paths.truncate(start);
         }
     }
+    output.label_grids.sort_unstable_by_key(|(page, _)| *page);
     Some(output)
 }

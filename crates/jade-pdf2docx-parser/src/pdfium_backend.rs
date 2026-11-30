@@ -33,6 +33,9 @@ mod reconcile_budget_tests;
 mod reconciliation;
 use reconciliation::reconcile as reconcile_pdfium_characters;
 
+#[path = "pdfium_chart_labels.rs"]
+mod chart_labels;
+
 use crate::{
     decode::DecodeBudget,
     limits::{ParseLimits, check_limit},
@@ -225,6 +228,12 @@ pub(crate) fn parse_pdf_with_source_spacing(
         decode_budget.check()?;
     }
 
+    let text_elements = chart_labels::restore(
+        decode_budget,
+        &parsed.text_elements,
+        &spacing.chart_label_groups,
+        text_elements,
+    )?;
     parsed.page_count = document.pages().len() as usize;
     parsed.pages = pages::merge(decode_budget, &parsed.pages, pdfium_pages)?;
     let normalized = normalize_pdfium_text_preview(decode_budget, &text_preview);
