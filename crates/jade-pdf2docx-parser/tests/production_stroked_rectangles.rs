@@ -61,6 +61,52 @@ fn black_stroked_rectangle_preserves_all_four_source_edges() {
     assert!(parsed.graphics.iter().all(|line| line.stroke_width == 0.25));
 }
 
+/// m/lで組んだ枠は、明示・暗黙の閉鎖とstrokeの組合せを四辺へ戻す。
+#[test]
+fn stroked_line_paths_preserve_the_closing_edge() {
+    let frame = "1 g .75 w 20 30 m 60 30 l 60 40 l 20 40 l";
+    let all = vec![
+        [20, 30, 20, 40],
+        [20, 30, 60, 30],
+        [20, 40, 60, 40],
+        [60, 30, 60, 40],
+    ];
+    for paint in ["h S", "s", "h B", "h B*", "b", "b*"] {
+        let content = format!("{frame} {paint}");
+        let parsed =
+            parse_pdf_bytes("owned-closed-rules.pdf", &source(&[&content], "<< >>")).unwrap();
+        assert_eq!(edges(&parsed), all, "{paint}");
+        assert!(parsed.graphics.iter().all(|line| line.stroke_width == 0.75));
+    }
+    for paint in ["S", "B", "B*"] {
+        let content = format!("{frame} {paint}");
+        let parsed =
+            parse_pdf_bytes("owned-open-rules.pdf", &source(&[&content], "<< >>")).unwrap();
+        assert_eq!(edges(&parsed), all[1..], "{paint}");
+    }
+}
+
+/// 閉じた後は始点から次の辺を伸ばし、別サブパスや取消pathとは接続しない。
+#[test]
+fn closure_keeps_the_correct_current_point_and_path_lifetime() {
+    let content = "20 30 m 60 30 l 60 40 l 20 40 l h h 20 20 l
+                   80 80 m 90 80 l 90 90 l s 100 100 m 110 100 l h n
+                   120 120 m 130 120 l S";
+    let parsed = parse_pdf_bytes("owned-subpaths.pdf", &source(&[content], "<< >>")).unwrap();
+    assert_eq!(
+        edges(&parsed),
+        vec![
+            [20, 20, 20, 40],
+            [20, 30, 60, 30],
+            [20, 40, 60, 40],
+            [60, 30, 60, 40],
+            [80, 80, 90, 80],
+            [90, 80, 90, 90],
+            [120, 120, 130, 120],
+        ]
+    );
+}
+
 /// 別ContentsにあるSでも、前のCTM・q保存と構築済みpathを引き継ぐ。
 #[test]
 fn rectangle_path_and_state_cross_contents_boundaries() {
