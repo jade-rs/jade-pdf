@@ -4,7 +4,7 @@
   "qualified_comparison_code_head": "fc038b789a74150918f8e1a7aee8ae304ac2243d",
   "parent_documentation_head": "339a7d71a6ba279db6ed6eff2792ce809bc37686",
   "parent_component_PR": "https://github.com/jade-rs/jade-pdf/pull/154",
-  "Rust_files_in_crates_manifest": 913,
+  "Rust_files_in_source_manifest": 913,
   "additional_tools_WASM_smoke_Rust_files": 3,
   "all_tracked_Rust_files": 916,
   "initial_Red_code_head": "07225ad8187c4f0f44969cd5fc51afb39c8d3078",
