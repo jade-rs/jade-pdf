@@ -323,7 +323,23 @@ fn emit(
         );
     }
     if !chart {
-        return Some(());
+        let Some((bounds, line)) = stroke
+            .and_then(|line| chart_clip::body_rule(b, line, page_clip, clip))
+            .filter(|(bounds, _)| horizontal_rule_bounds(*bounds))
+        else {
+            return Some(());
+        };
+        path.commands[0] = SourceChartCommand::Move([bounds.x0, bounds.y0]);
+        path.commands[1] = SourceChartCommand::Line([bounds.x1, bounds.y1]);
+        return append(
+            budget,
+            page,
+            bounds,
+            std::mem::take(&mut path.commands),
+            None,
+            Some(line),
+            &mut output.body_rules,
+        );
     }
     for (fill, stroke, clipped) in [
         (
