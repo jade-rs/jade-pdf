@@ -151,3 +151,39 @@ fn unresolved_inline_image_keeps_isolated_images_in_flow() {
     assert_eq!(xml.matches("<wp:anchor ").count(), 2);
     assert_eq!(xml.matches("<wp:inline ").count(), 2);
 }
+
+/// 本文二行と同じ高さに、指定の左端を持つ一画像を置く。
+fn single_image_at(x: f32) -> ParsedDocument {
+    let mut parsed = image_row();
+    parsed.image_elements.truncate(1);
+    parsed.image_elements[0].bounds = ParsedBounds {
+        x0: x,
+        y0: 662.,
+        x1: x + 48.,
+        y1: 710.,
+    };
+    parsed
+}
+
+/// 見出しの横にある一画像を本文flowへ積まず、原本のページ座標へ置く。
+#[test]
+fn single_image_beside_multiple_lines_uses_a_page_anchor() {
+    let (xml, _) = package_source(single_image_at(380.));
+    assert_eq!(xml.matches("<wp:anchor ").count(), 1);
+    assert_eq!(xml.matches("<wp:inline ").count(), 0);
+    assert!(
+        xml.contains("<wp:positionH relativeFrom=\"page\"><wp:posOffset>4826000</wp:posOffset>")
+    );
+    assert!(
+        xml.contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1041400</wp:posOffset>")
+    );
+    assert!(xml.contains("PAGEA LEFT 1") && xml.contains("PAGEA LEFT 2"));
+}
+
+/// 原本の文字領域に重なる一画像は、配置順を変えずに本文中へ置く。
+#[test]
+fn single_image_overlapping_source_text_keeps_inline_flow() {
+    let (xml, _) = package_source(single_image_at(100.));
+    assert_eq!(xml.matches("<wp:anchor ").count(), 0);
+    assert_eq!(xml.matches("<wp:inline ").count(), 1);
+}

@@ -996,6 +996,7 @@ fn build_structured_docx_with_image_payloads(
         docx = add_repeated_page_chrome_to_docx(docx, page_chrome.page(page.page));
     }
 
+    let image_rows = source_image_rows::Source::new(parsed);
     for (page_index, page) in pages.iter().enumerate() {
         if page_index > 0 && !has_mixed_page_sizes {
             docx =
@@ -1020,6 +1021,7 @@ fn build_structured_docx_with_image_payloads(
                     StructuredPageSectionRefs::default(),
                     image_payloads,
                     chart_drawings.contains_key(&page.page),
+                    &image_rows,
                 )?
             };
             let layout = structured_docx_with_page_layout(
@@ -1056,6 +1058,7 @@ fn build_structured_docx_with_image_payloads(
                     },
                     image_payloads,
                     chart_drawings.contains_key(&page.page),
+                    &image_rows,
                 )?
             };
         }
@@ -1116,9 +1119,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     section_refs: StructuredPageSectionRefs<'_>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     mut anchor_chart: bool,
+    image_rows: &source_image_rows::Source<'_>,
 ) -> Result<C, ConvertError> {
     let mut anchored_images = source_image_rows::select(
-        parsed,
+        image_rows,
         page.page,
         positioned_tables,
         text_column_layout.is_some(),
@@ -1537,6 +1541,7 @@ fn build_docx_with_page_sections(
         last_page,
         page_chrome.page(last_page.page),
     );
+    let image_rows = source_image_rows::Source::new(parsed);
     for (page_index, page) in pages.iter().enumerate() {
         let chrome = page_chrome.page(page.page);
         // 各ページの見出しを登録し、その参照を同ページ内の全段組区間へ渡す。
@@ -1595,6 +1600,7 @@ fn build_docx_with_page_sections(
             },
             image_payloads,
             chart_drawings.contains_key(&page.page),
+            &image_rows,
         )?;
     }
     Ok(PreparedDocx::new(

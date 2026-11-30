@@ -1,13 +1,60 @@
-//! 横並び画像を含む非重複canvasを、本文flowから分離して原本page座標へ置く。
+//! 文章や別の画像と横に並ぶ画像を、原本のページ座標に置く。
+use std::cell::OnceCell;
+
 use super::*;
 
-/// 正立page内の独立画像だけを返し、単画像・table・段組・本文重なりの旧経路を保つ。
+/// 画像候補を評価する際だけ、原本の文字範囲をページ別に再利用する。
+pub(super) struct Source<'a> {
+    /// ページ・画像・文字の原本情報。
+    parsed: &'a ParsedDocument,
+    /// 画像のあるページの空でない文字。候補があれば一度だけ作る。
+    text_by_page: OnceCell<BTreeMap<usize, Vec<&'a ParsedTextElement>>>,
+}
+
+impl<'a> Source<'a> {
+    /// 変換中に参照する原本の画像と文字を借りる。
+    pub(super) fn new(parsed: &'a ParsedDocument) -> Self {
+        Self {
+            parsed,
+            text_by_page: OnceCell::new(),
+        }
+    }
+
+    /// 既存の文字数上限をページごとに守りながら、原本要素を索引化する。
+    fn text(&self, page: usize) -> &[&'a ParsedTextElement] {
+        self.text_by_page
+            .get_or_init(|| {
+                let image_pages = self
+                    .parsed
+                    .image_elements
+                    .iter()
+                    .map(|image| image.page)
+                    .collect::<BTreeSet<_>>();
+                let mut pages = BTreeMap::<usize, Vec<_>>::new();
+                for text in &self.parsed.text_elements {
+                    if image_pages.contains(&text.page) && !text.text.trim().is_empty() {
+                        let elements = pages.entry(text.page).or_default();
+                        if elements.len() < 4097 {
+                            elements.push(text);
+                        }
+                    }
+                }
+                pages
+            })
+            .get(&page)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
+    }
+}
+
+/// 正立ページ内で、文字や他の画像に横並びする画像の原本番号を返す。
 pub(super) fn select(
-    parsed: &ParsedDocument,
+    source: &Source<'_>,
     page: usize,
     tables: &[PositionedTable],
     has_text_columns: bool,
 ) -> Vec<usize> {
+    let parsed = source.parsed;
     if has_text_columns || tables.iter().any(|table| table.page == page) {
         return Vec::new();
     }
@@ -25,21 +72,22 @@ pub(super) fn select(
         .filter(|(_, image)| image.page == page)
         .take(65)
         .collect::<Vec<_>>();
-    if !(2..=64).contains(&images.len())
+    if !(1..=64).contains(&images.len())
         || images
             .iter()
             .any(|(_, image)| image.floating || !image_anchor::verified_page_frame(image, geometry))
     {
         return Vec::new();
     }
-    let text = parsed
-        .text_elements
-        .iter()
-        .filter(|text| text.page == page && !text.text.trim().is_empty())
-        .take(4097)
-        .collect::<Vec<_>>();
+    let text = source.text(page);
     if text.is_empty() || text.len() > 4096 || text.iter().any(|text| !positive(text.bounds)) {
         return Vec::new();
+    }
+    if let [(index, image)] = images.as_slice() {
+        return beside_text(image.bounds, text)
+            .then_some(*index)
+            .into_iter()
+            .collect();
     }
     for (at, (_, a)) in images.iter().enumerate() {
         if images[at + 1..]
@@ -76,6 +124,33 @@ pub(super) fn select(
         .enumerate()
         .filter_map(|(at, (index, _))| (!unresolved_flow || row_members[at]).then_some(index))
         .collect()
+}
+
+/// 画像と重ならず、同じ側で画像の高さに並ぶ二つ以上の原本文字行を確かめる。
+fn beside_text(image: ParsedBounds, text: &[&ParsedTextElement]) -> bool {
+    let mut sides = [[f32::INFINITY, f32::NEG_INFINITY]; 2];
+    for text in text {
+        let bounds = text.bounds;
+        if overlap(image, bounds) {
+            return false;
+        }
+        let common = image.y1.min(bounds.y1) - image.y0.max(bounds.y0);
+        if common < (bounds.y1 - bounds.y0) * 0.5 {
+            continue;
+        }
+        let side = if bounds.x1 + 1. <= image.x0 {
+            0
+        } else if image.x1 + 1. <= bounds.x0 {
+            1
+        } else {
+            continue;
+        };
+        let [bottom_line_top, top_line_bottom] = &mut sides[side];
+        *bottom_line_top = bottom_line_top.min(bounds.y1);
+        *top_line_bottom = top_line_bottom.max(bounds.y0);
+    }
+    // 同じ行の文字断片を数えず、上下の範囲が1pt以上離れる二行を要求する。
+    sides.into_iter().any(|[end, start]| start >= end + 1.)
 }
 
 /// 非有限・反転・面積0の本文矩形を、重なりなしの根拠に使わない。
