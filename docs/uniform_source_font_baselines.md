@@ -8,7 +8,7 @@ font directoryの全tableの境界・重複・重なりを確認し、通常のT
 
 初期code `07225ad8187c4f0f44969cd5fc51afb39c8d3078` の4テストは3成功・1失敗で、最小実装後に4成功となった。文字背景・折り返し・末尾tableの切断もそれぞれ失敗を先に確認してから修正した。最終の関連13件は二つの32ケースproperty testを含み、DOCX libraryは335成功だった。途中のproperty assertionのコンパイル失敗は意味上のRedとは数えず、容量不足の失敗とともにログを保持する。
 
-固定code `84ce074de9ed6df7469893411d8628d0c8fe9f91` の全913 Rust sourceで、workspaceのfeature統合を保つ183コマンド・194結果グループは3,072成功・0失敗・既存42 ignoredとなった。Clippy、全feature/all-target compile、format、fixture hygieneも完了した。容量不足後も検査対象・debug assertion・overflow checkを変えず、一並列・codegen16で実行した。
+固定code `84ce074de9ed6df7469893411d8628d0c8fe9f91` で、workspaceのfeature統合を保つ183コマンド・194結果グループは3,072成功・0失敗・既存42 ignoredとなった。Clippy、全feature/all-target compile、format、fixture hygieneも完了した。source台帳の913件はcrates配下のRustであり、別のWASM smoke用3件を含めたtracked Rustは916件である。容量不足後も検査対象・debug assertion・overflow checkを変えず、一並列・codegen16で実行した。
 
 独立した固定native/WASMによるnative252、Chromium260、WebKit260の全772出力/拒否と全260 inspection、補足Q3の6出力は、直前に資格付けした比較元 `fc038b789a74150918f8e1a7aee8ae304ac2243d` と完全一致した。Q3はさらに古い初回出力とは一致しないため、初回の点数や失敗を現在の成績へ流用しない。W3Cの12 semantic smokeも通り、気象庁・和歌山の12条件は直前比較元と一致した。既存の公開資料のgoldは再採点していない。
 
