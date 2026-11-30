@@ -17,6 +17,23 @@ fn source(
     underline: bool,
     spine: bool,
 ) -> Vec<u8> {
+    source_with_label(
+        (dx, dy, scale),
+        (sparse, note, underline, spine),
+        None,
+        false,
+    )
+}
+
+/// 名称列だけの実測基線差と、所属が曖昧になる数値行を独立して描く。
+fn source_with_label(
+    transform: (u8, u8, u8),
+    flags: (bool, bool, bool, bool),
+    label_delta: Option<f32>,
+    ambiguous: bool,
+) -> Vec<u8> {
+    let (dx, dy, scale) = transform;
+    let (sparse, note, underline, spine) = flags;
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
     for y in [20, 130, 170] {
         content.push_str(&format!("10 {y} m 80 {y} l S "));
@@ -45,6 +62,12 @@ fn source(
     }
     if note {
         content.push_str("BT /F 5 Tf 30.5 104 Td (1\x5c)) Tj ET ");
+    }
+    if let Some(delta) = label_delta {
+        content.push_str(&format!("BT /F 8 Tf 16 {} Td (m) Tj ET ", 100. + delta));
+    }
+    if ambiguous {
+        content.push_str("BT /F 8 Tf 22 100.3 Td (17) Tj ET BT /F 8 Tf 42 100.3 Td (18) Tj ET ");
     }
     if underline {
         content.push_str("22 58.5 m 30 58.5 l S ");
@@ -254,11 +277,66 @@ fn header_stubs_without_a_body_spine_do_not_prove_sparse_rows() {
     ));
 }
 
+/// 通常字高の名称の微小な基線差だけを、同じ数値行の名称セルへ戻す。
+#[test]
+fn measured_label_baseline_offset_keeps_one_numeric_row() {
+    for scale in [1, 2] {
+        for delta in [-0.125, 0.125] {
+            let result = inspect(&source_with_label(
+                (0, 0, scale),
+                (true, true, false, true),
+                Some(delta),
+                false,
+            ));
+            assert_eq!(result.rows.len(), 7);
+            assert_eq!(
+                result
+                    .rows
+                    .iter()
+                    .filter(|r| {
+                        r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+                            == ["Ym", "121)", "34", "56"]
+                    })
+                    .count(),
+                1,
+                "scale={scale}, delta={delta}"
+            );
+            assert_eq!(result.notes.len(), 1);
+            assert_eq!(result.notes[0].2, Some(8 * i32::from(scale)));
+        }
+    }
+}
+
+/// 遠い名称や二つの候補行がある名称を、近さだけで数値行へ結び付けない。
+#[test]
+fn distant_or_ambiguous_label_baselines_do_not_prove_a_row() {
+    for (delta, ambiguous) in [(0.4, false), (0.125, true)] {
+        let result = inspect(&source_with_label(
+            (0, 0, 1),
+            (true, false, false, true),
+            Some(delta),
+            ambiguous,
+        ));
+        assert!(!result.rows.iter().any(|r| {
+            r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>() == ["Ym", "12", "34", "56"]
+        }));
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 移動・拡大しても、空欄を含む行と元の注記の所属を保つ。
     #[test]
     fn sparse_source_rows_survive_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2,note in any::<bool>()){
         let result=inspect(&source(dx,dy,scale,true,note,false,true));assert_rows(&result,note);
+    }
+
+    /// 原本座標の移動と二倍までの拡大で、名称の微小な基線差を行数へ変えない。
+    #[test]
+    fn offset_labels_survive_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2,negative in any::<bool>()){
+        let delta=if negative {-0.125}else{0.125};
+        let result=inspect(&source_with_label((dx,dy,scale),(true,false,false,true),Some(delta),false));
+        prop_assert_eq!(result.rows.len(),7);
+        prop_assert!(result.rows.iter().any(|r|r.cells.iter().map(|c|c.text.as_str()).collect::<Vec<_>>()==["Ym","12","34","56"]));
     }
 }
