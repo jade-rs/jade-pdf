@@ -27,7 +27,7 @@ fn marker(text: &str) -> bool {
 }
 
 /// 同じ原本列に一意な通常数値がある小注記だけを復元し、曖昧な帯は従来出力へ戻す。
-pub(super) fn recover<'a>(rows: &mut Vec<Vec<&'a ParsedTextElement>>, xs: &[i32]) -> Option<()> {
+pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Option<()> {
     if rows.is_empty() || rows.len() > 512 || rows.iter().any(Vec::is_empty) {
         return None;
     }
@@ -75,7 +75,7 @@ pub(super) fn recover<'a>(rows: &mut Vec<Vec<&'a ParsedTextElement>>, xs: &[i32]
         }
     }
     rows.sort_by(|a, b| {
-        let baseline = |row: &Vec<&ParsedTextElement>| {
+        let baseline = |row: &[&ParsedTextElement]| {
             row.iter()
                 .max_by(|a, b| a.font_size.total_cmp(&b.font_size))
                 .unwrap()
