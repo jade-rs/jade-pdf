@@ -8,12 +8,23 @@ mod fixture;
 
 /// 全幅の三本の横罫線、二本の内部縦線、見出し内だけの区切りから十三列を作る。
 fn source(dx: u8, dy: u8, scale: u8) -> Vec<u8> {
+    source_with_gap(dx, dy, scale, None)
+}
+
+/// 一つの物理行帯内でだけ内部縦線を中断し、横線をまたぐ欠落との違いを確かめる。
+fn source_with_gap(dx: u8, dy: u8, scale: u8, gap: Option<(u16, u16)>) -> Vec<u8> {
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
     for y in [20, 130, 170] {
         content.push_str(&format!("10 {y} m 270 {y} l S "));
     }
     content.push_str("30 150 m 270 150 l S ");
     for x in (30..270).step_by(20) {
+        if x == 90
+            && let Some((bottom, top)) = gap
+        {
+            content.push_str(&format!("90 20 m 90 {bottom} l S 90 {top} m 90 170 l S "));
+            continue;
+        }
         let (bottom, top) = if [30, 90].contains(&x) {
             (20, 170)
         } else {
@@ -41,6 +52,45 @@ fn source(dx: u8, dy: u8, scale: u8) -> Vec<u8> {
             vec!["500"; 95].join(" ")
         ),
     ])
+}
+
+/// 同じ行帯でだけ分かれた列線でも、二つの線分の実在する列位置を維持する。
+#[test]
+fn a_same_band_interruption_keeps_the_source_column() {
+    let parsed = parse_pdf_bytes(
+        "owned-open-side-interrupted-column.pdf",
+        &source_with_gap(0, 0, 1, Some((60, 70))),
+    )
+    .unwrap();
+    let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].col_count(), Some(13));
+    assert_eq!(tables[0].row_count(), 3);
+    assert_eq!(
+        tables[0]
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|text| text.split_whitespace())
+            .count(),
+        42
+    );
+}
+
+/// 横罫線をまたいで切れた二本の棒を、一続きの列と断定しない。
+#[test]
+fn an_interruption_across_a_source_row_boundary_is_not_a_column_proof() {
+    let parsed = parse_pdf_bytes(
+        "owned-open-side-unanchored-column.pdf",
+        &source_with_gap(0, 0, 1, Some((125, 135))),
+    )
+    .unwrap();
+    let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
+    assert!(
+        !tables
+            .iter()
+            .any(|table| table.col_count() == Some(13) && table.row_count() == 3)
+    );
 }
 
 /// 各列の実在する見出し罫線を使い、外側の列と同一セル内の独立数値を保持する。
