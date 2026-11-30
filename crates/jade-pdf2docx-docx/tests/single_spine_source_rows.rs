@@ -32,6 +32,17 @@ fn source_with_label(
     label_delta: Option<f32>,
     ambiguous: bool,
 ) -> Vec<u8> {
+    source_with_prefix(transform, flags, label_delta, ambiguous, None)
+}
+
+/// 名称と最初の数値列だけが僅かにずれた原本を、他の数値列と独立に描く。
+fn source_with_prefix(
+    transform: (u8, u8, u8),
+    flags: (bool, bool, bool, bool),
+    label_delta: Option<f32>,
+    ambiguous: bool,
+    prefix_delta: Option<f32>,
+) -> Vec<u8> {
     let (dx, dy, scale) = transform;
     let (sparse, note, underline, spine) = flags;
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
@@ -57,14 +68,23 @@ fn source_with_label(
         (60, ["B", "90", "22", "44"]),
     ] {
         for (x, text) in [12, 22, 42, 62].into_iter().zip(values) {
-            content.push_str(&format!("BT /F 8 Tf {x} {y} Td ({text}) Tj ET "));
+            let baseline = y as f32
+                + if y == 100 && x <= 22 {
+                    prefix_delta.unwrap_or(0.)
+                } else {
+                    0.
+                };
+            content.push_str(&format!("BT /F 8 Tf {x} {baseline} Td ({text}) Tj ET "));
         }
     }
     if note {
         content.push_str("BT /F 5 Tf 30.5 104 Td (1\x5c)) Tj ET ");
     }
     if let Some(delta) = label_delta {
-        content.push_str(&format!("BT /F 8 Tf 16 {} Td (m) Tj ET ", 100. + delta));
+        content.push_str(&format!(
+            "BT /F 8 Tf 16 {} Td (m) Tj ET ",
+            100. + prefix_delta.unwrap_or(0.) + delta
+        ));
     }
     if ambiguous {
         content.push_str("BT /F 8 Tf 22 100.3 Td (17) Tj ET BT /F 8 Tf 42 100.3 Td (18) Tj ET ");
@@ -323,12 +343,66 @@ fn distant_or_ambiguous_label_baselines_do_not_prove_a_row() {
     }
 }
 
+/// 名称と人口列の基線が他の二列より僅かにずれても、元の一行と数値を保つ。
+#[test]
+fn measured_prefix_baseline_offset_keeps_one_numeric_row() {
+    for scale in [1, 2] {
+        for delta in [-0.0625, 0.0625] {
+            let result = inspect(&source_with_prefix(
+                (0, 0, scale),
+                (true, false, false, true),
+                Some(0.125),
+                false,
+                Some(delta),
+            ));
+            assert_eq!(result.rows.len(), 7, "scale={scale}, delta={delta}");
+            assert_eq!(
+                result
+                    .rows
+                    .iter()
+                    .filter(|r| {
+                        r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+                            == ["Ym", "12", "34", "56"]
+                    })
+                    .count(),
+                1
+            );
+        }
+    }
+}
+
+/// 遠い部分行や二つの同期行に近い部分行を、同じ記録だと推測しない。
+#[test]
+fn distant_or_ambiguous_numeric_prefix_does_not_prove_a_row() {
+    for (delta, ambiguous) in [(0.4, false), (0.125, true)] {
+        let result = inspect(&source_with_prefix(
+            (0, 0, 1),
+            (true, false, false, true),
+            Some(0.125),
+            ambiguous,
+            Some(delta),
+        ));
+        assert!(!result.rows.iter().any(|r| {
+            r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>() == ["Ym", "12", "34", "56"]
+        }));
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 移動・拡大しても、空欄を含む行と元の注記の所属を保つ。
     #[test]
     fn sparse_source_rows_survive_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2,note in any::<bool>()){
         let result=inspect(&source(dx,dy,scale,true,note,false,true));assert_rows(&result,note);
+    }
+
+    /// 移動・拡大しても、先頭二列と残りの同期数値列を同じ記録のセルへ保つ。
+    #[test]
+    fn offset_prefix_survives_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2,negative in any::<bool>()){
+        let delta=if negative {-0.0625}else{0.0625};
+        let result=inspect(&source_with_prefix((dx,dy,scale),(true,false,false,true),Some(0.125),false,Some(delta)));
+        prop_assert_eq!(result.rows.len(),7);
+        prop_assert!(result.rows.iter().any(|r|r.cells.iter().map(|c|c.text.as_str()).collect::<Vec<_>>()==["Ym","12","34","56"]));
     }
 
     /// 原本座標の移動と二倍までの拡大で、名称の微小な基線差を行数へ変えない。
