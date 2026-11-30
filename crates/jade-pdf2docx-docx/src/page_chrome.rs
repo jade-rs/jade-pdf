@@ -25,10 +25,14 @@ impl Plan {
         {
             return false;
         }
-        let mut keys = self
-            .pages
-            .values()
-            .map(|chrome| (chrome.clear_header, chrome.clear_footer, output_key(chrome)));
+        let mut keys = self.pages.values().map(|chrome| {
+            (
+                chrome.clear_header,
+                chrome.clear_footer,
+                chrome.source_footer_spacing,
+                output_key(chrome),
+            )
+        });
         let first = keys.next();
         keys.all(|key| Some(key) == first)
     }
@@ -263,8 +267,12 @@ fn occurrence(
     })
 }
 
-/// 全ページで見つかる文字列のうち、同じ書式が複数ページにある行だけを移す。
-pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> Plan {
+/// 反復する行と原本が明示したFooterを、書式と出現位置を保って移す。
+pub(super) fn extract(
+    parsed: &ParsedDocument,
+    pages: &[StructuredTextPage],
+    source: &SourceCharacterSpacing,
+) -> Plan {
     let mut plan = Plan {
         pages: pages
             .iter()
@@ -273,6 +281,7 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
         empty: RepeatedPageChrome::default(),
     };
     if pages.len() < 2 {
+        tagged_footers(parsed, pages, source, &mut plan);
         return plan;
     }
     // 比較対象の高さは行の探索ごとに引き直さず、同じ原本ページの全候補に再利用する。
@@ -363,15 +372,76 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
             }
         }
     }
+    tagged_footers(parsed, pages, source, &mut plan);
+    let has_tagged_footers = plan
+        .pages
+        .values()
+        .any(|chrome| chrome.source_footer_spacing);
     let (mut seen_header, mut seen_footer) = (false, false);
     for page in pages {
         let chrome = plan.pages.get_mut(&page.page).expect("source page exists");
         chrome.clear_header = seen_header && chrome.header.is_none();
         chrome.clear_footer = seen_footer && chrome.footer.is_none();
+        chrome.source_footer_spacing |= has_tagged_footers && chrome.clear_footer;
         seen_header |= chrome.header.is_some();
-        seen_footer |= chrome.footer.is_some();
+        // 明示Footerが途切れた最初のsectionで継承を解除すれば、次から空部品は不要。
+        seen_footer = chrome.footer.is_some() || (seen_footer && !has_tagged_footers);
     }
     plan
+}
+
+/// Footer印の実際の表示矩形に一意に対応する行だけを、そのページの部品に移す。
+fn tagged_footers(
+    parsed: &ParsedDocument,
+    pages: &[StructuredTextPage],
+    source: &SourceCharacterSpacing,
+    plan: &mut Plan,
+) {
+    for page in pages {
+        let Some(bounds) = source.tagged_page_footer(page.page) else {
+            continue;
+        };
+        let target = plan.pages.get_mut(&page.page).expect("source page exists");
+        if target.footer.is_some() {
+            continue;
+        }
+        let Some(geometry) = parsed.pages.iter().find(|p| p.page_number == page.page) else {
+            continue;
+        };
+        let (width, height) = parsed_page_display_size_points(geometry);
+        if geometry.rotation.rem_euclid(360) != 0
+            || bounds.x0 < 0.0
+            || bounds.x1 > width
+            || bounds.y0 <= 0.0
+            || bounds.y1 > height * 0.12
+        {
+            continue;
+        }
+        let mut matches = page.lines.iter().filter(|line| {
+            let em = structured_line_max_font_size(line);
+            let tolerance = (em * 0.35).clamp(1.0, 4.0);
+            !line.text.trim().is_empty()
+                && (line.left_x - bounds.x0).abs() <= tolerance
+                && (line.right_x - bounds.x1).abs() <= tolerance
+                && (line.top_y - bounds.y1).abs() <= tolerance
+                && (line.top_y - em - bounds.y0).abs() <= tolerance
+        });
+        let Some(line) = matches.next() else {
+            continue;
+        };
+        let clearance = line.top_y + structured_line_max_font_size(line) * 4.0;
+        if matches.next().is_some()
+            || page.lines.iter().any(|other| {
+                !std::ptr::eq(line, other)
+                    && !other.text.trim().is_empty()
+                    && other.top_y - structured_line_max_font_size(other) < clearance
+            })
+        {
+            continue;
+        }
+        target.footer = occurrence(parsed, page.page, line, false);
+        target.source_footer_spacing = target.footer.is_some();
+    }
 }
 
 /// 選んだ出現だけを本文から除き、同文の題名や他の本文行を残す。

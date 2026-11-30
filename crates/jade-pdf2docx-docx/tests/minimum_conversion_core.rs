@@ -1359,6 +1359,80 @@ fn byte_conversion_ignores_pdf_footer_page_numbers() {
     let _ = fs::remove_file(output_docx);
 }
 
+/// 座標が同じでも、Pagination Footerと宣言された出現だけを本文から移す。
+#[test]
+fn byte_conversion_keeps_tagged_roman_number_in_source_page_footer() {
+    let tagged = b"BT /F1 10 Tf 1 0 0 1 20 150 Tm (Front matter) Tj ET
+        /Artifact << /Type /Pagination /Subtype /Footer /Attached [/Bottom] /BBox [141 11 159 23] >> BDC
+        /Span BMC BT /F1 10 Tf 1 0 0 1 147 12 Tm (iv) Tj ET EMC EMC";
+    let untagged = b"BT /F1 10 Tf 1 0 0 1 20 150 Tm (Main matter) Tj ET
+        BT /F1 10 Tf 1 0 0 1 147 12 Tm (v) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[tagged, untagged]);
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("tagged-pagination.pdf", &pdf).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut part = |name: &str| {
+        let mut xml = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    };
+    let body = part("word/document.xml");
+    assert!(body.contains("Front matter") && body.contains("Main matter"));
+    assert!(body.contains(">v</w:t>"));
+    assert!(
+        !body.contains(">iv</w:t>"),
+        "tagged footer was left in body"
+    );
+    let refs = body
+        .split("<w:footerReference ")
+        .skip(1)
+        .map(|entry| {
+            entry
+                .split_once("r:id=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refs.len(), 2);
+    let relationships = part("word/_rels/document.xml.rels");
+    let mut reader = quick_xml::Reader::from_str(&relationships);
+    let mut targets = std::collections::BTreeMap::new();
+    loop {
+        match reader.read_event().unwrap() {
+            quick_xml::events::Event::Empty(element)
+                if element.name().as_ref() == b"Relationship" =>
+            {
+                let id = element
+                    .try_get_attribute("Id")
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .into_owned();
+                let target = element
+                    .try_get_attribute("Target")
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .into_owned();
+                targets.insert(id, String::from_utf8(target).unwrap());
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    let tagged_footer = part(&format!("word/{}", targets[refs[0].as_bytes()]));
+    let untagged_footer = part(&format!("word/{}", targets[refs[1].as_bytes()]));
+    assert!(tagged_footer.contains(">iv</w:t>"));
+    assert!(!untagged_footer.contains("<w:t "));
+    assert!(untagged_footer.contains("w:line=\"1\""));
+}
+
 #[test]
 fn byte_conversion_moves_repeated_pdf_header_and_footer_to_docx_parts() {
     let page_one = [

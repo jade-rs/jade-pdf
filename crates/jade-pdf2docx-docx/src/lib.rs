@@ -874,7 +874,7 @@ fn build_structured_docx_with_image_payloads(
         use_source_sections.then_some(&mut vertical_pages),
         character_spacing,
     );
-    let page_chrome = page_chrome::extract(parsed, &pages);
+    let page_chrome = page_chrome::extract(parsed, &pages, character_spacing);
     let mut pages = page_chrome::remove(pages, &page_chrome);
     region_ocr::merge_lines(&mut pages, region_lines);
     let text_columns_by_page = pages
@@ -3424,6 +3424,8 @@ struct RepeatedPageChrome {
     header: Option<RepeatedPageChromeLine>,
     /// DOCX footer へ移す配置・style 付き反復行。
     footer: Option<RepeatedPageChromeLine>,
+    /// 原本Footerの一行の実寸、または継承解除だけの最小行高を使う。
+    source_footer_spacing: bool,
     /// 同じfooterに移す上段の注記と、下段の番号。
     tabbed_footer: Option<page_chrome::TabbedFooter>,
     /// 先行sectionのheaderを空のpartで明示的に解除する。
@@ -3498,12 +3500,25 @@ fn repeated_footer(chrome: &RepeatedPageChrome, layout: &SectionProperty) -> Opt
         .footer
         .as_ref()
         .map(|line| {
-            Footer::new().add_paragraph(paragraph_from_repeated_page_chrome_line(line, layout))
+            let mut paragraph = paragraph_from_repeated_page_chrome_line(line, layout);
+            if chrome.source_footer_spacing
+                && let Some(spacing) =
+                    native_line_pitch::spacing(structured_line_max_font_size(&line.line), 0, 0)
+            {
+                paragraph = paragraph.line_spacing(spacing);
+            }
+            Footer::new().add_paragraph(paragraph)
         })
         .or_else(|| {
-            chrome
-                .clear_footer
-                .then(|| Footer::new().add_paragraph(Paragraph::new()))
+            chrome.clear_footer.then(|| {
+                let mut paragraph = Paragraph::new();
+                if chrome.source_footer_spacing
+                    && let Some(spacing) = native_line_pitch::spacing_twips(1, 0, 0)
+                {
+                    paragraph = paragraph.line_spacing(spacing);
+                }
+                Footer::new().add_paragraph(paragraph)
+            })
         })
 }
 

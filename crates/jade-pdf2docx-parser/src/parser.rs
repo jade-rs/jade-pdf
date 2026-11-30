@@ -797,6 +797,13 @@ fn normalize_elements_to_page_viewports(
         normalize_bounds_for_page(graphic.page, &mut graphic.bounds, viewports)
     });
     let mut spacing = crate::SourceCharacterSpacing::default();
+    spacing.tagged_page_footers = pending.tagged_page_footers;
+    spacing
+        .tagged_page_footers
+        .retain_mut(|(page, bounds)| normalize_bounds_for_page(*page, bounds, viewports));
+    spacing
+        .tagged_page_footers
+        .sort_unstable_by_key(|(page, _)| *page);
     for rails in pending.type3_rules.windows(2) {
         if !rails[0].double_start {
             continue;
@@ -3041,6 +3048,11 @@ fn extract_text_elements_with_matrices<'clip>(
         .then(|| text_background::scan(budget, content))
         .flatten();
     let bytes = content;
+    let footer_range = (budget.capture_character_spacing && inherited_fonts.is_none())
+        .then(|| crate::pagination_footers::single_range(budget, bytes))
+        .flatten();
+    let mut footer_bounds: Option<ParsedBounds> = None;
+    let mut last_footer = false;
     let mut elements = Vec::<ParsedTextElement>::new();
     let mut last_sequence = None;
     let mut last_draw = None;
@@ -3287,6 +3299,9 @@ fn extract_text_elements_with_matrices<'clip>(
             && page_matrix
                 .and_then(crate::text_baseline::upright)
                 .is_some();
+        let is_footer = footer_range
+            .as_ref()
+            .is_some_and(|range| range.contains(&sequence));
         let separate_numeric_position = measured
             && last_measured
             && source_baseline.is_some()
@@ -3308,6 +3323,7 @@ fn extract_text_elements_with_matrices<'clip>(
             });
         let merge = !positioned
             && !last_positioned
+            && last_footer == is_footer
             && !separate_numeric_position
             && (last_sequence == Some(sequence) || adjacent)
             && elements.last().is_some_and(|previous| {
@@ -3365,6 +3381,7 @@ fn extract_text_elements_with_matrices<'clip>(
             )
         });
         if let Some((now, first)) = overprint.as_ref().zip(last_overprint.as_mut())
+            && last_footer == is_footer
             && elements.last().is_some_and(|previous| {
                 previous.text == text && previous.source_background == source_background
             })
@@ -3391,6 +3408,17 @@ fn extract_text_elements_with_matrices<'clip>(
                     .all(|ch| ch.is_whitespace() && !ch.is_control())))
             && let Some(bounds) = bounds
         {
+            if is_footer && source_baseline.is_some() && !text.trim().is_empty() {
+                footer_bounds = Some(match footer_bounds {
+                    Some(previous) => ParsedBounds {
+                        x0: previous.x0.min(bounds.x0),
+                        y0: previous.y0.min(bounds.y0),
+                        x1: previous.x1.max(bounds.x1),
+                        y1: previous.y1.max(bounds.y1),
+                    },
+                    None => bounds,
+                });
+            }
             let separator = page_matrix
                 .and_then(|current| {
                     let (last_begin, matrix, width) = last_draw?;
@@ -3522,6 +3550,7 @@ fn extract_text_elements_with_matrices<'clip>(
                 }
             }
             last_sequence = Some(sequence);
+            last_footer = is_footer;
             last_overprint = if merge { None } else { overprint };
             last_derived = derived.is_some();
             last_positioned = positioned;
@@ -3584,6 +3613,13 @@ fn extract_text_elements_with_matrices<'clip>(
             }
         },
     );
+    if let Some(bounds) = footer_bounds {
+        crate::metadata_workspace::try_push(
+            budget,
+            &mut pending.tagged_page_footers,
+            (page, bounds),
+        );
+    }
     if budget.is_stopped() {
         Vec::new()
     } else {
