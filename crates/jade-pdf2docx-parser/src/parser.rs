@@ -2914,6 +2914,8 @@ fn extract_text_elements_with_matrices<'clip>(
     let mut last_positioned = false;
     // 結合した要素の幅が一度でも推定なら、その要素を新しい列分離の根拠にしない。
     let mut last_measured = false;
+    // 一つの元operand内の空白や散文を、結合で補った数値間隔と取り違えない。
+    let mut last_numeric_atoms = false;
     let mut current_sequence = None;
     let mut current_geometry = None;
     let mut emit = |begin: usize,
@@ -3086,6 +3088,7 @@ fn extract_text_elements_with_matrices<'clip>(
                     .is_some_and(|font| !font.is_type3())
             })
             .and_then(|proof| proof.behind(sequence, bounds?));
+        let numeric_atom = crate::numeric_tj_gap::decimal(&text);
         let adjacent = page_matrix.is_some_and(|current| {
             last_draw.is_some_and(|(last_begin, previous, width)| {
                 last_begin == begin
@@ -3127,6 +3130,11 @@ fn extract_text_elements_with_matrices<'clip>(
                             elements.last().is_some_and(|previous| {
                                 crate::numeric_tj_gap::separates(
                                     &previous.text,
+                                    &text,
+                                    gap,
+                                    state.size,
+                                ) || crate::numeric_tj_gap::separates_numeric_atoms(
+                                    last_numeric_atoms,
                                     &text,
                                     gap,
                                     state.size,
@@ -3303,12 +3311,14 @@ fn extract_text_elements_with_matrices<'clip>(
             last_derived = derived.is_some();
             last_positioned = positioned;
             last_measured = measured && (!merge || last_measured);
+            last_numeric_atoms = numeric_atom && (!merge || last_numeric_atoms);
             last_draw = page_matrix.map(|matrix| (begin, matrix, layout.advance));
         } else {
             last_sequence = None;
             last_derived = false;
             last_positioned = false;
             last_measured = false;
+            last_numeric_atoms = false;
             last_draw = None;
         }
         layout.advance * state.horizontal_scale
