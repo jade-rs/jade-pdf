@@ -80,6 +80,11 @@ impl RowSpan {
     }
 }
 
+/// 全欄が共有する確認済みの基線を、段落の用紙配置へ渡す。
+pub(super) fn baseline(line: &StructuredTextLine) -> Option<f32> {
+    RowSpan::from_line(line).map(|span| span.high)
+}
+
 /// 欄の整列ごとの座標をtab stopにし、全runが次の列までに収まることを確認する。
 pub(super) fn paragraph(
     line: &mut StructuredTextLine,
@@ -132,7 +137,9 @@ pub(super) fn paragraph(
 /// 追加の位置調整・埋め込み幅・ルビが競合しない欄だけを選ぶ。
 fn anchor(run: &StructuredTextRun) -> Option<SourceWidgetAnchor> {
     let style = &run.style;
-    let field = *style.source_widget.as_deref()?;
+    let StructuredSourceAnchor::Widget(field) = *style.source_anchor.as_deref()? else {
+        return None;
+    };
     (!style.font_embedded
         && style.ruby.is_none()
         && style.baseline_offset.is_none()
