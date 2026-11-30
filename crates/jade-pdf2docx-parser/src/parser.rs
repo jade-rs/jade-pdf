@@ -1040,7 +1040,7 @@ fn extract_graphics_and_diagonals_with_resources(
     Vec<crate::ParsedSourceDiagonal>,
     source_chart_vectors::Collection,
 ) {
-    let dash_definition = std::cell::OnceCell::new();
+    let stroke_definition = std::cell::OnceCell::new();
     let rule_objects = std::cell::OnceCell::new();
     let rule_resources = std::cell::OnceCell::new();
     let mut rule_resolver = None;
@@ -1085,7 +1085,10 @@ fn extract_graphics_and_diagonals_with_resources(
             stream,
             &mut segments,
             &mut confirmed_white,
-            || *dash_definition.get_or_init(|| graphics_draws::may_define_dash(resource_source)),
+            || {
+                *stroke_definition
+                    .get_or_init(|| graphics_draws::may_define_stroke(resource_source))
+            },
             |page, name| {
                 let objects = rule_objects
                     .get_or_init(|| crate::object_index::build(decode_budget, resource_source))
@@ -1115,7 +1118,7 @@ fn extract_graphics_and_diagonals_with_resources(
                             })
                     })
                     .as_ref()?;
-                graphics_draws::resolve_dash(
+                graphics_draws::resolve_stroke(
                     decode_budget,
                     resolver,
                     resources.get(page).copied().flatten(),
