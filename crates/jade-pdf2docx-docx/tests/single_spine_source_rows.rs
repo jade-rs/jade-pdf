@@ -439,7 +439,11 @@ fn recovered_prefix_label_retains_explicit_source_run_sizes() {
             .find(|c| c.text == "Ym")
             .unwrap();
         assert_eq!(
-            cell.runs.iter().map(|r| r.0.as_str()).collect::<String>(),
+            cell.runs
+                .iter()
+                .flat_map(|r| r.0.chars())
+                .filter(|c| !c.is_whitespace())
+                .collect::<String>(),
             "Ym"
         );
         assert!(

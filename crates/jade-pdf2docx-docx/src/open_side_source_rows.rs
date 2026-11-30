@@ -253,10 +253,6 @@ fn split(
             }
             saw_wide_heading = true;
         }
-        // 基線順に回収した断片もモデル本文と同じ横順にし、書式付きrunの照合を保つ。
-        for texts in &mut line_texts {
-            texts.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
-        }
         let mut output = Vec::new();
         let mut col = 0;
         while col < cols {
