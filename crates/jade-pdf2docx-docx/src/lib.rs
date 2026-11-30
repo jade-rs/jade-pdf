@@ -16,7 +16,8 @@ use docx_rs::{
 use jade_pdf2docx_parser::{
     ParseLimits, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
     ParsedImageElement, ParsedPage, ParsedTextElement, QualityReport, SourceCharacterSpacing,
-    parse_pdf_bytes_for_word_with_spacing, parse_pdf_for_word_with_spacing, parse_pdf_with_options,
+    SourceWidgetAlignment, SourceWidgetAnchor, parse_pdf_bytes_for_word_with_spacing,
+    parse_pdf_for_word_with_spacing, parse_pdf_with_options,
 };
 
 pub use jade_pdf2docx_ocr::{
@@ -36,6 +37,7 @@ mod source_cell_background;
 mod source_cell_diagonals;
 mod source_cell_rule_widths;
 mod source_cell_tab_stops;
+mod source_widget_tabs;
 mod vertical_prose;
 mod visible_source_content;
 use prepared_docx::PreparedDocx;
@@ -880,6 +882,13 @@ fn build_structured_docx_with_image_payloads(
     let document_text_columns = (pages.len() == 1)
         .then(|| text_columns_by_page.first().cloned().flatten())
         .flatten();
+    if character_spacing.has_widget_anchors() {
+        for (page, columns) in pages.iter_mut().zip(&text_columns_by_page) {
+            if columns.is_none() {
+                source_widget_tabs::join(&mut page.lines);
+            }
+        }
+    }
     let has_lines = !recognized.is_empty()
         || !region_lines.is_empty()
         || !vertical_pages.is_empty()
@@ -1254,7 +1263,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         })
                 });
                 let mut paragraph = position_structured_paragraph(
-                    source_tabs.unwrap_or_else(|| structured_line_runs(&line)),
+                    page_width
+                        .filter(|_| text_column_layout.is_none())
+                        .and_then(|width| source_widget_tabs::paragraph(&mut line, origin_x, width))
+                        .or(source_tabs)
+                        .unwrap_or_else(|| structured_line_runs(&line)),
                     &line,
                     paragraph_origin_x,
                     page_width,
@@ -2567,6 +2580,7 @@ fn structured_text_runs_with_guides(
                     .map(|_| text.bounds),
                 placement: None,
                 source_spacing,
+                source_widget: character_spacing.widget_anchor(text).map(Box::new),
                 synthetic_separator,
                 source_stretch: None,
                 baseline_offset: baseline_offsets[index],
@@ -3312,6 +3326,8 @@ struct StructuredTextStyle {
     placement: Option<positioned_type1::Placement>,
     /// 原本で確認した和文の符号付きtwip字間。
     source_spacing: Option<i32>,
+    /// 同じ座標と値を持つと確認したフォーム欄の配置。
+    source_widget: Option<Box<SourceWidgetAnchor>>,
     /// 原本の断片間の空隙を補うため、先頭にASCII空白を追加したか。
     synthetic_separator: bool,
     /// 原本と一致した等幅セルrunの水平倍率。
@@ -3336,6 +3352,7 @@ impl Default for StructuredTextStyle {
             source_bounds: None,
             placement: None,
             source_spacing: None,
+            source_widget: None,
             synthetic_separator: false,
             source_stretch: None,
             baseline_offset: None,
