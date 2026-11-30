@@ -81,10 +81,7 @@ fn source_with_prefix(
         content.push_str("BT /F 5 Tf 30.5 104 Td (1\x5c)) Tj ET ");
     }
     if let Some(delta) = label_delta {
-        content.push_str(&format!(
-            "BT /F 8 Tf 16 {} Td (m) Tj ET ",
-            100. + delta
-        ));
+        content.push_str(&format!("BT /F 8 Tf 16 {} Td (m) Tj ET ", 100. + delta));
     }
     if ambiguous {
         content.push_str("BT /F 8 Tf 22 100.3 Td (17) Tj ET BT /F 8 Tf 42 100.3 Td (18) Tj ET ");
@@ -368,6 +365,35 @@ fn measured_prefix_baseline_offset_keeps_one_numeric_row() {
                 1
             );
         }
+    }
+}
+
+/// 部分行の小注記も、同じ人口セルの本文・元の字高・基線差を保持する。
+#[test]
+fn offset_numeric_prefix_preserves_its_source_note() {
+    for scale in [1, 2] {
+        let result = inspect(&source_with_prefix(
+            (0, 0, scale),
+            (true, true, false, true),
+            Some(0.125),
+            false,
+            Some(-0.0625),
+        ));
+        assert_eq!(result.rows.len(), 7);
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .filter(|r| {
+                    r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+                        == ["Ym", "121)", "34", "56"]
+                })
+                .count(),
+            1
+        );
+        assert_eq!(result.notes.len(), 1);
+        assert_eq!(result.notes[0].1, Some(10 * u32::from(scale)));
+        assert_eq!(result.notes[0].2, Some(8 * i32::from(scale)));
     }
 }
 
