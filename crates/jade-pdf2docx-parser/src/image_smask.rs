@@ -36,6 +36,24 @@ impl SoftMask {
         (!budget.is_stopped()).then_some(rgba)
     }
 
+    /// GrayのDecodeを適用し、Matteがあるときは合成の最後まで丸めない。
+    pub(super) fn combine_gray(
+        &self,
+        budget: &DecodeBudget,
+        gray: &mut [u8],
+        decode: &SampleDecode,
+    ) -> Option<Vec<u8>> {
+        if self.matte.is_none() {
+            if !decode.is_device_identity() {
+                decode.apply(budget, gray)?;
+            }
+            return image_pixels::with_gray_alpha(budget, gray, &self.alpha);
+        }
+        let mut rgba = image_pixels::with_gray_alpha(budget, gray, &self.alpha)?;
+        self.apply_components(budget, &mut rgba, Some(decode))?;
+        Some(rgba)
+    }
+
     /// ICC変換の前に、正規化source成分のMatteを整数化せず逆変換する。
     pub(super) fn source_component(&self, value: f64, pixel: usize, channel: usize) -> f64 {
         if let Some(matte) = self.matte {

@@ -73,6 +73,61 @@ fn inverse_source_decode_preserves_soft_mask_alpha() {
     );
 }
 
+/// Gray1に対し、Decodeを丸める前にMatteを除き、透明度を保持する。
+#[test]
+fn soft_mask_matte_uses_unrounded_ccitt_source_gray() {
+    let pdf = fixture::source_image_pdf_with_bits(
+        "/ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 2 >> /Decode [.28 .65] /SMask 5 0 R",
+        &codec::encoded_mask(&[vec![true, false]]),
+        "/Matte [.2]",
+        1,
+    );
+    let parsed =
+        parse_pdf_bytes_with_options("ccitt-matte.pdf", &pdf, &ParseOptions::default()).unwrap();
+    assert_eq!(
+        parsed.quality.issues,
+        [QualityIssue::OcrRequired { page: 0 }]
+    );
+    assert_eq!(parsed.image_elements.len(), 1);
+    assert_eq!(
+        fixture::scanline(&parsed.image_elements[0].png_bytes),
+        [0, 112, 112, 112, 85, 166, 166, 166, 255]
+    );
+}
+
+/// 未検証のsource色や成分数の合わないMatteは、置換診断を維持する。
+#[test]
+fn soft_mask_matte_rejects_unverified_ccitt_source_and_invalid_components() {
+    use jade_pdf2docx_parser::ImageReplacementReason;
+    for (color, bits, matte) in [
+        ("/DeviceGray", 1, "[.2 .4]"),
+        ("/DeviceGray", 8, "[.2]"),
+        ("/DeviceRGB", 1, "[.2 .2 .2]"),
+    ] {
+        let attributes = format!(
+            "/ColorSpace {color} /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 2 >> /SMask 5 0 R"
+        );
+        let pdf = fixture::source_image_pdf_with_bits(
+            &attributes,
+            &codec::encoded_mask(&[vec![true, false]]),
+            &format!("/Matte {matte}"),
+            bits,
+        );
+        let parsed =
+            parse_pdf_bytes_with_options("invalid-matte.pdf", &pdf, &ParseOptions::default())
+                .unwrap();
+        assert!(
+            parsed
+                .quality
+                .issues
+                .contains(&QualityIssue::ImageReplaced {
+                    object_number: Some(4),
+                    reason: ImageReplacementReason::DecodeFailed
+                })
+        );
+    }
+}
+
 proptest! {
     /// 1 bitの端点写像を、正規化・clip・丸めだけの独立モデルで検査する。
     #[test]

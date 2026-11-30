@@ -1,7 +1,5 @@
 //! CCITTの符号化行を検査し、画像辞書のsample配置で画素またはPNGへ変換する。
-use super::{
-    DecodeBudget, encode_gray8_png, encode_rgb8_png, encode_rgba8_png, image_pixels, image_smask,
-};
+use super::{DecodeBudget, encode_gray8_png, encode_rgb8_png, encode_rgba8_png, image_smask};
 
 #[path = "image_ccitt_parameters.rs"]
 mod parameter_reader;
@@ -63,14 +61,14 @@ pub(super) fn decode_source(
         super::image_sample_decode::SampleDecode::read_ccitt(budget, pdf, dictionary)
     {
         let mut gray = decode_gray(budget, pdf, data, width, height, &parameters)?;
-        if !mapping.is_device_identity() {
-            mapping.apply(budget, &mut gray)?;
-        }
         if image_smask::is_present(dictionary) {
             let text = crate::metadata_input::text(budget, dictionary)?;
-            let mask = image_smask::decode(budget, pdf, &text, width, height)?;
-            let rgba = image_pixels::with_gray_alpha(budget, &gray, &mask.alpha)?;
+            let mask = image_smask::decode_with_verified_source(budget, pdf, &text, width, height)?;
+            let rgba = mask.combine_gray(budget, &mut gray, &mapping)?;
             return encode_rgba8_png(budget, width, height, &rgba);
+        }
+        if !mapping.is_device_identity() {
+            mapping.apply(budget, &mut gray)?;
         }
         let png = encode_gray8_png(budget, width, height, &gray)?;
         return (!budget.is_stopped()).then_some(png);
