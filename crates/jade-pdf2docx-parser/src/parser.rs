@@ -803,10 +803,11 @@ fn normalize_elements_to_page_viewports(
         viewport_for_page(viewports, text.page)
             .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
     };
-    if pending.entries.is_empty() {
+    if pending.entries.is_empty() && pending.pairs.entries.is_empty() {
         text_elements.retain_mut(normalize);
     } else {
         let mut entries = pending.entries.into_iter().peekable();
+        let mut pairs = pending.pairs.entries.into_iter().peekable();
         let mut index = 0;
         text_elements.retain_mut(|text| {
             let retained = normalize(text);
@@ -814,6 +815,14 @@ fn normalize_elements_to_page_viewports(
                 && retained
             {
                 let _ = spacing.push(budget, text, value);
+            }
+            if let Some((_, mut pair)) = pairs.next_if(|(element, _)| *element == index)
+                && retained
+                && pair
+                    .iter_mut()
+                    .all(|child| normalize_numeric_operand(child, viewports))
+            {
+                let _ = spacing.push_pair(budget, text, pair);
             }
             index += 1;
             retained
@@ -823,6 +832,32 @@ fn normalize_elements_to_page_viewports(
     image_elements
         .retain_mut(|image| normalize_bounds_for_page(image.page, &mut image.bounds, viewports));
     spacing
+}
+
+/// 元の二断片を切り抜きや回転で変えずに同じ表示原点へ移せる場合だけ保持する。
+fn normalize_numeric_operand(
+    text: &mut ParsedTextElement,
+    viewports: &[ParsedPageViewport],
+) -> bool {
+    let b = text.bounds;
+    if ![b.x0, b.y0, b.x1, b.y1, text.font_size]
+        .into_iter()
+        .all(f32::is_finite)
+        || b.x1 <= b.x0
+        || b.y1 <= b.y0
+        || text.font_size <= 0.
+    {
+        return false;
+    }
+    viewport_for_page(viewports, text.page).is_none_or(|viewport| {
+        viewport.page.rotation.rem_euclid(360) == 0
+            && (!viewport.clip_to_page
+                || (b.x0 >= viewport.origin_x
+                    && b.y0 >= viewport.origin_y
+                    && b.x1 <= viewport.origin_x + viewport.page.width
+                    && b.y1 <= viewport.origin_y + viewport.page.height))
+            && normalize_text_for_viewport(text, viewport)
+    })
 }
 
 /// 1要素のboundsを表示原点へ移し、page内に残る場合だけ`true`を返す。
@@ -2914,6 +2949,8 @@ fn extract_text_elements_with_matrices<'clip>(
     let mut last_positioned = false;
     // 結合した要素の幅が一度でも推定なら、その要素を新しい列分離の根拠にしない。
     let mut last_measured = false;
+    // 二operandの補助情報は、推定・切り抜き・派生字形を一つも含まない親だけに付ける。
+    let mut last_pair_safe = false;
     // 一つの元operand内の空白や散文を、結合で補った数値間隔と取り違えない。
     let mut last_numeric_atoms = false;
     let mut current_sequence = None;
@@ -3241,6 +3278,39 @@ fn extract_text_elements_with_matrices<'clip>(
                     }
                 }
             }
+            if budget.capture_character_spacing
+                && merge
+                && let Some(previous) = elements.last()
+            {
+                let eligible = last_pair_safe
+                    && measured
+                    && derived.is_none()
+                    && glyph_clip.is_none()
+                    && source_baseline.is_some()
+                    && last_sequence == Some(sequence)
+                    && page_matrix.zip(last_draw).is_some_and(
+                        |(current, (last_begin, matrix, width))| {
+                            last_begin == begin
+                                && state.size.is_finite()
+                                && state.size > 0.
+                                && crate::text_draws::gap(matrix, width, current)
+                                    .is_some_and(|gap| gap > 0. && gap < state.size)
+                        },
+                    );
+                if pending
+                    .record_pair(
+                        budget,
+                        elements.len() - 1,
+                        previous,
+                        &text,
+                        bounds,
+                        eligible,
+                    )
+                    .is_none()
+                {
+                    return 0.;
+                }
+            }
             if merge && let Some(previous) = elements.last_mut() {
                 if separator
                     && crate::text_result_storage::extend(budget, &mut previous.text, " ").is_none()
@@ -3311,6 +3381,11 @@ fn extract_text_elements_with_matrices<'clip>(
             last_derived = derived.is_some();
             last_positioned = positioned;
             last_measured = measured && (!merge || last_measured);
+            last_pair_safe = measured
+                && derived.is_none()
+                && glyph_clip.is_none()
+                && source_baseline.is_some()
+                && (!merge || last_pair_safe);
             last_numeric_atoms = numeric_atom && (!merge || last_numeric_atoms);
             last_draw = page_matrix.map(|matrix| (begin, matrix, layout.advance));
         } else {
@@ -3318,6 +3393,7 @@ fn extract_text_elements_with_matrices<'clip>(
             last_derived = false;
             last_positioned = false;
             last_measured = false;
+            last_pair_safe = false;
             last_numeric_atoms = false;
             last_draw = None;
         }

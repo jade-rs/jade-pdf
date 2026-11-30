@@ -1,12 +1,17 @@
-//! PDFで明示された和文のTcを、未変更の水平文字要素と照合する。
+//! PDFで明示された和文のTcと数値TJの実測断片を、未変更の水平文字要素と照合する。
 use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_draws::State};
 use std::cmp::Ordering;
 
-/// 原本で一様な字間を確認でき、正規化後の文字と座標が一意な要素の索引。
+#[path = "source_numeric_tj_pairs.rs"]
+mod numeric_pairs;
+
+/// 原本の字間・数値断片を確認でき、正規化後の文字と座標が一意な要素の索引。
 #[derive(Default)]
 pub struct SourceCharacterSpacing {
     /// 座標・本文・font順の確認済み要素。該当がなければ確保しない。
     entries: Vec<Entry>,
+    /// 通常IRで結合したまま保持する、別々に実測済みの数値operand。
+    pairs: numeric_pairs::Index,
 }
 
 /// 座標と書式の値を、浮動小数点近似なしで比較するキー。
@@ -28,8 +33,18 @@ struct Entry {
 
 impl SourceCharacterSpacing {
     /// 同じTJで別々に実測された二数値を返す。表の列への所属は利用側で別途検証する。
-    pub fn numeric_tj_pair(&self, _element: &ParsedTextElement) -> Option<&[ParsedTextElement; 2]> {
-        None
+    pub fn numeric_tj_pair(&self, element: &ParsedTextElement) -> Option<&[ParsedTextElement; 2]> {
+        self.pairs.get(element)
+    }
+
+    /// 同じ表示座標へ正規化できた親と数値断片を保存する。
+    pub(crate) fn push_pair(
+        &mut self,
+        budget: &DecodeBudget,
+        owner: &ParsedTextElement,
+        pair: [ParsedTextElement; 2],
+    ) -> Option<()> {
+        self.pairs.push(budget, owner, pair)
     }
 
     /// 座標・本文・fontが原本と一致する要素の明示字間を返す。
@@ -60,7 +75,7 @@ impl SourceCharacterSpacing {
                 changed = true;
             }
         }
-        Some(changed)
+        Some(changed | self.pairs.rename(budget, from, to, belongs)?)
     }
 
     /// 別名の変更後に一度だけ整列し、getの完全一致索引を復元する。
@@ -68,6 +83,7 @@ impl SourceCharacterSpacing {
         self.entries.sort_unstable_by(|a, b| {
             (&a.geometry, &a.text, &a.font).cmp(&(&b.geometry, &b.text, &b.font))
         });
+        self.pairs.sort();
     }
 
     /// 正規化後の文字へ確保済み予算内で根拠を付ける。
@@ -92,6 +108,7 @@ impl SourceCharacterSpacing {
 
     /// 字間指定のないものを含め、同じ内容と座標の文字が重なる場合は根拠を破棄する。
     pub(crate) fn keep_unique(&mut self, budget: &DecodeBudget, elements: &[ParsedTextElement]) {
+        self.pairs.keep_unique(budget, elements);
         if self.entries.is_empty() {
             return;
         }
@@ -151,6 +168,30 @@ pub(crate) struct Pending {
     pub(crate) offset: usize,
     /// 元の文字要素番号順の符号付き字間。通常入力では空のまま。
     pub(crate) entries: Vec<(usize, i32)>,
+    /// 元の文字要素番号と、結合前の二つの数値断片。
+    pub(crate) pairs: numeric_pairs::Pending,
+}
+
+impl Pending {
+    /// 同じ親へさらにoperandを結合した場合は、既存の二断片の根拠を先に無効化する。
+    pub(crate) fn record_pair(
+        &mut self,
+        budget: &DecodeBudget,
+        position: usize,
+        previous: &ParsedTextElement,
+        text: &str,
+        bounds: crate::ParsedBounds,
+        eligible: bool,
+    ) -> Option<()> {
+        self.pairs.record(
+            budget,
+            self.offset.checked_add(position)?,
+            previous,
+            text,
+            bounds,
+            eligible,
+        )
+    }
 }
 
 impl Pending {
