@@ -1,7 +1,11 @@
 //! 生成したWordprocessingMLの書式要素をスキーマの順序で梱包する。
 use crate::ConvertError;
 use docx_rs::XMLDocx;
-use quick_xml::{Reader, Writer, events::Event, name::QName};
+use quick_xml::{
+    Reader, Writer,
+    events::{BytesStart, Event},
+    name::QName,
+};
 use std::ops::Range;
 
 // Open XML SDKのWordprocessingMLスキーマと同じ順序。
@@ -176,12 +180,13 @@ const CELL: &[&[u8]] = &[
     b"tcPrChange",
 ];
 
-/// 生成XMLの書式を整え、画像・文字・参照を含む他の部品には手を加えない。
+/// 生成XMLの書式を整え、各partにまたがる図の識別子を一意にする。
 pub(super) fn apply(
     package: &mut XMLDocx,
     visit_section: impl FnMut(&[u8]) -> Result<(), ConvertError>,
 ) -> Result<(), ConvertError> {
-    rewrite_with_sections(&mut package.document, visit_section)?;
+    let mut picture_id = 0;
+    rewrite_with_sections(&mut package.document, Some(&mut picture_id), visit_section)?;
     for part in [
         &mut package.settings,
         &mut package.numberings,
@@ -192,7 +197,7 @@ pub(super) fn apply(
     .chain(package.headers.iter_mut())
     .chain(package.footers.iter_mut())
     {
-        rewrite(part)?;
+        rewrite_with_sections(part, Some(&mut picture_id), |_| Ok(()))?;
     }
     Ok(())
 }
@@ -362,12 +367,13 @@ impl<F: FnMut(&[u8]) -> Result<(), ConvertError>> Rewriter<'_, F> {
 
 /// 本文の用紙寸法を使わない部品でも同じ書式順を適用する。
 pub(super) fn rewrite(part: &mut Vec<u8>) -> Result<(), ConvertError> {
-    rewrite_with_sections(part, |_| Ok(()))
+    rewrite_with_sections(part, None, |_| Ok(()))
 }
 
 /// 変更が必要な部分だけ差し替え、エラー時には部品を触らない。
 fn rewrite_with_sections(
     part: &mut Vec<u8>,
+    mut picture_id: Option<&mut u32>,
     visit_section: impl FnMut(&[u8]) -> Result<(), ConvertError>,
 ) -> Result<(), ConvertError> {
     let mut work = Rewriter {
@@ -397,6 +403,20 @@ fn rewrite_with_sections(
                 } else {
                     let tag_len = name.as_ref().len();
                     parents.push(&work.input[start + 1..start + 1 + tag_len]);
+                }
+            }
+            Event::Empty(ref tag)
+                if tag.name().as_ref() == b"wp:docPr"
+                    && matches!(parents.last().copied(), Some(b"wp:inline" | b"wp:anchor")) =>
+            {
+                if let Some(id) = picture_id.as_deref_mut()
+                    && let Some(replacement) = picture_properties(tag, id)?
+                {
+                    append_unchanged(&mut output, work.input, copied..start);
+                    Writer::new(&mut output)
+                        .write_event(Event::Empty(replacement))
+                        .map_err(error)?;
+                    copied = work.reader.buffer_position() as usize;
                 }
             }
             Event::Empty(tag)
@@ -435,6 +455,45 @@ fn rewrite_with_sections(
         *part = output;
     }
     Ok(())
+}
+
+/// docx-rsの画像に出現順のIDを付け、グラフや他の属性には手を加えない。
+fn picture_properties<'a>(
+    tag: &'a BytesStart<'_>,
+    picture_id: &mut u32,
+) -> Result<Option<BytesStart<'a>>, ConvertError> {
+    if !tag
+        .try_get_attribute(b"name")
+        .map_err(error)?
+        .is_some_and(|attr| attr.value.as_ref() == b"Figure")
+    {
+        return Ok(None);
+    }
+
+    *picture_id += 1;
+    if *picture_id >= crate::source_chart_package::CHART_DRAWING_ID_START {
+        return Err(error("too many generated Word pictures"));
+    }
+    let id = picture_id.to_string();
+    let current = tag
+        .try_get_attribute(b"id")
+        .map_err(error)?
+        .ok_or_else(|| error("missing generated Word picture ID"))?;
+    if current.value.as_ref() == id.as_bytes() {
+        return Ok(None);
+    }
+
+    let mut replacement = tag.borrow();
+    replacement.clear_attributes();
+    for attribute in tag.attributes() {
+        let attribute = attribute.map_err(error)?;
+        if attribute.key.as_ref() == b"id" {
+            replacement.push_attribute(("id", id.as_str()));
+        } else {
+            replacement.push_attribute(attribute);
+        }
+    }
+    Ok(Some(replacement))
 }
 
 /// 最初の変更時だけ出力領域を予約し、変更の間にあるXMLを元のバイトのまま転送する。

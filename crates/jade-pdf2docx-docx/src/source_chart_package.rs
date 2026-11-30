@@ -11,6 +11,9 @@ const GROUP_NAMESPACE: &str = "http://schemas.microsoft.com/office/word/2010/wor
 const DRAWING_NAMESPACE: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const PREFIX: &[u8] = b"_JadePdfChart_";
 
+/// グラフのDrawingML IDの予約範囲。通常画像にはこの値未満を使う。
+pub(super) const CHART_DRAWING_ID_START: u32 = 1_000_000_000;
+
 /// 原本ページごとに、図形を挿入するbookmarkと完成XMLを束ねる。
 pub(super) type Drawings = BTreeMap<usize, String>;
 
@@ -74,8 +77,8 @@ fn group(paths: &[SourceChartPath], height: f32, start: usize) -> Option<String>
     if x < 0 || y < 0 {
         return None;
     }
-    // docx-rsの既存画像ID 1と、内側図形のIDとを別範囲にする。
-    let id = 1_000_000_000_u32.checked_add(u32::try_from(paths[0].page).ok()?)?;
+    // 通常画像と内側図形のIDから範囲を分ける。
+    let id = CHART_DRAWING_ID_START.checked_add(u32::try_from(paths[0].page).ok()?)?;
     let mut xml = String::with_capacity(850 + 700 * paths.len());
     write!(xml, concat!(
         "<w:r><mc:AlternateContent><mc:Choice Requires=\"wpg\"><w:drawing>",
