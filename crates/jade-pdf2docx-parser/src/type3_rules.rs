@@ -70,41 +70,56 @@ impl Font {
             {
                 return None;
             }
-            let [x, y, w, h] = rule.rect;
-            if !glyph.contains_local_rect([x, y, x + w, y + h]) {
-                return None;
-            }
-            let ink = super::transform_rect_bounds(glyph.matrix, x, y, w, h);
-            if ink.x0 < frame[0] || ink.y0 < frame[1] || ink.x1 > frame[2] || ink.y1 > frame[3] {
-                return None;
-            }
-            let width = ink.x1 - ink.x0;
-            let height = ink.y1 - ink.y0;
-            if width.max(height) < 1.5 * state.size * geometry.vertical_scale() {
-                return None;
-            }
-            let (bounds, stroke_width) = thin_rect_to_line(ink.x0, ink.y0, width, height)?;
-            if stroke_width <= 0. {
-                return None;
-            }
-            try_push(
-                budget,
-                output,
-                Recovered {
-                    graphic: ParsedGraphicElement {
-                        page,
-                        bounds,
-                        stroke_width,
-                        dashed: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            let glyph_ink = rule.second.map(|[x, y, w, h]| {
+                let [first_x, first_y, first_w, first_h] = rule.rect;
+                let left = x.min(first_x);
+                let bottom = y.min(first_y);
+                super::transform_rect_bounds(
+                    glyph.matrix,
+                    left,
+                    bottom,
+                    (x + w).max(first_x + first_w) - left,
+                    (y + h).max(first_y + first_h) - bottom,
+                )
+            });
+            for [x, y, w, h] in std::iter::once(rule.rect).chain(rule.second) {
+                if !glyph.contains_local_rect([x, y, x + w, y + h]) {
+                    return None;
+                }
+                let ink = super::transform_rect_bounds(glyph.matrix, x, y, w, h);
+                if ink.x0 < frame[0] || ink.y0 < frame[1] || ink.x1 > frame[2] || ink.y1 > frame[3]
+                {
+                    return None;
+                }
+                let width = ink.x1 - ink.x0;
+                let height = ink.y1 - ink.y0;
+                if width.max(height) < 1.5 * state.size * geometry.vertical_scale() {
+                    return None;
+                }
+                let (bounds, stroke_width) = thin_rect_to_line(ink.x0, ink.y0, width, height)?;
+                if stroke_width <= 0. {
+                    return None;
+                }
+                try_push(
+                    budget,
+                    output,
+                    Recovered {
+                        graphic: ParsedGraphicElement {
+                            page,
+                            bounds,
+                            stroke_width,
+                            dashed: false,
+                        },
+                        #[cfg(not(target_arch = "wasm32"))]
+                        font: self.object,
+                        #[cfg(not(target_arch = "wasm32"))]
+                        origin: [glyph_origin.matrix[4], glyph_origin.matrix[5]],
+                        #[cfg(not(target_arch = "wasm32"))]
+                        ink: glyph_ink.unwrap_or(ink),
                     },
-                    #[cfg(not(target_arch = "wasm32"))]
-                    font: self.object,
-                    #[cfg(not(target_arch = "wasm32"))]
-                    origin: [glyph_origin.matrix[4], glyph_origin.matrix[5]],
-                    #[cfg(not(target_arch = "wasm32"))]
-                    ink,
-                },
-            )?;
+                )?;
+            }
             advance += rule.advance * scaled[0]
                 + state.character_spacing
                 + if code == b' ' { state.word_spacing } else { 0. };

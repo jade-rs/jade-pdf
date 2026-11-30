@@ -32,6 +32,8 @@ pub(super) fn remove_outer_frames(
 pub(super) struct TableRules<'a> {
     /// 原本ページを整数gridへ投影した罫線。
     pub(super) all: &'a [ParsedGraphicElement],
+    /// 同じ論理境界を描く反復した二重罫線。
+    pub(super) doubles: double_table_rules::DoubleRules,
     /// 閉じた外枠に完全に収まる独立した子grid。
     nested_frames: Vec<NestedFrame>,
     /// 表候補すべてで再利用する、ページ全体の文字下線候補。
@@ -57,6 +59,7 @@ impl<'a> TableRules<'a> {
         if components.len() < 2 {
             return Self {
                 all,
+                doubles: Default::default(),
                 nested_frames: Vec::new(),
                 page_underlines: Cow::Borrowed(all),
             };
@@ -108,6 +111,7 @@ impl<'a> TableRules<'a> {
         let page_underlines = without_nested_grid_rules(all, &nested_frames);
         Self {
             all,
+            doubles: Default::default(),
             nested_frames,
             page_underlines,
         }
