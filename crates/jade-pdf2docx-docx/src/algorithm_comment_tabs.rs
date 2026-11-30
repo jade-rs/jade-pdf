@@ -21,10 +21,65 @@ pub(super) fn marker_baseline(text: &str, segment: &TextRowSegment<'_>) -> Optio
 
 /// 数字とコロンで始まり、注記をまだ含まない手順行を判定する。
 fn numbered_step(text: &str) -> bool {
+    step_prefix(text).is_some() && !text.contains(COMMENT_MARKER)
+}
+
+/// 行頭の番号を手順の並びと照合できるようにする。
+fn step_prefix(text: &str) -> Option<&str> {
     let digits = text.bytes().take_while(u8::is_ascii_digit).count();
-    (1..=3).contains(&digits)
-        && text.as_bytes().get(digits) == Some(&b':')
-        && !text.contains(COMMENT_MARKER)
+    ((1..=3).contains(&digits) && text.as_bytes().get(digits) == Some(&b':'))
+        .then(|| &text[..digits])
+}
+
+/// 同じ位置で連番と注記を確認できる疑似コードでは、長い手順を折り返さない幅に戻す。
+pub(super) fn align_steps(blocks: &mut [StructuredBlock], page_width: f32) {
+    for group in blocks.split_mut(|block| {
+        let StructuredBlock::Paragraph { line, .. } = block else {
+            return true;
+        };
+        let text = line.text.trim_start();
+        step_prefix(text).is_none() && !text.starts_with(COMMENT_MARKER)
+    }) {
+        if !has_numbered_sequence(group) {
+            continue;
+        }
+        for block in group {
+            if let StructuredBlock::Paragraph { line, .. } = block
+                && line.alignment == ParagraphAlignment::Center
+                && line.right_x - line.left_x >= page_width * 0.6
+                && step_prefix(line.text.trim_start()).is_some()
+            {
+                line.alignment = ParagraphAlignment::Left;
+            }
+        }
+    }
+}
+
+/// 左端が近い複数の連番手順と、同じまとまりの注記を確認する。
+fn has_numbered_sequence(group: &[StructuredBlock]) -> bool {
+    let mut previous = None;
+    let mut count = 0;
+    let mut has_comment = false;
+    let mut left = f32::INFINITY;
+    let mut right = f32::NEG_INFINITY;
+    for block in group {
+        let StructuredBlock::Paragraph { line, .. } = block else {
+            return false;
+        };
+        let text = line.text.trim_start();
+        has_comment |= text.contains(COMMENT_MARKER);
+        let Some(number) = step_prefix(text).and_then(|prefix| prefix.parse::<u16>().ok()) else {
+            continue;
+        };
+        if number == 0 || previous.is_some_and(|last| last + 1 != number) {
+            return false;
+        }
+        previous = Some(number);
+        left = left.min(line.left_x);
+        right = right.max(line.left_x);
+        count += 1;
+    }
+    count >= 4 && has_comment && right - left <= 12.
 }
 
 /// 数式を含む手順の横に注記があることを原本断片で確認する。
