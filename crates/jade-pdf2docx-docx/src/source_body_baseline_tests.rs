@@ -131,3 +131,12 @@ fn source_text_background_keeps_the_existing_line_box() {
     let (xml, _) = output(&parsed);
     assert!(!xml.contains("w:lineRule=\"atLeast\""));
 }
+
+/// 一行幅に収まらない字列を自然行高へ変え、未検証の折り返しを増やさない。
+#[test]
+fn glyph_sequence_that_would_wrap_keeps_the_existing_line_box() {
+    let mut parsed = source();
+    parsed.text_elements[1].text = "日".repeat(200);
+    let (xml, _) = output(&parsed);
+    assert!(!xml.contains("w:lineRule=\"atLeast\""));
+}
