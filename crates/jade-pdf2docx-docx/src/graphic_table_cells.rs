@@ -9,6 +9,8 @@ pub(super) struct Options<'a> {
     pub(super) unruled_labels: bool,
     /// 共通基線で独立を確認した各行と、最上段の横結合を保つ。
     pub(super) open_side_rows: bool,
+    /// 本文縦線が一本の表で、見出しと注番号の原本座標を照合できる場合だけ渡す。
+    pub(super) source_header_notes: Option<&'a [Vec<Vec<ParsedTextElement>>]>,
     /// 一つの論理境界へまとめた二重罫線。
     pub(super) doubles: &'a double_table_rules::DoubleRules,
 }
@@ -79,6 +81,7 @@ pub(super) fn model(
         allow_horizontal_merges,
         unruled_labels,
         open_side_rows,
+        source_header_notes,
         doubles,
     } = options;
     if cells.is_empty()
@@ -113,7 +116,19 @@ pub(super) fn model(
                 && col + span < row.len()
                 && !rules.vertical(xs[col + span], bottom, top)
                 && (open_side_rows && ri == 0
-                    || should_merge_across_missing_vertical_boundary(row, col, span))
+                    || should_merge_across_missing_vertical_boundary(row, col, span)
+                    || source_header_notes
+                        .and_then(|source| source.get(ri))
+                        .is_some_and(|source| {
+                            joins_source_header_note(
+                                &rules,
+                                xs,
+                                source,
+                                col..col + span,
+                                bottom,
+                                top,
+                            )
+                        }))
                 && uniform_horizontal(&rules, xs, top, col, span + 1)
                 && uniform_horizontal(&rules, xs, bottom, col, span + 1)
             {
@@ -234,6 +249,72 @@ pub(super) fn model(
     needed.then_some(DocxTableModel { rows })
 }
 
+/// 実在する見出し枠内で、描画が接した小さい注番号を元の見出しと同じセルへ戻す。
+fn joins_source_header_note(
+    rules: &BoundaryRules<'_>,
+    xs: &[i32],
+    source: &[Vec<ParsedTextElement>],
+    group: std::ops::Range<usize>,
+    bottom: i32,
+    top: i32,
+) -> bool {
+    let note_index = group.end;
+    let Some([note]) = source.get(note_index).map(Vec::as_slice) else {
+        return false;
+    };
+    let Some(digits) = note.text.strip_suffix(')') else {
+        return false;
+    };
+    let Some(note_baseline) = note.baseline_y else {
+        return false;
+    };
+    let (left, boundary, right) = (xs[group.start], xs[note_index], xs[note_index + 1]);
+    if !(1..=2).contains(&digits.len())
+        || !digits.bytes().all(|byte| byte.is_ascii_digit())
+        || !note.font_size.is_finite()
+        || note.font_size <= 0.0
+        || note.bounds.x0 < boundary as f32
+        || note.bounds.x1 > right as f32
+        || note.bounds.y0 < bottom as f32
+        || note.bounds.y1 > top as f32
+        || (group.start > 0 && !rules.vertical(left, bottom, top))
+        || (note_index + 2 < xs.len() && !rules.vertical(right, bottom, top))
+        || !rules.horizontal(bottom, left, right)
+        || !rules.horizontal(top, left, right)
+    {
+        return false;
+    }
+    let mut texts = source[group].iter().flatten();
+    let mut titles = texts.clone().filter(|text| {
+        text.page == note.page
+            && text.bounds.x0 >= left as f32
+            && text.bounds.x0 < boundary as f32
+            && text.bounds.x1 > boundary as f32
+            && text.bounds.y0 >= bottom as f32
+            && text.bounds.y1 <= top as f32
+            && text.font_size.is_finite()
+            && (text.bounds.x1 - note.bounds.x0).abs() <= 0.1
+            && note.font_size < text.font_size * 0.8
+            && text.baseline_y.is_some_and(|baseline| {
+                (0.05..=text.font_size * 0.7).contains(&(note_baseline - baseline))
+            })
+    });
+    let Some(title) = titles.next() else {
+        return false;
+    };
+    titles.next().is_none()
+        && texts.any(|text| {
+            text.page == title.page
+                && text.bounds.x0 >= left as f32
+                && text.bounds.x1 <= right as f32
+                && text.bounds.y0 >= bottom as f32
+                && title
+                    .baseline_y
+                    .zip(text.baseline_y)
+                    .is_some_and(|(title_y, y)| title_y - y >= title.font_size * 0.5)
+        })
+}
+
 /// 全辺を覆う破線があり、同じ辺の内部に実線が重ならない場合だけ破線にする。
 fn dashed_edge(
     rules: &BoundaryRules<'_>,
@@ -281,6 +362,103 @@ thread_local! {
 mod tests {
     use super::*;
 
+    /// 同じ物理見出しに接する上付き注を、本文列と同じ幅で途中分割しない。
+    #[test]
+    fn measured_header_note_stays_inside_its_ruled_heading() {
+        let xs = [0, 20, 40, 60, 80];
+        let ys = [0, 30];
+        let rule = |x0, y0, x1, y1| ParsedGraphicElement {
+            dashed: false,
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.5,
+        };
+        let mut graphics = vec![
+            rule(0., 0., 80., 0.),
+            rule(0., 30., 80., 30.),
+            rule(20., 0., 20., 30.),
+        ];
+        let element = |label: &str, bounds: ParsedBounds, font_size: f32| ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            baseline_y: Some(bounds.y0),
+            page: 0,
+            bounds,
+            font_size,
+            font_weight: None,
+            font_name: None,
+            fill_color: None,
+            text: label.into(),
+        };
+        let source = vec![vec![
+            Vec::new(),
+            Vec::new(),
+            vec![
+                element(
+                    "Grouped",
+                    ParsedBounds {
+                        x0: 31.,
+                        y0: 15.,
+                        x1: 62.,
+                        y1: 22.,
+                    },
+                    7.,
+                ),
+                element(
+                    "Subtitle",
+                    ParsedBounds {
+                        x0: 36.,
+                        y0: 5.,
+                        x1: 66.,
+                        y1: 12.,
+                    },
+                    7.,
+                ),
+            ],
+            vec![element(
+                "4)",
+                ParsedBounds {
+                    x0: 62.03,
+                    y0: 18.5,
+                    x1: 65.8,
+                    y1: 22.,
+                },
+                3.5,
+            )],
+        ]];
+        let cells = vec![vec![
+            "Outside".into(),
+            "".into(),
+            "Grouped Subtitle".into(),
+            "4)".into(),
+        ]];
+        assert_eq!(source[0][3][0].text, cells[0][3]);
+        let model_for = |graphics: &[ParsedGraphicElement]| {
+            model(
+                graphics,
+                &xs,
+                &ys,
+                &cells,
+                &[],
+                Options {
+                    allow_horizontal_merges: true,
+                    unruled_labels: false,
+                    open_side_rows: false,
+                    source_header_notes: Some(&source),
+                    doubles: &double_table_rules::DoubleRules::default(),
+                },
+            )
+            .expect("partial source table")
+        };
+        let merged = model_for(&graphics);
+        assert_eq!(merged.rows[0][1].grid_span, 3);
+        assert!(merged.rows[0][1].text.contains("4)"));
+        graphics.push(rule(60., 0., 60., 30.));
+        let divided = model_for(&graphics);
+        assert_eq!(divided.rows[0][1].grid_span, 2);
+        assert_eq!(divided.rows[0][2].text, "4)");
+    }
+
     /// 長い完全gridでは、各セル辺の判定を近くの罫線だけで済ませる。
     #[test]
     fn cell_edges_use_only_neighboring_rules() {
@@ -321,6 +499,7 @@ mod tests {
                     allow_horizontal_merges: true,
                     unruled_labels: false,
                     open_side_rows: false,
+                    source_header_notes: None,
                     doubles: &double_table_rules::DoubleRules::default(),
                 }
             )

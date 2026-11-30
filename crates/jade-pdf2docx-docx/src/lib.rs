@@ -5946,6 +5946,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                     allow_horizontal_merges: !horizontal_only,
                     unruled_labels,
                     open_side_rows,
+                    source_header_notes: has_single_spine_columns.then_some(&cell_source_texts),
                     doubles: &table_rules.doubles,
                 },
             )
@@ -6461,6 +6462,7 @@ fn docx_table_model_from_grid(
             allow_horizontal_merges: true,
             unruled_labels: false,
             open_side_rows: false,
+            source_header_notes: None,
             doubles: &double_table_rules::DoubleRules::default(),
         },
     )
