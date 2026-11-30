@@ -163,6 +163,19 @@ fn ccitt_pixels_require_storage_before_png_encoding() {
     ));
 }
 
+/// 同じ寸法のマスクでも必要な画素だけ保存し、画像容量を累積する。
+#[test]
+fn same_size_gray_copy_preserves_samples_and_storage_limit() {
+    let gray = [0, 51, 102, 153, 204, 255, 255];
+    let target = budget(6);
+    assert_eq!(
+        image_pixels::resample_gray(&target, &gray, 3, 2, 3, 2).unwrap(),
+        gray[..6]
+    );
+    assert!(target.check().is_ok());
+    assert!(image_pixels::resample_gray(&target, &gray, 3, 2, 3, 2).is_none());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
     /// paletteの解放後の再作成を、独立した要求byte数モデルと比較する。
