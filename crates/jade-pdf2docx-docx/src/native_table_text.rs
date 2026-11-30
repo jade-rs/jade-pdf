@@ -92,8 +92,8 @@ pub(super) struct Cell {
     fallback_runs: Vec<StructuredTextRun>,
     /// 原本の数値群で確認した右寄せ。分割済みなら一行でも元の上端と余白を使う。
     logical_row_right_anchor: Option<bool>,
-    /// 一行の独立した文字群へだけ設定する、セル左端からの確認済みタブ位置。
-    source_tabs: Option<Vec<Option<usize>>>,
+    /// セル左端に対する、表示行ごとに確認済みのタブ位置。
+    source_tabs: Option<source_cell_tab_stops::CellTabs>,
     /// 原本の右辺近くに収まる、代替fontを使う混植一行の前進幅。
     fitted_source_width: Option<usize>,
 }
@@ -519,6 +519,15 @@ fn cells_impl(
                         edge_width,
                     );
                     let rows = source_rows(elements, closed_boxes);
+                    let row_count = rows.len();
+                    let numeric_edges = if !closed_boxes && row_span == 1 && cell.grid_span == 1 {
+                        source_cell_tab_stops::numeric_edges(&rows)
+                    } else {
+                        None
+                    };
+                    let mut numeric_tabs = numeric_edges
+                        .as_ref()
+                        .map(|_| Vec::with_capacity(row_count));
                     // 同じ字形・fontでも別断片の位置を混同せず、確認済み行内の基線差だけを渡す。
                     let offsets = rows
                         .iter()
@@ -550,11 +559,39 @@ fn cells_impl(
                                     left,
                                     right,
                                     &parsed.embedded_fonts,
-                                );
+                                )
+                                .map(|tabs| {
+                                    source_cell_tab_stops::CellTabs {
+                                        rows: vec![tabs],
+                                        alignment: docx_rs::TabValueType::Left,
+                                    }
+                                });
+                            }
+                            if let Some(edges) = numeric_edges.as_ref()
+                                && let Some(tabs) = numeric_tabs.as_mut()
+                            {
+                                if let Some(positions) = source_cell_tab_stops::numeric_positions(
+                                    &row,
+                                    &line,
+                                    left,
+                                    right,
+                                    &parsed.embedded_fonts,
+                                    edges,
+                                ) {
+                                    tabs.push(positions);
+                                } else {
+                                    numeric_tabs = None;
+                                }
                             }
                             Some(line)
                         })
                         .collect::<Vec<_>>();
+                    if let Some(rows) = numeric_tabs.filter(|tabs| tabs.len() == row_count) {
+                        source_tabs = Some(source_cell_tab_stops::CellTabs {
+                            rows,
+                            alignment: docx_rs::TabValueType::Right,
+                        });
+                    }
                     (!lines.is_empty()
                         && characters(
                             &lines
@@ -927,12 +964,17 @@ fn positioned_cell(
         });
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let spacing = spacing?;
-        let paragraph =
-            if let Some(tabs) = cell.source_tabs.as_ref().filter(|_| cell.lines.len() == 1) {
-                source_cell_tab_stops::paragraph(&line.runs, tabs)
-            } else {
-                cell_line_paragraph(&line.runs, cell.fitted_source_width)
-            };
+        let paragraph = cell
+            .source_tabs
+            .as_ref()
+            .and_then(|tabs| {
+                Some(source_cell_tab_stops::aligned_paragraph(
+                    &line.runs,
+                    tabs.rows.get(index)?,
+                    tabs.alignment,
+                ))
+            })
+            .unwrap_or_else(|| cell_line_paragraph(&line.runs, cell.fitted_source_width));
         let mut paragraph = position_structured_paragraph(paragraph, line, cell.left, None, None)
             .line_spacing(spacing);
         if right_anchors[index] && cell.source_tabs.is_none() {
