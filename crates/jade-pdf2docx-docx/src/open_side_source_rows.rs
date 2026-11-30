@@ -156,9 +156,13 @@ fn split(
             lines.push(vec![element]);
         }
     }
-    if source.single_spine {
-        single_spine_row_lines::recover(&mut lines, source.xs)?;
-    }
+    let notes = if source.single_spine {
+        let columns =
+            single_spine_row_notes::Columns::from_rules(source.xs, source.ys, source.graphics);
+        single_spine_row_lines::recover(&mut lines, source.xs, columns.as_ref())?
+    } else {
+        single_spine_row_notes::Verified::default()
+    };
     if lines.len() < 3 || lines.len() > 256 {
         return None;
     }
@@ -212,9 +216,13 @@ fn split(
         let mut line_texts = vec![Vec::new(); cols];
         let mut groups = (0..cols).map(|i| (i, i + 1)).collect::<Vec<_>>();
         for e in line {
-            let col = column_index_for_x((e.bounds.x0 + e.bounds.x1) * 0.5, source.xs)?;
+            let note_column = notes.column(e);
+            let col = note_column
+                .or_else(|| column_index_for_x((e.bounds.x0 + e.bounds.x1) * 0.5, source.xs))?;
             line_texts[col].push((*e).clone());
-            if e.bounds.x0 >= source.xs[col] as f32 && e.bounds.x1 <= source.xs[col + 1] as f32 {
+            if note_column == Some(col)
+                || e.bounds.x0 >= source.xs[col] as f32 && e.bounds.x1 <= source.xs[col + 1] as f32
+            {
                 continue;
             }
             if line.iter().any(|e| {

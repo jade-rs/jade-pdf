@@ -111,7 +111,11 @@ fn prefix_value(
 }
 
 /// 同じ原本列に一意な通常数値がある小注記だけを復元し、曖昧な帯は従来出力へ戻す。
-pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Option<()> {
+pub(super) fn recover<'a>(
+    rows: &mut Vec<Vec<&'a ParsedTextElement>>,
+    xs: &[i32],
+    columns: Option<&single_spine_row_notes::Columns>,
+) -> Option<single_spine_row_notes::Verified<'a>> {
     if rows.is_empty() || rows.len() > 512 || rows.iter().any(Vec::is_empty) {
         return None;
     }
@@ -128,6 +132,7 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
     rows.retain(|row| !row.is_empty());
     let anchors = single_spine_row_anchors::baselines(rows, xs, size);
     let mut baselines = Vec::with_capacity(rows.len());
+    let mut notes = single_spine_row_notes::Verified::default();
     for (row, anchor) in rows.iter().zip(anchors) {
         let main = row
             .iter()
@@ -141,7 +146,10 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
             .iter()
             .filter(|e| e.baseline_y.is_some_and(|y| (y - baseline).abs() > 0.05))
         {
-            let col = source_numeric_table_pairs::column(note, xs)?;
+            let col = match columns {
+                Some(columns) => columns.column(note),
+                None => source_numeric_table_pairs::column(note, xs),
+            }?;
             let left_prefix = prefix_value(note, row, xs, size);
             if (col == 0 || left_prefix)
                 && (note.font_size - size).abs() <= 0.05
@@ -153,7 +161,8 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
             if !marker(&note.text) || !(0.5..=0.85).contains(&(note.font_size / size)) {
                 return None;
             }
-            let col = source_numeric_table_pairs::column(note, xs)?;
+            // 実線間の所有が確認できる場合だけ、既存の添字復元と同じ二文字幅を使う。
+            let max_gap = size * if columns.is_some() { 2. } else { 0.5 };
             let candidates = row
                 .iter()
                 .filter(|e| {
@@ -165,13 +174,14 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
                         })
                         && source_numeric_table_pairs::column(e, xs) == Some(col)
                         && note.bounds.x0 >= e.bounds.x1 - 0.01
-                        && note.bounds.x0 - e.bounds.x1 <= size * 0.5
+                        && note.bounds.x0 - e.bounds.x1 <= max_gap
                 })
                 .take(2)
                 .count();
             if candidates != 1 {
                 return None;
             }
+            notes.push(note, col);
         }
     }
     let mut ordered = std::mem::take(rows)
@@ -180,5 +190,5 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
         .collect::<Vec<_>>();
     ordered.sort_by(|a, b| b.1.total_cmp(&a.1));
     *rows = ordered.into_iter().map(|(row, _)| row).collect();
-    Some(())
+    Some(notes)
 }
