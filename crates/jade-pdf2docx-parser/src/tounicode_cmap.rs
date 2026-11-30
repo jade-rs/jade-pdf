@@ -232,7 +232,7 @@ impl ToUnicodeCMap {
     pub(crate) fn is_complete_word_bmp_mapping(&self) -> bool {
         // format4の各一文字segmentと終端segmentを16bitのtable長へ収める。
         const MAX_MAPPINGS: usize = (u16::MAX as usize - 16) / 8 - 1;
-        self.registered.is_none()
+        self.registered().is_none()
             && !self.mappings.is_empty()
             && self.mappings.entries.len() <= MAX_MAPPINGS
             && !self.code_space_ranges.is_empty()
