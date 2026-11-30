@@ -376,6 +376,21 @@ fn fractional_baseline_offsets_keep_split_form_fields_in_one_row() {
     assert!(xml.contains("Field 1") && xml.contains("Field 2"));
 }
 
+/// WordでCourier Newを選ぶ原本の別名も、確認済み等幅をタブ配置に使う。
+#[test]
+fn courier_alias_tab_fields_use_the_emitted_word_family_width() {
+    let mut parsed = staggered_tab_row(&[695., 695.]);
+    let (left, right) = parsed.text_elements.split_at_mut(1);
+    left[0].text = "MMMMMMMMMMMMMMMMMMMMMMMM".into();
+    left[0].font_name = Some("ABCDEF+CourierStd".into());
+    left[0].bounds.x1 = 206.4;
+    right[0].bounds.x0 = 300.;
+    right[0].bounds.x1 = 342.;
+    let (xml, _) = package_source(parsed);
+    assert!(xml.contains("Courier New") && xml.contains("Field 2"));
+    assert_eq!(xml.matches("<w:tab w:val=\"left\"").count(), 1);
+}
+
 /// 隣の基線との差だけを使って、別の高さの断片まで連鎖で取り込まない。
 #[test]
 fn successive_offsets_cannot_expand_a_single_tab_row_past_half_a_point() {
