@@ -9,6 +9,8 @@ mod source_tests;
 mod mapping;
 #[path = "pdfium_reconcile_order.rs"]
 mod order;
+#[path = "pdfium_reconcile_rows.rs"]
+mod rows;
 #[path = "pdfium_reconcile_spaces.rs"]
 mod spaces;
 
@@ -48,6 +50,8 @@ struct Page {
     fallback: Vec<usize>,
     /// 描画順とSDK順の違いを、同一位置にある同一文字片の組として確認したか。
     source_order_confirmed: bool,
+    /// 文字片の位置と内容を別々に確認できた、手順行の非空白文字範囲。
+    confirmed_rows: Vec<std::ops::Range<usize>>,
     /// native側の空白以外を含む文字片数。
     native_spans: usize,
     /// pure側の空白以外を含む文字片数。
@@ -99,6 +103,7 @@ pub(super) fn reconcile(
                 compatible: false,
                 fallback: Vec::new(),
                 source_order_confirmed: false,
+                confirmed_rows: Vec::new(),
                 native_spans: 0,
                 pure_spans: 0,
                 emitted: false,
@@ -182,6 +187,7 @@ pub(super) fn reconcile(
         return None;
     }
     order::confirm(budget, pure_elements, native_elements, &index, &mut pages)?;
+    rows::confirm(budget, pure_elements, native_elements, &index, &mut pages)?;
     spaces::gather(budget, native_elements, &index, &mut pages)?;
     let mut capacity = pure_elements
         .iter()
@@ -216,6 +222,18 @@ pub(super) fn reconcile(
         }
         if page.source_order_confirmed {
             output.push(copy_element(budget, element, true)?);
+            continue;
+        }
+        let row = page
+            .confirmed_rows
+            .partition_point(|row| row.end <= page.offset);
+        if page
+            .confirmed_rows
+            .get(row)
+            .is_some_and(|row| row.contains(&page.offset))
+        {
+            output.push(copy_element(budget, element, true)?);
+            page.offset += nonspace_count(&element.text);
             continue;
         }
         let remaining = &page.characters[page.offset..];

@@ -66,15 +66,16 @@ pub(super) fn confirm(
     }
     for mut candidate in candidates {
         pages[candidate.slot].source_order_confirmed =
-            matching_spans(&mut candidate.source, &mut candidate.native);
+            matching_spans(&mut candidate.source, &mut candidate.native, false);
     }
     Some(())
 }
 
 /// 座標をそろえた各片の文字・baseline・左右端が一致する場合だけ、描画順を保持する。
-fn matching_spans<'a>(
+pub(super) fn matching_spans<'a>(
     source: &mut [&'a ParsedTextElement],
     native: &mut [&'a ParsedTextElement],
+    combine_marks: bool,
 ) -> bool {
     if source.len() != native.len() {
         return false;
@@ -85,7 +86,10 @@ fn matching_spans<'a>(
                 && [element.bounds.x0, element.bounds.x1, element.font_size]
                     .iter()
                     .all(|v| v.is_finite())
-                && element.bounds.x0 < element.bounds.x1
+                && (element.bounds.x0 < element.bounds.x1
+                    || combine_marks
+                        && element.bounds.x0 == element.bounds.x1
+                        && combining_mark(element))
                 && element.font_size > 0.
         }) {
             return false;
@@ -98,6 +102,7 @@ fn matching_spans<'a>(
         if entries.windows(2).any(|pair| {
             baseline_key(pair[0]) == baseline_key(pair[1])
                 && pair[0].bounds.x1 > pair[1].bounds.x0 + 0.1
+                && !(combine_marks && overlaps_base(pair[0], pair[1]))
         }) {
             return false;
         }
@@ -115,4 +120,18 @@ fn matching_spans<'a>(
 /// 同一baseline近傍の文字片を左から右へ比較するための座標。
 fn baseline_key(element: &ParsedTextElement) -> f64 {
     (f64::from(element.baseline_y.unwrap()) * 2.).round()
+}
+
+/// 原本が単独で描画した結合アクセントは幅0でもよい。
+pub(super) fn combining_mark(element: &ParsedTextElement) -> bool {
+    let mut characters = element.text.trim().chars();
+    matches!(characters.next(), Some('̀'..='ͯ')) && characters.next().is_none()
+}
+
+/// SDKのアクセントのink boundsは、その直前の基底文字と重なり得る。
+fn overlaps_base(base: &ParsedTextElement, mark: &ParsedTextElement) -> bool {
+    combining_mark(mark)
+        && base.text.trim().chars().count() == 1
+        && !combining_mark(base)
+        && mark.bounds.x1 <= base.bounds.x1 + base.font_size * 0.5
 }
