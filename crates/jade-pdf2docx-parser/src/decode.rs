@@ -107,6 +107,8 @@ pub(crate) struct DecodeBudget {
     type1: RefCell<crate::resource_cache::Cache<(u16, crate::text::Type1Mapping)>>,
     /// 同じ検証済み文書の生成fontと、局所resourceが共有するcode別の出力先。
     type1_output: RefCell<crate::parser::type1_fonts::Cache>,
+    /// Word向けの短い派生名を別の完全指紋へ割り当てないための文書内索引。
+    type1_aliases: RefCell<crate::type1_outline::Aliases>,
 }
 
 impl Default for DecodeBudget {
@@ -168,6 +170,7 @@ impl DecodeBudget {
             cmaps: RefCell::new(Default::default()),
             type1: RefCell::new(Default::default()),
             type1_output: RefCell::new(Default::default()),
+            type1_aliases: RefCell::new(Default::default()),
         }
     }
 
@@ -217,6 +220,7 @@ impl DecodeBudget {
         *self.cmaps.borrow_mut() = Default::default();
         *self.type1.borrow_mut() = Default::default();
         *self.type1_output.borrow_mut() = Default::default();
+        *self.type1_aliases.borrow_mut() = Default::default();
         let Some(mut index) = crate::stream_index::StreamIndex::new(self, bytes, streams) else {
             return;
         };
@@ -248,6 +252,11 @@ impl DecodeBudget {
         access: impl FnOnce(&mut crate::parser::type1_fonts::Cache) -> T,
     ) -> T {
         access(&mut self.type1_output.borrow_mut())
+    }
+
+    /// 元の完全指紋から、同じ文書内で衝突しないWordの派生font名を取得する。
+    pub(crate) fn type1_alias(&self, digest: [u8; 32]) -> Option<String> {
+        self.type1_aliases.borrow_mut().name(self, digest)
     }
 
     /// 生成fontも既存fontと同じ件数上限へ数え、超過時は部分文書を公開しない。
