@@ -29,16 +29,37 @@ impl Stops {
     }
 }
 
-/// 一つの断片に属す全要素のbaselineが一致することを確認する。
-pub(super) fn baseline(texts: &[&ParsedTextElement]) -> Option<f32> {
-    let anchor = texts.first()?.baseline_y?;
-    if !anchor.is_finite() {
-        return None;
+/// Wordの半point以内に収まる、元の断片の基線範囲。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct Baseline {
+    /// 原本基線の下端。
+    low: f32,
+    /// 原本基線の上端。
+    high: f32,
+}
+
+impl Baseline {
+    /// 一つの入力要素に対応する有限な実基線を取得する。
+    fn from_text(text: &ParsedTextElement) -> Option<Self> {
+        let y = text.baseline_y.filter(|y| y.is_finite())?;
+        Some(Self { low: y, high: y })
     }
-    texts
-        .iter()
-        .all(|text| text.baseline_y.is_some_and(|y| (y - anchor).abs() <= 0.1))
-        .then_some(anchor)
+
+    /// 全断片を合わせた基線差を確認し、隣接する差だけの連鎖を防ぐ。
+    fn join(self, other: Self) -> Option<Self> {
+        let low = self.low.min(other.low);
+        let high = self.high.max(other.high);
+        (high - low <= 0.5).then_some(Self { low, high })
+    }
+}
+
+/// 一断片内の既知基線をまとめ、離れた行を同じタブ行とみなさない。
+pub(super) fn baseline(texts: &[&ParsedTextElement]) -> Option<Baseline> {
+    let (first, rest) = texts.split_first()?;
+    rest.iter()
+        .try_fold(Baseline::from_text(first)?, |span, text| {
+            span.join(Baseline::from_text(text)?)
+        })
 }
 
 /// 表・画像・異なるbaselineをまたがず、連続する本文断片だけをまとめる。
@@ -54,11 +75,18 @@ pub(super) fn combine(
     ) else {
         return blocks.len();
     };
+    let mut widths = body_tab_font_width::Widths::new(fonts);
     let mut count = 0;
     for index in 0..blocks.len() {
         if count > 0 {
             let (before, rest) = blocks.split_at_mut(index);
-            if merge(&mut before[count - 1], &mut rest[0], origin, limit, fonts) {
+            if merge(
+                &mut before[count - 1],
+                &mut rest[0],
+                origin,
+                limit,
+                &mut widths,
+            ) {
                 continue;
             }
         }
@@ -74,7 +102,7 @@ fn merge(
     right: &mut StructuredBlock,
     origin: f64,
     limit: f64,
-    fonts: &[ParsedEmbeddedFont],
+    widths: &mut body_tab_font_width::Widths<'_>,
 ) -> bool {
     let (
         StructuredBlock::Paragraph {
@@ -88,10 +116,14 @@ fn merge(
     else {
         return false;
     };
-    let Some((left_baseline, right_baseline)) = left.tab_baseline.zip(right.tab_baseline) else {
+    let Some(baseline) = left
+        .tab_baseline
+        .zip(right.tab_baseline)
+        .and_then(|(a, b)| a.join(b))
+    else {
         return false;
     };
-    if (left_baseline - right_baseline).abs() > 0.1 || left.right_x + 0.5 >= right.left_x {
+    if left.right_x + 0.5 >= right.left_x {
         return false;
     }
     let position = (f64::from(right.left_x) * 20. - origin).round();
@@ -102,9 +134,9 @@ fn merge(
     let left_end = if let Some(stops) = tabs.as_ref() {
         Some(stops.right)
     } else {
-        occupied_end(left, (f64::from(left.left_x) * 20.).round(), fonts)
+        occupied_end(left, (f64::from(left.left_x) * 20.).round(), widths)
     };
-    let Some(right_end) = occupied_end(right, target, fonts) else {
+    let Some(right_end) = occupied_end(right, target, widths) else {
         return false;
     };
     if left_end.is_none_or(|end| end + 1. >= target) || right_end + 1. > limit {
@@ -116,6 +148,7 @@ fn merge(
     });
     stops.positions.push((left.runs.len(), position as usize));
     stops.right = right_end;
+    left.tab_baseline = Some(baseline);
     left.runs.append(&mut right.runs);
     left.text.push_str(&right.text);
     left.right_x = right.right_x;
@@ -129,7 +162,7 @@ fn merge(
 fn occupied_end(
     line: &StructuredTextLine,
     origin: f64,
-    fonts: &[ParsedEmbeddedFont],
+    widths: &mut body_tab_font_width::Widths<'_>,
 ) -> Option<f64> {
     let mut end = origin;
     for run in &line.runs {
@@ -138,16 +171,15 @@ fn occupied_end(
             || style.baseline_offset.is_some()
             || style.placement.is_some()
             || style.source_stretch.is_some()
+            // 段落内の和文断片が持つ位置を、新しい欄間タブで上書きしない。
+            || body_fragment_tabs::has_source_fragment_spacing(run)
         {
             return None;
         }
         let em = pdf_font_size_to_half_points(style.font_size)? as f64 * 10.;
         let glyphs = run.text.chars().count() as f64;
         let advance = if style.font_embedded {
-            let font = fonts
-                .iter()
-                .find(|font| Some(font.font_name.as_str()) == style.font_name.as_deref())?;
-            source_cell_tab_stops::simple_advance(&font.bytes, &run.text)?
+            widths.advance(style.font_name.as_deref()?, &run.text)?
         } else {
             if !run
                 .text

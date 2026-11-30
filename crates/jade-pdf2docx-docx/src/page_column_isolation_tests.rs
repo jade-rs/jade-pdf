@@ -281,3 +281,45 @@ proptest! {
         prop_assert!(error <= 0.5001, "Word region quantisation must preserve source x; error={error}twip");
     }
 }
+
+/// 分割された原本行の断片を、既知の基線範囲に置く。
+fn staggered_tab_row(baselines: &[f32]) -> ParsedDocument {
+    let mut parsed = source(2, &[]);
+    let sample = parsed.text_elements[0].clone();
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.text_elements = baselines
+        .iter()
+        .enumerate()
+        .map(|(index, &y)| {
+            let mut item = sample.clone();
+            let x = 48. + 180. * index as f32;
+            item.bounds = ParsedBounds {
+                x0: x,
+                x1: x + 42.,
+                y0: y,
+                y1: y + 11.,
+            };
+            item.baseline_y = Some(y);
+            item.text = format!("Field {}", index + 1);
+            item
+        })
+        .collect();
+    parsed
+}
+
+/// 半point内の基線差で、独立した入力欄を縦に積まずに一行に保つ。
+#[test]
+fn fractional_baseline_offsets_keep_split_form_fields_in_one_row() {
+    let (xml, _) = package_source(staggered_tab_row(&[695., 694.6]));
+    assert_eq!(xml.matches("<w:tab w:val=\"left\"").count(), 1);
+    assert!(xml.contains("Field 1") && xml.contains("Field 2"));
+}
+
+/// 隣の基線との差だけを使って、別の高さの断片まで連鎖で取り込まない。
+#[test]
+fn successive_offsets_cannot_expand_a_single_tab_row_past_half_a_point() {
+    let (xml, _) = package_source(staggered_tab_row(&[695., 694.6, 694.2]));
+    assert_eq!(xml.matches("<w:tab w:val=\"left\"").count(), 1);
+    assert!(xml.contains("Field 3"));
+}

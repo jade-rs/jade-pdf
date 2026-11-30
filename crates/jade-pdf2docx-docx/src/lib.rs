@@ -46,6 +46,7 @@ use prepared_docx::PreparedDocx;
 mod accounting_text_grid;
 mod adjacent_source_tables;
 mod body_fragment_tabs;
+mod body_tab_font_width;
 mod body_table_rules;
 mod double_table_rules;
 mod embedded_face;
@@ -3290,7 +3291,7 @@ struct StructuredTextLine {
     /// PDF text element ごとの DOCX run。
     runs: Vec<StructuredTextRun>,
     /// 分割した断片の全てで確認できた原本baseline。
-    tab_baseline: Option<f32>,
+    tab_baseline: Option<split_body_row_tabs::Baseline>,
     /// 水平ギャップでのrow分割、または確認済みの段組み本文区間に由来するか。
     split_from_row: bool,
     /// 行テキスト。
