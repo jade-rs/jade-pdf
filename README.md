@@ -114,7 +114,7 @@ Repeated, independently outlined cells can form one editable table while retaini
 
 Partial-rule table merges retain rectangular ownership: vertical continuations match the preceding column range, source text belongs to the restart cell, and native styles come from every covered source row. Per-cell source validation detects duplicate loss and values moved to another cell; see [graphic table ownership](docs/graphic_table_ownership.md).
 
-Text paragraphs use an explicit line box based on the source font size, with the PDF's blank space applied separately. This prevents font-dependent automatic leading from accumulating between source lines. Font substitution can still shift the first baseline or change glyph widths.
+Text paragraphs use an explicit line box based on the source font size, with the PDF's blank space applied separately. This prevents font-dependent automatic leading from accumulating between source lines. Uniform body documents with fully verified, consistent source TrueType metrics can instead use their natural font line and source baseline; see [scope and measured baseline results](docs/uniform_source_font_baselines.md). Font substitution can still shift the first baseline or change glyph widths.
 
 For newly inferred borderless tables in documents containing ruled tables, source runs retain their verified font, size, color and bold style, with source column gaps, row gaps, physical row order and separate page origins. Canonical standard Helvetica bold fonts without explicit widths use verified ASCII advances. See [scope and remaining layout limits](docs/mixed_table_source_styles.md).
 
