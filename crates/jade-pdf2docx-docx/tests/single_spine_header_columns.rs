@@ -9,6 +9,18 @@ mod fixture;
 
 /// 一本の本文区切り、見出しの列線、共通端点を持つ三本の横罫線を描く。
 fn source(cols: u8, dx: u8, dy: u8, scale: u8, spine: bool) -> Vec<u8> {
+    source_with_body(cols, dx, dy, scale, spine, true)
+}
+
+/// 罫線が同じ署名欄では、最下段を独立した数値行ではなくラベルで描く。
+fn source_with_body(
+    cols: u8,
+    dx: u8,
+    dy: u8,
+    scale: u8,
+    spine: bool,
+    numeric_body: bool,
+) -> Vec<u8> {
     let right = 10 + u16::from(cols) * 20;
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
     for y in [20, 130, 170] {
@@ -22,7 +34,11 @@ fn source(cols: u8, dx: u8, dy: u8, scale: u8, spine: bool) -> Vec<u8> {
     for (row, y) in [40, 135, 155].into_iter().enumerate() {
         for col in 0..cols {
             let x = 14 + u16::from(col) * 20;
-            let value = 100 + row * 20 + usize::from(col);
+            let value = if row == 0 && !numeric_body {
+                ["Sign", "Name", "Date", "ID"][usize::from(col)].to_string()
+            } else {
+                (100 + row * 20 + usize::from(col)).to_string()
+            };
             content.push_str(&format!("BT /F 6 Tf {x} {y} Td ({value}) Tj ET "));
         }
     }
@@ -68,6 +84,15 @@ fn source_header_rules_precede_text_column_synthesis() {
     assert_eq!(tables.len(), 1);
     assert_eq!(tables[0].col_count(), Some(3));
     assert_eq!(tables[0].rows[2], ["100", "101", "102"]);
+}
+
+/// 同じ開いた枠でも、署名欄を数値表の列へ分割しない。
+#[test]
+fn signature_band_does_not_prove_numeric_body_columns() {
+    let bytes = source_with_body(4, 0, 0, 1, true, false);
+    let parsed = parse_pdf_bytes("owned-signature-band.pdf", &bytes).unwrap();
+    let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
+    assert!(!tables.iter().any(|table| table.col_count() == Some(4)));
 }
 
 proptest! {
