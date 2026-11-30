@@ -376,13 +376,8 @@ fn scan<'a>(
                 rectangle = None;
             }
             (b"Do", [Operand::Name(name)]) => {
-                let covered = form_bounds::resolve(
-                    budget,
-                    resolver,
-                    page_resources,
-                    name,
-                    state.matrix,
-                );
+                let covered =
+                    form_bounds::resolve(budget, resolver, page_resources, name, state.matrix);
                 occlude(output, page, covered);
             }
             (b"Do" | b"sh", _) => occlude(output, page, None),
