@@ -131,6 +131,25 @@ mod tests {
         );
     }
 
+    /// 一本の全高線と実在する見出し区切りでも、共通する横線から列を確定できる。
+    #[test]
+    fn one_full_height_spine_and_header_stubs_keep_the_envelope() {
+        let (mut v, h) = rules();
+        v[2].y0 = 70.;
+        v[2].y1 = 85.;
+        assert_eq!(
+            columns(&[50], &[0, 70, 85, 100], &v, &h),
+            Some(vec![0, 50, 100, 150, 200])
+        );
+    }
+
+    /// 内部区切りが一本だけでは、見出しの三列以上を発明しない。
+    #[test]
+    fn one_spine_without_header_stubs_is_not_a_multicolumn_grid() {
+        let (v, h) = rules();
+        assert_eq!(columns(&[50], &[0, 70, 85, 100], &v[..1], &h), None);
+    }
+
     /// 横線の端点だけでは内部の列境界を発明しない。
     #[test]
     fn horizontal_rules_without_internal_verticals_are_not_proof() {
