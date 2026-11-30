@@ -111,10 +111,18 @@ fn package(image_page: Option<usize>) -> (String, usize) {
     package_source(source(2, &image_page.into_iter().collect::<Vec<_>>()))
 }
 
-/// 画像の所有権を移した解析結果をZIP化し、画像と本文を検証可能にする。
-fn package_source(mut parsed: ParsedDocument) -> (String, usize) {
+/// 表のない所有原本をZIP化し、画像と本文を検証可能にする。
+fn package_source(parsed: ParsedDocument) -> (String, usize) {
+    package_source_with_tables(parsed, &[])
+}
+
+/// 画像の所有権を移し、原本から復元した表も含めてDOCXを検証する。
+fn package_source_with_tables(
+    mut parsed: ParsedDocument,
+    tables: &[PositionedTable],
+) -> (String, usize) {
     let docx =
-        build_structured_docx_from_owned_images(&mut parsed, &None, &[], &Default::default())
+        build_structured_docx_from_owned_images(&mut parsed, &None, tables, &Default::default())
             .unwrap();
     assert!(
         parsed

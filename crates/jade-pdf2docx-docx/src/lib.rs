@@ -1123,6 +1123,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     mut anchor_chart: bool,
     image_rows: &source_image_rows::Source<'_>,
 ) -> Result<C, ConvertError> {
+    let image_inside_table =
+        if page.lines.is_empty() && text_column_layout.is_none() && !anchor_chart {
+            source_image_rows::inside_enclosing_table(image_rows, page.page, positioned_tables)
+        } else {
+            None
+        };
     let mut anchored_images = source_image_rows::select(
         image_rows,
         page.page,
@@ -1157,7 +1163,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .enumerate()
         .filter(|(_, image)| image.page == page.page)
     {
-        if anchored_images.contains(&image_index) {
+        if image_inside_table == Some(image_index) || anchored_images.contains(&image_index) {
             continue;
         }
         let top_y = image.bounds.y1;
@@ -1171,6 +1177,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     blocks.sort_by(compare_structured_blocks);
     if blocks.is_empty() {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
+    }
+    if let Some(index) = image_inside_table {
+        let paragraph = page_end::empty_page(None).add_run(source_image_rows::anchored_run(
+            parsed,
+            index,
+            image_payloads,
+        ));
+        container = container.add_structured_paragraph(paragraph);
     }
     let leading_section_end = text_column_layout
         .zip(section_refs.leading_single_column)
@@ -1375,17 +1389,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     paragraph = paragraph.indent(Some(indent), None, None, None);
                 }
                 for image_index in anchored_images.drain(..) {
-                    let mut image = parsed.image_elements[image_index].clone();
-                    if let Some(payloads) = image_payloads {
-                        image.png_bytes = std::mem::take(&mut payloads[image_index]);
-                    }
-                    image.floating = true;
-                    let source_page = parsed
-                        .pages
-                        .iter()
-                        .find(|source| source.page_number == page.page);
-                    paragraph = paragraph
-                        .add_run(Run::new().add_image(image_anchor::picture(image, source_page)));
+                    paragraph = paragraph.add_run(source_image_rows::anchored_run(
+                        parsed,
+                        image_index,
+                        image_payloads,
+                    ));
                 }
                 let before = pdf_vertical_blank_gap_twips(previous_line.as_ref(), &line)
                     .or_else(|| {

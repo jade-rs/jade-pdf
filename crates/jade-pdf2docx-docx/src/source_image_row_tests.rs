@@ -188,3 +188,48 @@ fn single_image_overlapping_source_text_keeps_inline_flow() {
     assert_eq!(xml.matches("<wp:anchor ").count(), 0);
     assert_eq!(xml.matches("<wp:inline ").count(), 1);
 }
+
+/// 実罫線表の内側に、画像を置いても本文や罫線と重ならない空きを作る。
+fn image_in_enclosing_table(x: f32, y: f32) -> (String, usize) {
+    let mut parsed = crate::source_grid_selection_tests::source();
+    let mut image = source(2, &[0]).image_elements.pop().unwrap();
+    image.bounds = ParsedBounds {
+        x0: x,
+        x1: x + 12.,
+        y0: y,
+        y1: y + 12.,
+    };
+    image.width_px = 16;
+    image.height_px = 16;
+    parsed.image_elements.push(image);
+    let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    assert_eq!(tables.len(), 1);
+    package_source_with_tables(parsed, &tables)
+}
+
+/// 枠に含まれる画像を表の後へ送らず、表の外側から元のページ原点に固定する。
+#[test]
+fn image_in_verified_table_whitespace_uses_a_page_anchor_before_the_table() {
+    let (xml, images) = image_in_enclosing_table(130., 12.);
+    assert_eq!(images, 1);
+    assert_eq!(xml.matches("<wp:inline ").count(), 0);
+    let anchor = xml.find("<wp:anchor ").expect("page image anchor");
+    assert!(anchor < xml.find("<w:tbl>").expect("editable table"));
+    assert!(
+        xml.contains("<wp:positionH relativeFrom=\"page\"><wp:posOffset>1651000</wp:posOffset>")
+    );
+    assert!(
+        xml.contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1219200</wp:posOffset>")
+    );
+    assert!(xml.contains("AAA"));
+}
+
+/// 文字や表の区切り罫線を隠す配置は、新しいページanchorへ移さない。
+#[test]
+fn image_overlapping_table_ink_stays_inline() {
+    for (x, y) in [(95., 12.), (130., 35.)] {
+        let (xml, _) = image_in_enclosing_table(x, y);
+        assert_eq!(xml.matches("<wp:anchor ").count(), 0);
+        assert_eq!(xml.matches("<wp:inline ").count(), 1);
+    }
+}
