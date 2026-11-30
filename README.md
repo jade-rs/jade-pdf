@@ -43,6 +43,10 @@ Repeated boundary text keeps its per-page header/footer style and source anchor 
 
 Editable horizontal Japanese paragraphs preserve explicit PDF character spacing when the original full-width glyph advances and text can be verified. See [Word source spacing](docs/development.md#word出力用の原本字間).
 
+The Word parser's `SourceCharacterSpacing::numeric_tj_pair` can also expose two separately measured numeric operands joined in the ordinary text element. The companion preserves source coordinates without changing ordinary extraction; consumers must independently verify table-column ownership. See the same [source-spacing API guide](docs/development.md#word出力用の原本字間).
+
+Source baselines can separate numeric body rows from small unit headings that span columns in an open-sided ruled table. The [row and cell validation notes](docs/source_numeric_row_bands.md) record the population-table improvement and the remaining layout failures.
+
 Independent solid horizontal rules between editable body paragraphs can retain their PDF page position, color, and width in single-page Word conversions. See [source body rules](docs/development.md#word出力用の本文罫線).
 
 Strict mode rejects detected quality loss instead of publishing the output. OCR is opt-in and requires the `ocr-onnx` feature, external model files, and `pdftoppm`; see the [OCR setup guide](docs/ocr_runtime.md).

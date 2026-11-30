@@ -1,8 +1,11 @@
-//! PDFで明示された和文のTcを、未変更の水平文字要素と照合する。
+//! PDFで明示された和文のTcと数値TJの実測断片を、未変更の水平文字要素と照合する。
 use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_draws::State};
 use std::{cmp::Ordering, ops::Range};
 
-/// Wordへ渡す、正規化後の原本の字間・フォーム欄・描画の根拠。
+#[path = "source_numeric_tj_pairs.rs"]
+mod numeric_pairs;
+
+/// Wordへ渡す、正規化後の原本の字間・数値断片・フォーム欄・描画の根拠。
 #[derive(Default)]
 pub struct SourceCharacterSpacing {
     /// 元ページで罫線として保持したType3 glyphのnative照合根拠。
@@ -12,6 +15,8 @@ pub struct SourceCharacterSpacing {
     pub(crate) type3_double_rules: Vec<[crate::ParsedGraphicElement; 2]>,
     /// 座標・本文・font順の確認済み要素。該当がなければ確保しない。
     entries: Vec<Entry>,
+    /// 通常IRで結合したまま保持する、別々に実測済みの数値operand。
+    pairs: numeric_pairs::Index,
     /// 原本で表示位置と整列を確認したフォーム欄。
     widget_anchors: Vec<WidgetEntry>,
     /// 明示的なFooter印の中で実際に描かれた文字の表示矩形。
@@ -85,6 +90,21 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 同じTJで別々に実測された二数値を返す。表の列への所属は利用側で別途検証する。
+    pub fn numeric_tj_pair(&self, element: &ParsedTextElement) -> Option<&[ParsedTextElement; 2]> {
+        self.pairs.get(element)
+    }
+
+    /// 同じ表示座標へ正規化できた親と数値断片を保存する。
+    pub(crate) fn push_pair(
+        &mut self,
+        budget: &DecodeBudget,
+        owner: &ParsedTextElement,
+        pair: [ParsedTextElement; 2],
+    ) -> Option<()> {
+        self.pairs.push(budget, owner, pair)
+    }
+
     /// 指定ページに一つだけ確認できたFooter文字の表示矩形を返す。
     pub fn tagged_page_footer(&self, page: usize) -> Option<crate::ParsedBounds> {
         let first = self.tagged_page_footers.partition_point(|(p, _)| *p < page);
@@ -211,7 +231,7 @@ impl SourceCharacterSpacing {
                 changed = true;
             }
         }
-        Some(changed)
+        Some(changed | self.pairs.rename(budget, from, to, belongs)?)
     }
 
     /// 別名の変更後に一度だけ整列し、getの完全一致索引を復元する。
@@ -219,6 +239,7 @@ impl SourceCharacterSpacing {
         self.entries.sort_unstable_by(|a, b| {
             (&a.geometry, &a.text, &a.font).cmp(&(&b.geometry, &b.text, &b.font))
         });
+        self.pairs.sort();
     }
 
     /// 正規化後の文字へ確保済み予算内で根拠を付ける。
@@ -243,6 +264,7 @@ impl SourceCharacterSpacing {
 
     /// 字間指定のないものを含め、同じ内容と座標の文字が重なる場合は根拠を破棄する。
     pub(crate) fn keep_unique(&mut self, budget: &DecodeBudget, elements: &[ParsedTextElement]) {
+        self.pairs.keep_unique(budget, elements);
         if self.entries.is_empty() {
             return;
         }
@@ -310,11 +332,33 @@ pub(crate) struct Pending {
     pub(crate) offset: usize,
     /// 元の文字要素番号順の符号付き字間。通常入力では空のまま。
     pub(crate) entries: Vec<(usize, i32)>,
+    /// 元の文字要素番号と、結合前の二つの数値断片。
+    pub(crate) pairs: numeric_pairs::Pending,
     /// 確認したTJの空きを持つ右側spanの、正規化前の要素番号。
     pub(crate) chart_breaks: Vec<usize>,
 }
 
 impl Pending {
+    /// 同じ親へさらにoperandを結合した場合は、既存の二断片の根拠を先に無効化する。
+    pub(crate) fn record_pair(
+        &mut self,
+        budget: &DecodeBudget,
+        position: usize,
+        previous: &ParsedTextElement,
+        text: &str,
+        bounds: crate::ParsedBounds,
+        eligible: bool,
+    ) -> Option<()> {
+        self.pairs.record(
+            budget,
+            self.offset.checked_add(position)?,
+            previous,
+            text,
+            bounds,
+            eligible,
+        )
+    }
+
     /// 結合後もすべて同じTcかつ原本の文字送りが連続する場合にだけ記録を保つ。
     pub(crate) fn record(
         &mut self,

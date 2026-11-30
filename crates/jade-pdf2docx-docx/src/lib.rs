@@ -66,6 +66,7 @@ mod identifier_description_tables;
 mod layout_space;
 mod long_text_lists;
 mod normal_weight_package;
+mod open_side_source_rows;
 mod partially_ruled_amount_table;
 mod positioned_type1;
 mod roman_fallback;
@@ -75,6 +76,7 @@ mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
 mod source_grid_selection_tests;
+mod source_numeric_table_pairs;
 #[cfg(test)]
 mod source_table_pagination_tests;
 #[cfg(test)]
@@ -4841,7 +4843,7 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
     parsed: &ParsedDocument,
     spacing: Option<&SourceCharacterSpacing>,
 ) -> Vec<PositionedTable> {
-    let table_text = native_table_text::TableTextSource::new(parsed);
+    let table_text = native_table_text::TableTextSource::with_source_spacing(parsed, spacing);
     let pages = parsed
         .graphics
         .iter()
@@ -5765,6 +5767,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
         ys = augmented_ys;
     }
     xs = graphic_table_outer_edges::augment(&xs, &ys, &vertical, &horizontal);
+    let open_side_columns = open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal);
+    let has_open_side_columns = open_side_columns.is_some();
+    if let Some(columns) = open_side_columns {
+        xs = columns;
+    }
     xs = augment_xs_from_partial_verticals(&xs, &ys, &vertical);
     let augmented_ys = augment_ys_from_partial_horizontals(&xs, &ys, &horizontal);
     if horizontal_only && augmented_ys != ys {
@@ -5782,6 +5789,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         && xs.len() >= 2
         && ys.len() >= 2
         && !has_side_framed_rows
+        && !has_open_side_columns
         // 結合見出しも含め、各列に原本の縦罫線がある表はセル内アンカーで置き換えない。
         && !(xs.len() > 2
             && (has_grid_lines(&page_graphics, &xs, &ys)
@@ -5794,6 +5802,13 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let open_side_grid =
         open_side_table_grid::detect(&xs, &ys, &horizontal, &vertical, table_text, page);
     let open_side_rows = open_side_grid.is_some();
+    let has_unanchored_column = |xs: &[i32], ys: &[i32]| {
+        if has_open_side_columns {
+            graphic_table_free_ends::has_unanchored_open_side_column(xs, ys, &vertical, &horizontal)
+        } else {
+            graphic_table_free_ends::has_unanchored_column(xs, ys, &vertical, &horizontal)
+        }
+    };
     if let Some(grid) = open_side_grid {
         xs = grid.xs;
         ys = grid.ys;
@@ -5803,13 +5818,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
         || ys.len() < 2
         || (!open_side_rows
             && !unruled_labels
-            && (graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
+            && (has_unanchored_column(&xs, &ys)
                 || (!horizontal_only
                     && !has_grid_lines(&page_graphics, &xs, &ys)
                     && !has_partial_grid_lines(&page_graphics, &xs, &ys)
                     && !has_span_grid_lines(&page_graphics, &xs, &ys)
                     && !has_relaxed_span_grid_lines(&page_graphics, &xs, &ys)
                     && !has_borderless_grid_lines(&page_graphics, &xs, &ys)
+                    && !has_open_side_columns
                     && !has_side_framed_rows)))
     {
         return None;
@@ -5824,7 +5840,21 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let mut assigned_font_names = Vec::new();
     let mut assigned_font_sizes = Vec::new();
     let underline_graphics = table_rules.for_underlines(page_graphics);
-    for text in table_text.nonempty_texts(page) {
+    let numeric_pair_columns_verified = std::cell::OnceCell::new();
+    let ruled_numeric_columns = || {
+        *numeric_pair_columns_verified.get_or_init(|| {
+            !text_augmented_columns
+                && !horizontal_only
+                && (has_open_side_columns
+                    || has_grid_lines(page_graphics, &xs, &ys)
+                    || has_span_grid_lines(page_graphics, &xs, &ys)
+                    || has_relaxed_span_grid_lines(page_graphics, &xs, &ys))
+        })
+    };
+    for text in table_text
+        .nonempty_texts(page)
+        .flat_map(|text| table_text.fragments(text, &xs, &ys, ruled_numeric_columns))
+    {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let Some(col) = column_index_for_x(center_x, &xs) else {
@@ -6002,6 +6032,19 @@ fn infer_positioned_table_from_graphics_with_table_text(
         nested_tables: Vec::new(),
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
+    if has_open_side_columns && !open_side_rows {
+        positioned = open_side_source_rows::refine(
+            positioned,
+            &open_side_source_rows::Source {
+                text: table_text,
+                rules: table_rules,
+                graphics: page_graphics,
+                xs: &xs,
+                ys: &ys,
+                texts: &cell_source_texts,
+            },
+        );
+    }
     (!horizontal_only && !open_side_rows
         || (positioned.docx_table.is_some() && text_grid_ownership::preserves(parsed, &positioned)))
     .then_some(positioned)
