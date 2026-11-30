@@ -2,6 +2,10 @@
 use super::*;
 use docx_rs::BuildXML;
 
+#[cfg(test)]
+#[path = "partial_decorated_footer_tests.rs"]
+mod partial_decorated_footer_tests;
+
 /// 各原本ページから実際に移すheader/footerの一覧。
 pub(super) struct Plan {
     /// ページ番号ごとの移動対象行。
