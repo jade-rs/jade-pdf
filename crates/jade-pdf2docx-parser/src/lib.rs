@@ -63,6 +63,7 @@ mod page_contents;
 mod page_geometry_diagnostics;
 mod page_resources;
 mod page_tree;
+mod pagination_footers;
 mod parser;
 mod pdf_binary_string;
 #[path = "type1_outline_pdf_encodings.rs"]

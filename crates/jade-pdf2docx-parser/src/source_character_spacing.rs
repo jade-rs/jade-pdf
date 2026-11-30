@@ -14,6 +14,8 @@ pub struct SourceCharacterSpacing {
     entries: Vec<Entry>,
     /// 原本で表示位置と整列を確認したフォーム欄。
     widget_anchors: Vec<WidgetEntry>,
+    /// 明示的なFooter印の中で実際に描かれた文字の表示矩形。
+    pub(crate) tagged_page_footers: Vec<(usize, crate::ParsedBounds)>,
     /// 原本のグラフ内で確認済みの描画順を保持する。
     pub(crate) chart_vectors: Vec<crate::SourceChartPath>,
     /// 原本の色と座標が確認できた独立した実線。
@@ -83,6 +85,18 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 指定ページに一つだけ確認できたFooter文字の表示矩形を返す。
+    pub fn tagged_page_footer(&self, page: usize) -> Option<crate::ParsedBounds> {
+        let first = self.tagged_page_footers.partition_point(|(p, _)| *p < page);
+        let last = self
+            .tagged_page_footers
+            .partition_point(|(p, _)| *p <= page);
+        let [(_, bounds)] = &self.tagged_page_footers[first..last] else {
+            return None;
+        };
+        Some(*bounds)
+    }
+
     /// 元の同じTJでつながった左右のspanを、正規化後の要素番号でまとめる。
     pub(crate) fn add_chart_break(&mut self, budget: &DecodeBudget, right: usize) -> Option<()> {
         if let Some(group) = self.chart_label_groups.last_mut()
@@ -253,6 +267,8 @@ fn compare(entry: &Entry, geometry: Geometry, element: &ParsedTextElement) -> Or
 /// Contents・Formを連結する前の文字要素番号と、有効な明示字間。
 #[derive(Default)]
 pub(crate) struct Pending {
+    /// 明示的なFooter印に対応した、正規化前の描画文字の矩形。
+    pub(crate) tagged_page_footers: Vec<(usize, crate::ParsedBounds)>,
     /// ページの正規化前に実際の描画から回収したType3罫線。
     pub(crate) type3_rules: Vec<crate::parser::type3_rules::Recovered>,
     /// 範囲全体を復元できたType3文字描画の診断根拠。
