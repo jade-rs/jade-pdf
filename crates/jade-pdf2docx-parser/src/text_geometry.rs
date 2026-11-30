@@ -13,6 +13,14 @@ pub(crate) struct TextGeometry<'a> {
 }
 
 impl<'a> TextGeometry<'a> {
+    /// 元の字形全体が有効なclipに収まるかを確認する。
+    pub(crate) fn contains_local_rect(&self, rect: [f32; 4]) -> bool {
+        self.clip
+            .into_iter()
+            .chain(self.path_clip)
+            .all(|clip| clip.contains_rect(rect, self.matrix))
+    }
+
     /// 全体矩形を含まないclipがあり、glyph単位の切り抜きが必要かを返す。
     pub(crate) fn needs_glyph_clip(&self, left: f32, right: f32, height: f32) -> bool {
         self.clip

@@ -32,21 +32,23 @@ def fetch(entry, destination, offline=False):
     if offline:
         raise FileNotFoundError(f"{path}: missing in offline mode")
     primary = entry["url"]
-    for attempt, url in enumerate((primary, entry.get("mirror_url", primary))):
+    mirror = entry.get("mirror_url")
+    attempts = (primary, mirror, primary, mirror) if mirror else (primary, primary)
+    for attempt, url in enumerate(attempts, start=1):
         request = urllib.request.Request(url, headers={"User-Agent": "jade-pdf-corpus/1"})
         try:
             with urllib.request.urlopen(request, timeout=45) as response:
                 data = response.read(MAX_BYTES + 1)
             break
         except urllib.error.HTTPError as error:
-            if attempt == 1 or error.code != 503:
+            if attempt == len(attempts) or error.code != 503:
                 raise
             if error.fp is not None:
                 error.close()
             time.sleep(1)
         except (TimeoutError, urllib.error.URLError) as error:
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
-            if attempt == 1 or not isinstance(reason, TimeoutError):
+            if attempt == len(attempts) or not isinstance(reason, TimeoutError):
                 raise
     if len(data) > MAX_BYTES or not valid(data):
         raise ValueError(f"{entry['id']}: unexpected PDF size or SHA-256; source may have changed")

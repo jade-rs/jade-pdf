@@ -64,6 +64,73 @@ fn unknown_fonts_and_small_word_gaps_keep_compatible_paragraphs() {
     }
 }
 
+/// 1セル内の三行で、桁数の異なる数値二列の右端がそろう原本を作る。
+fn numeric_grid(second_row_shift: f32) -> Vec<u8> {
+    let mut content = String::from(
+        ".5 w 72 560 m 372 560 l S 72 590 m 372 590 l S 72 650 m 372 650 l S
+         72 560 m 72 650 l S 272 560 m 272 650 l S 372 560 m 372 650 l S",
+    );
+    for (y, label, a, b) in [
+        (636, "A", "12", "5678"),
+        (622, "B", "12345", "9"),
+        (608, "C", "678", "123"),
+    ] {
+        let x1 = 160. - 5.56 * a.len() as f32;
+        let shift = if y == 622 { second_row_shift } else { 0. };
+        let x2 = 220. - 5.56 * b.len() as f32 + shift;
+        content.push_str(&format!(
+            " BT /F 10 Tf 82 {y} Td ({label}) Tj ET
+             BT /F 10 Tf {x1} {y} Td ({a}) Tj ET
+             BT /F 10 Tf {x2} {y} Td ({b}) Tj ET
+             BT /F 10 Tf 282 {y} Td (Group) Tj ET"
+        ));
+    }
+    content.push_str(" BT /F 10 Tf 82 572 Td (Control) Tj ET BT /F 10 Tf 282 572 Td (End) Tj ET");
+    fixture::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>".into(),
+        fixture::stream(&content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+    ])
+}
+
+/// 同じセルの数値列を右揃えタブで編集可能にし、他のセルにはタブを出さない。
+#[test]
+fn multiline_cell_keeps_aligned_numeric_columns() {
+    let s = xml(&numeric_grid(0.));
+    let cells = s
+        .split("<w:tc>")
+        .skip(1)
+        .map(|cell| cell.split("</w:tc>").next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(cells.len(), 4);
+    assert_eq!(
+        cells[0].matches("w:val=\"right\" w:pos=\"1760\"").count(),
+        3
+    );
+    assert_eq!(
+        cells[0].matches("w:val=\"right\" w:pos=\"2960\"").count(),
+        3
+    );
+    assert_eq!(cells[0].matches("<w:tab />").count(), 6);
+    assert!(cells[1..].iter().all(|cell| !cell.contains("<w:tabs>")));
+    for number in ["12", "5678", "12345", "9", "678", "123"] {
+        assert_eq!(cells[0].matches(&format!(">{number}</w:t>")).count(), 1);
+    }
+}
+
+/// 途中で右端がずれる数値群を、共通の列に寄せてしまわない。
+#[test]
+fn unaligned_numbers_keep_ordinary_cell_paragraphs() {
+    let s = xml(&numeric_grid(3.));
+    assert_eq!(s.matches("<w:tc>").count(), 4);
+    assert!(!s.contains("<w:tabs>"));
+    for number in ["12", "5678", "12345", "9", "678", "123"] {
+        assert_eq!(s.matches(&format!(" {number}</w:t>")).count(), 1);
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 原点と空隙を変えても、セル相対位置と本文の一回性を保つ。

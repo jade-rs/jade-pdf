@@ -1,5 +1,5 @@
 //! filterのない8 bit Device RGB/Grayを、既存の色写像・PNG・資源予算で復元する。
-use super::{DecodeBudget, image_attribute, image_pixels, image_sample_decode::SampleDecode};
+use super::{DecodeBudget, image_attribute, image_sample_decode::SampleDecode};
 use crate::metadata;
 
 /// 対応範囲を直接宣言した画像だけを選び、未知のfilterや色空間を無圧縮と推測しない。
@@ -166,8 +166,7 @@ pub(super) fn decode(
     samples.extend_from_slice(data);
     mapping.apply(budget, &mut samples)?;
     if gray {
-        let rgb = image_pixels::gray(budget, &samples)?;
-        super::encode_rgb8_png(budget, width, height, &rgb)
+        super::encode_gray8_png(budget, width, height, &samples)
     } else {
         super::encode_rgb8_png(budget, width, height, &samples)
     }

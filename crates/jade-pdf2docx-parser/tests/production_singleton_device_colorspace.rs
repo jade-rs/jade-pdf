@@ -39,10 +39,9 @@ fn singleton_device_arrays_preserve_source_pixels() {
     }
     let p = parsed("[/DeviceGray]", &[17, 231]);
     assert_eq!(p.quality.issues, [QualityIssue::OcrRequired { page: 0 }]);
-    assert_eq!(
-        fixture::scanline(&p.image_elements[0].png_bytes),
-        [0, 17, 17, 17, 231, 231, 231]
-    );
+    let png = &p.image_elements[0].png_bytes;
+    assert_eq!(png[25], 0);
+    assert_eq!(fixture::scanline(png), [0, 17, 231]);
 }
 
 /// 配列自体が間接objectでも、既存の属性参照解決を使ってRGBを読む。

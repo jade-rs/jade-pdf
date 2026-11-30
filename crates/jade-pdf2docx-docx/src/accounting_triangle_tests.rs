@@ -87,8 +87,12 @@ fn fixture(sign_baseline_offset: f32, flag_heading: bool, embed_amounts: bool) -
 #[test]
 fn detached_triangles_stay_in_the_editable_amount_cell() {
     let parsed = fixture(0., false, false);
-    let table = infer_positioned_table_from_text_grid_page(&parsed, 0, false)
-        .expect("verified source amount rows");
+    let table = infer_positioned_table_from_text_grid_page(
+        &native_table_text::TableTextSource::new(&parsed),
+        0,
+        false,
+    )
+    .expect("verified source amount rows");
     assert_eq!(table.table.col_count(), Some(2));
     assert_eq!(table.table.rows[0], ["項項", "△2,900,000"]);
     assert_eq!(table.table.rows[2], ["項項項", "▲2,000,000"]);
@@ -107,7 +111,11 @@ fn detached_triangles_stay_in_the_editable_amount_cell() {
 fn triangle_ownership_requires_an_unlabelled_column_and_matching_baselines() {
     for (baseline_offset, heading) in [(0., true), (1.5, false)] {
         let parsed = fixture(baseline_offset, heading, false);
-        let table = infer_positioned_table_from_text_grid_page(&parsed, 0, false);
+        let table = infer_positioned_table_from_text_grid_page(
+            &native_table_text::TableTextSource::new(&parsed),
+            0,
+            false,
+        );
         assert!(
             table.is_none_or(|table| !table.source_cell_runs.iter().any(|row| {
                 row.iter().any(|cell| {
@@ -124,8 +132,12 @@ fn triangle_ownership_requires_an_unlabelled_column_and_matching_baselines() {
 #[test]
 fn an_embedded_amount_uses_its_measured_width_and_right_tab() {
     let parsed = fixture(0., false, true);
-    let table = infer_positioned_table_from_text_grid_page(&parsed, 0, false)
-        .expect("verified source amount rows");
+    let table = infer_positioned_table_from_text_grid_page(
+        &native_table_text::TableTextSource::new(&parsed),
+        0,
+        false,
+    )
+    .expect("verified source amount rows");
     for (row, has_sign, width) in [
         (0, true, 1800),
         (1, false, 1800),

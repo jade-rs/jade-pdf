@@ -137,7 +137,7 @@ fn nested_component_depth_and_color_space_keep_pixels() {
         (
             "/Note (/DeviceRGB) /BitsPerComponent 8 /ColorSpace /DeviceGray",
             vec![77],
-            vec![0, 77, 77, 77],
+            vec![0, 77],
         ),
         (
             "/Note << /ColorSpace [/Indexed /DeviceRGB 0 <FFFFFF>] >> /BitsPerComponent 8 /ColorSpace /DeviceRGB",

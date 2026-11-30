@@ -109,7 +109,6 @@ pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Option<PositionedTa
     let table = PositionedTable {
         page,
         bounds,
-        allow_top_origin_text_y: false,
         stroke_width: 0.0,
         font_name: None,
         font_embedded: false,
@@ -124,6 +123,7 @@ pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Option<PositionedTa
         cell_underlines: Vec::new(),
         cell_alignments: Vec::new(),
         plain_source_grid: false,
+        row_heights_are_minimums: false,
         docx_table: None,
         native_cells: Vec::new(),
         source_cell_runs: rows.into_iter().map(|row| row.cells).collect(),
