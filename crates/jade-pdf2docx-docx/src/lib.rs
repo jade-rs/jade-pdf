@@ -100,6 +100,7 @@ mod source_cell_font_metrics;
 
 mod bare_page_footers;
 mod cell_line_rounding;
+mod footer_line_pitch;
 mod fractional_table_rules;
 mod html_table;
 mod image_anchor;
@@ -3261,7 +3262,11 @@ fn repeated_footer(chrome: &RepeatedPageChrome, layout: &SectionProperty) -> Opt
         .footer
         .as_ref()
         .map(|line| {
-            Footer::new().add_paragraph(paragraph_from_repeated_page_chrome_line(line, layout))
+            let mut paragraph = paragraph_from_repeated_page_chrome_line(line, layout);
+            if let Some(spacing) = footer_line_pitch::spacing(&line.line) {
+                paragraph = paragraph.line_spacing(spacing);
+            }
+            Footer::new().add_paragraph(paragraph)
         })
         .or_else(|| {
             chrome
