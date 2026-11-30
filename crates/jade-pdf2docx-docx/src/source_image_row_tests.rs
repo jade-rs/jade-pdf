@@ -103,7 +103,8 @@ fn unrepresentable_page_offsets_keep_existing_flow() {
         image.bounds.x0 = 170_000. + index as f32 * 100.;
         image.bounds.x1 = image.bounds.x0 + 48.;
     }
-    assert!(crate::source_image_rows::select(&parsed, 0, &[], false).is_empty());
+    let source = crate::source_image_rows::Source::new(&parsed);
+    assert!(crate::source_image_rows::select(&source, 0, &[], false).is_empty());
 }
 
 /// 回転page・切断された矩形・不一致の表示寸法・本文重なりをcanvasと推測しない。
