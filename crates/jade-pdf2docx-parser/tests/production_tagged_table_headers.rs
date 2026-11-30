@@ -8,6 +8,20 @@ fn parse(edit: impl FnOnce(&mut Vec<String>)) -> ParsedDocument {
     parse_pdf_bytes("owned-tags.pdf", &fixture::pdf_with(true, 0, false, edit)).unwrap()
 }
 
+/// 先頭に連続する二つの全TH行と、途中で終わる見出し群を区別する。
+#[test]
+fn leading_header_group_keeps_both_rows() {
+    let parsed = parse(|objects| {
+        for cell in &mut objects[12..14] {
+            *cell = cell.replace("/S /TD", "/S /TH");
+        }
+    });
+    let rows = &parsed.source_table_header_rows;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].cells[0][0].text, "Hleft");
+    assert_eq!(rows[1].cells[0][0].text, "Aleft");
+}
+
 /// 有効なTHであっても、切り抜きで見えなくなった行を可視見出しとして公開しない。
 #[test]
 fn cropped_source_tagged_header_is_not_published() {

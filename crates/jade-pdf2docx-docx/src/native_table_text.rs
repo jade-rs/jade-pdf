@@ -104,12 +104,12 @@ pub(super) struct Cell {
 }
 
 /// 原本タグの文字を、復元先頭行の全セルと元のセル内位置へ一意に対応させる。
-pub(super) fn matches_tagged_header(
-    cells: &[Option<Cell>],
+pub(super) fn matches_tagged_header<'a>(
+    cells: impl Iterator<Item = Option<&'a Cell>>,
     tagged: &[Vec<ParsedTextElement>],
     page: usize,
 ) -> bool {
-    cells.iter().zip(tagged).all(|(cell, texts)| {
+    cells.zip(tagged).all(|(cell, texts)| {
         let Some(cell) = cell else {
             return false;
         };
