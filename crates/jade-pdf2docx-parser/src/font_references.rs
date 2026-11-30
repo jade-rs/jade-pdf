@@ -1,8 +1,16 @@
 //! コメント・文字列・streamを除き、name直後の完全な間接参照を借用する。
 use crate::syntax::{Lexer, Token, integer};
 
+#[cfg(test)]
+std::thread_local! {
+    /// fallback試験で同じPDF本文を字句解析した回数を数える。
+    pub(crate) static NAMED_SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 追加配列を作らず、元入力のresource名と参照番号/世代を列挙する。
 pub(crate) fn named(bytes: &[u8]) -> impl Iterator<Item = (&[u8], u32, u16)> {
+    #[cfg(test)]
+    NAMED_SCANS.with(|scans| scans.set(scans.get() + 1));
     let mut lexer = Lexer { bytes, cursor: 0 };
     let mut depth = 0usize;
     let mut dictionary_start = None;

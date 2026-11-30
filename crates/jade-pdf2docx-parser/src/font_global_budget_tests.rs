@@ -73,8 +73,9 @@ fn stopped_cmap_payload_discards_entire_font_index() {
     assert!(success.get(&2).is_some());
     assert_eq!(
         success
-            .into_iter()
-            .map(|(number, _, _)| number)
+            .as_ref()
+            .iter()
+            .map(|(number, _, _)| *number)
             .collect::<Vec<_>>(),
         [1, 2]
     );
