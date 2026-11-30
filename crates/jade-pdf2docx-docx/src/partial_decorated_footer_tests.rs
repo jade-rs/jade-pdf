@@ -103,6 +103,18 @@ fn source(
     (parsed, pages)
 }
 
+/// 確認済み連番のWordフッターに、原本8ptの固定行高を使う。
+#[test]
+fn partial_page_numbers_use_the_source_em_as_the_exact_line_height() {
+    let (parsed, pages) = source(1, 3, 2, 8.0, 10.65);
+    let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
+    let footer =
+        repeated_footer(plan.page(0), &SectionProperty::new()).expect("verified source footer");
+    let xml = String::from_utf8(footer.build()).expect("Word footer XML");
+    assert!(xml.contains(r#"w:line="160" w:lineRule="exact""#), "{xml}");
+    assert!(xml.contains("-1-"), "{xml}");
+}
+
 /// 選択した全ラベルの原文・既知基線を保持し、最後の無番号ページで明示的に解除する。
 fn assert_selected(first: u32, count: usize, tail: usize, size: f32, baseline: f32) {
     let (parsed, pages) = source(first, count, tail, size, baseline);

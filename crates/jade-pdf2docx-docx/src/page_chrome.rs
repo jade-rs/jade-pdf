@@ -385,23 +385,19 @@ pub(super) fn extract(
                 if let Some(baseline) = selected.baseline {
                     chrome.edge_distance_twips = pdf_points_to_floor_twips(baseline)?;
                 }
-                Some((selected.page, chrome))
+                Some((selected.page, chrome, selected.baseline.is_some()))
             })
             .collect::<Option<Vec<_>>>();
         if let Some(occurrences) = occurrences {
-            for (page, footer) in occurrences {
-                plan.pages
-                    .get_mut(&page)
-                    .expect("source page exists")
-                    .footer = Some(footer);
+            for (page, footer, source_spacing) in occurrences {
+                let target = plan.pages.get_mut(&page).expect("source page exists");
+                target.footer = Some(footer);
+                // 基線と字高を確認した連番では、Wordの既定行高で本文領域を削らない。
+                target.source_footer_spacing = source_spacing;
             }
         }
     }
-    tagged_footers(parsed, pages, source, &mut plan);
-    let has_tagged_footers = plan
-        .pages
-        .values()
-        .any(|chrome| chrome.source_footer_spacing);
+    let has_tagged_footers = tagged_footers(parsed, pages, source, &mut plan);
     let (mut seen_header, mut seen_footer) = (false, false);
     for page in pages {
         let chrome = plan.pages.get_mut(&page.page).expect("source page exists");
@@ -415,13 +411,14 @@ pub(super) fn extract(
     plan
 }
 
-/// Footer印の実際の表示矩形に一意に対応する行だけを、そのページの部品に移す。
+/// Footer印の矩形に一意に対応する行を移し、明示Footerを配置できたか返す。
 fn tagged_footers(
     parsed: &ParsedDocument,
     pages: &[StructuredTextPage],
     source: &SourceCharacterSpacing,
     plan: &mut Plan,
-) {
+) -> bool {
+    let mut selected = false;
     for page in pages {
         let Some(bounds) = source.tagged_page_footer(page.page) else {
             continue;
@@ -464,9 +461,13 @@ fn tagged_footers(
         {
             continue;
         }
-        target.footer = occurrence(parsed, page.page, line, false);
-        target.source_footer_spacing = target.footer.is_some();
+        if let Some(footer) = occurrence(parsed, page.page, line, false) {
+            target.footer = Some(footer);
+            target.source_footer_spacing = true;
+            selected = true;
+        }
     }
+    selected
 }
 
 /// 選んだ出現だけを本文から除き、同文の題名や他の本文行を残す。
