@@ -80,6 +80,8 @@ fn a_joined_numeric_pair_does_not_swallow_later_wide_tj_gaps() {
 fn non_numeric_atoms_and_short_gaps_keep_the_legacy_join() {
     for array in [
         "[(12) -500 (34) -1500 (word) -1500 (56)]",
+        "[(word) -500 (12) -1500 (34)]",
+        "[(12 34) -1500 (56)]",
         "[(12) -500 (34) -1500 (12,34) -1500 (56)]",
         "[(12) -500 (34) -1500 (x56) -1500 (78)]",
         "[(12) -500 (34) -999.9 (56)]",
@@ -102,6 +104,21 @@ fn unmeasured_numeric_atoms_do_not_create_position_proof() {
     let actual = extract("[(12) -500 (34) -1500 (56)]", false);
     assert_eq!(actual.len(), 1);
     assert_eq!(actual[0].text, "12 34 56");
+}
+
+/// 個別には不完全なoperandから組み上がる十進数も、従来の一em境界を維持する。
+#[test]
+fn decimals_assembled_from_non_decimal_atoms_keep_existing_boundaries() {
+    for (array, expected) in [
+        ("[(1.) 0 (25) -1500 (34)]", ["1.25", "34"]),
+        ("[(1) 0 (,) 0 (234) -1500 (56)]", ["1,234", "56"]),
+    ] {
+        let actual = extract(array, true);
+        assert_eq!(
+            actual.iter().map(|t| t.text.as_str()).collect::<Vec<_>>(),
+            expected
+        );
+    }
 }
 
 proptest! {
