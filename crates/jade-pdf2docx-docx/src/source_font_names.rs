@@ -9,12 +9,15 @@ use std::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     fmt::Write,
+    ops::Range,
 };
 
 /// Wordが受け付けるrun font名の上限。
 const LIMIT: usize = 31;
 /// 既存のfamilyやType1由来のfamilyと区別する接頭辞。
 const PREFIX: &str = "JadeSF-";
+/// 通常の文書で再利用するタグ位置の上限。超過partだけは従来通り全体を読み直す。
+const SAVED_TAG_LIMIT: usize = 4096;
 
 /// バイトで予備判定し、非ASCIIの名前だけUTF-16長さも確認する。
 pub(super) fn overlong(name: &str) -> bool {
@@ -29,8 +32,10 @@ pub(super) struct Scan<'a> {
     selected: BTreeSet<&'a str>,
     /// 別名と競合し得る既存の名前をASCII小文字で保持する。
     occupied: BTreeSet<String>,
-    /// 選択された元familyを含むZIP内の部品番号。
-    parts: Vec<usize>,
+    /// 部品番号と、置換するタグの範囲。上限を超えた部品の範囲はNone。
+    parts: BTreeMap<usize, Option<Vec<Range<usize>>>>,
+    /// 文書全体で今後保存できるタグ範囲の数。
+    remaining_tags: usize,
 }
 
 impl<'a> Scan<'a> {
@@ -52,7 +57,8 @@ impl<'a> Scan<'a> {
             candidates,
             selected: BTreeSet::new(),
             occupied: BTreeSet::new(),
-            parts: Vec::new(),
+            parts: BTreeMap::new(),
+            remaining_tags: SAVED_TAG_LIMIT,
         };
         for font in fonts {
             scan.reserve(&font.font_name);
@@ -63,41 +69,61 @@ impl<'a> Scan<'a> {
     /// 表示用のfont属性を読む。本文の文字列やtheme指定は選択に含めない。
     pub(super) fn record(&mut self, index: usize, xml: &[u8]) -> Result<(), ConvertError> {
         let mut reader = Reader::from_reader(xml);
-        let mut selected = false;
+        let mut tags = Some(Vec::new());
         loop {
+            let start = reader.buffer_position() as usize;
             let event = reader.read_event().map_err(error)?;
             let tag = match &event {
                 Event::Start(tag) | Event::Empty(tag) => tag,
                 Event::Eof => break,
                 _ => continue,
             };
-            match tag.name().as_ref() {
-                b"w:rFonts" => {
-                    for attr in tag.attributes() {
-                        let attr = attr.map_err(error)?;
-                        if attr.value.len() < LIMIT || !is_family_slot(&attr) {
-                            continue;
-                        }
-                        let value = decoded_name(&attr)?;
-                        self.reserve(&value);
-                        if let Some((&name, _)) = self.candidates.get_key_value(value.as_ref()) {
-                            self.selected.insert(name);
-                            selected = true;
-                        }
-                    }
+            if self.record_tag(tag)?
+                && let Some(offsets) = tags.as_mut()
+            {
+                if offsets.len() == self.remaining_tags {
+                    tags = None;
+                } else {
+                    offsets.push(start..reader.buffer_position() as usize);
                 }
-                b"w:font" => {
-                    if let Some(attr) = tag.try_get_attribute(b"w:name").map_err(error)? {
-                        self.reserve(&decoded_name(&attr)?);
-                    }
-                }
-                _ => {}
             }
         }
-        if selected {
-            self.parts.push(index);
+        if let Some(offsets) = &tags {
+            if offsets.is_empty() {
+                return Ok(());
+            }
+            self.remaining_tags -= offsets.len();
         }
+        self.parts.insert(index, tags);
         Ok(())
+    }
+
+    /// 元familyの選択と別名との衝突を記録し、置換対象のタグかを返す。
+    fn record_tag(&mut self, tag: &BytesStart<'_>) -> Result<bool, ConvertError> {
+        let mut selected = false;
+        match tag.name().as_ref() {
+            b"w:rFonts" => {
+                for attr in tag.attributes() {
+                    let attr = attr.map_err(error)?;
+                    if attr.value.len() < LIMIT || !is_family_slot(&attr) {
+                        continue;
+                    }
+                    let value = decoded_name(&attr)?;
+                    self.reserve(&value);
+                    if let Some((&name, _)) = self.candidates.get_key_value(value.as_ref()) {
+                        self.selected.insert(name);
+                        selected = true;
+                    }
+                }
+            }
+            b"w:font" => {
+                if let Some(attr) = tag.try_get_attribute(b"w:name").map_err(error)? {
+                    self.reserve(&decoded_name(&attr)?);
+                }
+            }
+            _ => {}
+        }
+        Ok(selected)
     }
 
     /// 別名形式と競合する長さの名前だけを記録する。
@@ -131,8 +157,8 @@ impl<'a> Scan<'a> {
 pub(super) struct Aliases<'a> {
     /// XML上の元familyから置換するASCII名。
     renamed: BTreeMap<&'a str, String>,
-    /// 変更が必要な部品の番号を走査順で保持する。
-    parts: Vec<usize>,
+    /// 対象タグの範囲を部品ごとに保持する。Noneの場合は再走査する。
+    parts: BTreeMap<usize, Option<Vec<Range<usize>>>>,
 }
 
 impl Aliases<'_> {
@@ -143,36 +169,72 @@ impl Aliases<'_> {
 
     /// 他の部品は既存のストリーミング転送のまま通す。
     pub(super) fn applies_to(&self, index: usize) -> bool {
-        self.parts.binary_search(&index).is_ok()
+        self.parts.contains_key(&index)
     }
 
-    /// 一致するrun font属性だけを置き換え、周辺のXMLは元のbyte列を使う。
-    pub(super) fn rewrite(&self, xml: &[u8]) -> Result<Vec<u8>, ConvertError> {
+    /// 先の走査で特定したタグだけを処理し、周辺のXMLは元のbyte列を使う。
+    pub(super) fn rewrite(&self, index: usize, xml: &[u8]) -> Result<Vec<u8>, ConvertError> {
+        let tags = self
+            .parts
+            .get(&index)
+            .ok_or_else(|| error("missing font alias part"))?;
+        let Some(tags) = tags else {
+            return self.rewrite_all(xml);
+        };
+
+        let mut output = Writer::new(Vec::with_capacity(xml.len()));
+        let mut copied = 0;
+        for range in tags {
+            let bytes = xml
+                .get(range.clone())
+                .ok_or_else(|| error("invalid font alias tag range"))?;
+            let mut reader = Reader::from_reader(bytes);
+            let event = reader.read_event().map_err(error)?;
+            output
+                .get_mut()
+                .extend_from_slice(&xml[copied..range.start]);
+            let tag = self
+                .replace_event(&event)?
+                .ok_or_else(|| error("recorded font alias tag did not match"))?;
+            output.write_event(tag).map_err(error)?;
+            copied = range.end;
+        }
+        output.get_mut().extend_from_slice(&xml[copied..]);
+        Ok(output.into_inner())
+    }
+
+    /// 位置を保存しなかった大きい部品は、従来通り逐次走査する。
+    fn rewrite_all(&self, xml: &[u8]) -> Result<Vec<u8>, ConvertError> {
         let mut reader = Reader::from_reader(xml);
         let mut output = Writer::new(Vec::with_capacity(xml.len()));
         let mut copied = 0;
         loop {
             let start = reader.buffer_position() as usize;
             let event = reader.read_event().map_err(error)?;
-            let tag = match &event {
-                Event::Start(tag) | Event::Empty(tag) if tag.name().as_ref() == b"w:rFonts" => tag,
-                Event::Eof => break,
-                _ => continue,
-            };
-            if let Some(tag) = self.replacement(tag)? {
+            if matches!(event, Event::Eof) {
+                break;
+            }
+            if let Some(tag) = self.replace_event(&event)? {
                 output.get_mut().extend_from_slice(&xml[copied..start]);
-                output
-                    .write_event(if matches!(event, Event::Empty(_)) {
-                        Event::Empty(tag)
-                    } else {
-                        Event::Start(tag)
-                    })
-                    .map_err(error)?;
+                output.write_event(tag).map_err(error)?;
                 copied = reader.buffer_position() as usize;
             }
         }
         output.get_mut().extend_from_slice(&xml[copied..]);
         Ok(output.into_inner())
+    }
+
+    /// 要素の開始形式を保ったままrun fontの属性に別名を適用する。
+    fn replace_event<'a>(&self, event: &'a Event<'_>) -> Result<Option<Event<'a>>, ConvertError> {
+        match event {
+            Event::Start(tag) if tag.name().as_ref() == b"w:rFonts" => {
+                Ok(self.replacement(tag)?.map(Event::Start))
+            }
+            Event::Empty(tag) if tag.name().as_ref() == b"w:rFonts" => {
+                Ok(self.replacement(tag)?.map(Event::Empty))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// 一致する属性のためだけにタグを再構成する。
@@ -259,4 +321,67 @@ fn unique_name(
 /// XMLと別名のエラーを同じ梱包エラーに揃える。
 fn error(cause: impl std::fmt::Display) -> ConvertError {
     ConvertError::Pack(format!("Word source font name: {cause}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 保存した範囲と再走査が同じXMLを返し、範囲の予算とfamilyの予約を共有する。
+    #[test]
+    fn saved_tag_ranges_preserve_full_scan_output() {
+        let raw = "ABCDEE+Long Embedded Font & With Escaped Name";
+        let fonts = [ParsedEmbeddedFont {
+            font_name: raw.into(),
+            bytes: vec![1, 2, 3],
+        }];
+        let escaped = "ABCDEE+Long Embedded Font &amp; With Escaped Name";
+        let empty = format!(r#"<w:rFonts w:ascii="{escaped}" w:hAnsiTheme="minorHAnsi" />"#);
+        let explicit = format!(r#"<w:rFonts w:cs='{escaped}' ></w:rFonts>"#);
+        let xml = format!(
+            "<?xml version=\"1.0\"?><w:p><!-- {empty} --><w:t>{escaped}</w:t>{empty}{explicit}</w:p>"
+        );
+        let too_many = format!("<w:p>{}</w:p>", empty.repeat(SAVED_TAG_LIMIT));
+        let exact = format!("<w:p>{}</w:p>", empty.repeat(SAVED_TAG_LIMIT - 2));
+        let other = format!("<w:p>{empty}</w:p>");
+        let preferred = unique_name(raw, &fonts[0].bytes, &mut BTreeSet::new()).unwrap();
+        let late_font_table = format!(
+            r#"<w:fonts><w:font w:name="{}" /></w:fonts>"#,
+            preferred.to_ascii_uppercase()
+        );
+
+        let mut scan = Scan::new(&fonts).unwrap();
+        scan.record(1, xml.as_bytes()).unwrap();
+        scan.record(2, too_many.as_bytes()).unwrap();
+        scan.record(3, exact.as_bytes()).unwrap();
+        scan.record(4, other.as_bytes()).unwrap();
+        scan.record(5, late_font_table.as_bytes()).unwrap();
+        let mut used = [false];
+        let aliases = scan.finish(&mut used).unwrap();
+
+        assert_eq!(used, [true]);
+        assert_eq!(aliases.parts[&1].as_ref().unwrap().len(), 2);
+        assert!(aliases.parts[&2].is_none());
+        assert_eq!(
+            aliases.parts[&3].as_ref().unwrap().len(),
+            SAVED_TAG_LIMIT - 2
+        );
+        assert!(aliases.parts[&4].is_none());
+        assert!(!aliases.applies_to(5));
+        let alias = aliases.get(raw).unwrap();
+        assert!(!alias.eq_ignore_ascii_case(&preferred));
+        for (index, part) in [xml, too_many, exact, other].iter().enumerate() {
+            let output = aliases.rewrite(index + 1, part.as_bytes()).unwrap();
+            assert_eq!(output, aliases.rewrite_all(part.as_bytes()).unwrap());
+            if index == 0 {
+                let result = String::from_utf8(output).unwrap();
+                assert!(result.contains(&format!("<!-- {empty} -->")));
+                assert!(result.contains(&format!("<w:t>{escaped}</w:t>")));
+                assert!(
+                    result.contains(&format!("w:ascii=\"{alias}\" w:hAnsiTheme=\"minorHAnsi\""))
+                );
+                assert!(result.contains(&format!("w:cs=\"{alias}\"")));
+            }
+        }
+    }
 }

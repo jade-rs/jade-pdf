@@ -138,7 +138,7 @@ fn embed_fonts_in_archive<R: Read + Seek, W: Write + Seek>(
                         add_embedded_fonts_to_font_table(&bytes, &used_fonts, &usage.aliases)?
                     }
                     "[Content_Types].xml" => add_embedded_font_content_type(&bytes)?,
-                    _ => usage.aliases.rewrite(&bytes)?,
+                    _ => usage.aliases.rewrite(index, &bytes)?,
                 })
             } else {
                 None
