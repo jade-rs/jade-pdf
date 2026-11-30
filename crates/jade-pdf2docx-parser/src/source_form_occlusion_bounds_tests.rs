@@ -11,7 +11,7 @@ fn bounds(body: &str, resources: &str, parent: [f32; 6]) -> Option<ParsedBounds>
         &budget,
         &mut resolver,
         Some(resources.as_bytes()),
-        b"/Fm",
+        b"Fm",
         parent,
     )
 }
@@ -126,7 +126,7 @@ fn indirect_arrays_and_coordinates_use_the_effective_generation() {
         &budget,
         &mut resolver,
         Some(b"<< /XObject << /Fm 1 0 R >> >>"),
-        b"/Fm",
+        b"Fm",
         [1., 0., 0., 1., 0., 0.],
     )
     .unwrap();
