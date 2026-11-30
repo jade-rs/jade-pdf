@@ -1,7 +1,7 @@
 //! 外側の縦線を描かない表の範囲を、共通する横罫線の端点から確認する。
 use super::ParsedBounds;
 
-/// 三本以上の同じ全幅横線と内部縦線が確認できる場合だけ、開いた両側を列端へ戻す。
+/// 同じ範囲を示す横線と内部縦線から、外枠のない列端を確認する。
 pub(super) fn columns(
     seed: &[i32],
     ys: &[i32],
@@ -17,6 +17,11 @@ pub(super) fn columns(
         .iter()
         .filter(|line| finite(line) && (line.y0 - bottom).abs() <= 1.)
         .max_by(|a, b| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0)))?;
+    let base = if seed.len() == 1 {
+        header_envelope_with_bottom_cover(ys, vertical, horizontal, base).unwrap_or(base)
+    } else {
+        base
+    };
     let left = coordinate(base.x0)?;
     let right = coordinate(base.x1)?;
     if left >= right || seed.iter().any(|&x| x <= left || x >= right) {
@@ -78,6 +83,58 @@ pub(super) fn columns(
             })
         })
         .then_some(xs)
+}
+
+/// 上端と独立した中間線の共通端点を、短く右へ張り出す実在の下端線で覆える場合に限る。
+fn header_envelope_with_bottom_cover<'a>(
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &'a [ParsedBounds],
+    bottom: &ParsedBounds,
+) -> Option<&'a ParsedBounds> {
+    let top = *ys.last()? as f32;
+    let mut envelope: Option<&ParsedBounds> = None;
+    for candidate in horizontal.iter().filter(|line| {
+        finite(line)
+            && (line.y0 - top).abs() <= 1.
+            && (line.x0 - bottom.x0).abs() <= 1.
+            && bottom.x1 > line.x1 + 1.
+    }) {
+        let Some(last_column) = vertical
+            .iter()
+            .filter(|line| {
+                finite(line)
+                    && line.x0 > candidate.x0 + 1.
+                    && line.x0 < candidate.x1 - 1.
+                    && ys.windows(2).any(|band| {
+                        line.y0 <= band[0] as f32 + 1. && line.y1 >= band[1] as f32 - 1.
+                    })
+            })
+            .map(|line| line.x0)
+            .max_by(f32::total_cmp)
+        else {
+            continue;
+        };
+        if bottom.x1 - candidate.x1 > (candidate.x1 - last_column) * 0.5
+            || !ys[1..ys.len() - 1].iter().any(|&y| {
+                horizontal.iter().any(|line| {
+                    finite(line)
+                        && (line.y0 - y as f32).abs() <= 1.
+                        && (line.x0 - candidate.x0).abs() <= 1.
+                        && (line.x1 - candidate.x1).abs() <= 1.
+                })
+            })
+        {
+            continue;
+        }
+        if envelope.is_some_and(|prior| {
+            (prior.x0 - candidate.x0).abs() > 1. || (prior.x1 - candidate.x1).abs() > 1.
+        }) {
+            return None;
+        }
+        envelope.get_or_insert(candidate);
+    }
+    envelope
 }
 
 /// NaN・無限大・整数範囲外の値を列座標へ飽和変換しない。
