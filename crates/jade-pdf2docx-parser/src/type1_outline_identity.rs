@@ -61,27 +61,7 @@ pub(super) fn derive(
             input.value(u64::from(component));
         }
     }
-    let digest = input.hash.finalize();
-    let mut name = budget.font_vector(59)?;
-    name.extend_from_slice(b"JadeT1-");
-    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-    let (mut accumulator, mut bits) = (0u32, 0);
-    for byte in digest {
-        accumulator = (accumulator << 8) | u32::from(byte);
-        bits += 8;
-        while bits >= 5 {
-            bits -= 5;
-            name.push(alphabet[((accumulator >> bits) & 31) as usize]);
-        }
-    }
-    if bits != 0 {
-        name.push(alphabet[((accumulator << (5 - bits)) & 31) as usize]);
-    }
-    if budget.is_stopped() {
-        None
-    } else {
-        String::from_utf8(name).ok()
-    }
+    budget.type1_alias(input.hash.finalize())
 }
 
 /// 大きい元programも中止を確認しながら読み、連結境界を長さで区切る。

@@ -90,7 +90,7 @@ fn scan<'a>(
             }
             continue;
         };
-        if let Some(value) = crate::page_attributes::number_value(word) {
+        if let Some(value) = crate::syntax::number_word(word) {
             if count < args.len() {
                 args[count] = Operand::Number(value);
                 count += 1;
@@ -389,6 +389,17 @@ fn scan<'a>(
             }
             _ => {}
         }
+        if let (b"gs", [Operand::Name(name)]) = (word, &args[..count])
+            && let Some((width, cap)) =
+                resources::resolved_diagonal_style(resolver, page_resources, name)
+        {
+            if let Some(width) = width {
+                state.width = width;
+            }
+            if let Some(cap) = cap {
+                state.cap = Some(cap);
+            }
+        }
         count = 0;
     }
     Some(())
@@ -482,7 +493,7 @@ pub(super) fn vertical_rules(
 }
 
 #[path = "source_diagonal_geometry.rs"]
-mod geometry;
+pub(super) mod geometry;
 pub(super) use geometry::in_viewports;
 use geometry::{grow, occlude, point, width};
 

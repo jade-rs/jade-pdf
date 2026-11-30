@@ -30,7 +30,7 @@ fn unfiltered_rgb_preserves_source_samples() {
     assert!(parsed.text_preview.contains("retained text"));
 }
 
-/// Grayの明示DecodeをRGB展開の前に適用する。
+/// Grayの明示Decodeを一成分のPNGへ反映する。
 #[test]
 fn unfiltered_gray_applies_source_decode() {
     let parsed = parse("/ColorSpace /DeviceGray /Decode [1 0]", &[0, 85]);
@@ -39,10 +39,9 @@ fn unfiltered_gray_applies_source_decode() {
         [QualityIssue::OcrRequired { page: 0 }],
         "valid unfiltered device samples must decode"
     );
-    assert_eq!(
-        fixture::scanline(&parsed.image_elements[0].png_bytes),
-        [0, 255, 255, 255, 170, 170, 170]
-    );
+    let png = &parsed.image_elements[0].png_bytes;
+    assert_eq!(png[25], 0);
+    assert_eq!(fixture::scanline(png), [0, 255, 170]);
 }
 
 /// 未対応色空間・sample長・filter・maskを推測で補完せず、strictも失敗させる。

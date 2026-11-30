@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 docx-rs = "0.4.19"
+hmac-sha256 = "1.1.15"
+memchr = "2"
 jade-pdf2docx-ocr = { version = "0.1.0", path = "../jade-pdf2docx-ocr" }
 jade-pdf2docx-parser = { version = "0.1.0", path = "../jade-pdf2docx-parser" }
 scraper = "0.22"

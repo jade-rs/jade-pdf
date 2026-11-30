@@ -61,7 +61,7 @@ pub(crate) fn text_matrices(budget: &DecodeBudget, content: &[u8], initial: [f32
             }
             continue;
         };
-        if let Some(value) = crate::page_attributes::number_value(word) {
+        if let Some(value) = crate::syntax::number_word(word) {
             if arg_len < args.len() {
                 args[arg_len] = Operand::Number(value);
                 arg_len += 1;
