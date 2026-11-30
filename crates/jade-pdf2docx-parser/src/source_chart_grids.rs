@@ -104,6 +104,26 @@ fn grid_groups(graphics: &[ParsedGraphicElement], width: f32) -> Vec<SourceChart
         grid.levels.dedup();
         grid.levels.len() >= 4
     });
+    // 同じ左端と全目盛りを含む長い罫線群を使い、重なった短い線を別のグリッドにしない。
+    for index in (0..groups.len()).rev() {
+        let grid = &groups[index];
+        let covered = groups[index + 1..]
+            .iter()
+            .take_while(|other| other.left == grid.left)
+            .any(|other| {
+                other.right > grid.right
+                    && other.levels.len() >= grid.levels.len()
+                    && grid.levels.iter().all(|y| {
+                        other
+                            .levels
+                            .binary_search_by(|level| level.total_cmp(y))
+                            .is_ok()
+                    })
+            });
+        if covered {
+            groups.remove(index);
+        }
+    }
     groups
 }
 
@@ -205,8 +225,9 @@ impl<'a> FrameRules<'a> {
                         .take_while(|rule| rule.bounds.y0 <= y + 2.)
                         .find(|rule| {
                             let r = rule.bounds;
+                            // 共通枠の位置合わせには、線幅と独立に最低1ptの許容差を取る。
                             let join =
-                                ((rule.stroke_width + divider.stroke_width) / 2.).clamp(0.1, 2.);
+                                ((rule.stroke_width + divider.stroke_width) / 2.).clamp(1., 2.);
                             (r.y0 - y).abs() <= join
                                 && r.x0 + 40. <= left.left
                                 && r.x1 >= right.right
@@ -249,5 +270,70 @@ impl SourceChartGrid {
         self.levels
             .get(index)
             .is_some_and(|&y| y <= bounds.y0 + above)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 座標変換後の細線で、下側の目盛りだけがそろう別スケールのグラフ二つを組む。
+    fn thin_frame(bottom_offset: f32) -> Vec<ParsedGraphicElement> {
+        let rule = |x0, y0, x1, y1, stroke_width| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width,
+            dashed: false,
+        };
+        let mut graphics = vec![
+            rule(30., 16. + bottom_offset, 564., 16. + bottom_offset, 0.48),
+            rule(30., 90., 564., 90., 0.48),
+            rule(294., 16., 294., 90., 0.24),
+        ];
+        for y in [24., 32., 40., 56., 72.] {
+            graphics.push(rule(300., y, 426., y, 0.24));
+        }
+        for y in [24., 32., 40., 52., 64., 77.] {
+            graphics.push(rule(438., y, 564., y, 0.24));
+        }
+        graphics
+    }
+
+    /// 線が細くても微小な枠の切れ目を許容し、離れた線を上下の外枠に採用しない。
+    #[test]
+    fn independent_thin_chart_grids_keep_the_nearby_source_frame() {
+        let joined = source_chart_grid_plan(&thin_frame(0.96), 612., true);
+        assert_eq!(joined.grids.len(), 2);
+        assert!(joined.independent_scale_frame.is_some());
+        assert!(
+            source_chart_grid_plan(&thin_frame(1.1), 612., true)
+                .grids
+                .is_empty()
+        );
+    }
+
+    /// 同じ目盛りの一部を覆う短いstrokeを、三つ目のグリッドとして扱わない。
+    #[test]
+    fn shorter_overlaid_rules_do_not_add_a_duplicate_grid() {
+        let mut graphics = Vec::new();
+        for (left, right, count) in [(300., 426., 6), (438., 564., 6), (438., 550., 4)] {
+            for level in 0..count {
+                let y = 100. + level as f32 * 10.;
+                graphics.push(ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: left,
+                        y0: y,
+                        x1: right,
+                        y1: y,
+                    },
+                    stroke_width: 0.96,
+                    dashed: false,
+                });
+            }
+        }
+        let grids = paired_chart_grids(&graphics, 612.);
+        assert_eq!(grids.len(), 2);
+        assert_eq!(grids[1].right, 564.);
     }
 }

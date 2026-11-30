@@ -107,6 +107,28 @@ fn closure_keeps_the_correct_current_point_and_path_lifetime() {
     );
 }
 
+/// 線幅には描画時の座標変換を使い、保存済みpathの点を再変換しない。
+#[test]
+fn line_path_width_uses_the_normal_scale_at_paint_time() {
+    let content = "3 w q 2 0 0 3 10 20 cm 0.75 w
+        20 30 m 60 30 l S 20 30 m 20 40 l S 20 50 m 60 50 l Q S";
+    let parsed = parse_pdf_bytes("owned-line-ctm.pdf", &source(&[content], "<< >>")).unwrap();
+    assert_eq!(
+        edges(&parsed),
+        vec![[50, 110, 50, 140], [50, 110, 130, 110], [50, 170, 130, 170]]
+    );
+    for line in parsed.graphics {
+        let width = if line.bounds.x0 == line.bounds.x1 {
+            1.5
+        } else if line.bounds.y0 == 110. {
+            2.25
+        } else {
+            3.
+        };
+        assert_eq!(line.stroke_width, width, "{line:?}");
+    }
+}
+
 /// 別ContentsにあるSでも、前のCTM・q保存と構築済みpathを引き継ぐ。
 #[test]
 fn rectangle_path_and_state_cross_contents_boundaries() {

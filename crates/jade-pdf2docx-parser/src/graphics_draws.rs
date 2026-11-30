@@ -438,15 +438,28 @@ pub(super) fn append_filtered(
                     if matches!(word, b"s" | b"b" | b"b*") {
                         close_subpath(budget, &mut segments, &mut point, start)?;
                     }
-                    for segment in segments.drain(..).filter(|&v| is_axis_aligned(v)) {
-                        emit(
-                            budget,
-                            output,
-                            page,
-                            normalized_bounds(segment),
+                    if !segments.is_empty() {
+                        let (horizontal, vertical) = super::stroked_rectangles::axis_stroke_widths(
                             state.width,
-                            state.dashed,
-                        )?;
+                            state.matrix,
+                        );
+                        for segment in segments.drain(..) {
+                            let width = if (segment.x0 - segment.x1).abs() < f32::EPSILON {
+                                vertical
+                            } else if (segment.y0 - segment.y1).abs() < f32::EPSILON {
+                                horizontal
+                            } else {
+                                continue;
+                            };
+                            emit(
+                                budget,
+                                output,
+                                page,
+                                normalized_bounds(segment),
+                                width,
+                                state.dashed,
+                            )?;
+                        }
                     }
                 } else {
                     segments.clear();

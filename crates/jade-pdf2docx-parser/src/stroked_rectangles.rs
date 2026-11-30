@@ -14,6 +14,16 @@ pub(super) mod paint;
 #[path = "rectangle_resources.rs"]
 pub(super) mod resources;
 
+/// 描画時のCTMが、横線と縦線の法線方向に作る線幅を返す。
+pub(super) fn axis_stroke_widths(width: f32, matrix: [f32; 6]) -> (f32, f32) {
+    let [a, b, c, d, _, _] = matrix;
+    if b == 0. && c == 0. {
+        (width * d.abs(), width * a.abs())
+    } else {
+        (width * b.hypot(d), width * a.hypot(c))
+    }
+}
+
 /// q/Qで復元する長方形の描画状態。path自体は退避しない。
 #[derive(Clone, Copy)]
 struct State {
@@ -122,8 +132,7 @@ fn emit(
     clip: Option<&crate::form_clip::Clip>,
     page_clip: &crate::form_clip::Clip,
 ) -> Option<()> {
-    let horizontal = state.width * state.matrix[1].hypot(state.matrix[3]);
-    let vertical = state.width * state.matrix[0].hypot(state.matrix[2]);
+    let (horizontal, vertical) = axis_stroke_widths(state.width, state.matrix);
     if ![horizontal, vertical]
         .iter()
         .all(|v| v.is_finite() && *v > 0.)
