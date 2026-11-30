@@ -11,6 +11,8 @@ pub struct SourceCharacterSpacing {
     widget_anchors: Vec<WidgetEntry>,
     /// 原本のグラフ内で確認済みの描画順を保持する。
     pub(crate) chart_vectors: Vec<crate::SourceChartPath>,
+    /// 原本の色と座標が確認できた独立した実線。
+    pub(crate) body_rules: Vec<crate::SourceChartPath>,
     /// 正規化後に連続する、同じTJで描いた確認済みグラフラベル。
     pub(crate) chart_label_groups: Vec<Range<usize>>,
 }
@@ -95,6 +97,11 @@ impl SourceCharacterSpacing {
     /// Wordへ出力できるグラフの可視ベクターを描画順で返す。
     pub fn chart_vectors(&self) -> &[crate::SourceChartPath] {
         &self.chart_vectors
+    }
+
+    /// 本文の行間に置く候補の実線を、原本の描画順で返す。
+    pub fn body_rules(&self) -> &[crate::SourceChartPath] {
+        &self.body_rules
     }
 
     /// フォーム欄の横位置を取得できる候補が存在するか返す。

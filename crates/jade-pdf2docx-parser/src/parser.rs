@@ -495,6 +495,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         mut source_diagonals,
         source_chart_vectors::Collection {
             paths: chart_vectors,
+            body_rules,
             label_grids,
         },
     ) = extract_graphics_and_diagonals_with_resources(
@@ -544,6 +545,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     );
     decode_budget.check()?;
     spacing.chart_vectors = chart_vectors;
+    spacing.body_rules = body_rules;
     source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));

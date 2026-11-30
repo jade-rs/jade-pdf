@@ -912,14 +912,19 @@ fn build_structured_docx_with_image_payloads(
             .iter()
             .any(|table| !table.source_cell_runs.is_empty())
             || page_table_bottom::needs_sections(parsed, positioned_tables, &pages));
-    let chart_drawings = source_chart_package::plan(parsed, character_spacing, |number| {
-        !recognized.contains_key(&number)
-            && !region_lines.contains_key(&number)
-            && !vertical_pages.contains_key(&number)
-            && pages
-                .binary_search_by_key(&number, |page| page.page)
-                .is_ok_and(|index| !pages[index].lines.is_empty())
-    });
+    let chart_drawings = source_chart_package::plan(
+        parsed,
+        character_spacing,
+        &pages,
+        positioned_tables.is_empty()
+            && parsed.image_elements.is_empty()
+            && document_text_columns.is_none(),
+        |number| {
+            !recognized.contains_key(&number)
+                && !region_lines.contains_key(&number)
+                && !vertical_pages.contains_key(&number)
+        },
+    );
     if can_restore_multi_page_text_columns
         || needs_source_table_page_origins
         || !vertical_pages.is_empty()
