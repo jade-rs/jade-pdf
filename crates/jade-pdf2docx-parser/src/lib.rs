@@ -108,6 +108,7 @@ mod text_baseline;
 mod text_clipping;
 mod text_draws;
 mod text_geometry;
+mod text_overprint;
 mod text_rendering;
 mod text_result_storage;
 mod text_stroke_paint;

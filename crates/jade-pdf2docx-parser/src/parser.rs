@@ -297,7 +297,7 @@ pub fn parse_pdf_bytes_with_options(
     parse_bytes(path.into(), bytes, options, false, false).map(|(parsed, _)| parsed)
 }
 
-/// メモリ入力をWord用に解析し、可視本文の後ろにあると確認済みの白い紙画像を除く。
+/// メモリ入力をWord用に解析し、確認済みの白い紙画像や文字の反復描画を省く。
 pub fn parse_pdf_bytes_for_word(
     path: impl Into<PathBuf>,
     bytes: &[u8],
@@ -315,19 +315,20 @@ pub fn parse_pdf_bytes_for_word_with_spacing(
     parse_bytes(path.into(), bytes, options, true, true)
 }
 
-/// byte経路で品質判定と、Word専用の画像省略設定を共有する。
+/// byte経路で品質判定とWord向けの正規化設定を共有する。
 fn parse_bytes(
     path: PathBuf,
     bytes: &[u8],
     options: &ParseOptions,
-    omit_white_page_images: bool,
+    word_output: bool,
     capture_character_spacing: bool,
 ) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
     let mut budget =
         DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
-    budget.omit_white_page_images = omit_white_page_images;
-    budget.capture_widget_text = omit_white_page_images;
+    budget.omit_white_page_images = word_output;
+    budget.capture_widget_text = word_output;
     budget.capture_character_spacing = capture_character_spacing;
+    budget.collapse_repeated_text_paint = word_output;
     let (parsed, spacing) =
         parse_pdf_bytes_with_widget_text(path, bytes, &options.limits, &budget)?;
     budget.check()?;
@@ -1386,6 +1387,7 @@ fn extract_form_text_elements(
                 Some(inherited_fonts),
                 state,
                 |name| crate::text_alpha::resolve(resources, name, &mut alpha_resolver),
+                None,
                 |prefix| {
                     matrices.get(&prefix.len()).copied().map(|matrix| {
                         crate::text_geometry::TextGeometry::new(matrix, Some(clip))
@@ -2837,6 +2839,13 @@ fn extract_text_elements_from_content_stream(
 ) -> Vec<ParsedTextElement> {
     let matrices = crate::form_content::text_matrices(budget, content, [1., 0., 0., 1., 0., 0.]);
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
+    let overprint_frame = (budget.collapse_repeated_text_paint && !clips.unsupported)
+        .then(|| {
+            budget
+                .page_crop_box(page)?
+                .or_else(|| budget.page_media_box(page))
+        })
+        .flatten();
     extract_text_elements_with_matrices(
         budget,
         pending,
@@ -2852,6 +2861,7 @@ fn extract_text_elements_from_content_stream(
         None,
         crate::text_draws::State::initial(Default::default()),
         alpha,
+        overprint_frame,
         |prefix| {
             matrices.get(&prefix.len()).copied().map(|matrix| {
                 crate::text_geometry::TextGeometry::new(matrix, None)
@@ -2878,6 +2888,7 @@ fn extract_text_elements_with_matrices<'clip>(
     inherited_fonts: Option<&PageFontResources>,
     state: crate::text_draws::State,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
+    overprint_frame: Option<[f32; 4]>,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
 ) -> Vec<ParsedTextElement> {
     let backgrounds = inherited_fonts
@@ -2888,6 +2899,8 @@ fn extract_text_elements_with_matrices<'clip>(
     let mut elements = Vec::<ParsedTextElement>::new();
     let mut last_sequence = None;
     let mut last_draw = None;
+    let mut last_overprint = None::<crate::text_overprint::Draw>;
+    let mut opaque_stream = None;
     let mut last_derived = false;
     let mut last_positioned = false;
     // 結合した要素の幅が一度でも推定なら、その要素を新しい列分離の根拠にしない。
@@ -3153,6 +3166,35 @@ fn extract_text_elements_with_matrices<'clip>(
                         && !text.trim().is_empty()
                 });
         let merge = merge && !chart_break;
+        let overprint = overprint_frame.zip(bounds).and_then(|(frame, bounds)| {
+            if !measured
+                || derived.is_some()
+                || glyph_clip.is_some()
+                || source_baseline.is_none()
+                || !crate::text_overprint::inside(bounds, frame)
+            {
+                return None;
+            }
+            crate::text_overprint::Draw::new(
+                bytes,
+                raw,
+                sequence,
+                page_matrix?,
+                state,
+                metrics.get(state.font.as_deref()?)?,
+            )
+        });
+        if let Some((now, first)) = overprint.as_ref().zip(last_overprint.as_mut())
+            && elements.last().is_some_and(|previous| {
+                previous.text == text && previous.source_background == source_background
+            })
+            && now.matches(first, bytes, font_size)
+            // 未確認のExtGStateで合成が変わる入力は、両方の描画を保持する。
+            && *opaque_stream.get_or_insert_with(|| !crate::text_alpha::is_used(bytes))
+        {
+            first.sequence = sequence;
+            return layout.advance * state.horizontal_scale;
+        }
         if state.rendering.paints_with_alpha(
             state
                 .font
@@ -3300,12 +3342,14 @@ fn extract_text_elements_with_matrices<'clip>(
                 }
             }
             last_sequence = Some(sequence);
+            last_overprint = if merge { None } else { overprint };
             last_derived = derived.is_some();
             last_positioned = positioned;
             last_measured = measured && (!merge || last_measured);
             last_draw = page_matrix.map(|matrix| (begin, matrix, layout.advance));
         } else {
             last_sequence = None;
+            last_overprint = None;
             last_derived = false;
             last_positioned = false;
             last_measured = false;
