@@ -12,6 +12,14 @@ struct SubtreeCount {
     start: usize,
 }
 
+/// 正式なページ所属と、別経路で描画されるtext widgetの値。
+pub(crate) struct Resolved {
+    /// trailer rootから検証したページ順。旧形式の入力ではNone。
+    pub(crate) pages: Option<Vec<crate::page_attributes::Page>>,
+    /// 本文の抽出を終えた後に合流する値。
+    pub(crate) widgets: Vec<crate::source_widget_text::Widget>,
+}
+
 /// 有効 object の合成本文を一度索引化し、再帰せず page tree を辿る。
 /// Root のない旧形式入力は従来の最外 Page 列挙へ委ねる。
 pub(crate) fn resolve(
@@ -21,9 +29,12 @@ pub(crate) fn resolve(
     budget: &DecodeBudget,
     limits: &ParseLimits,
     version: &mut crate::PdfVersion,
-) -> Result<Option<Vec<crate::page_attributes::Page>>, ParseError> {
+) -> Result<Resolved, ParseError> {
     let Some(root) = budget.stream_index(bytes).and_then(|index| index.root()) else {
-        return Ok(None);
+        return Ok(Resolved {
+            pages: None,
+            widgets: Vec::new(),
+        });
     };
     let Some(objects) = crate::object_index::build(budget, source) else {
         budget.check()?;
@@ -34,6 +45,11 @@ pub(crate) fn resolve(
         return Err(invalid(path, "Root is not a Catalog"));
     }
     *version = crate::catalog_version::read(path, &objects, catalog, version, limits, budget)?;
+    let widget_form = budget
+        .capture_widget_text
+        .then(|| crate::source_widget_text::Form::read(&objects, catalog))
+        .flatten();
+    let mut widgets = Vec::new();
     let pages = metadata::value(catalog, b"Pages")
         .and_then(metadata::reference_with_generation)
         .ok_or_else(|| invalid(path, "missing Catalog Pages reference"))?;
@@ -83,6 +99,18 @@ pub(crate) fn resolve(
         let inherited = inherited.at_node(path, &objects, reference.0, node, limits, budget)?;
         if metadata::has_type(node, b"Page") {
             let page = inherited.page(path, &objects, reference.0, node, limits, budget)?;
+            if let Some(form) = &widget_form {
+                form.page(
+                    budget,
+                    limits,
+                    &objects,
+                    reference,
+                    node,
+                    &page,
+                    order.len(),
+                    &mut widgets,
+                )?;
+            }
             crate::metadata_workspace::push(budget, &mut order, page)?;
             check_limit("page count", order.len() as u64, limits.max_pages as u64)?;
         } else if metadata::has_type(node, b"Pages") {
@@ -127,7 +155,10 @@ pub(crate) fn resolve(
     for count in counts {
         validate_subtree_count(path, count, order.len())?;
     }
-    Ok(Some(order))
+    Ok(Resolved {
+        pages: Some(order),
+        widgets,
+    })
 }
 
 /// object の存在・世代・最外 dictionary を検証する。

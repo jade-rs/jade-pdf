@@ -76,7 +76,7 @@ pub(super) fn parse_page_box_from_object(object: &str, box_name: &str) -> Option
         let Token::Word(word) = lexer.next()? else {
             return None;
         };
-        *number = crate::page_attributes::number_value(word)?;
+        *number = crate::syntax::number_word(word)?;
     }
     if !matches!(lexer.next(), Some(Token::Close(false))) || lexer.next().is_some() {
         return None;

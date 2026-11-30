@@ -5,12 +5,15 @@ use jade_pdf2docx_parser::ParsedEmbeddedFont;
 use std::io::{Cursor, Read, Seek, Write};
 #[path = "font_usage.rs"]
 mod font_usage;
+#[path = "source_font_names.rs"]
+mod source_font_names;
 
 /// bytesとファイルで同じXML処理を通し、位置指定をfont幅補正の後・ページ縮小の前に確定する。
 fn prepare_package(
     prepared: PreparedDocx,
 ) -> Result<(docx_rs::XMLDocx, Option<Vec<ParsedEmbeddedFont>>), ConvertError> {
     let PreparedDocx {
+        chart_drawings,
         docx,
         column_frames,
         source_fonts,
@@ -23,6 +26,7 @@ fn prepare_package(
     crate::inline_baseline::apply(&mut package)?;
     crate::normal_weight_package::apply(&mut package)?;
     crate::ruby_package::apply(&mut package)?;
+    crate::source_chart_package::apply(&mut package.document, chart_drawings)?;
     crate::word_page_fit::fit(&mut package)?;
     preserve_source_script_spacing(&mut package.styles)?;
     Ok((package, source_fonts))
@@ -39,7 +43,7 @@ fn preserve_source_script_spacing(styles: &mut Vec<u8>) -> Result<(), ConvertErr
         .ok_or_else(|| ConvertError::Pack("missing generated paragraph defaults".into()))?
         + DEFAULT_PROPERTIES.len();
     styles.splice(at..at, DISABLE_SPACING.iter().copied());
-    Ok(())
+    crate::word_property_order::rewrite(styles)
 }
 
 /// Docx オブジェクトをPDF埋め込みfontとともにバイト列へ保存する。
@@ -127,15 +131,20 @@ fn embed_fonts_in_archive<R: Read + Seek, W: Write + Seek>(
                     .map_err(|err| ConvertError::Pack(err.to_string()))?;
                 continue;
             }
-            let modified_xml = if name == "word/fontTable.xml" || name == "[Content_Types].xml" {
+            let modified_xml = if name == "word/fontTable.xml"
+                || name == "[Content_Types].xml"
+                || usage.aliases.applies_to(index)
+            {
                 let mut bytes = Vec::new();
                 entry
                     .read_to_end(&mut bytes)
                     .map_err(|err| ConvertError::Pack(err.to_string()))?;
-                Some(if name == "word/fontTable.xml" {
-                    add_embedded_fonts_to_font_table(&bytes, &used_fonts)?
-                } else {
-                    add_embedded_font_content_type(&bytes)?
+                Some(match name.as_str() {
+                    "word/fontTable.xml" => {
+                        add_embedded_fonts_to_font_table(&bytes, &used_fonts, &usage.aliases)?
+                    }
+                    "[Content_Types].xml" => add_embedded_font_content_type(&bytes)?,
+                    _ => usage.aliases.rewrite(index, &bytes)?,
                 })
             } else {
                 None
@@ -183,6 +192,7 @@ fn embed_fonts_in_archive<R: Read + Seek, W: Write + Seek>(
 fn add_embedded_fonts_to_font_table(
     font_table_xml: &[u8],
     fonts: &[&ParsedEmbeddedFont],
+    aliases: &source_font_names::Aliases<'_>,
 ) -> Result<Vec<u8>, ConvertError> {
     let mut xml = String::from_utf8(font_table_xml.to_vec())
         .map_err(|err| ConvertError::Pack(err.to_string()))?;
@@ -190,9 +200,10 @@ fn add_embedded_fonts_to_font_table(
     for (index, font) in fonts.iter().enumerate() {
         let key = embedded_font_key(font, index);
         let face = crate::embedded_face::Face::read(&font.bytes).unwrap_or_default();
+        let family = aliases.get(&font.font_name).unwrap_or(&font.font_name);
         definitions.push_str(&format!(
             r#"<w:font w:name="{}"><w:{} r:id="rIdEmbeddedFont{}" w:fontKey="{}" w:subsetted="{}" /></w:font>"#,
-            escape_xml_attribute(font.font_name.as_str()),
+            escape_xml_attribute(family),
             face.slot(),
             index + 1,
             embedded_font_key_guid(&key),

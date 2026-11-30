@@ -228,6 +228,8 @@ mod tests {
             pages.push(StructuredTextPage {
                 page,
                 column_rule_x: None,
+                has_charts: false,
+                positioned_report: false,
                 lines: vec![StructuredTextLine {
                     top_y: 712.0,
                     left_x: 72.0,
@@ -237,6 +239,8 @@ mod tests {
                         text: text.clone(),
                         style: Default::default(),
                     }],
+                    tab_baseline: None,
+                    algorithm_marker_baseline: None,
                     split_from_row: false,
                     text: text.clone(),
                 }],

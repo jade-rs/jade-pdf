@@ -182,6 +182,8 @@ pub(super) fn structured_line(
             text: text.clone(),
             style: StructuredTextStyle::default(),
         }],
+        tab_baseline: None,
+        algorithm_marker_baseline: None,
         split_from_row: false,
         text,
     }
@@ -203,6 +205,8 @@ pub(super) fn merge_lines(
                         page,
                         lines: Vec::new(),
                         column_rule_x: None,
+                        has_charts: false,
+                        positioned_report: false,
                     },
                 );
                 index
