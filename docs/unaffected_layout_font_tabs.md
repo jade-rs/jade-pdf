@@ -1,0 +1,15 @@
+原本にある離れた和文断片をWordのタブへ変換するとき、埋め込みfontのGSUB/GPOSを一律に拒否すると、原本fontを採用したために列合わせが失われることがある。本文断片の幅計測に限り、対象列へ全lookupが作用しないと確認できた場合を追加した。セル・会計の既存単純計測器やfont採用条件は変更しない。
+
+新経路は両端がタブまたは段落端となるrunだけに使う。同じfontの隣接runを独立と仮定しない。通常の統合漢字と、結合濁点等へ分解されない全角仮名に限定し、cmapで全glyphを確認する。scriptやfeatureの有効状態を推測せず、全GSUB/GPOS lookupのcoverageを検証する。どの入力glyphもcoverageに含まれなければ作用しない。flagsが0の合字だけは、prefixがあっても完全一致する規則がなければ非作用とする。mark-to-baseのbase coverageだけに含まれる文字を、入力に存在しないmarkの位置調整と混同しない。
+
+実際に作用し得る置換・位置調整、非0 flags、kerning・可変font・AAT、拡張lookup、version 1.1以降はこの新経路では計測しない。script・language・featureの参照、coverageの整列・重複・範囲・indexも検査する。一列128glyph、32lookup、各32subtable、32合字候補・componentと全体65,536ステップで制限する。確認できた場合も、Wordのhalf-point、原本の一字一emとTc、次のstop・右端までの余裕を従来どおり検査する。
+
+初期code `2ee43226eb1407461ddc2e7ac8e8fd7fc0ebe2fc`で、所有fontによる回帰テストは3成功・1失敗となり、最小修正後は4成功だった。境界検査を加えた関連12件には二つの32ケースproperty testを含む。DOCX library全体は322成功・0失敗・0 ignored、既存の字間6件・セルタブ3件も成功した。
+
+同じ910個のRust sourceを持つ固定code `fc038b789a74150918f8e1a7aee8ae304ac2243d`では、全workspaceのfeature統合を保つ183コマンド・194結果グループで3,059成功・0失敗・42 ignoredとなった。Clippy、全feature/all-target compile、format、fixture hygieneも完了した。容量不足のログを保持し、検査対象とdebug assertionを変えず一並列・codegen16で実施した。独立した固定native/WASM実行体によるnative252、Chromium260、WebKit260の全772出力/拒否、全260 inspection、補足Q3の6出力が資格付け済みの比較元と完全一致し、W3Cの12 semantic smokeも通った。既知の同一Unicode所有26対照の六出力も最初の候補と完全一致し、元の点数と未合格のbaseline誤差は変えない。
+
+既知の和歌山県資料をbyte APIで一回再変換し、全8ページを描画して全ページの文字・font・描画のRAWを保存した。資格付けしたnativeと両browserの三つのdefault出力も、この描画済みDOCXと完全一致した。元の4font payloadと本文の非空白counterは旧固定候補と一致する。新出力の本文内タブは一つ、位置定義も一つで、二つの本文内タブとは数えない。変更した出力6ページ目を旧出力・原本と個別に確認し、残り7枚の画像は旧レビュー済み画像と完全一致した。描画された非空白列・Y座標・size・nominal advance・font名は全8ページで同じで、横位置が変わったのは「その他」の3字だけだった。
+
+「食料品」から「その他」までの原本の相対原点差37.080002ptに対し、旧出力21pt、新出力37.05ptとなった。相対差の誤差は16.080002ptから0.030002ptへ減ったが、原本goldに新しい合格項目を足したとは扱わない。新しい「その他」の絶対X誤差は7.71～8.19pt、baseline誤差は25.591044ptあり、元の0.5ptを満たさない。原本5ページから出力8ページへの増加、罫線・結合見出し・列・グラフ・実際の太字paintも未解決である。全328項目を再採点せず、最初の原本・出力・gold・点数・許容差・失敗は保持する。Microsoft Word表示、文書全体とproduction readinessは未検証・未達のままである。
+
+参照したkanpo-parser/kanpo-docxの実装コードはコピーせず、外部font・外部PDFをtrackedのfixtureへ追加していない。所有fontのテストはメモリ内で生成し、原本font・追加出力・検証ログ・固定実行体はignoredの検証領域に置く。対応するhashと残る検査は`corpus/validation-unaffected-layout-font-tabs.json`に記録する。

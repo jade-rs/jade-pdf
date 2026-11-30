@@ -1,5 +1,7 @@
 //! 同じbaseline上の和文断片を、原本の横位置を持つ編集可能なタブで組む。
 use super::*;
+#[path = "unaffected_layout_font.rs"]
+mod unaffected_layout_font;
 
 /// 和文断片の合成空白を、元の字間を復元するために保持する。
 pub(super) fn has_source_fragment_spacing(run: &StructuredTextRun) -> bool {
@@ -62,7 +64,12 @@ pub(super) fn paragraph(
             }
             &run.text
         };
-        cursor = (cursor + advance_twips(text, style, bounds, fonts)?).max(end);
+        let isolated = (index == 0 || style.synthetic_separator)
+            && line
+                .runs
+                .get(index + 1)
+                .is_none_or(|next| next.style.synthetic_separator);
+        cursor = (cursor + advance_twips(text, style, bounds, fonts, isolated)?).max(end);
         if cursor > end_twips {
             return None;
         }
@@ -92,6 +99,7 @@ fn advance_twips(
     style: &StructuredTextStyle,
     bounds: ParsedBounds,
     fonts: &[ParsedEmbeddedFont],
+    isolated: bool,
 ) -> Option<f64> {
     let glyphs = text.chars().count();
     if glyphs == 0 || !text.chars().all(is_fullwidth_cjk) {
@@ -109,7 +117,12 @@ fn advance_twips(
         let font = fonts
             .iter()
             .find(|font| Some(font.font_name.as_str()) == style.font_name.as_deref())?;
-        word_ems = word_ems.max(source_cell_tab_stops::simple_advance(&font.bytes, text)?);
+        let measured = source_cell_tab_stops::simple_advance(&font.bytes, text).or_else(|| {
+            isolated
+                .then(|| unaffected_layout_font::advance(&font.bytes, text))
+                .flatten()
+        })?;
+        word_ems = word_ems.max(measured);
     }
     let word_em = pdf_font_size_to_half_points(style.font_size)? as f64 * 10.;
     // Wordが末尾にも正の字間を適用する場合を含めて、次のstopまでの余裕を確認する。
@@ -130,3 +143,7 @@ fn is_fullwidth_cjk(ch: char) -> bool {
             | '\u{ff01}'..='\u{ff60}'
     )
 }
+
+#[cfg(test)]
+#[path = "unaffected_body_font_tests.rs"]
+mod tests;

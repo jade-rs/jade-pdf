@@ -284,6 +284,13 @@ pub(crate) fn parse_pdf_with_source_spacing(
         &mut parsed.embedded_fonts,
         &parsed.text_elements,
     );
+    crate::parser::page_scoped_cid_fonts::apply_with_spacing(
+        decode_budget,
+        bytes,
+        &mut parsed.embedded_fonts,
+        &mut parsed.text_elements,
+        &mut spacing,
+    );
     decode_budget.check()?;
     crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;
     Ok((parsed, spacing))

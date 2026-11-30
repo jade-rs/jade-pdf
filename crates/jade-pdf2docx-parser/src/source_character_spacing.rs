@@ -76,7 +76,7 @@ struct Entry {
     geometry: Geometry,
     /// 対応する一つの日本語文字列。
     text: String,
-    /// 元のfont名。
+    /// 元のfont名、または同じ原本programを指す検証済みのページ別名。
     font: Option<String>,
     /// DOCXの符号付きtwip字間。
     spacing: i32,
@@ -188,6 +188,39 @@ impl SourceCharacterSpacing {
         self.index(element).map(|i| self.entries[i].spacing)
     }
 
+    /// 所属を確認済みのページだけを一走査で付け替え、元の座標・本文・一意性は変えない。
+    pub(crate) fn rename_font_in_pages(
+        &mut self,
+        budget: &DecodeBudget,
+        from: &str,
+        to: &str,
+        belongs: impl Fn(usize) -> bool,
+    ) -> Option<bool> {
+        let mut changed = false;
+        for entry in &mut self.entries {
+            if budget.is_stopped() {
+                return None;
+            }
+            if belongs(entry.geometry.0)
+                && entry
+                    .font
+                    .as_deref()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(from) && name != to)
+            {
+                entry.font = Some(crate::metadata_map::copy(budget, to)?);
+                changed = true;
+            }
+        }
+        Some(changed)
+    }
+
+    /// 別名の変更後に一度だけ整列し、getの完全一致索引を復元する。
+    pub(crate) fn sort_font_keys(&mut self) {
+        self.entries.sort_unstable_by(|a, b| {
+            (&a.geometry, &a.text, &a.font).cmp(&(&b.geometry, &b.text, &b.font))
+        });
+    }
+
     /// 正規化後の文字へ確保済み予算内で根拠を付ける。
     pub(crate) fn push(
         &mut self,
@@ -213,9 +246,7 @@ impl SourceCharacterSpacing {
         if self.entries.is_empty() {
             return;
         }
-        self.entries.sort_unstable_by(|a, b| {
-            (&a.geometry, &a.text, &a.font).cmp(&(&b.geometry, &b.text, &b.font))
-        });
+        self.sort_font_keys();
         for text in elements {
             if budget.is_stopped() {
                 return;
