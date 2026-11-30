@@ -269,6 +269,7 @@ fn parse_file(
     let mut budget =
         DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
     budget.omit_white_page_images = omit_white_page_images;
+    budget.capture_widget_text = omit_white_page_images;
     budget.capture_character_spacing = capture_character_spacing;
     budget.check()?;
     let bytes = crate::input::read(fs::File::open(path)?, &options.limits, &budget)?;
@@ -280,8 +281,8 @@ fn parse_file(
         &budget,
     )?;
     #[cfg(target_arch = "wasm32")]
-    let (parsed, _, spacing) =
-        parse_pdf_bytes_with_viewports(path.to_path_buf(), &bytes, &options.limits, &budget)?;
+    let (parsed, spacing) =
+        parse_pdf_bytes_with_widget_text(path.to_path_buf(), &bytes, &options.limits, &budget)?;
     budget.check()?;
     Ok((check_quality(parsed, options.strict)?, spacing))
 }
@@ -324,11 +325,24 @@ fn parse_bytes(
     let mut budget =
         DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
     budget.omit_white_page_images = omit_white_page_images;
+    budget.capture_widget_text = omit_white_page_images;
     budget.capture_character_spacing = capture_character_spacing;
-    let (parsed, _, spacing) =
-        parse_pdf_bytes_with_viewports(path, bytes, &options.limits, &budget)?;
+    let (parsed, spacing) =
+        parse_pdf_bytes_with_widget_text(path, bytes, &options.limits, &budget)?;
     budget.check()?;
     Ok((check_quality(parsed, options.strict)?, spacing))
+}
+
+/// pure出力では本文抽出の完了直後に注釈の文字を合流する。
+fn parse_pdf_bytes_with_widget_text(
+    path: PathBuf,
+    bytes: &[u8],
+    limits: &ParseLimits,
+    budget: &DecodeBudget,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    let (mut parsed, _, spacing) = parse_pdf_bytes_with_viewports(path, bytes, limits, budget)?;
+    crate::source_widget_text::append(budget, &mut parsed)?;
+    Ok((parsed, spacing))
 }
 
 /// 資源検査が成功した結果だけを品質方針で判定する。
@@ -401,8 +415,8 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
 ) -> Result<ParsedDocument, ParseError> {
-    parse_pdf_bytes_with_viewports(path, bytes, limits, decode_budget)
-        .map(|(document, _, _)| document)
+    parse_pdf_bytes_with_widget_text(path, bytes, limits, decode_budget)
+        .map(|(document, _)| document)
 }
 
 /// pureの抽出結果と、native文字に再利用できる同じページ表示矩形を返す。
@@ -447,7 +461,10 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         .unwrap_or_else(|| crate::text::pdf_bytes_without_stream_payloads(decode_budget, bytes));
     append_compressed_objects_as_indirect_objects(decode_budget, bytes, &mut tree_source);
     decode_budget.check()?;
-    let page_order = crate::page_tree::resolve(
+    let crate::page_tree::Resolved {
+        pages: page_order,
+        widgets,
+    } = crate::page_tree::resolve(
         &path,
         bytes,
         &tree_source,
@@ -548,6 +565,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         text_preview,
     };
     crate::quality::refresh_ocr_diagnostics(decode_budget, &mut parsed)?;
+    decode_budget.stage_widget_text(widgets);
     Ok((parsed, page_viewports, spacing))
 }
 

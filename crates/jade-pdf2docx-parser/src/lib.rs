@@ -94,6 +94,7 @@ mod registered_cid;
 mod resource_cache;
 mod resource_resolver;
 mod source_character_spacing;
+mod source_widget_text;
 mod stream_index;
 mod structure;
 mod syntax;

@@ -13,6 +13,8 @@ mod allocation;
 pub(crate) struct DecodeBudget {
     /// Wordへ書き出す場合に、通常の白い紙と同じ画像を省けるか。
     pub(crate) omit_white_page_images: bool,
+    /// Word本文へ、表示されるtext widgetの値を復元するか。
+    pub(crate) capture_widget_text: bool,
     /// Word向け出力で確認済みの原本字間を別に収集するか。
     pub(crate) capture_character_spacing: bool,
     /// 解析中の既存停止点で検査する、clone間で共有した停止要求。
@@ -95,6 +97,8 @@ pub(crate) struct DecodeBudget {
     failure: RefCell<Option<ParseError>>,
     /// 検査済み page tree の Page object 番号を Kids 順で共有する。
     pages: RefCell<Option<Vec<crate::page_attributes::Page>>>,
+    /// 本文の抽出・照合後に合流する、検証済みのWidget文字。
+    widget_text: RefCell<Vec<crate::source_widget_text::Widget>>,
     /// Rootのない互換ページの検証済み表示情報を抽出へ共有する。
     legacy_geometry: RefCell<Option<Vec<crate::legacy_page_geometry_validation::Geometry>>>,
     /// 検査済みの元文書に限る完成 CMap の共有索引。
@@ -117,6 +121,7 @@ impl DecodeBudget {
     pub(crate) fn new(limits: &ParseLimits) -> Self {
         Self {
             omit_white_page_images: false,
+            capture_widget_text: false,
             capture_character_spacing: false,
             cancellation: None,
             pdf20: Cell::new(false),
@@ -158,6 +163,7 @@ impl DecodeBudget {
             streams: RefCell::new(None),
             xref: RefCell::new(None),
             pages: RefCell::new(None),
+            widget_text: RefCell::new(Vec::new()),
             legacy_geometry: RefCell::new(None),
             cmaps: RefCell::new(Default::default()),
             type1: RefCell::new(Default::default()),
@@ -321,6 +327,16 @@ impl DecodeBudget {
     /// 検査済み page tree の順序を保存する。
     pub(crate) fn cache_pages(&self, pages: Option<Vec<crate::page_attributes::Page>>) {
         *self.pages.borrow_mut() = pages;
+    }
+
+    /// 解析に成功したページのWidget文字を一時保管する。
+    pub(crate) fn stage_widget_text(&self, widgets: Vec<crate::source_widget_text::Widget>) {
+        self.widget_text.replace(widgets);
+    }
+
+    /// PDFiumによる本文差し替え後も、Widget文字の所有権を一度だけ引き継ぐ。
+    pub(crate) fn take_widget_text(&self) -> Vec<crate::source_widget_text::Widget> {
+        self.widget_text.take()
     }
 
     /// 互換ページの幾何属性を所有権の移動だけで共有する。

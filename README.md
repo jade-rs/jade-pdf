@@ -161,6 +161,8 @@ PDF comparison keeps nonpainting source text while reporting its SDK record coun
 
 PDF comparison returns an ordered page-text view in `PageDiff.text_diff`, alongside the original line text, segments, and geometry. This separates line wrapping from text edits while retaining form and visual changes. Check the comparison-completeness diagnostics; old JSON without this field represents an uncomputed text view. See the [comparison guide](docs/pdf_diff.md) for source ranges, normalization, and alignment limits.
 
+Word conversion recovers visible single-line text values from page-owned widgets in PDFs that request appearance regeneration and have an empty AcroForm field tree. The recovery uses the field value, rectangle, alignment, and a supported standard-font appearance. See the [visible content guide](docs/default_page_visible_content.md).
+
 ## License
 
 Project code is licensed under [PolyForm Noncommercial 1.0.0](LICENSE). Commercial use requires a separate license from the author; see the full terms in `LICENSE`.
