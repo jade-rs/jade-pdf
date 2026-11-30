@@ -148,7 +148,7 @@ fn body_rows(
         .then_some(rows)
 }
 
-/// 三本以上の同じ全幅横線と内部縦線が確認できる場合だけ、開いた両側を列端へ戻す。
+/// 同幅の横線と一部の行帯だけを区切る縦線が確認できる場合に、開いた両側を列端へ戻す。
 pub(super) fn columns(
     seed: &[i32],
     ys: &[i32],
@@ -172,6 +172,7 @@ pub(super) fn columns(
     let full_width = |line: &&ParsedBounds| {
         finite(line) && (line.x0 - base.x0).abs() <= 1. && (line.x1 - base.x1).abs() <= 1.
     };
+    let spans_table = |line: &ParsedBounds| line.y0 <= bottom + 1. && line.y1 >= top - 1.;
     if !horizontal
         .iter()
         .filter(full_width)
@@ -187,12 +188,10 @@ pub(super) fn columns(
                 && line.y1 >= bottom
                 && line.y0 <= top
         })
-        || !vertical.iter().filter(|line| finite(line)).any(|line| {
-            line.x0 > base.x0 + 1.
-                && line.x0 < base.x1 - 1.
-                && line.y0 <= bottom + 1.
-                && line.y1 >= top - 1.
-        })
+        || !vertical
+            .iter()
+            .filter(|line| finite(line))
+            .any(|line| line.x0 > base.x0 + 1. && line.x0 < base.x1 - 1. && spans_table(line))
     {
         return None;
     }
@@ -211,6 +210,15 @@ pub(super) fn columns(
     xs.sort();
     xs.dedup();
     if xs.len() < 4 || seed.iter().any(|x| xs.binary_search(x).is_err()) {
+        return None;
+    }
+    // 全高の区切りだけでは、隣り合うグラフパネルと区別できない。
+    let has_partial_column = xs[1..xs.len() - 1].iter().any(|&x| {
+        !vertical
+            .iter()
+            .any(|line| finite(line) && coordinate(line.x0) == Some(x) && spans_table(line))
+    });
+    if !has_partial_column {
         return None;
     }
     // 一部に無関係な横線が混在する候補を、この経路の証拠だけで受理しない。
@@ -276,6 +284,15 @@ mod tests {
             columns(&[50, 150], &[0, 70, 85, 100], &v, &h),
             Some(vec![0, 50, 100, 150, 200])
         );
+    }
+
+    /// 同じ高さの区切りだけで並ぶ複数のパネルを、欠けた列線のある表として扱わない。
+    #[test]
+    fn aligned_panels_with_only_full_height_dividers_are_not_partial_tables() {
+        let (mut vertical, horizontal) = rules();
+        vertical[1].y0 = vertical[0].y0;
+        vertical[1].y1 = vertical[0].y1;
+        assert!(columns(&[50, 100, 150], &[0, 70, 85, 100], &vertical, &horizontal).is_none());
     }
 
     /// 横線の端点だけでは内部の列境界を発明しない。
