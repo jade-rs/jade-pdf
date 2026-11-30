@@ -14,6 +14,8 @@ thread_local! {
 pub(super) struct TableTextSource<'a> {
     /// セルの配置と書式を取り出す原本。
     parsed: &'a ParsedDocument,
+    /// 通常IRを変更せずに対応させる、Word parserの確認済み原本断片。
+    character_spacing: Option<&'a SourceCharacterSpacing>,
     /// 描画順を維持したページごとの空白候補。
     spaces: native_spacing::PageSpaces<'a>,
     /// セル復元が必要になった時点で選ぶ、文書全体で衝突しないフォント名。
@@ -23,6 +25,14 @@ pub(super) struct TableTextSource<'a> {
 impl<'a> TableTextSource<'a> {
     /// 罫線候補を含む原本の空白を、ページごとに一度だけ索引化する。
     pub(super) fn new(parsed: &'a ParsedDocument) -> Self {
+        Self::with_source_spacing(parsed, None)
+    }
+
+    /// 変換でだけ得られる補助情報を、同じ文書の表候補全体へ渡す。
+    pub(super) fn with_source_spacing(
+        parsed: &'a ParsedDocument,
+        character_spacing: Option<&'a SourceCharacterSpacing>,
+    ) -> Self {
         let spaces = if parsed.graphics.is_empty() {
             native_spacing::PageSpaces::default()
         } else {
@@ -30,8 +40,29 @@ impl<'a> TableTextSource<'a> {
         };
         Self {
             parsed,
+            character_spacing,
             spaces,
             space_family: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// 列罫線と複数の同期した数値行を照合できた場合だけ、元の二operandを割り当てる。
+    pub(super) fn fragments<'b>(
+        &'b self,
+        text: &'b ParsedTextElement,
+        xs: &[i32],
+        ys: &[i32],
+        ruled_columns: bool,
+    ) -> &'b [ParsedTextElement] {
+        if ruled_columns
+            && let Some(pair) = self
+                .character_spacing
+                .and_then(|source| source.numeric_tj_pair(text))
+            && source_numeric_table_pairs::verified(self.parsed, pair, xs, ys)
+        {
+            pair
+        } else {
+            std::slice::from_ref(text)
         }
     }
 

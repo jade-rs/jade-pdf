@@ -68,6 +68,7 @@ mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
 mod source_grid_selection_tests;
+mod source_numeric_table_pairs;
 #[cfg(test)]
 mod source_table_pagination_tests;
 #[cfg(test)]
@@ -448,7 +449,7 @@ fn convert_pdf_file_with_check(
     };
 
     let positioned_tables = if request.ocr_table.is_none() {
-        infer_positioned_tables_from_pdf_graphics(&parsed)
+        infer_positioned_tables_with_source_spacing(&parsed, Some(&character_spacing))
     } else {
         Vec::new()
     };
@@ -558,7 +559,8 @@ fn convert_pdf_bytes_with_check(
     let source_content_removed = visible_source_content::retain(&mut parsed);
     word_page_fit::assess(&mut parsed, options.strict)?;
     check(Stage::Parsed)?;
-    let positioned_tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    let positioned_tables =
+        infer_positioned_tables_with_source_spacing(&parsed, Some(&character_spacing));
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
     let mut request = MinimumPdfToDocxBytesRequest {
         source_pdf_path: source_name,
@@ -4483,7 +4485,16 @@ fn table_border_size_for_pdf_rule(stroke_width: f32) -> usize {
 
 /// PDF から抽出した要素を位置付き `OcrTable` 群へ変換する。
 fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<PositionedTable> {
-    let table_text = native_table_text::TableTextSource::new(parsed);
+    infer_positioned_tables_with_source_spacing(parsed, None)
+}
+
+/// Word用の原本補助情報を受け取り、通常の公開IRだけによる表推定も同じ処理へ通す。
+fn infer_positioned_tables_with_source_spacing(
+    parsed: &ParsedDocument,
+    character_spacing: Option<&SourceCharacterSpacing>,
+) -> Vec<PositionedTable> {
+    let table_text =
+        native_table_text::TableTextSource::with_source_spacing(parsed, character_spacing);
     let pages = parsed
         .graphics
         .iter()
@@ -5457,10 +5468,18 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let mut assigned_font_names = Vec::new();
     let mut assigned_font_sizes = Vec::new();
     let underline_graphics = table_rules.for_underlines(page_graphics);
+    let numeric_pair_columns_verified = !text_augmented_columns
+        && !horizontal_only
+        && !allow_top_origin_text_y
+        && (has_open_side_columns
+            || has_grid_lines(page_graphics, &xs, &ys)
+            || has_span_grid_lines(page_graphics, &xs, &ys)
+            || has_relaxed_span_grid_lines(page_graphics, &xs, &ys));
     for text in parsed
         .text_elements
         .iter()
         .filter(|text| text.page == page && !text.text.trim().is_empty())
+        .flat_map(|text| table_text.fragments(text, &xs, &ys, numeric_pair_columns_verified))
     {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
