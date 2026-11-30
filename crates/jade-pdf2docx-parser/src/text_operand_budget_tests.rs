@@ -50,7 +50,7 @@ fn operand_storage_is_exact_and_inclusive() {
 #[test]
 fn mapped_output_and_split_widths_are_bounded() {
     let cmap = mapping("文語");
-    for (raw, cost) in [(b"(A)".as_slice(), 9), (b"(AA)".as_slice(), 6 + 12)] {
+    for (raw, cost) in [(b"(A)".as_slice(), 7), (b"(AA)".as_slice(), 14)] {
         let enough = budget(cost);
         assert_eq!(
             decode(&enough, raw, &cmap),
@@ -63,6 +63,27 @@ fn mapped_output_and_split_widths_are_bounded() {
         assert!(enough.check().is_ok());
         let short = budget(cost - 1);
         assert!(decode(&short, raw, &cmap).is_empty());
+        assert!(
+            matches!(short.check(), Err(ParseError::ResourceLimit { actual, .. }) if actual == cost)
+        );
+    }
+}
+
+/// 1〜2byteのCMap operandは固定領域を使い、他の長さは従来の予算で制限する。
+#[test]
+fn short_mapped_operands_do_not_charge_hex_workspace() {
+    let cmap = mapping("文語");
+    for (length, hex_storage) in [(1, 0), (2, 0), (3, 6)] {
+        let raw = format!("({})", "A".repeat(length));
+        let cost = (length * 7 + hex_storage) as u64;
+        let enough = budget(cost);
+        assert_eq!(
+            decode(&enough, raw.as_bytes(), &cmap),
+            "文語".repeat(length)
+        );
+        assert!(enough.check().is_ok());
+        let short = budget(cost - 1);
+        assert!(decode(&short, raw.as_bytes(), &cmap).is_empty());
         assert!(
             matches!(short.check(), Err(ParseError::ResourceLimit { actual, .. }) if actual == cost)
         );
