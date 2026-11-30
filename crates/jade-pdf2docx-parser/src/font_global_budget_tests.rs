@@ -1,6 +1,27 @@
 //! 全体Font CMap索引の要求容量を検査する。
 use super::*;
 
+#[path = "../tests/support/pdf_builders.rs"]
+mod pdf_builders;
+
+/// 全pageの継承Font資源が揃えば、本文の名前とCMapの解決に全体索引を使わない。
+#[test]
+fn fully_scoped_fonts_do_not_scan_global_fallback_references() {
+    let source = pdf_builders::minimal_two_page_pdf_with_colliding_font_resource_names();
+    crate::font_references::NAMED_SCANS.with(|scans| scans.set(0));
+    let parsed = crate::parse_pdf_bytes("scoped-fonts.pdf", source.as_bytes()).unwrap();
+    let font_text = parsed
+        .text_elements
+        .iter()
+        .map(|text| (text.page, text.text.as_str(), text.font_name.as_deref()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        font_text,
+        [(0, "A", Some("PageOneFont")), (1, "B", Some("PageTwoFont"))]
+    );
+    crate::font_references::NAMED_SCANS.with(|scans| assert_eq!(scans.get(), 0));
+}
+
 /// 非Fontの候補slotも索引容量として確保前に検査する。
 #[test]
 fn zero_capacity_rejects_font_cmap_index_candidates() {
