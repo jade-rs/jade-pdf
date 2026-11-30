@@ -74,28 +74,38 @@ pub(crate) fn parse_pdf_with_source_spacing(
         crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;
         return Ok((parsed, spacing));
     }
-    let needs_type3 = !decode_budget.is_pdf20()
-        && parsed.quality.issues.iter().any(|issue| {
-            matches!(
-                issue,
-                crate::QualityIssue::UnsupportedFont {
-                    reason: crate::UnsupportedFontReason::Type3,
-                    ..
-                }
-            )
-        });
+    let needs_rule_ownership = !spacing.type3_rules.is_empty();
+    let needs_type3 = needs_rule_ownership
+        || !decode_budget.is_pdf20()
+            && parsed.quality.issues.iter().any(|issue| {
+                matches!(
+                    issue,
+                    crate::QualityIssue::UnsupportedFont {
+                        reason: crate::UnsupportedFontReason::Type3,
+                        ..
+                    }
+                )
+            });
     // 共有済みの構造metadataを使い、PDF nameのescapeを正規化コピーなしで確認する。
     let needs_weights = !decode_budget.is_pdf20()
         && crate::pdfium_subset_weight::has_stream_name(decode_budget, bytes);
-    let mut tags = if needs_weights {
-        let result =
-            crate::pdfium_font_tags::Tagged::prepare_weights(decode_budget, bytes, needs_type3);
+    let mut tags = if needs_weights || needs_type3 {
+        let result = crate::pdfium_font_tags::Tagged::prepare(
+            decode_budget,
+            bytes,
+            needs_weights,
+            needs_type3,
+            needs_rule_ownership,
+        );
         decode_budget.check()?;
-        result.ok_or_else(|| pdfium_error(path, "subset font tagging failed"))?
-    } else if needs_type3 {
-        let result = crate::pdfium_font_tags::Tagged::prepare(decode_budget, bytes);
-        decode_budget.check()?;
-        result.ok_or_else(|| pdfium_error(path, "Type3 font tagging failed"))?
+        result.ok_or_else(|| {
+            let message = if needs_weights {
+                "subset font tagging failed"
+            } else {
+                "Type3 font tagging failed"
+            };
+            pdfium_error(path, message)
+        })?
     } else {
         crate::pdfium_font_tags::Tagged::default()
     };
@@ -103,7 +113,13 @@ pub(crate) fn parse_pdf_with_source_spacing(
     let pdfium = library::bind(path)?;
     if tags.has_weights() && !tags.confirm_embedded(decode_budget, &pdfium, limits.max_pages)? {
         tags = if needs_type3 {
-            let result = crate::pdfium_font_tags::Tagged::prepare(decode_budget, bytes);
+            let result = crate::pdfium_font_tags::Tagged::prepare(
+                decode_budget,
+                bytes,
+                false,
+                true,
+                needs_rule_ownership,
+            );
             decode_budget.check()?;
             result.ok_or_else(|| pdfium_error(path, "Type3 font tagging failed"))?
         } else {
@@ -149,11 +165,19 @@ pub(crate) fn parse_pdf_with_source_spacing(
         crate::pdfium_visible_text::suppress_hidden(decode_budget, path, page.objects(), &tags, 0)?;
         let page_text = page.text().map_err(|err| pdfium_error(path, err))?;
         let characters = crate::pdfium_text::characters(decode_budget, &page_text)?;
-        let excluded = crate::pdfium_clip::excluded(decode_budget, page.objects(), &page_text)?;
+        let mut excluded = crate::pdfium_clip::excluded(decode_budget, page.objects(), &page_text)?;
+        crate::pdfium_visible_text::exclude_type3_rules(
+            decode_budget,
+            page_number,
+            &characters,
+            &tags,
+            &spacing.type3_rules,
+            &mut excluded,
+        )?;
         let preview_prefix_length = text_preview.len();
         let (mut preview, mut elements) =
             if crate::pdfium_visible_text::has_hidden(&characters, &tags)
-                || tags.has_type3()
+                || !decode_budget.is_pdf20() && tags.has_type3()
                 || excluded.iter().any(|excluded| *excluded)
             {
                 let (preview, elements) = crate::pdfium_visible_text::extract(

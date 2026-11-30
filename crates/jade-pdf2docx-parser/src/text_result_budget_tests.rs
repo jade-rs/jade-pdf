@@ -26,6 +26,7 @@ fn extract(
         &ToUnicodeCMap::default(),
         &BTreeMap::new(),
         &BTreeMap::new(),
+        None,
         |_| Default::default(),
     );
     (target, results)
@@ -154,6 +155,7 @@ fn later_font_code_failure_discards_prior_text_results() {
             &ToUnicodeCMap::default(),
             &metrics,
             &BTreeMap::new(),
+            None,
             |_| Default::default(),
         );
         assert!(values.is_empty());

@@ -5,6 +5,9 @@ use std::{cmp::Ordering, ops::Range};
 /// Wordへ渡す、正規化後の文字にひも付く原本の字間とフォーム欄の横位置。
 #[derive(Default)]
 pub struct SourceCharacterSpacing {
+    /// 元ページで罫線として保持したType3 glyphのnative照合根拠。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) type3_rules: Vec<crate::parser::type3_rules::Recovered>,
     /// 座標・本文・font順の確認済み要素。該当がなければ確保しない。
     entries: Vec<Entry>,
     /// 原本で表示位置と整列を確認したフォーム欄。
@@ -237,6 +240,10 @@ fn compare(entry: &Entry, geometry: Geometry, element: &ParsedTextElement) -> Or
 /// Contents・Formを連結する前の文字要素番号と、有効な明示字間。
 #[derive(Default)]
 pub(crate) struct Pending {
+    /// ページの正規化前に実際の描画から回収したType3罫線。
+    pub(crate) type3_rules: Vec<crate::parser::type3_rules::Recovered>,
+    /// 範囲全体を復元できたType3文字描画の診断根拠。
+    pub(crate) type3_shows: crate::parser::type3_rules::Shows,
     /// 実際にプロットを確認できたページの、位置判定用グリッド。
     pub(crate) chart_grids: Vec<(usize, Vec<crate::SourceChartGrid>)>,
     /// 現在のstreamより前に追加済みの文字要素の数。
