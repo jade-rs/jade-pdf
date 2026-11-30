@@ -1,6 +1,16 @@
 //! 欠けた辺を補わず、部分罫線を表現できる矩形のセル所有へ分割する。
 use super::*;
 
+/// 幾何推定の根拠に合わせて、セル結合と罫線書式を指定する。
+pub(super) struct Options<'a> {
+    /// 縦境界のない隣接セルの横結合を許す。
+    pub(super) allow_horizontal_merges: bool,
+    /// 原本に罫線がない見出し列を別セルとして保つ。
+    pub(super) unruled_labels: bool,
+    /// 一つの論理境界へまとめた二重罫線。
+    pub(super) doubles: &'a double_table_rules::DoubleRules,
+}
+
 /// 元の行の矩形範囲を作り、本文から列を確認した場合は空欄も列単位で保つ。
 pub(super) fn model(
     graphics: &[ParsedGraphicElement],
@@ -8,9 +18,13 @@ pub(super) fn model(
     ys: &[i32],
     cells: &[Vec<String>],
     underlines: &[Vec<bool>],
-    allow_horizontal_merges: bool,
-    unruled_labels: bool,
+    options: Options<'_>,
 ) -> Option<DocxTableModel> {
+    let Options {
+        allow_horizontal_merges,
+        unruled_labels,
+        doubles,
+    } = options;
     if cells.is_empty()
         || cells.len().checked_add(1)? != ys.len()
         || xs.len() < 2
@@ -73,6 +87,12 @@ pub(super) fn model(
                 right: has_vertical_boundary_in_band(graphics, xs[col + span], bottom, top),
                 size_eighths_pt: size,
                 source_side_sizes: [None; 4],
+                source_side_doubles: [
+                    doubles.size(false, top, xs[col], xs[col + span]),
+                    doubles.size(true, xs[col], bottom, top),
+                    doubles.size(false, bottom, xs[col], xs[col + span]),
+                    doubles.size(true, xs[col + span], bottom, top),
+                ],
                 source_side_dashes: if has_dashes {
                     [
                         dashed_edge(graphics, false, top, xs[col], xs[col + span]),
@@ -89,7 +109,8 @@ pub(super) fn model(
                 || !borders.bottom
                 || !borders.left
                 || !borders.right
-                || borders.source_side_dashes.iter().any(|dashed| *dashed);
+                || borders.source_side_dashes.iter().any(|dashed| *dashed)
+                || borders.source_side_doubles.iter().any(Option::is_some);
             output.push(DocxTableCellModel {
                 text,
                 underlined,
@@ -147,6 +168,14 @@ pub(super) fn model(
                 borders.source_side_dashes[1] &= continuation_borders.source_side_dashes[1];
                 borders.source_side_dashes[2] = continuation_borders.source_side_dashes[2];
                 borders.source_side_dashes[3] &= continuation_borders.source_side_dashes[3];
+                borders.source_side_doubles[2] = continuation_borders.source_side_doubles[2];
+                for side in [1, 3] {
+                    if borders.source_side_doubles[side]
+                        != continuation_borders.source_side_doubles[side]
+                    {
+                        borders.source_side_doubles[side] = None;
+                    }
+                }
                 needed = true;
                 (root, cell)
             } else {

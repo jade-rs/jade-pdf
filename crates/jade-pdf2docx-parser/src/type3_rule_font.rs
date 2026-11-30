@@ -32,33 +32,35 @@ struct Glyph {
 
 impl Glyph {
     /// 構造検査済みのstreamを借り、Flate以外の未知フィルタは推測しない。
-    fn read(&self, budget: &DecodeBudget, bytes: &[u8]) -> Option<Rule> {
-        *self.checked.get_or_init(|| {
-            let index = budget.stream_index(bytes)?;
-            let (dictionary, raw) = index.for_object(bytes, self.procedure)?;
-            drop(index);
-            if !metadata::dictionary_entries_complete(dictionary)
-                || metadata::value(dictionary, b"F").is_some()
-                || metadata::value(dictionary, b"DecodeParms")
-                    .is_some_and(|value| !crate::page_attributes::is_null(value))
-            {
-                return None;
-            }
-            let mut filters =
-                metadata::entries(dictionary)?.filter(|(key, _)| name_is(key, b"Filter"));
-            let filter = filters.next().map(|(_, value)| value);
-            if filters.next().is_some() {
-                return None;
-            }
-            let rule = match filter {
-                None => char_proc(raw),
-                Some(filter) if flate_filter(filter) => {
-                    char_proc(&crate::decode::decode_zlib(raw, budget)?)
+    fn read(&self, budget: &DecodeBudget, bytes: &[u8]) -> Option<&Rule> {
+        self.checked
+            .get_or_init(|| {
+                let index = budget.stream_index(bytes)?;
+                let (dictionary, raw) = index.for_object(bytes, self.procedure)?;
+                drop(index);
+                if !metadata::dictionary_entries_complete(dictionary)
+                    || metadata::value(dictionary, b"F").is_some()
+                    || metadata::value(dictionary, b"DecodeParms")
+                        .is_some_and(|value| !crate::page_attributes::is_null(value))
+                {
+                    return None;
                 }
-                _ => None,
-            };
-            rule.filter(|rule| rule.advance == self.width)
-        })
+                let mut filters =
+                    metadata::entries(dictionary)?.filter(|(key, _)| name_is(key, b"Filter"));
+                let filter = filters.next().map(|(_, value)| value);
+                if filters.next().is_some() {
+                    return None;
+                }
+                let rule = match filter {
+                    None => char_proc(raw),
+                    Some(filter) if flate_filter(filter) => {
+                        char_proc(&crate::decode::decode_zlib(raw, budget)?)
+                    }
+                    _ => None,
+                };
+                rule.filter(|rule| rule.advance == self.width)
+            })
+            .as_ref()
     }
 }
 
@@ -76,13 +78,15 @@ fn flate_filter(value: &[u8]) -> bool {
     })
 }
 
-/// CharProcで宣言された幅と、塗られる矩形。
+/// CharProcで宣言された幅と、一度の演算で塗られる矩形。
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Rule {
     /// glyph空間における横方向の送り。
     pub(super) advance: f32,
     /// 原点、幅、高さを持つ塗り矩形。
     pub(super) rect: [f32; 4],
+    /// 二重罫線の場合に限り、最初の矩形と重ならないもう一つの矩形。
+    pub(super) second: Option<[f32; 4]>,
 }
 
 /// 一意なkeyだけを採用し、構文確認済みの辞書を借用する。
@@ -227,7 +231,7 @@ fn operation<'a>(lexer: &mut Lexer<'a>, numbers: &mut [f32]) -> Option<(&'a [u8]
     None
 }
 
-/// 幅指定から一つの矩形を塗るまでを完全に確認する。
+/// 幅指定から、一つの矩形または重ならない平行な二本を塗るまでを検証する。
 fn char_proc(payload: &[u8]) -> Option<Rule> {
     let mut lexer = Lexer {
         bytes: payload,
@@ -236,43 +240,70 @@ fn char_proc(payload: &[u8]) -> Option<Rule> {
     let mut operands = [0.; 6];
     let metrics = operation(&mut lexer, &mut operands)?;
     let advance = operands[0];
-    if !matches!(metrics, (b"d0", 2) | (b"d1", 6)) || operands[1] != 0. {
+    if !matches!(metrics, (b"d0", 2) | (b"d1", 6)) || advance < 0. || operands[1] != 0. {
         return None;
     }
     let bbox = (metrics.0 == b"d1").then(|| [operands[2], operands[3], operands[4], operands[5]]);
-    let rect = painted_rectangle(&mut lexer)?;
-    let [x, y, w, h] = rect;
-    let x1 = x + w;
-    let y1 = y + h;
-    (advance >= 0.
-        && w > 0.
-        && h > 0.
-        && x1.is_finite()
-        && y1.is_finite()
-        && bbox.is_none_or(|b| b[0] <= x && b[1] <= y && x1 <= b[2] && y1 <= b[3]))
-    .then_some(Rule { advance, rect })
+    let mut values = [0.; 4];
+    let shape = operation(&mut lexer, &mut values)?;
+    let rect = rectangle(&mut lexer, shape, values, bbox)?;
+    let mut paint = operation(&mut lexer, &mut values)?;
+    let second = if matches!(paint, (b"re", 4) | (b"m", 2)) {
+        let next = rectangle(&mut lexer, paint, values, bbox)?;
+        let [x, y, w, h] = rect;
+        let [nx, ny, nw, nh] = next;
+        // 同じ区間を描く互いに離れた二本は、巻き数や偶奇規則に関係なく両方が塗られる。
+        if !((x == nx && w == nw && double_spacing(y, h, ny, nh))
+            || (y == ny && h == nh && double_spacing(x, w, nx, nw)))
+        {
+            return None;
+        }
+        paint = operation(&mut lexer, &mut [])?;
+        Some(next)
+    } else {
+        None
+    };
+    (matches!(paint, (b"f" | b"F" | b"f*", 0)) && lexer.next().is_none()).then_some(Rule {
+        advance,
+        rect,
+        second,
+    })
 }
 
-/// reまたは四隅を順に結んだpathを読み、一度だけ矩形を塗ることを確認する。
-fn painted_rectangle(lexer: &mut Lexer<'_>) -> Option<[f32; 4]> {
-    let mut values = [0.; 4];
-    let (rect, paint) = match operation(lexer, &mut values)? {
+/// 同じ太さの線に、線幅の二倍以下の隙間があることを確認する。
+fn double_spacing(a: f32, width: f32, b: f32, other_width: f32) -> bool {
+    let gap = (a - b).abs() - width;
+    width == other_width && gap > 0. && gap <= width * 2.
+}
+
+/// 一つの閉じた矩形を読み、宣言された字形の範囲を越えないことを確認する。
+fn rectangle(
+    lexer: &mut Lexer<'_>,
+    shape: (&[u8], usize),
+    values: [f32; 4],
+    bbox: Option<[f32; 4]>,
+) -> Option<[f32; 4]> {
+    let rect = match shape {
         (b"re", 4) => {
             let [x, y, w, h] = values;
-            let rect = [x.min(x + w), y.min(y + h), w.abs(), h.abs()];
-            (rect, operation(lexer, &mut [])?)
+            [x.min(x + w), y.min(y + h), w.abs(), h.abs()]
         }
         (b"m", 2) => rectangle_path(lexer, [values[0], values[1]])?,
         _ => return None,
     };
-    (matches!(paint, (b"f" | b"F" | b"f*", 0)) && lexer.next().is_none()).then_some(rect)
+    let [x, y, w, h] = rect;
+    let x1 = x + w;
+    let y1 = y + h;
+    (w > 0.
+        && h > 0.
+        && x1.is_finite()
+        && y1.is_finite()
+        && bbox.is_none_or(|b| b[0] <= x && b[1] <= y && x1 <= b[2] && y1 <= b[3]))
+    .then_some(rect)
 }
 
 /// 順序と対辺を照合し、明示・暗黙どちらの閉じ方でも同じ軸平行矩形だけを返す。
-fn rectangle_path<'a>(
-    lexer: &mut Lexer<'a>,
-    start: [f32; 2],
-) -> Option<([f32; 4], (&'a [u8], usize))> {
+fn rectangle_path(lexer: &mut Lexer<'_>, start: [f32; 2]) -> Option<[f32; 4]> {
     let mut points = [start; 4];
     for point in &mut points[1..] {
         if operation(lexer, point) != Some((b"l", 2)) {
@@ -284,26 +315,27 @@ fn rectangle_path<'a>(
     if a[0] == c[0] || a[1] == c[1] || ([b, d] != other_corners && [d, b] != other_corners) {
         return None;
     }
-    let mut tail = [0.; 2];
-    let mut paint = operation(lexer, &mut tail)?;
-    if paint == (b"l", 2) && tail == start {
-        paint = operation(lexer, &mut [])?;
+    let mut tail = [0.; 4];
+    let mut after_path = lexer.cursor;
+    if operation(lexer, &mut tail) == Some((b"l", 2)) && tail[..2] == start {
+        after_path = lexer.cursor;
+    } else {
+        lexer.cursor = after_path;
     }
-    if paint == (b"h", 0) {
-        paint = operation(lexer, &mut [])?;
+    if operation(lexer, &mut tail) != Some((b"h", 0)) {
+        lexer.cursor = after_path;
     }
-    let rect = [
+    Some([
         a[0].min(c[0]),
         a[1].min(c[1]),
         (a[0] - c[0]).abs(),
         (a[1] - c[1]).abs(),
-    ];
-    Some((rect, paint))
+    ])
 }
 
 impl Font {
     /// 描画で指定されたコードに対応する有効な矩形だけを返す。
-    pub(super) fn rule(&self, budget: &DecodeBudget, bytes: &[u8], code: u8) -> Option<Rule> {
+    pub(super) fn rule(&self, budget: &DecodeBudget, bytes: &[u8], code: u8) -> Option<&Rule> {
         let index = self
             .glyphs
             .binary_search_by_key(&code, |(code, _)| *code)

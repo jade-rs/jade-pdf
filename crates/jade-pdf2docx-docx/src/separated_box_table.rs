@@ -306,5 +306,6 @@ fn borders(cell: ParsedBounds, graphics: &[ParsedGraphicElement], stroke: f32) -
         size_eighths_pt: table_border_size_for_pdf_rule(stroke),
         source_side_sizes: [None; 4],
         source_side_dashes: [false; 4],
+        source_side_doubles: [None; 4],
     }
 }

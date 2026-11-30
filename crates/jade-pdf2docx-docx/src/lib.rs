@@ -47,6 +47,7 @@ mod accounting_text_grid;
 mod adjacent_source_tables;
 mod body_fragment_tabs;
 mod body_table_rules;
+mod double_table_rules;
 mod embedded_face;
 #[cfg(test)]
 mod embedded_style_tests;
@@ -3688,6 +3689,8 @@ struct DocxCellBorders {
     source_side_sizes: [Option<usize>; 4],
     /// 原本で確認した上・左・下・右の破線。
     source_side_dashes: [bool; 4],
+    /// 原本の上・左・下・右で確認した二重罫線の各線の幅。
+    source_side_doubles: [Option<std::num::NonZeroU8>; 4],
 }
 
 impl DocxCellBorders {
@@ -3708,6 +3711,7 @@ impl DocxCellBorders {
             size_eighths_pt,
             source_side_sizes: [None; 4],
             source_side_dashes: [false; 4],
+            source_side_doubles: [None; 4],
         }
     }
 }
@@ -4553,12 +4557,18 @@ fn table_cell_borders(borders: DocxCellBorders) -> TableCellBorders {
     .into_iter()
     .enumerate()
     {
+        let double = borders.source_side_doubles[index].filter(|_| present);
         let border = table_cell_border_with_size(
             position,
             present,
-            borders.source_side_sizes[index].unwrap_or(borders.size_eighths_pt),
+            double
+                .map(|size| usize::from(size.get()))
+                .or(borders.source_side_sizes[index])
+                .unwrap_or(borders.size_eighths_pt),
         );
-        out = out.set(if present && borders.source_side_dashes[index] {
+        out = out.set(if double.is_some() {
+            border.border_type(BorderType::Double)
+        } else if present && borders.source_side_dashes[index] {
             border.border_type(BorderType::Dashed)
         } else {
             border
@@ -4845,14 +4855,17 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     page: usize,
     table_text: &native_table_text::TableTextSource<'_>,
 ) -> Vec<PositionedTable> {
-    let page_graphics = table_rule_topology::page(parsed, page);
+    let mut page_graphics = table_rule_topology::page(parsed, page);
     if let Some(table) =
         separated_box_table::infer_with_table_text(parsed, page, &page_graphics, table_text)
     {
         return vec![table];
     }
+    let double_rules =
+        double_table_rules::DoubleRules::collapse(parsed, page, table_text, &mut page_graphics);
     let strict_components = split_graphics_into_components_with_tolerance(&page_graphics, 0.0);
-    let table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
+    let mut table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
+    table_rules.doubles = double_rules;
     let grid_graphics = table_rules.for_table_geometry(table_text, &strict_components);
     let loose_components = split_graphics_into_components_with_tolerance(
         &grid_graphics,
@@ -5634,8 +5647,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
                 &ys,
                 &cells,
                 &cell_underlines,
-                !horizontal_only,
-                unruled_labels,
+                graphic_table_cells::Options {
+                    allow_horizontal_merges: !horizontal_only,
+                    unruled_labels,
+                    doubles: &table_rules.doubles,
+                },
             )
         })
         .flatten();
@@ -6123,7 +6139,18 @@ fn docx_table_model_from_grid(
     cells: &[Vec<String>],
     cell_underlines: &[Vec<bool>],
 ) -> Option<DocxTableModel> {
-    graphic_table_cells::model(graphics, xs, ys, cells, cell_underlines, true, false)
+    graphic_table_cells::model(
+        graphics,
+        xs,
+        ys,
+        cells,
+        cell_underlines,
+        graphic_table_cells::Options {
+            allow_horizontal_merges: true,
+            unruled_labels: false,
+            doubles: &double_table_rules::DoubleRules::default(),
+        },
+    )
 }
 
 /// 欠けた縦罫線を結合として扱ってよいか判定する。

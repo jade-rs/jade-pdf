@@ -202,3 +202,107 @@ fn escaped_type3_selections_still_recover_rules() {
         document_xml(&grid_pdf(false))
     );
 }
+
+/// 全幅の二重罫線を描くPDFを、通常のpathまたはType3字形として組み立てる。
+fn double_rule_pdf(
+    use_glyphs: bool,
+    paired_rows: &[i32],
+    paired_columns: &[i32],
+    extra: &str,
+) -> Vec<u8> {
+    let mut objects = grid_objects(use_glyphs, extra);
+    if use_glyphs {
+        objects[6] =
+            fixture::stream("24000 0 0 0 24000 150 d1 0 0 24000 50 re 0 100 24000 50 re f");
+    } else {
+        let (_, content) = objects[3].split_once("\nstream\n").unwrap();
+        let (content, _) = content.rsplit_once("\nendstream").unwrap();
+        let mut content = content.to_string();
+        for y in paired_rows {
+            let single = format!("60 {y} 240 .5 re f");
+            let other = y + 1;
+            content = content.replace(&single, &format!("{single}\n60 {other} 240 .5 re f"));
+        }
+        for x in paired_columns {
+            let single = format!("{x} 180 .5 80 re f");
+            let other = x + 1;
+            content = content.replace(&single, &format!("{single}\n{other} 180 .5 80 re f"));
+        }
+        objects[3] = fixture::stream(&content);
+    }
+    fixture::pdf(&objects)
+}
+
+/// 二重罫線で挟まれた帯を空行にせず、Wordのセル境界へ二重線を設定する。
+#[test]
+fn direct_double_rules_keep_two_editable_rows() {
+    let xml = document_xml(&double_rule_pdf(false, &[180, 220, 260], &[], ""));
+    assert_eq!(xml.matches("<w:tr>").count(), 2);
+    assert_eq!(xml.matches("<w:tc>").count(), 4);
+    assert_eq!(xml.matches("w:val=\"double\" w:sz=\"4\"").count(), 8);
+    assert!(xml.find(">Gamma</w:t>").unwrap() < xml.find(">Beta</w:t>").unwrap());
+}
+
+/// 孤立した細い行は、二重罫線と区別して空行を維持する。
+#[test]
+fn isolated_narrow_empty_row_stays_between_single_rules() {
+    let xml = document_xml(&double_rule_pdf(false, &[220], &[], ""));
+    assert_eq!(xml.matches("<w:tr>").count(), 3);
+    assert_eq!(xml.matches("<w:tc>").count(), 6);
+    assert!(!xml.contains("w:val=\"double\""));
+}
+
+/// 二本の罫線を一度に塗るType3字形は、直接描画したものと同じ表を作る。
+#[test]
+fn type3_double_rules_match_direct_double_rules() {
+    assert_eq!(
+        document_xml(&double_rule_pdf(true, &[], &[], "")),
+        document_xml(&double_rule_pdf(false, &[180, 220, 260], &[], ""))
+    );
+}
+
+/// 偶奇塗りで重なる矩形は独立した実線として扱えない。
+#[test]
+fn overlapping_type3_double_rules_keep_diagnostic() {
+    let mut objects = grid_objects(true, "");
+    objects[6] = fixture::stream("24000 0 0 0 24000 150 d1 0 0 24000 50 re 0 25 24000 50 re f*");
+    let options = ParseOptions {
+        strict: true,
+        ..Default::default()
+    };
+    let error = convert_minimum_pdf_bytes_to_docx_bytes_with_options(
+        "owned-type3-overlapping-rules.pdf",
+        &fixture::pdf(&objects),
+        &options,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unsupported_font"), "{error}");
+}
+
+/// 上下に加え左右も二重の表は、行と列の両方で論理境界を一つにまとめる。
+#[test]
+fn double_rules_on_both_axes_keep_two_by_two_cells() {
+    let xml = document_xml(&double_rule_pdf(
+        false,
+        &[180, 220, 260],
+        &[60, 180, 300],
+        "",
+    ));
+    assert_eq!(xml.matches("<w:tr>").count(), 2);
+    assert_eq!(xml.matches("<w:tc>").count(), 4);
+    assert_eq!(xml.matches("w:val=\"double\"").count(), 16);
+}
+
+/// 二本の間に原本文字がある狭いセルを残す。
+#[test]
+fn occupied_band_between_repeated_close_rules_stays_editable() {
+    let xml = document_xml(&double_rule_pdf(
+        false,
+        &[180, 220, 260],
+        &[],
+        "\nBT /Text .4 Tf 1 0 0 1 72 220.5 Tm (Narrow) Tj ET",
+    ));
+    assert_eq!(xml.matches("<w:tr>").count(), 5);
+    assert!(xml.contains(">Narrow</w:t>"));
+    assert!(!xml.contains("w:val=\"double\""));
+}
