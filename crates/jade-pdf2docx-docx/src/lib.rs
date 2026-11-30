@@ -2161,7 +2161,7 @@ fn text_lines_with_source_layout<'a>(
                     }
                 } else if !tables
                     .iter()
-                    .any(|table| text_element_is_in_table(text, table))
+                    .any(|table| text_element_is_in_table(parsed, text, table))
                 {
                     texts.push(text);
                 }
@@ -2362,8 +2362,12 @@ fn page_width_for_layout(
         })
 }
 
-/// text element が推定表の矩形内にあるか判定する。
-fn text_element_is_in_table(text: &ParsedTextElement, table: &PositionedTable) -> bool {
+/// 同じ表示座標系で、文字の中心が推定表の矩形内にあるか判定する。
+fn text_element_is_in_table(
+    _parsed: &ParsedDocument,
+    text: &ParsedTextElement,
+    table: &PositionedTable,
+) -> bool {
     #[cfg(test)]
     page_body_layout_tests::record_table_visit();
     if text.page != table.page {
