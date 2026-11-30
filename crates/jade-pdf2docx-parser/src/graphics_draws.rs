@@ -169,7 +169,7 @@ pub(super) fn append_filtered(
             dash_operand = None;
             continue;
         };
-        if let Some(number) = crate::page_attributes::number_value(word) {
+        if let Some(number) = crate::syntax::number_word(word) {
             if count == 6 {
                 operands.copy_within(1..6, 0);
                 count = 5;

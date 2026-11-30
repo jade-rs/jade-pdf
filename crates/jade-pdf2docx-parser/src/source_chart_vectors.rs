@@ -396,10 +396,17 @@ fn scan(
         if budget.is_stopped() {
             return None;
         }
+        let number = match token {
+            Token::Word(word) => crate::syntax::number_word(word),
+            _ => None,
+        };
         let word = match token {
-            Token::Word(word) if crate::page_attributes::number_value(word).is_none() => word,
+            Token::Word(word) if number.is_none() => word,
             _ => {
-                let Some(value) = drawing_operand(&mut lexer, token, span.start) else {
+                let value = number
+                    .map(Operand::Number)
+                    .or_else(|| drawing_operand(&mut lexer, token, span.start));
+                let Some(value) = value else {
                     output.truncate(output_start);
                     return Some(());
                 };

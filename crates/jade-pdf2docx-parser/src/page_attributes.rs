@@ -282,15 +282,10 @@ pub(crate) fn number_value(value: &[u8]) -> Option<f32> {
     let Token::Word(word) = lexer.next()? else {
         return None;
     };
-    if lexer.next().is_some()
-        || !word
-            .iter()
-            .all(|byte| byte.is_ascii_digit() || matches!(*byte, b'+' | b'-' | b'.'))
-    {
+    if lexer.next().is_some() {
         return None;
     }
-    let number = std::str::from_utf8(word).ok()?.parse::<f32>().ok()?;
-    number.is_finite().then_some(number)
+    crate::syntax::number_word(word)
 }
 
 /// 検証済み Resource の位置から、payload を複製せず辞書を読む。
