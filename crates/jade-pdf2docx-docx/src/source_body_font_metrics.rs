@@ -3,18 +3,33 @@ use ttf_parser::{Face, Permissions, Tag};
 
 /// 通常のTrueTypeで、hhea・typo・Winが同じ一emを表すgapなしfaceだけを返す。
 pub(super) fn read(bytes: &[u8]) -> Option<Face<'_>> {
-    super::source_cell_font_metrics::validated_tables(bytes)?;
+    let tables = super::source_cell_font_metrics::validated_tables(bytes)?;
+    // 追加のbaseline・bitmap・layout機構を推測せず、通常の輪郭とhint用tableだけを使う。
+    if tables.iter().any(|(tag, _)| {
+        !matches!(
+            tag,
+            b"head"
+                | b"hhea"
+                | b"maxp"
+                | b"OS/2"
+                | b"hmtx"
+                | b"cmap"
+                | b"loca"
+                | b"glyf"
+                | b"name"
+                | b"post"
+                | b"gasp"
+                | b"fpgm"
+                | b"prep"
+                | b"cvt "
+                | b"DSIG"
+                | b"FFTM"
+        )
+    }) {
+        return None;
+    }
     let face = Face::parse(bytes, 0).ok()?;
     let raw = face.raw_face();
-    for tag in [
-        b"CFF ", b"CFF2", b"GSUB", b"GPOS", b"GDEF", b"kern", b"kerx", b"morx", b"mort", b"fvar",
-        b"gvar", b"HVAR", b"MVAR", b"VVAR", b"avar", b"cvar", b"VDMX", b"COLR", b"CPAL", b"CBDT",
-        b"CBLC", b"sbix", b"SVG ",
-    ] {
-        if raw.table(Tag::from_bytes(tag)).is_some() {
-            return None;
-        }
-    }
     raw.table(Tag::from_bytes(b"glyf"))?;
     raw.table(Tag::from_bytes(b"loca"))?;
     let h = raw.table(Tag::from_bytes(b"hhea"))?;
