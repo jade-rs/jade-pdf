@@ -251,7 +251,7 @@ pub fn parse_pdf_for_word(
     parse_file(path, options, true, false).map(|(parsed, _)| parsed)
 }
 
-/// ファイルをWord用に解析し、原本で確認した水平和文の明示字間も返す。
+/// ファイルをWord用に解析し、原本で確認した明示字間とフォーム欄の横位置も返す。
 pub fn parse_pdf_for_word_with_spacing(
     path: &Path,
     options: &ParseOptions,
@@ -305,7 +305,7 @@ pub fn parse_pdf_bytes_for_word(
     parse_bytes(path.into(), bytes, options, true, false).map(|(parsed, _)| parsed)
 }
 
-/// メモリ入力をWord用に解析し、原本で確認した水平和文の明示字間も返す。
+/// メモリ入力をWord用に解析し、原本で確認した明示字間とフォーム欄の横位置も返す。
 pub fn parse_pdf_bytes_for_word_with_spacing(
     path: impl Into<PathBuf>,
     bytes: &[u8],
@@ -340,8 +340,8 @@ fn parse_pdf_bytes_with_widget_text(
     limits: &ParseLimits,
     budget: &DecodeBudget,
 ) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
-    let (mut parsed, _, spacing) = parse_pdf_bytes_with_viewports(path, bytes, limits, budget)?;
-    crate::source_widget_text::append(budget, &mut parsed)?;
+    let (mut parsed, _, mut spacing) = parse_pdf_bytes_with_viewports(path, bytes, limits, budget)?;
+    crate::source_widget_text::append(budget, &mut parsed, &mut spacing)?;
     Ok((parsed, spacing))
 }
 

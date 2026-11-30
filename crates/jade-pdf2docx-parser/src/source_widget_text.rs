@@ -1,6 +1,7 @@
 //! appearanceを持たない表示用のtext widgetを、Wordで編集できる文字へ戻す。
 use crate::{
     ParseError, ParseLimits, ParsedBounds, ParsedDocument, ParsedTextElement,
+    SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
     decode::DecodeBudget,
     metadata::{self, ArrayValues},
     metadata_workspace,
@@ -21,6 +22,8 @@ pub(crate) struct Widget {
     text: ParsedTextElement,
     /// 同じページの既存本文と照合するwidget領域。
     rect: ParsedBounds,
+    /// Wordのタブで保持する、欄内の可視文字位置。
+    anchor: SourceWidgetAnchor,
 }
 
 impl<'a> Form<'a> {
@@ -146,14 +149,23 @@ impl<'a> Form<'a> {
         let raw_da = resolve(objects, raw_da)?;
         let da = crate::text::pdf_string_bytes(budget, raw_da)?;
         let style = Appearance::read(objects, self.dictionary, annotation, &da)?;
-        let align = flags(annotation, b"Q")?;
+        let alignment = match flags(annotation, b"Q")? {
+            0 => SourceWidgetAlignment::Left,
+            1 => SourceWidgetAlignment::Center,
+            2 => SourceWidgetAlignment::Right,
+            _ => return None,
+        };
         let height = rect.y1 - rect.y0;
         let padding = 2.;
-        let inset = if align == 1 { 2. * padding } else { padding };
+        let inset = if alignment == SourceWidgetAlignment::Center {
+            2. * padding
+        } else {
+            padding
+        };
         let available = rect.x1 - rect.x0 - inset;
         let (end, width) = style.visible_prefix(&value, available);
         // 左揃えで欄からはみ出す末尾は、欄の内側にある字だけを保持する。
-        if height < style.size || (end < value.len() && align != 0) {
+        if height < style.size || (end < value.len() && alignment != SourceWidgetAlignment::Left) {
             return None;
         }
         value.truncate(end);
@@ -162,18 +174,26 @@ impl<'a> Form<'a> {
         }
         let free = available - width;
         let x0 = rect.x0
-            + match align {
-                0 => padding,
-                1 => padding + free * 0.5,
-                2 => free,
-                _ => return None,
+            + match alignment {
+                SourceWidgetAlignment::Left => padding,
+                SourceWidgetAlignment::Center => padding + free * 0.5,
+                SourceWidgetAlignment::Right => free,
             };
         let y0 = rect.y0 + (height - style.size) * 0.5;
         let baseline = y0 + style.size * 0.2;
+        let leading = value.len() - value.trim_start().len();
+        let left = x0 + style.visible_prefix(&value[..leading], f32::INFINITY).1;
+        let right = left + style.visible_prefix(value.trim(), f32::INFINITY).1;
         let font_name = crate::text_result_storage::copy(budget, Some(style.font.name()))?;
         let color = rgb(budget, style.color)?;
         Some(Widget {
             rect,
+            anchor: SourceWidgetAnchor {
+                left,
+                right,
+                baseline,
+                alignment,
+            },
             text: ParsedTextElement {
                 page,
                 text: value,
@@ -458,7 +478,11 @@ fn rgb(budget: &DecodeBudget, color: [f32; 3]) -> Option<String> {
 }
 
 /// 同じ欄に既に描画された同値を避け、別の場所にある同じ文言は保持する。
-pub(crate) fn append(budget: &DecodeBudget, parsed: &mut ParsedDocument) -> Result<(), ParseError> {
+pub(crate) fn append(
+    budget: &DecodeBudget,
+    parsed: &mut ParsedDocument,
+    spacing: &mut SourceCharacterSpacing,
+) -> Result<(), ParseError> {
     let widgets = budget.take_widget_text();
     if widgets.is_empty() {
         return Ok(());
@@ -477,12 +501,17 @@ pub(crate) fn append(budget: &DecodeBudget, parsed: &mut ParsedDocument) -> Resu
                 .take_while(|value| (value.page, value.text.trim()) == key)
                 .any(|value| inside(value.bounds, widget.rect));
             if !present {
+                if budget.capture_character_spacing {
+                    spacing.push_widget_anchor(budget, &widget.text, widget.anchor);
+                    budget.check()?;
+                }
                 added.push(widget.text);
             }
         }
         added
     };
     if !added.is_empty() {
+        spacing.sort_widget_anchors();
         crate::text_result_storage::append(budget, &mut parsed.text_elements, added);
         budget.check()?;
         parsed.text_preview =

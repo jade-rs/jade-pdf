@@ -59,7 +59,7 @@ pub(crate) fn parse_pdf_with_source_spacing(
         None
     };
     let bytes = normalized.as_deref().unwrap_or(bytes);
-    let (mut parsed, viewports, spacing) = if normalized.is_some() {
+    let (mut parsed, viewports, mut spacing) = if normalized.is_some() {
         parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget)?
     } else {
         initial?
@@ -68,7 +68,7 @@ pub(crate) fn parse_pdf_with_source_spacing(
     let needs_text = needs_pdfium_text_extraction(decode_budget, bytes, &parsed);
     decode_budget.check()?;
     if !needs_text {
-        crate::source_widget_text::append(decode_budget, &mut parsed)?;
+        crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;
         return Ok((parsed, spacing));
     }
     let needs_type3 = !decode_budget.is_pdf20()
@@ -232,7 +232,7 @@ pub(crate) fn parse_pdf_with_source_spacing(
     let normalized = normalized.ok_or_else(|| pdfium_error(path, "preview allocation failed"))?;
     apply_pdfium_text(decode_budget, &mut parsed, normalized, text_elements)?;
     decode_budget.check()?;
-    crate::source_widget_text::append(decode_budget, &mut parsed)?;
+    crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;
     Ok((parsed, spacing))
 }
 
