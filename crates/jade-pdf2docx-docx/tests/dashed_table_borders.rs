@@ -108,3 +108,29 @@ fn empty_box_does_not_duplicate_text_from_the_opposite_side_of_the_page() {
     assert!(xml.contains("<w:tbl>"));
     assert_eq!(xml.matches(">MirrorOnly</w:t>").count(), 1);
 }
+
+/// 座標変換から得た縦横の線幅を、直接指定したWordセル罫線と照合する。
+#[test]
+fn transformed_frame_matches_explicit_vertical_and_horizontal_widths() {
+    let direct = "2.25 w 72.25 590.25 m 272.25 590.25 l S 72.25 650.25 m 272.25 650.25 l S
+        1.5 w 72.25 590.25 m 72.25 650.25 l S 272.25 590.25 m 272.25 650.25 l S";
+    let transformed = "q 2 0 0 3 72.25 590.25 cm 0.75 w 0 0 m 100 0 l S 0 20 m 100 20 l S
+        0 0 m 0 20 l S 100 0 m 100 20 l S Q";
+    let inner = "0.5 w 171.75 590.25 m 171.75 650.25 l S 72.25 620.75 m 272.25 620.75 l S
+        BT /F1 10 Tf 82 633 Td (Alpha) Tj ET BT /F1 10 Tf 82 603 Td (Beta) Tj ET
+        BT /F1 10 Tf 182 603 Td (Control) Tj ET";
+    let convert = |frame| {
+        let source = support::pdf_builders::pdf_with_page_resources(
+            &format!("{frame} {inner}"),
+            true,
+            612,
+            792,
+            "",
+        );
+        document_from_pdf(&source)
+    };
+    let expected = convert(direct);
+    assert!(expected.contains("<w:left w:val=\"single\" w:sz=\"12\""));
+    assert!(expected.contains("<w:top w:val=\"single\" w:sz=\"18\""));
+    assert_eq!(convert(transformed), expected);
+}
