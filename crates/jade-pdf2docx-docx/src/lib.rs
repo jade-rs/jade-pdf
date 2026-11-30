@@ -110,6 +110,7 @@ mod package;
 mod page_chrome;
 mod page_chrome_anchor;
 mod paragraph_anchor;
+mod repeated_body_fields;
 mod section_chrome_package;
 mod separated_box_table;
 mod source_column_tabs;
@@ -1256,6 +1257,25 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         })
         .zip(source_page.filter(|source| source.rotation.rem_euclid(360) == 0))
         .and_then(|(margin, source)| terminal_body_gap::correction(&blocks, source.height, margin));
+    let mut field_rows = page_width
+        .filter(|_| {
+            block_count >= 8
+                && terminal_gap.is_none()
+                && text_column_layout.is_none()
+                && anchored_images.is_empty()
+                && !page.has_charts
+                && !anchor_chart
+                && leading_section_end.is_none()
+                && section_refs.page_end.is_none()
+                && blocks
+                    .iter()
+                    .all(|block| matches!(block, StructuredBlock::Paragraph { .. }))
+        })
+        .map(|width| repeated_body_fields::select(&blocks, origin_x, width))
+        .unwrap_or_default()
+        .into_iter()
+        .peekable();
+    let mut pending_field: Option<(repeated_body_fields::Row, StructuredTextLine, u32)> = None;
     let gap_after_block = blocks
         .iter()
         .enumerate()
@@ -1303,6 +1323,17 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 tabs,
                 ..
             } => {
+                if let Some((row, label, before)) = pending_field.take() {
+                    container = container.add_structured_table(row.table(&label, &line, before));
+                    previous_line = Some(line);
+                    continue;
+                }
+                if let Some(row) = field_rows.next_if(|row| row.index == block_index) {
+                    let before =
+                        pdf_vertical_blank_gap_twips(previous_line.as_ref(), &line).unwrap_or(0);
+                    pending_field = Some((row, line, before));
+                    continue;
+                }
                 if (block_index != 0 || page.positioned_report)
                     && let Some(paragraphs) = source_chart_page.and_then(|source| {
                         source_chart_labels::paragraphs(&line, source).or_else(|| {

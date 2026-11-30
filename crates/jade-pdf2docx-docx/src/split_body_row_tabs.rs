@@ -53,7 +53,7 @@ impl Baseline {
     }
 
     /// 全断片を合わせた基線差を確認し、隣接する差だけの連鎖を防ぐ。
-    fn join(self, other: Self) -> Option<Self> {
+    pub(super) fn join(self, other: Self) -> Option<Self> {
         let low = self.low.min(other.low);
         let high = self.high.max(other.high);
         (high - low <= 0.5).then_some(Self { low, high })
