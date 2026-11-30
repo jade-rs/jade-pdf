@@ -215,6 +215,7 @@ fn text_elements_discard_partial_results_when_stopped() {
             &mut Default::default(),
             0,
             b"BT /F 12 Tf (first) Tj ET q BT (last) Tj ET Q",
+            &[],
             &names,
             &names,
             &cmaps,

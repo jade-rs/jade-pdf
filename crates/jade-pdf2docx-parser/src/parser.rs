@@ -489,15 +489,22 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     decode_budget.check()?;
     let mut quality = QualityReport::default();
     crate::page_geometry_diagnostics::collect(decode_budget, page_count, &pages, &mut quality)?;
-    let (mut graphics, mut source_diagonals, chart_vectors) =
-        extract_graphics_and_diagonals_with_resources(
-            decode_budget,
-            &bytes,
-            &tree_source,
-            &page_viewports,
-        );
+    let (
+        mut graphics,
+        mut source_diagonals,
+        source_chart_vectors::Collection {
+            paths: chart_vectors,
+            label_grids,
+        },
+    ) = extract_graphics_and_diagonals_with_resources(
+        decode_budget,
+        &bytes,
+        &tree_source,
+        &page_viewports,
+    );
     decode_budget.check()?;
     let mut pending = crate::source_character_spacing::Pending::default();
+    pending.chart_grids = label_grids;
     let mut text_elements = extract_text_elements_with_paint_resources(
         decode_budget,
         &bytes,
@@ -782,13 +789,21 @@ fn normalize_elements_to_page_viewports(
         viewport_for_page(viewports, text.page)
             .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
     };
-    if pending.entries.is_empty() {
+    if pending.entries.is_empty() && pending.chart_breaks.is_empty() {
         text_elements.retain_mut(normalize);
     } else {
         let mut entries = pending.entries.into_iter().peekable();
+        let mut breaks = pending.chart_breaks.into_iter().peekable();
         let mut index = 0;
+        let mut output_index = 0;
+        let mut previous_retained = false;
         text_elements.retain_mut(|text| {
             let retained = normalize(text);
+            if breaks.next_if_eq(&index).is_some() && retained && previous_retained {
+                let _ = spacing.add_chart_break(budget, output_index);
+            }
+            output_index += usize::from(retained);
+            previous_retained = retained;
             if let Some((_, value)) = entries.next_if(|&(element, _)| element == index)
                 && retained
             {
@@ -1020,25 +1035,25 @@ fn extract_graphics_and_diagonals_with_resources(
 ) -> (
     Vec<ParsedGraphicElement>,
     Vec<crate::ParsedSourceDiagonal>,
-    Vec<SourceChartPath>,
+    source_chart_vectors::Collection,
 ) {
     let mut segments = Vec::new();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
-            return (Vec::new(), Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Default::default());
         }
         extract_flate_streams(decode_budget, bytes)
     } else {
         streams
     };
     if stroked_rectangles::append(decode_budget, bytes, &streams, &mut segments).is_none() {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Default::default());
     }
     let mut diagonals = Vec::new();
     if source_diagonals::append(decode_budget, resource_source, &streams, &mut diagonals).is_none()
     {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Default::default());
     }
     let mut proof_page = None;
     let mut proof = None;
@@ -1066,15 +1081,15 @@ fn extract_graphics_and_diagonals_with_resources(
         )
         .is_none()
         {
-            return (Vec::new(), Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Default::default());
         }
         offset = match offset.checked_add(stream.len()) {
             Some(offset) => offset,
-            None => return (Vec::new(), Vec::new(), Vec::new()),
+            None => return (Vec::new(), Vec::new(), Default::default()),
         };
     }
     if decode_budget.is_stopped() {
-        return (Vec::new(), Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Default::default());
     }
     let graphics = merge_axis_aligned_segments(segments);
     let vectors = if decode_budget.capture_character_spacing {
@@ -1087,7 +1102,7 @@ fn extract_graphics_and_diagonals_with_resources(
         )
         .unwrap_or_default()
     } else {
-        Vec::new()
+        Default::default()
     };
     (graphics, diagonals, vectors)
 }
@@ -1142,6 +1157,7 @@ fn extract_text_elements_with_paint_resources(
     let mut alpha_resolver = alpha_objects
         .as_ref()
         .map(|objects| crate::resource_resolver::ResourceResolver::new(objects, decode_budget));
+    let chart_grids = std::mem::take(&mut pending.chart_grids);
     for (page, stream) in &streams {
         let page = *page;
         let page_resources = page_font_resources.get(page);
@@ -1155,11 +1171,13 @@ fn extract_text_elements_with_paint_resources(
             .map(|resources| &resources.cmaps as &dyn crate::metadata_map::Lookup<ToUnicodeCMap>)
             .unwrap_or(&font_cmaps);
         pending.offset = elements.len();
+        let page_chart_grids = source_chart_vectors::label_grids_for_page(&chart_grids, page);
         let mut texts = extract_text_elements_from_content_stream(
             decode_budget,
             pending,
             page,
             &stream,
+            page_chart_grids,
             page_font_names,
             page_font_encodings,
             page_font_cmaps,
@@ -1358,6 +1376,7 @@ fn extract_form_text_elements(
                 pending,
                 page,
                 content,
+                &[],
                 &fonts.base_fonts,
                 &fonts.encodings,
                 &fonts.cmaps,
@@ -2812,6 +2831,7 @@ fn extract_text_elements_from_content_stream(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
+    chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
     font_cmaps: &dyn crate::metadata_map::Lookup<ToUnicodeCMap>,
@@ -2827,6 +2847,7 @@ fn extract_text_elements_from_content_stream(
         pending,
         page,
         content,
+        chart_grids,
         font_names,
         font_encodings,
         font_cmaps,
@@ -2852,6 +2873,7 @@ fn extract_text_elements_with_matrices<'clip>(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
+    chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
     font_cmaps: &dyn crate::metadata_map::Lookup<ToUnicodeCMap>,
@@ -3109,6 +3131,33 @@ fn extract_text_elements_with_matrices<'clip>(
                     && previous.font_name.as_deref() == font_name
                     && previous.fill_color == state.color
             });
+        let chart_break = !chart_grids.is_empty()
+            && !positioned
+            && !last_positioned
+            && measured
+            && last_measured
+            && last_sequence == Some(sequence)
+            && page_matrix
+                .zip(last_draw)
+                .and_then(|(current, (last_begin, matrix, width))| {
+                    (last_begin == begin)
+                        .then(|| crate::text_draws::gap(matrix, width, current))
+                        .flatten()
+                })
+                .zip(elements.last())
+                .zip(bounds.zip(source_baseline))
+                .is_some_and(|((gap, previous), (right, baseline))| {
+                    source_chart_text::separates(
+                        chart_grids,
+                        previous.bounds,
+                        right,
+                        baseline,
+                        gap / state.size * font_size,
+                        font_size,
+                    ) && !previous.text.trim().is_empty()
+                        && !text.trim().is_empty()
+                });
+        let merge = merge && !chart_break;
         if state.rendering.paints_with_alpha(
             state
                 .font
@@ -3221,6 +3270,16 @@ fn extract_text_elements_with_matrices<'clip>(
                 {
                     return 0.;
                 }
+            }
+            if chart_break
+                && crate::metadata_workspace::try_push(
+                    budget,
+                    &mut pending.chart_breaks,
+                    pending.offset + elements.len() - 1,
+                )
+                .is_none()
+            {
+                return 0.;
             }
             if budget.capture_character_spacing
                 && (spacing.is_some() || merge && !pending.entries.is_empty())
@@ -5020,5 +5079,7 @@ startxref\n\
     }
 }
 
+#[path = "source_chart_text.rs"]
+mod source_chart_text;
 #[path = "source_chart_vectors.rs"]
 mod source_chart_vectors;
