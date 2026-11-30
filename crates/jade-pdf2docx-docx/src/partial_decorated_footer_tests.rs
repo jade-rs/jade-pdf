@@ -101,14 +101,14 @@ fn source(
 fn assert_selected(first: u32, count: usize, tail: usize, size: f32, baseline: f32) {
     let (parsed, pages) = source(first, count, tail, size, baseline);
     let plan = extract(&parsed, &pages);
-    for page in 0..count {
+    for (page, original) in pages.iter().enumerate().take(count) {
         let footer = plan
             .page(page)
             .footer
             .as_ref()
             .expect("verified prefix needs its own source footer");
         assert_eq!(
-            footer.line, pages[page].lines[1],
+            footer.line, original.lines[1],
             "ownership keeps the original line even when its em box is clipped"
         );
         assert_eq!(
