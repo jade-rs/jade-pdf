@@ -89,6 +89,14 @@ impl<'a> TableTextSource<'a> {
             .chain(borrowed.iter().map(std::borrow::Cow::Borrowed))
     }
 
+    /// 一つの描画に結合された原本断片の実測位置を照合する。
+    pub(super) fn measured_fragments<'b>(
+        &'b self,
+        text: &'b ParsedTextElement,
+    ) -> Option<&'b [ParsedTextElement]> {
+        self.character_spacing?.measured_text_fragments(text)
+    }
+
     /// 原本の描画順で、指定ページの空でない文字を返す。
     pub(super) fn nonempty_texts(
         &self,

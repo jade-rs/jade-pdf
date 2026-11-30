@@ -292,6 +292,38 @@ fn header_envelope_with_bottom_cover<'a>(
     envelope
 }
 
+/// 一本の本文縦線を持つ表は、最下段の別々の数値列に共通基線がある場合にだけ広げる。
+pub(super) fn has_aligned_body_values(
+    xs: &[i32],
+    ys: &[i32],
+    text: &native_table_text::TableTextSource<'_>,
+    page: usize,
+) -> bool {
+    let [bottom, body_top, ..] = ys else {
+        return false;
+    };
+    let mut values = text
+        .nonempty_texts(page)
+        .flat_map(|item| {
+            std::iter::once(item).chain(text.measured_fragments(item).into_iter().flatten())
+        })
+        .filter_map(|item| {
+            let baseline = item
+                .baseline_y
+                .filter(|y| *y > *bottom as f32 && *y < *body_top as f32)?;
+            if !source_numeric_table_pairs::decimal(&item.text) {
+                return None;
+            }
+            let column = source_numeric_table_pairs::column(item, xs)?;
+            (column > 0).then_some((baseline, column))
+        })
+        .collect::<Vec<_>>();
+    values.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    values
+        .windows(2)
+        .any(|pair| pair[0].1 != pair[1].1 && pair[1].0 - pair[0].0 <= 0.05)
+}
+
 /// NaN・無限大・整数範囲外の値を列座標へ飽和変換しない。
 fn coordinate(value: f32) -> Option<i32> {
     let rounded = f64::from(value).round();
