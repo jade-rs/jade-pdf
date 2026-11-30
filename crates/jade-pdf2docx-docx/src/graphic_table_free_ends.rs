@@ -8,6 +8,27 @@ pub(super) fn has_unanchored_column(
     vertical: &[ParsedBounds],
     horizontal: &[ParsedBounds],
 ) -> bool {
+    check(xs, ys, vertical, horizontal, false)
+}
+
+/// 横線の共通端点で確認した開いた表だけ、同じ行帯内の列線の中断を許す。
+pub(super) fn has_unanchored_open_side_column(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+) -> bool {
+    check(xs, ys, vertical, horizontal, true)
+}
+
+/// 列全体を覆う線分の証拠がない場合は、既存の自由端検査を維持する。
+fn check(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+    allow_band_interruptions: bool,
+) -> bool {
     if xs.len() < 3 || ys.len() < 2 {
         return false;
     }
@@ -15,6 +36,13 @@ pub(super) fn has_unanchored_column(
     let top = ys[ys.len() - 1] as f32;
     let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
     xs[1..xs.len() - 1].iter().any(|&x| {
+        if allow_band_interruptions {
+            match interruption(x, ys, vertical, tolerance) {
+                Interruption::WithinBand => return false,
+                Interruption::CrossesRow => return true,
+                Interruption::None => {}
+            }
+        }
         vertical.iter().any(|line| {
             if (line.x0 - x as f32).abs() > 1. || line.y1 < bottom || line.y0 > top {
                 return false;
@@ -55,6 +83,63 @@ pub(super) fn has_unanchored_column(
             })
         })
     })
+}
+
+/// 上下端へ達する同一直線の線分間に、物理行の境界を横切る欠落があるか。
+enum Interruption {
+    /// 同じ列の上下端を結ぶ独立した線分の根拠がない。
+    None,
+    /// 全ての欠落が一つずつの行帯の内側に収まる。
+    WithinBand,
+    /// 少なくとも一つの欠落が行の境界に達する。
+    CrossesRow,
+}
+
+/// 外側に接続した実線分の和集合を調べ、離れた棒や横線をまたぐ穴を列線にしない。
+fn interruption(x: i32, ys: &[i32], vertical: &[ParsedBounds], tolerance: f32) -> Interruption {
+    let bottom = ys[0] as f32;
+    let top = ys[ys.len() - 1] as f32;
+    let mut intervals = vertical
+        .iter()
+        .filter(|line| {
+            [line.x0, line.y0, line.x1, line.y1]
+                .into_iter()
+                .all(f32::is_finite)
+                && (line.x0 - x as f32).abs() <= 1.
+                && line.y0 < line.y1
+                && line.y0 < top
+                && line.y1 > bottom
+        })
+        .map(|line| (line.y0.max(bottom), line.y1.min(top)))
+        .collect::<Vec<_>>();
+    if intervals.len() < 2 {
+        return Interruption::None;
+    }
+    intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if intervals[0].0 > bottom + tolerance
+        || !intervals.iter().any(|line| line.1 >= top - tolerance)
+    {
+        return Interruption::None;
+    }
+    let mut end = intervals[0].1;
+    let mut interrupted = false;
+    for &(next, upper) in &intervals[1..] {
+        if next > end + tolerance {
+            if !ys
+                .windows(2)
+                .any(|band| end > band[0] as f32 + tolerance && next < band[1] as f32 - tolerance)
+            {
+                return Interruption::CrossesRow;
+            }
+            interrupted = true;
+        }
+        end = end.max(upper);
+    }
+    if interrupted {
+        Interruption::WithinBand
+    } else {
+        Interruption::None
+    }
 }
 
 #[cfg(test)]

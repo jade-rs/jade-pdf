@@ -5427,10 +5427,15 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let allow_top_origin_text_y = !horizontal_only
         && grid_accepts_top_origin_text_y(parsed, page, &ys)
         && !text_directly_intersects_grid(parsed, page, &xs, &ys);
+    let has_unanchored_column = if has_open_side_columns {
+        graphic_table_free_ends::has_unanchored_open_side_column(&xs, &ys, &vertical, &horizontal)
+    } else {
+        graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
+    };
     if xs.len() < 2
         || ys.len() < 2
         || (!unruled_labels
-            && (graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
+            && (has_unanchored_column
                 || (!horizontal_only
                     && !has_grid_lines(&page_graphics, &xs, &ys)
                     && !has_partial_grid_lines(&page_graphics, &xs, &ys)
