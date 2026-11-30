@@ -50,7 +50,12 @@ pub(super) fn resample_gray(
         return None;
     }
     budget.check_image_pixels(dst_width, dst_height)?;
-    let mut resized = budget.image_vector(dst_width.checked_mul(dst_height)? as usize)?;
+    let len = dst_width.checked_mul(dst_height)? as usize;
+    let mut resized = budget.image_vector(len)?;
+    if src_width == dst_width && src_height == dst_height {
+        resized.extend_from_slice(&gray[..len]);
+        return Some(resized);
+    }
     for y in 0..dst_height {
         let src_y = u64::from(y) * u64::from(src_height) / u64::from(dst_height);
         for x in 0..dst_width {
