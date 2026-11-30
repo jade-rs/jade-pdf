@@ -103,7 +103,8 @@ fn unrepresentable_page_offsets_keep_existing_flow() {
         image.bounds.x0 = 170_000. + index as f32 * 100.;
         image.bounds.x1 = image.bounds.x0 + 48.;
     }
-    assert!(crate::source_image_rows::select(&parsed, 0, &[], false).is_empty());
+    let source = crate::source_image_rows::Source::new(&parsed);
+    assert!(crate::source_image_rows::select(&source, 0, &[], false).is_empty());
 }
 
 /// 回転page・切断された矩形・不一致の表示寸法・本文重なりをcanvasと推測しない。
@@ -150,4 +151,40 @@ fn unresolved_inline_image_keeps_isolated_images_in_flow() {
     let (xml, _) = package_source(parsed);
     assert_eq!(xml.matches("<wp:anchor ").count(), 2);
     assert_eq!(xml.matches("<wp:inline ").count(), 2);
+}
+
+/// 本文二行と同じ高さに、指定の左端を持つ一画像を置く。
+fn single_image_at(x: f32) -> ParsedDocument {
+    let mut parsed = image_row();
+    parsed.image_elements.truncate(1);
+    parsed.image_elements[0].bounds = ParsedBounds {
+        x0: x,
+        y0: 662.,
+        x1: x + 48.,
+        y1: 710.,
+    };
+    parsed
+}
+
+/// 見出しの横にある一画像を本文flowへ積まず、原本のページ座標へ置く。
+#[test]
+fn single_image_beside_multiple_lines_uses_a_page_anchor() {
+    let (xml, _) = package_source(single_image_at(380.));
+    assert_eq!(xml.matches("<wp:anchor ").count(), 1);
+    assert_eq!(xml.matches("<wp:inline ").count(), 0);
+    assert!(
+        xml.contains("<wp:positionH relativeFrom=\"page\"><wp:posOffset>4826000</wp:posOffset>")
+    );
+    assert!(
+        xml.contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1041400</wp:posOffset>")
+    );
+    assert!(xml.contains("PAGEA LEFT 1") && xml.contains("PAGEA LEFT 2"));
+}
+
+/// 原本の文字領域に重なる一画像は、配置順を変えずに本文中へ置く。
+#[test]
+fn single_image_overlapping_source_text_keeps_inline_flow() {
+    let (xml, _) = package_source(single_image_at(100.));
+    assert_eq!(xml.matches("<wp:anchor ").count(), 0);
+    assert_eq!(xml.matches("<wp:inline ").count(), 1);
 }
