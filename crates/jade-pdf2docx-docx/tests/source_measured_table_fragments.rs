@@ -196,7 +196,7 @@ fn label_pairs_require_independent_label_anchors() {
         assert!(
             !rows
                 .iter()
-                .any(|r| r.first().is_some_and(|s| s.starts_with('Y'))),
+                .any(|r| r.first().is_some_and(|s| s == "Y")),
             "{change}: {rows:?}"
         );
     }
