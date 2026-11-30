@@ -69,7 +69,7 @@ fn scan(
             Token::Name(name) if matches!(mode, Mode::Font) => {
                 let mut ahead = lexer.clone();
                 if let Some(Token::Word(size)) = ahead.next()
-                    && crate::page_attributes::number_value(size).is_some()
+                    && crate::syntax::number_word(size).is_some()
                     && matches!(ahead.next(), Some(Token::Word(b"Tf")))
                 {
                     font = Some(crate::metadata_names::resource_name(budget, name)?);

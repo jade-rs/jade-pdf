@@ -10,8 +10,22 @@ use std::{
 pub(crate) struct ToUnicodeCMap {
     /// 非空mapの共有保存領域。空mapはheapを使わず静的領域を参照する。
     data: Option<Arc<ToUnicodeCMapData>>,
-    /// ToUnicode不在時に検証した、Font局所の登録CID対応。
-    registered: Option<crate::registered_cid::Collection>,
+    /// 完成済みCMapまたはFont局所の登録CID表の復号方法。
+    decoding: Decoding,
+}
+
+/// 通常の四byte以内のcode幅は、共有CMapから参照するたびに再集計しない。
+#[derive(Debug, Clone, Copy, Default)]
+enum Decoding {
+    /// 長いcodeを含む互換入力は既存の幅一覧で扱う。
+    #[default]
+    Wide,
+    /// bit 0～7がhex一桁～八桁の幅を表す。
+    Compact(u8),
+    /// 下位範囲の桁幅を誤記した ToUnicode を、確認済み Identity-H の2byteで読む。
+    IdentityTwoByte,
+    /// ToUnicode不在時に検証したFont局所の登録CID対応。
+    Registered(crate::registered_cid::Collection),
 }
 
 /// ToUnicode CMap の構築中だけ変更できる lookup 情報。
@@ -112,13 +126,55 @@ impl ToUnicodeCMap {
     pub(crate) fn for_registered(collection: crate::registered_cid::Collection) -> Self {
         Self {
             data: None,
-            registered: Some(collection),
+            decoding: Decoding::Registered(collection),
         }
     }
 
     /// 登録CID表を持つ場合だけ、二byte復号専用の情報を返す。
     pub(crate) fn registered(&self) -> Option<crate::registered_cid::Collection> {
-        self.registered
+        match self.decoding {
+            Decoding::Registered(collection) => Some(collection),
+            _ => None,
+        }
+    }
+
+    /// 固定領域のcode幅で復号できる場合だけその集合を返す。
+    pub(super) fn short_width_mask(&self) -> Option<u8> {
+        match self.decoding {
+            Decoding::Compact(mask) => Some(mask),
+            Decoding::IdentityTwoByte => Some(1 << 3),
+            _ => None,
+        }
+    }
+
+    /// 全明示対応が2byteで下位範囲だけ幅を誤記した場合、Font固有の復号方法を選ぶ。
+    pub(crate) fn with_identity_code_space(mut self, is_identity_h: impl FnOnce() -> bool) -> Self {
+        if matches!(
+            self.code_space_ranges.as_slice(),
+            [
+                CodeSpaceRange {
+                    width: 2,
+                    start: 0,
+                    end: 0xff,
+                },
+                CodeSpaceRange {
+                    width: 4,
+                    start: 0x100,
+                    end: 0xffff,
+                },
+            ]
+        ) && self
+            .mappings
+            .keys()
+            .next()
+            .is_some_and(|key| key.starts_with("00"))
+            && is_identity_h()
+            && self.mappings.keys().all(|key| key.len() == 4)
+        {
+            // 共有map本体は変更せず、同じstreamを使う他のFontへこの例外を広げない。
+            self.decoding = Decoding::IdentityTwoByte;
+        }
+        self
     }
     /// 完成 map の保存領域を共有しているか検査する。
     #[cfg(test)]
@@ -128,7 +184,7 @@ impl ToUnicodeCMap {
 
     /// CMap に文字対応が無いか返す。
     pub(crate) fn is_empty(&self) -> bool {
-        self.registered.is_none() && self.mappings.is_empty()
+        self.registered().is_none() && self.mappings.is_empty()
     }
 
     /// 単byte codeの許可範囲内の明示文字列を、非BMP・複数文字も保持して借用する。
@@ -160,7 +216,7 @@ impl ToUnicodeCMap {
 
     /// 明示map全体が許可済み単byteと単一BMP scalarだけか確認し、部分修復を防ぐ。
     pub(crate) fn is_complete_byte_bmp_mapping(&self) -> bool {
-        self.registered.is_none()
+        self.registered().is_none()
             && !self.mappings.is_empty()
             && self.mappings.entries.len() <= 256
             && self.mappings.iter().all(|(key, value)| {
@@ -193,7 +249,7 @@ impl ToUnicodeCMap {
     /// 明示WinAnsiの字形照合に限り、全宣言が同じ単byte ASCIIを指すか調べる。
     /// codespaceの有効性や文字lookupを変更・補完する根拠には使わない。
     pub(crate) fn declares_identity_ascii(&self) -> bool {
-        self.registered.is_none()
+        self.registered().is_none()
             && !self.mappings.is_empty()
             && self.mappings.entries.len() <= 95
             && self.mappings.iter().all(|(key, value)| {
@@ -211,6 +267,9 @@ impl ToUnicodeCMap {
 
     /// CID hex が code space で許可されているか返す。
     pub(super) fn key_is_allowed(&self, key: &str) -> bool {
+        if matches!(self.decoding, Decoding::IdentityTwoByte) {
+            return key.len() == 4;
+        }
         if self.code_space_ranges.is_empty() {
             return true;
         }
@@ -236,6 +295,16 @@ impl ToUnicodeCMap {
     }
 }
 
+/// ゼロ幅を除き、全幅がmaskで表せる場合だけ集合を作る。
+fn short_width_mask(widths: impl Iterator<Item = usize>) -> Option<u8> {
+    widths
+        .filter(|&width| width > 0)
+        .try_fold(0, |mask, width| {
+            let bit = u8::checked_shl(1, u32::try_from(width - 1).ok()?)?;
+            Some(mask | bit)
+        })
+}
+
 impl ToUnicodeCMapData {
     /// 整列・重複除去後に共有本体を予約し、停止時は部分結果を破棄する。
     pub(super) fn finish(mut self, budget: &DecodeBudget) -> ToUnicodeCMap {
@@ -252,9 +321,15 @@ impl ToUnicodeCMapData {
         if self.mappings.is_empty() && self.code_space_ranges.is_empty() {
             ToUnicodeCMap::default()
         } else {
+            // code spaceがあれば、その外のmappingは幅が一致しても採用しない。
+            let mask = if self.code_space_ranges.is_empty() {
+                short_width_mask(self.mappings.keys().map(String::len))
+            } else {
+                short_width_mask(self.code_space_ranges.iter().map(|range| range.width))
+            };
             ToUnicodeCMap {
                 data: budget.budgeted_arc(self),
-                registered: None,
+                decoding: mask.map_or(Decoding::Wide, Decoding::Compact),
             }
         }
     }

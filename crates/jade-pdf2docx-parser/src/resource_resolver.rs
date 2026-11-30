@@ -12,6 +12,16 @@ struct CacheEntry<'bytes> {
     resolved: Option<(&'bytes [u8], u32)>,
 }
 
+/// 最後に一意性と構文を検証したExtGState辞書。
+struct GraphicsState<'bytes> {
+    /// 辞書を選択したページのResources。
+    resources: &'bytes [u8],
+    /// 表に記録された名前。照合時にPDFの名前エスケープを復号する。
+    name: &'bytes [u8],
+    /// 参照を解決した、構文が完全な辞書。
+    dictionary: &'bytes [u8],
+}
+
 /// 不変な object index から resource 値を取り出す解析ローカルの resolver。
 pub(crate) struct ResourceResolver<'objects, 'bytes> {
     /// 最新の object 番号・世代と本文。
@@ -20,6 +30,16 @@ pub(crate) struct ResourceResolver<'objects, 'bytes> {
     budget: &'objects crate::decode::DecodeBudget,
     /// 参照済みの有効 object ごとの最終結果。成功も失敗も共有する。
     cache: Cache<CacheEntry<'bytes>>,
+    /// 線幅と不透明度が続けて同じ辞書を参照する際に表の再走査を避ける。
+    graphics_state: Option<GraphicsState<'bytes>>,
+    /// 構文を検証した直近のExtGState表。同じ表の別名を引いても再検証しない。
+    validated_state_table: Option<&'bytes [u8]>,
+    /// 回帰テストで数えるExtGState表の走査回数。
+    #[cfg(test)]
+    state_table_scans: usize,
+    /// 回帰テストで数えるExtGState表の構文検証回数。
+    #[cfg(test)]
+    state_table_validations: usize,
     /// 回帰テストで数える実 object lookup の回数。
     #[cfg(test)]
     object_reads: usize,
@@ -40,9 +60,83 @@ impl<'objects, 'bytes> ResourceResolver<'objects, 'bytes> {
             objects,
             budget,
             cache: Cache::default(),
+            graphics_state: None,
+            validated_state_table: None,
+            #[cfg(test)]
+            state_table_scans: 0,
+            #[cfg(test)]
+            state_table_validations: 0,
             #[cfg(test)]
             object_reads: 0,
         }
+    }
+
+    /// 所属ページと名前が一致する、検証済みのExtGState辞書だけを再利用する。
+    pub(crate) fn cached_graphics_state(
+        &self,
+        resources: &'bytes [u8],
+        name: &[u8],
+    ) -> Option<&'bytes [u8]> {
+        let state = self.graphics_state.as_ref()?;
+        (!self.budget.is_stopped()
+            && std::ptr::eq(state.resources, resources)
+            && crate::metadata_names::same_resource_name(state.name, name))
+        .then_some(state.dictionary)
+    }
+
+    /// 所属する表で一意に解決したExtGState辞書を返す。
+    pub(crate) fn graphics_state(
+        &mut self,
+        budget: &crate::decode::DecodeBudget,
+        resources: &'bytes [u8],
+        table: &'bytes [u8],
+        name: &[u8],
+    ) -> Option<&'bytes [u8]> {
+        if budget.is_stopped() {
+            return None;
+        }
+        if let Some(dictionary) = self.cached_graphics_state(resources, name) {
+            return Some(dictionary);
+        }
+        #[cfg(test)]
+        {
+            self.state_table_scans += 1;
+        }
+        if self
+            .validated_state_table
+            .is_none_or(|validated| !std::ptr::eq(validated, table))
+        {
+            #[cfg(test)]
+            {
+                self.state_table_validations += 1;
+            }
+            if !metadata::dictionary_entries_complete(table) {
+                return None;
+            }
+            self.validated_state_table = Some(table);
+        }
+        let mut selected = None;
+        for (key, value) in metadata::entries(table)? {
+            if budget.is_stopped() {
+                return None;
+            }
+            if crate::metadata_names::same_resource_name(key, name)
+                && selected.replace((key, value)).is_some()
+            {
+                return None;
+            }
+        }
+        let (name, value) = selected?;
+        let (dictionary, _) = self.resolve(value)?;
+        if !metadata::dictionary_entries_complete(dictionary) {
+            return None;
+        }
+        self.graphics_state = Some(GraphicsState {
+            resources,
+            name,
+            dictionary,
+        });
+        Some(dictionary)
     }
 
     /// 最終値と間接 object 番号を返し、共有 prefix と循環を再走査しない。
@@ -104,6 +198,67 @@ impl<'objects, 'bytes> ResourceResolver<'objects, 'bytes> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// 同じ表の名前だけを再利用し、別の表や重複名と混同しない。
+    #[test]
+    fn graphics_state_lookup_is_reused_only_in_its_validated_table() {
+        let objects = Objects::from([(1, (0, b"<< /LW 3 >>".as_slice()))]);
+        let budget = crate::decode::DecodeBudget::default();
+        let mut resolver = ResourceResolver::new(&objects, &budget);
+        let first = b"<< /ExtGState << /S 1 0 R >> >>";
+        let second = b"<< /ExtGState << /S << /LW 6 >> >> >>";
+        let ambiguous = b"<< /ExtGState << /S 1 0 R /#53 << /LW 9 >> >> >>";
+        let table = |resources| metadata::value(resources, b"ExtGState").unwrap();
+        for name in [b"S".as_slice(), b"#53"] {
+            assert_eq!(
+                resolver.graphics_state(&budget, first, table(first), name),
+                Some(b"<< /LW 3 >>".as_slice())
+            );
+        }
+        assert_eq!(resolver.state_table_scans, 1);
+        assert_eq!(
+            resolver.cached_graphics_state(first, b"S"),
+            Some(b"<< /LW 3 >>".as_slice())
+        );
+        assert_eq!(resolver.cached_graphics_state(second, b"S"), None);
+        assert_eq!(
+            resolver.graphics_state(&budget, ambiguous, table(ambiguous), b"S"),
+            None
+        );
+        assert_eq!(
+            resolver.graphics_state(&budget, second, table(second), b"S"),
+            Some(b"<< /LW 6 >>".as_slice())
+        );
+        assert_eq!(resolver.state_table_scans, 3);
+    }
+
+    /// 同じ表の別の名前を解決しても、表全体の構文検証は初回だけ行う。
+    #[test]
+    fn graphics_state_table_is_validated_once_for_distinct_names() {
+        let objects = Objects::default();
+        let budget = crate::decode::DecodeBudget::default();
+        let mut resolver = ResourceResolver::new(&objects, &budget);
+        let resources = b"<< /ExtGState << /A << /LW 3 >> /B << /LW 6 >> >> >>";
+        let table = metadata::value(resources, b"ExtGState").unwrap();
+        assert_eq!(
+            resolver.graphics_state(&budget, resources, table, b"A"),
+            Some(b"<< /LW 3 >>".as_slice())
+        );
+        assert_eq!(
+            resolver.graphics_state(&budget, resources, table, b"B"),
+            Some(b"<< /LW 6 >>".as_slice())
+        );
+        assert_eq!(resolver.state_table_validations, 1);
+        assert_eq!(
+            resolver.graphics_state(&budget, b"broken", b"<< /A << /LW 9 >> /B >>", b"A"),
+            None
+        );
+        assert_eq!(
+            resolver.graphics_state(&budget, resources, table, b"A"),
+            Some(b"<< /LW 3 >>".as_slice())
+        );
+        assert_eq!(resolver.state_table_validations, 2);
+    }
 
     /// cache を使わない有限走査で参照解決の期待値を独立に計算する。
     fn uncached_resolution<'bytes>(

@@ -33,6 +33,32 @@ pub(super) fn build(
     stream_offsets: &StreamOffsets,
     metrics_cache: &mut crate::font_metrics_cache::Cache<'_, '_>,
 ) -> Resources {
+    build_with_type3(
+        decode_budget,
+        bytes,
+        definitions,
+        base_fonts,
+        encodings,
+        cmaps,
+        stream_offsets,
+        metrics_cache,
+        None,
+    )
+}
+
+/// ページ本文の場合だけ、実際のType3手続きを別の疎なmapへ積む。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_with_type3(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    definitions: Vec<PageFontResourceDefinition<'_>>,
+    base_fonts: &font_names::Names,
+    encodings: &font_names::Names,
+    cmaps: &super::font_cmaps::Index,
+    stream_offsets: &StreamOffsets,
+    metrics_cache: &mut crate::font_metrics_cache::Cache<'_, '_>,
+    mut type3_rules: Option<&mut Option<super::type3_rules::Fonts>>,
+) -> Resources {
     let objects = metrics_cache.objects();
     let mut page_resources = Resources::default();
     for definition in definitions {
@@ -71,6 +97,22 @@ pub(super) fn build(
                 None => metrics_cache.read(dictionary),
             };
             if let Some(metrics) = metrics {
+                if metrics.is_type3()
+                    && let Some(rule_fonts) = type3_rules.as_deref_mut()
+                    && let Some(object) = definition.object_number
+                    && let Some(font) = super::type3_rules::font(
+                        decode_budget,
+                        dictionary,
+                        object,
+                        &mut crate::resource_resolver::ResourceResolver::new(
+                            objects,
+                            decode_budget,
+                        ),
+                    )
+                {
+                    let fonts = rule_fonts.get_or_insert_with(Default::default);
+                    crate::metadata_map::save(decode_budget, fonts, name, font);
+                }
                 crate::metadata_map::save(
                     decode_budget,
                     &mut page_resources.metrics,
@@ -156,6 +198,12 @@ pub(super) fn build(
             })
         }) && !cmap.is_empty()
         {
+            let cmap = super::font_cmaps::with_font_code_space(
+                decode_budget,
+                cmap,
+                dictionary.as_bytes(),
+                &mut resolver,
+            );
             crate::metadata_map::save(decode_budget, &mut page_resources.cmaps, name, cmap);
         }
     }

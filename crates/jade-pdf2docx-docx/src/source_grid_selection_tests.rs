@@ -160,6 +160,61 @@ fn identical_complete_grid_is_rebuilt_only_once() {
     GRAPHIC_TABLE_INFERENCE_PASSES.with(|passes| assert_eq!(passes.get(), 1));
 }
 
+/// 混在した原本順でも、表の罫線と文字は文書全体から一度だけ読み取る。
+#[test]
+fn table_inference_indexes_source_rules_and_text_once_across_pages() {
+    let mut parsed = source();
+    let source_page = parsed.pages[0].clone();
+    let page_numbers = (1..=24).rev().map(|n| n * 3).collect::<Vec<_>>();
+    parsed.page_count = page_numbers.len();
+    parsed.pages = page_numbers
+        .iter()
+        .map(|&page_number| ParsedPage {
+            page_number,
+            ..source_page.clone()
+        })
+        .collect();
+    let repeat_on_pages = |source: ParsedGraphicElement| {
+        page_numbers.iter().map(move |&page| ParsedGraphicElement {
+            page,
+            ..source.clone()
+        })
+    };
+    parsed.graphics = std::mem::take(&mut parsed.graphics)
+        .into_iter()
+        .flat_map(repeat_on_pages)
+        .collect();
+    let mut texts = std::mem::take(&mut parsed.text_elements);
+    let mut separator = texts[0].clone();
+    separator.text = "　".into();
+    texts.push(separator);
+    parsed.text_elements = texts
+        .into_iter()
+        .flat_map(|source| {
+            page_numbers.iter().map(move |&page| ParsedTextElement {
+                page,
+                ..source.clone()
+            })
+        })
+        .collect();
+
+    native_table_text::TABLE_TEXT_SOURCE_VISITS.with(|visits| visits.set(0));
+    table_rule_topology::SOURCE_RULE_VISITS.with(|visits| visits.set(0));
+    let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    assert_eq!(tables.len(), parsed.page_count);
+    for (table, &page) in tables.iter().zip(page_numbers.iter().rev()) {
+        assert_eq!(table.page, page);
+        assert_eq!(table.table.row_count(), 2);
+        assert_eq!(table.table.col_count(), Some(2));
+    }
+    native_table_text::TABLE_TEXT_SOURCE_VISITS.with(|visits| {
+        assert_eq!(visits.get(), parsed.text_elements.len());
+    });
+    table_rule_topology::SOURCE_RULE_VISITS.with(|visits| {
+        assert_eq!(visits.get(), parsed.graphics.len());
+    });
+}
+
 /// 表示行を別セルと数えた文字表の利得だけでは、照合済みの原本表を捨てない。
 #[test]
 fn complete_verified_source_grid_is_not_replaced_by_more_text_rows() {
@@ -173,10 +228,20 @@ fn complete_verified_source_grid_is_not_replaced_by_more_text_rows() {
         &graphic.native_cells,
         &docx_table_model_from_ocr_table(&graphic.table)
     ));
-    let text = infer_positioned_table_from_text_grid_page(&parsed, 0, false)
-        .expect("four displayed text rows reproduce the misleading alternative");
+    let text = infer_positioned_table_from_text_grid_page(
+        &native_table_text::TableTextSource::new(&parsed),
+        0,
+        false,
+    )
+    .expect("four displayed text rows reproduce the misleading alternative");
     assert_eq!(text.table.row_count(), 4);
-    let selected = infer_positioned_tables_for_page(&parsed, 0, vec![graphic], false, false);
+    let selected = infer_positioned_tables_for_page(
+        &native_table_text::TableTextSource::new(&parsed),
+        0,
+        vec![graphic],
+        false,
+        false,
+    );
     assert_eq!(selected.len(), 1);
     assert_eq!(
         selected[0].table.row_count(),
@@ -194,7 +259,13 @@ fn unverified_fonts_keep_the_existing_text_grid_fallback() {
     parsed.embedded_fonts.clear();
     let graphic = infer_positioned_table_from_graphics(&parsed, 0, &parsed.graphics).unwrap();
     assert!(!source_grid_selection::verified(&graphic));
-    let selected = infer_positioned_tables_for_page(&parsed, 0, vec![graphic], false, false);
+    let selected = infer_positioned_tables_for_page(
+        &native_table_text::TableTextSource::new(&parsed),
+        0,
+        vec![graphic],
+        false,
+        false,
+    );
     assert_eq!(selected[0].table.row_count(), 4);
 }
 
@@ -205,7 +276,13 @@ fn incomplete_cell_proof_keeps_the_existing_text_grid_fallback() {
     let mut graphic = infer_positioned_table_from_graphics(&parsed, 0, &parsed.graphics).unwrap();
     graphic.native_cells[0][0] = None;
     assert!(!source_grid_selection::verified(&graphic));
-    let selected = infer_positioned_tables_for_page(&parsed, 0, vec![graphic], false, false);
+    let selected = infer_positioned_tables_for_page(
+        &native_table_text::TableTextSource::new(&parsed),
+        0,
+        vec![graphic],
+        false,
+        false,
+    );
     assert_eq!(selected[0].table.row_count(), 4);
 }
 
@@ -225,7 +302,7 @@ proptest! {
         parsed.pages[0].width+=dx;parsed.pages[0].height+=dy;
         let graphic=infer_positioned_table_from_graphics(&parsed,0,&parsed.graphics).unwrap();
         prop_assert!(source_grid_selection::verified(&graphic));
-        let selected=infer_positioned_tables_for_page(&parsed,0,vec![graphic],false,false);
+        let selected=infer_positioned_tables_for_page(&native_table_text::TableTextSource::new(&parsed), 0,vec![graphic],false,false);
         prop_assert_eq!(selected.len(),1);
         prop_assert_eq!(selected[0].table.row_count(),2);
         prop_assert_eq!(selected[0].table.col_count(),Some(2));

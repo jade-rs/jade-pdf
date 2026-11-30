@@ -26,11 +26,25 @@ pub(super) fn with_alpha(budget: &DecodeBudget, rgb: &[u8], alpha: &[u8]) -> Opt
         return None;
     }
     let mut rgba = budget.image_vector(alpha.len().checked_mul(4)?)?;
-    for (pixel, &alpha) in rgb.chunks_exact(3).zip(alpha) {
-        rgba.extend_from_slice(pixel);
-        rgba.push(alpha);
+    for (&[r, g, b], &alpha) in rgb.as_chunks::<3>().0.iter().zip(alpha) {
+        rgba.extend_from_slice(&[r, g, b, alpha]);
     }
     Some(rgba)
+}
+
+/// Gray8と同じ画素数のalphaをRGBA8へ直接合成する。
+pub(super) fn with_gray_alpha(budget: &DecodeBudget, gray: &[u8], alpha: &[u8]) -> Option<Vec<u8>> {
+    if gray.len() != alpha.len() {
+        return None;
+    }
+    let mut rgba = budget.image_vector(alpha.len().checked_mul(4)?)?;
+    for (index, (&gray, &alpha)) in gray.iter().zip(alpha).enumerate() {
+        if index % 4096 == 0 && budget.is_stopped() {
+            return None;
+        }
+        rgba.extend_from_slice(&[gray, gray, gray, alpha]);
+    }
+    (!budget.is_stopped()).then_some(rgba)
 }
 
 /// Gray8を最近傍で指定寸法へリサンプルし、出力画素数と容量を制限する。
@@ -51,7 +65,12 @@ pub(super) fn resample_gray(
         return None;
     }
     budget.check_image_pixels(dst_width, dst_height)?;
-    let mut resized = budget.image_vector(dst_width.checked_mul(dst_height)? as usize)?;
+    let len = dst_width.checked_mul(dst_height)? as usize;
+    let mut resized = budget.image_vector(len)?;
+    if src_width == dst_width && src_height == dst_height {
+        resized.extend_from_slice(&gray[..len]);
+        return Some(resized);
+    }
     for y in 0..dst_height {
         let src_y = u64::from(y) * u64::from(src_height) / u64::from(dst_height);
         for x in 0..dst_width {
