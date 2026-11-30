@@ -43,6 +43,7 @@ pub(super) fn advance(bytes: &[u8], text: &str) -> Option<f64> {
         } else {
             face.tables().gpos?
         };
+        layout_references(table, &mut budget)?;
         for i in 0..table.lookups.len() {
             let lookup = table.lookups.get(i)?;
             if lookup.flags.0 != 0 || lookup.mark_filtering_set.is_some() {
@@ -86,6 +87,11 @@ fn preflight(raw: &[u8], gsub: bool) -> Option<()> {
     if raw.get(..4)? != [0, 1, 0, 0] {
         return None;
     }
+    for offset in [4, 6, 8] {
+        if word(raw, offset)? < 10 {
+            return None;
+        }
+    }
     let list = raw.get(usize::from(word(raw, 8)?)..)?;
     let count = usize::from(word(list, 0)?);
     if count > 32 {
@@ -115,6 +121,69 @@ fn preflight(raw: &[u8], gsub: bool) -> Option<()> {
                 return None;
             }
             lookup.get(at..at.checked_add(2)?)?;
+        }
+    }
+    Some(())
+}
+
+/// script・language・featureの参照も有界に読み、不正なtableから部分的に証明しない。
+fn layout_references(
+    table: ttf_parser::opentype_layout::LayoutTable<'_>,
+    budget: &mut usize,
+) -> Option<()> {
+    if table.scripts.is_empty() || table.scripts.len() > 32 || table.features.len() > 64 {
+        return None;
+    }
+    let mut prior = None;
+    for i in 0..table.scripts.len() {
+        spend(budget)?;
+        let script = table.scripts.get(i)?;
+        if prior.is_some_and(|tag| tag >= script.tag) || script.languages.len() > 32 {
+            return None;
+        }
+        prior = Some(script.tag);
+        language_references(script.default_language?, table.features.len(), budget)?;
+        let mut previous_language = None;
+        for j in 0..script.languages.len() {
+            let language = script.languages.get(j)?;
+            if previous_language.is_some_and(|tag| tag >= language.tag) {
+                return None;
+            }
+            previous_language = Some(language.tag);
+            language_references(language, table.features.len(), budget)?;
+        }
+    }
+    for i in 0..table.features.len() {
+        spend(budget)?;
+        let feature = table.features.get(i)?;
+        if feature.lookup_indices.len() > 32 {
+            return None;
+        }
+        for j in 0..feature.lookup_indices.len() {
+            spend(budget)?;
+            if feature.lookup_indices.get(j)? >= table.lookups.len() {
+                return None;
+            }
+        }
+    }
+    Some(())
+}
+
+/// 既定・個別言語の必須featureと任意featureを、実在するindexへ限定する。
+fn language_references(
+    language: ttf_parser::opentype_layout::LanguageSystem<'_>,
+    count: u16,
+    budget: &mut usize,
+) -> Option<()> {
+    spend(budget)?;
+    if language.feature_indices.len() > 64 || language.required_feature.is_some_and(|i| i >= count)
+    {
+        return None;
+    }
+    for i in 0..language.feature_indices.len() {
+        spend(budget)?;
+        if language.feature_indices.get(i)? >= count {
+            return None;
         }
     }
     Some(())

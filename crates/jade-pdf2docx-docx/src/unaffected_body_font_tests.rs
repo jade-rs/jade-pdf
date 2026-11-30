@@ -241,6 +241,44 @@ fn measured_run_must_still_fit_source_stop_and_right_edge() {
     assert!(paragraph(&row, 0., 4000., &[font]).is_none());
 }
 
+/// glyph coverageが対象外でも、壊れた言語・featureの参照から有効幅を主張しない。
+#[test]
+fn invalid_layout_references_keep_fallback() {
+    for (at, value) in [(18, 0u16), (28, 1), (42, 1)] {
+        let (_, mut table) = single(b"GSUB", 0);
+        table[at..at + 2].copy_from_slice(&value.to_be_bytes());
+        assert!(unaffected_layout_font::advance(&font(&[(*b"GSUB", table)]).bytes, "日").is_none());
+    }
+}
+
+/// 結合濁点へ分解され得る仮名は、cmapで字形が存在しても非shaping経路へ入れない。
+#[test]
+fn decomposable_kana_is_not_claimed_as_an_unchanged_glyph_sequence() {
+    let mut font = font(&[single(b"GSUB", 0)]);
+    let face = ttf_parser::Face::parse(&font.bytes, 0).unwrap();
+    let at = face
+        .raw_face()
+        .table_records
+        .into_iter()
+        .find(|r| r.tag.to_bytes() == *b"cmap")
+        .unwrap()
+        .offset as usize;
+    for (offset, word) in [
+        (26, 0x30acu16),
+        (32, 0x30ac),
+        (36, 1u16.wrapping_sub(0x30ac)),
+    ] {
+        font.bytes[at + offset..at + offset + 2].copy_from_slice(&word.to_be_bytes());
+    }
+    assert_eq!(
+        ttf_parser::Face::parse(&font.bytes, 0)
+            .unwrap()
+            .glyph_index('ガ'),
+        Some(ttf_parser::GlyphId(1))
+    );
+    assert_eq!(unaffected_layout_font::advance(&font.bytes, "ガ"), None);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 不完全なlayout表が対象外のlookupとして通らず、panicも起こさない。
