@@ -51,6 +51,10 @@ fn sparse(
         return None;
     }
     let baseline = value.baseline_y?;
+    // 近い同期行がある先頭二列は、その行へ戻す部分行であり独立した疎な行ではない。
+    if dense.iter().flatten().any(|y| (y - baseline).abs() <= 0.25) {
+        return None;
+    }
     let label_left = row
         .iter()
         .filter(|e| {
