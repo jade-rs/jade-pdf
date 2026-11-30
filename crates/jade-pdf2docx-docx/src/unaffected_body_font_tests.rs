@@ -115,6 +115,8 @@ fn line() -> StructuredTextLine {
         alignment: ParagraphAlignment::Left,
         text: runs.iter().map(|r| r.text.as_str()).collect(),
         runs,
+        tab_baseline: None,
+        algorithm_marker_baseline: None,
         split_from_row: false,
     }
 }
