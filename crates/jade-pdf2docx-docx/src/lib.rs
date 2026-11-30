@@ -47,6 +47,7 @@ mod accounting_text_grid;
 mod adjacent_source_tables;
 mod algorithm_comment_tabs;
 mod body_fragment_tabs;
+mod body_prose_alignment;
 mod body_tab_font_width;
 mod body_table_rules;
 mod double_table_rules;
@@ -1236,6 +1237,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     if text_column_layout.is_none()
         && let Some(width) = page_width
     {
+        if !page.has_charts
+            && anchored_images.is_empty()
+            && source_page.is_some_and(|source| source.rotation.rem_euclid(360) == 0)
+        {
+            body_prose_alignment::align(&mut blocks, origin_x, width);
+        }
         let count =
             split_body_row_tabs::combine(&mut blocks, origin_x, width, &parsed.embedded_fonts);
         blocks.truncate(count);
@@ -3031,7 +3038,7 @@ fn docx_font_name_from_pdf_font_name(font_name: &str) -> String {
         "ArialMT" => "Arial".to_string(),
         "Arial-BoldMT" => "Arial".to_string(),
         "TimesNewRomanPSMT" => "Times New Roman".to_string(),
-        "TimesNewRomanPS-BoldMT" => "Times New Roman".to_string(),
+        "TimesNewRomanPS-BoldMT" | "Times New Roman,Bold" => "Times New Roman".to_string(),
         "TimesNewRomanPS-ItalicMT" => "Times New Roman".to_string(),
         "TimesNewRomanPS-BoldItalicMT" => "Times New Roman".to_string(),
         _ => stripped.to_string(),
@@ -7134,6 +7141,10 @@ mod tests {
         );
         assert_eq!(
             docx_font_name_from_pdf_font_name("TimesNewRomanPSMT"),
+            "Times New Roman"
+        );
+        assert_eq!(
+            docx_font_name_from_pdf_font_name("Times New Roman,Bold"),
             "Times New Roman"
         );
         assert_eq!(

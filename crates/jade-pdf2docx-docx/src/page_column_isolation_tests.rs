@@ -448,6 +448,44 @@ fn open_side_table_with_shared_baselines_keeps_each_row_and_column() {
     );
 }
 
+/// 左端のそろう散文では、短い終わりの行を見て長い行の利用可能幅を保つ。
+#[test]
+fn short_prose_line_confirms_the_left_margin_of_full_width_lines() {
+    let mut parsed = staggered_tab_row(&[695.]);
+    let sample = parsed.text_elements.pop().unwrap();
+    for index in 0..5 {
+        let mut item = sample.clone();
+        let y = 700. - index as f32 * 20.;
+        let (left, right, text) = match index {
+            0 => (222., 390., "A centered heading".to_owned()),
+            4 => (77., 155., "This is the last line.".to_owned()),
+            _ => (
+                77.,
+                530.,
+                format!(
+                    "This source paragraph line {index} contains enough words to fill the original body width."
+                ),
+            ),
+        };
+        item.bounds = ParsedBounds {
+            x0: left,
+            x1: right,
+            y0: y,
+            y1: y + 11.,
+        };
+        item.baseline_y = Some(y);
+        item.text = text;
+        parsed.text_elements.push(item);
+    }
+    let (xml, _) = package_source(parsed.clone());
+    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 1);
+    assert!(xml.contains("A centered heading") && xml.contains("This is the last line."));
+
+    parsed.text_elements[4].bounds.x0 += 7.;
+    let (xml, _) = package_source(parsed);
+    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 4);
+}
+
 /// 半point内の基線差で、独立した入力欄を縦に積まずに一行に保つ。
 #[test]
 fn fractional_baseline_offsets_keep_split_form_fields_in_one_row() {
