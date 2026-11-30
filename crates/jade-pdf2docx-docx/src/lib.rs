@@ -72,10 +72,13 @@ mod positioned_type1;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
+mod single_spine_row_anchors;
+mod single_spine_row_lines;
 mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
 mod source_grid_selection_tests;
+mod source_measured_table_fragments;
 mod source_numeric_table_pairs;
 #[cfg(test)]
 mod source_table_pagination_tests;
@@ -5748,9 +5751,18 @@ fn infer_positioned_table_from_graphics_with_table_text(
     ys.dedup();
     let unruled_labels =
         partially_ruled_amount_table::matches_frame(&xs, &ys, &vertical, &horizontal);
+    // 本文の区切りが一本でも、見出しの実線で確定できる列を文字クラスタで置き換えない。
+    let single_spine_columns = (xs.len() == 1)
+        .then(|| open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal))
+        .flatten()
+        .filter(|columns| {
+            open_side_table_grid::has_aligned_body_values(columns, &ys, table_text, page)
+        });
+    let has_single_spine_columns = single_spine_columns.is_some();
     if horizontal_only {
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
-    } else if xs.len() < 2
+    } else if single_spine_columns.is_none()
+        && xs.len() < 2
         && let Some(augmented_xs) =
             synthesize_xs_from_text_columns_and_graphics(table_text, page, &page_graphics)
     {
@@ -5767,7 +5779,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
         ys = augmented_ys;
     }
     xs = graphic_table_outer_edges::augment(&xs, &ys, &vertical, &horizontal);
-    let open_side_columns = open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal);
+    let open_side_columns = single_spine_columns.or_else(|| {
+        (xs.len() >= 2)
+            .then(|| open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal))
+            .flatten()
+    });
     let has_open_side_columns = open_side_columns.is_some();
     if let Some(columns) = open_side_columns {
         xs = columns;
@@ -5855,6 +5871,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .nonempty_texts(page)
         .flat_map(|text| table_text.fragments(text, &xs, &ys, ruled_numeric_columns))
     {
+        let text = text.as_ref();
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let Some(col) = column_index_for_x(center_x, &xs) else {
@@ -6042,6 +6059,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                 xs: &xs,
                 ys: &ys,
                 texts: &cell_source_texts,
+                single_spine: has_single_spine_columns,
             },
         );
     }

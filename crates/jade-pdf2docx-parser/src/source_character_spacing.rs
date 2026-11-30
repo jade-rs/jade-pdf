@@ -2,6 +2,8 @@
 use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_draws::State};
 use std::{cmp::Ordering, ops::Range};
 
+#[path = "source_measured_text_fragments.rs"]
+mod measured_fragments;
 #[path = "source_numeric_tj_pairs.rs"]
 mod numeric_pairs;
 
@@ -17,6 +19,8 @@ pub struct SourceCharacterSpacing {
     entries: Vec<Entry>,
     /// 通常IRで結合したまま保持する、別々に実測済みの数値operand。
     pairs: numeric_pairs::Index,
+    /// 同じ親へ結合したTj/TJから、ラベルを含めて実測した断片。
+    fragments: measured_fragments::Index,
     /// 原本で表示位置と整列を確認したフォーム欄。
     widget_anchors: Vec<WidgetEntry>,
     /// 明示的なFooter印の中で実際に描かれた文字の表示矩形。
@@ -90,6 +94,24 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 結合済み本文の一意な親へ対応する実測断片を返す。セル所属は利用側で検証する。
+    pub fn measured_text_fragments(
+        &self,
+        element: &ParsedTextElement,
+    ) -> Option<&[ParsedTextElement]> {
+        self.fragments.get(element)
+    }
+
+    /// 同じ表示原点へ正規化済みの断片と、その一意な親を保存する。
+    pub(crate) fn push_fragments(
+        &mut self,
+        budget: &DecodeBudget,
+        owner: &ParsedTextElement,
+        fragments: Vec<ParsedTextElement>,
+    ) -> Option<()> {
+        self.fragments.push(budget, owner, fragments)
+    }
+
     /// 同じTJで別々に実測された二数値を返す。表の列への所属は利用側で別途検証する。
     pub fn numeric_tj_pair(&self, element: &ParsedTextElement) -> Option<&[ParsedTextElement; 2]> {
         self.pairs.get(element)
@@ -231,7 +253,8 @@ impl SourceCharacterSpacing {
                 changed = true;
             }
         }
-        Some(changed | self.pairs.rename(budget, from, to, belongs)?)
+        let pair_changed = self.pairs.rename(budget, from, to, &belongs)?;
+        Some(changed | pair_changed | self.fragments.rename(budget, from, to, belongs)?)
     }
 
     /// 別名の変更後に一度だけ整列し、getの完全一致索引を復元する。
@@ -240,6 +263,7 @@ impl SourceCharacterSpacing {
             (&a.geometry, &a.text, &a.font).cmp(&(&b.geometry, &b.text, &b.font))
         });
         self.pairs.sort();
+        self.fragments.sort();
     }
 
     /// 正規化後の文字へ確保済み予算内で根拠を付ける。
@@ -265,6 +289,7 @@ impl SourceCharacterSpacing {
     /// 字間指定のないものを含め、同じ内容と座標の文字が重なる場合は根拠を破棄する。
     pub(crate) fn keep_unique(&mut self, budget: &DecodeBudget, elements: &[ParsedTextElement]) {
         self.pairs.keep_unique(budget, elements);
+        self.fragments.keep_unique(budget, elements);
         if self.entries.is_empty() {
             return;
         }
@@ -334,11 +359,31 @@ pub(crate) struct Pending {
     pub(crate) entries: Vec<(usize, i32)>,
     /// 元の文字要素番号と、結合前の二つの数値断片。
     pub(crate) pairs: numeric_pairs::Pending,
+    /// 同じ要素へ結合した、最大六十四個の実測断片。
+    pub(crate) fragments: measured_fragments::Pending,
     /// 確認したTJの空きを持つ右側spanの、正規化前の要素番号。
     pub(crate) chart_breaks: Vec<usize>,
 }
 
 impl Pending {
+    /// Contents・Formを連結する前の番号へ、隣接する実測描画の断片を対応させる。
+    pub(crate) fn record_fragments(
+        &mut self,
+        budget: &DecodeBudget,
+        position: usize,
+        previous: &ParsedTextElement,
+        draw: (&str, crate::ParsedBounds, Option<f32>),
+        eligible: bool,
+    ) -> Option<()> {
+        self.fragments.record(
+            budget,
+            self.offset.checked_add(position)?,
+            previous,
+            draw,
+            eligible,
+        )
+    }
+
     /// 同じ親へさらにoperandを結合した場合は、既存の二断片の根拠を先に無効化する。
     pub(crate) fn record_pair(
         &mut self,

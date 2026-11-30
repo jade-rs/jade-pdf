@@ -57,15 +57,22 @@ impl<'a> TableTextSource<'a> {
         }
     }
 
-    /// 列罫線と複数の同期した数値行を照合できた場合だけ、元の二operandを割り当てる。
+    /// 列罫線と複数の同期数値行を照合し、元の実測断片を所属するセルへ割り当てる。
     pub(super) fn fragments<'b>(
         &'b self,
         text: &'b ParsedTextElement,
         xs: &[i32],
         ys: &[i32],
-        ruled_columns: impl FnOnce() -> bool,
-    ) -> &'b [ParsedTextElement] {
-        if let Some(pair) = self
+        ruled_columns: impl Fn() -> bool,
+    ) -> impl Iterator<Item = std::borrow::Cow<'b, ParsedTextElement>> {
+        let owned = self.character_spacing.and_then(|source| {
+            let parts = source.measured_text_fragments(text)?;
+            ruled_columns().then_some(())?;
+            source_measured_table_fragments::cells(self, source, parts, xs, ys)
+        });
+        let borrowed: &'b [ParsedTextElement] = if owned.is_some() {
+            &[]
+        } else if let Some(pair) = self
             .character_spacing
             .and_then(|source| source.numeric_tj_pair(text))
             && ruled_columns()
@@ -74,7 +81,20 @@ impl<'a> TableTextSource<'a> {
             pair
         } else {
             std::slice::from_ref(text)
-        }
+        };
+        owned
+            .into_iter()
+            .flatten()
+            .map(std::borrow::Cow::Owned)
+            .chain(borrowed.iter().map(std::borrow::Cow::Borrowed))
+    }
+
+    /// 一つの描画に結合された原本断片の実測位置を照合する。
+    pub(super) fn measured_fragments<'b>(
+        &'b self,
+        text: &'b ParsedTextElement,
+    ) -> Option<&'b [ParsedTextElement]> {
+        self.character_spacing?.measured_text_fragments(text)
     }
 
     /// 原本の描画順で、指定ページの空でない文字を返す。
@@ -626,7 +646,8 @@ fn cells_impl(
                         },
                         edge_width,
                     );
-                    let rows = source_rows(elements, closed_boxes);
+                    // 明示基線で復元済みの行でも、拡大した上付き文字を別段落へ戻さない。
+                    let rows = source_rows(elements, closed_boxes || source_ys.is_some());
                     let row_count = rows.len();
                     let numeric_edges = if !closed_boxes && row_span == 1 && cell.grid_span == 1 {
                         source_cell_tab_stops::numeric_edges(&rows)

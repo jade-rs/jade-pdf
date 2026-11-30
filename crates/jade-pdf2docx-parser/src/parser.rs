@@ -884,12 +884,14 @@ fn normalize_elements_to_page_viewports(
     };
     if pending.entries.is_empty()
         && pending.pairs.entries.is_empty()
+        && pending.fragments.entries.is_empty()
         && pending.chart_breaks.is_empty()
     {
         text_elements.retain_mut(normalize);
     } else {
         let mut entries = pending.entries.into_iter().peekable();
         let mut pairs = pending.pairs.entries.into_iter().peekable();
+        let mut fragments = pending.fragments.entries.into_iter().peekable();
         let mut breaks = pending.chart_breaks.into_iter().peekable();
         let mut index = 0;
         let mut output_index = 0;
@@ -910,9 +912,18 @@ fn normalize_elements_to_page_viewports(
                 && retained
                 && pair
                     .iter_mut()
-                    .all(|child| normalize_numeric_operand(child, viewports))
+                    .all(|child| normalize_source_tj_fragment(child, viewports))
             {
                 let _ = spacing.push_pair(budget, text, pair);
+            }
+            if let Some((_, Some(mut children))) =
+                fragments.next_if(|(element, _)| *element == index)
+                && retained
+                && children
+                    .iter_mut()
+                    .all(|child| normalize_source_tj_fragment(child, viewports))
+            {
+                let _ = spacing.push_fragments(budget, text, children);
             }
             index += 1;
             retained
@@ -924,8 +935,8 @@ fn normalize_elements_to_page_viewports(
     spacing
 }
 
-/// 元の二断片を切り抜きや回転で変えずに同じ表示原点へ移せる場合だけ保持する。
-fn normalize_numeric_operand(
+/// 元のTJ断片を切り抜きや回転で変えずに同じ表示原点へ移せる場合だけ保持する。
+fn normalize_source_tj_fragment(
     text: &mut ParsedTextElement,
     viewports: &[ParsedPageViewport],
 ) -> bool {
@@ -3190,6 +3201,8 @@ fn extract_text_elements_with_matrices<'clip>(
     let mut last_measured = false;
     // 二operandの補助情報は、推定・切り抜き・派生字形を一つも含まない親だけに付ける。
     let mut last_pair_safe = false;
+    // 同じ文字objectの結合済み親について、全描画の実測根拠が連続しているか保持する。
+    let mut last_fragments_safe = false;
     // 一つの元operand内の空白や散文を、結合で補った数値間隔と取り違えない。
     let mut last_numeric_atoms = false;
     let mut current_sequence = None;
@@ -3624,6 +3637,35 @@ fn extract_text_elements_with_matrices<'clip>(
                     }
                 }
             }
+            let source_fragment_step = last_fragments_safe
+                && measured
+                && derived.is_none()
+                && glyph_clip.is_none()
+                && source_baseline.is_some()
+                && page_matrix.zip(last_draw).is_some_and(
+                    |(current, (last_begin, matrix, width))| {
+                        last_begin == begin
+                            && state.size.is_finite()
+                            && state.size > 0.
+                            && crate::text_draws::gap(matrix, width, current)
+                                .is_some_and(|gap| gap >= 0.)
+                    },
+                );
+            if budget.capture_character_spacing
+                && merge
+                && let Some(previous) = elements.last()
+                && pending
+                    .record_fragments(
+                        budget,
+                        elements.len() - 1,
+                        previous,
+                        (&text, bounds, source_baseline),
+                        source_fragment_step,
+                    )
+                    .is_none()
+            {
+                return 0.;
+            }
             if budget.capture_character_spacing
                 && merge
                 && let Some(previous) = elements.last()
@@ -3733,6 +3775,11 @@ fn extract_text_elements_with_matrices<'clip>(
                     return 0.;
                 }
             }
+            last_fragments_safe = measured
+                && derived.is_none()
+                && glyph_clip.is_none()
+                && source_baseline.is_some()
+                && (!merge || source_fragment_step);
             last_sequence = Some(sequence);
             last_footer = is_footer;
             last_overprint = if merge { None } else { overprint };
@@ -3753,6 +3800,7 @@ fn extract_text_elements_with_matrices<'clip>(
             last_positioned = false;
             last_measured = false;
             last_pair_safe = false;
+            last_fragments_safe = false;
             last_numeric_atoms = false;
             last_draw = None;
         }

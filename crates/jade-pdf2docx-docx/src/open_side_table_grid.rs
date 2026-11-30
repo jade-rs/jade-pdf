@@ -155,7 +155,7 @@ pub(super) fn columns(
     vertical: &[ParsedBounds],
     horizontal: &[ParsedBounds],
 ) -> Option<Vec<i32>> {
-    if seed.len() < 2 || ys.len() < 3 || ys.windows(2).any(|p| p[0] >= p[1]) {
+    if seed.is_empty() || ys.len() < 3 || ys.windows(2).any(|p| p[0] >= p[1]) {
         return None;
     }
     let bottom = *ys.first()? as f32;
@@ -235,6 +235,38 @@ pub(super) fn columns(
         .then_some(xs)
 }
 
+/// 一本の本文縦線を持つ表は、最下段の別々の数値列に共通基線がある場合にだけ広げる。
+pub(super) fn has_aligned_body_values(
+    xs: &[i32],
+    ys: &[i32],
+    text: &native_table_text::TableTextSource<'_>,
+    page: usize,
+) -> bool {
+    let [bottom, body_top, ..] = ys else {
+        return false;
+    };
+    let mut values = text
+        .nonempty_texts(page)
+        .flat_map(|item| {
+            std::iter::once(item).chain(text.measured_fragments(item).into_iter().flatten())
+        })
+        .filter_map(|item| {
+            let baseline = item
+                .baseline_y
+                .filter(|y| *y > *bottom as f32 && *y < *body_top as f32)?;
+            if !source_numeric_table_pairs::decimal(&item.text) {
+                return None;
+            }
+            let column = source_numeric_table_pairs::column(item, xs)?;
+            (column > 0).then_some((baseline, column))
+        })
+        .collect::<Vec<_>>();
+    values.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    values
+        .windows(2)
+        .any(|pair| pair[0].1 != pair[1].1 && pair[1].0 - pair[0].0 <= 0.05)
+}
+
 /// NaN・無限大・整数範囲外の値を列座標へ飽和変換しない。
 fn coordinate(value: f32) -> Option<i32> {
     let rounded = f64::from(value).round();
@@ -284,6 +316,25 @@ mod tests {
             columns(&[50, 150], &[0, 70, 85, 100], &v, &h),
             Some(vec![0, 50, 100, 150, 200])
         );
+    }
+
+    /// 一本の全高線と実在する見出し区切りでも、共通する横線から列を確定できる。
+    #[test]
+    fn one_full_height_spine_and_header_stubs_keep_the_envelope() {
+        let (mut v, h) = rules();
+        v[2].y0 = 70.;
+        v[2].y1 = 85.;
+        assert_eq!(
+            columns(&[50], &[0, 70, 85, 100], &v, &h),
+            Some(vec![0, 50, 100, 150, 200])
+        );
+    }
+
+    /// 内部区切りが一本だけでは、見出しの三列以上を発明しない。
+    #[test]
+    fn one_spine_without_header_stubs_is_not_a_multicolumn_grid() {
+        let (v, h) = rules();
+        assert_eq!(columns(&[50], &[0, 70, 85, 100], &v[..1], &h), None);
     }
 
     /// 同じ高さの区切りだけで並ぶ複数のパネルを、欠けた列線のある表として扱わない。
