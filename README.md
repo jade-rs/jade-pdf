@@ -43,6 +43,8 @@ Repeated boundary text keeps its per-page header/footer style and source anchor 
 
 Editable horizontal Japanese paragraphs preserve explicit PDF character spacing when the original full-width glyph advances and text can be verified. See [Word source spacing](docs/development.md#word出力用の原本字間).
 
+Independent solid horizontal rules between editable body paragraphs can retain their PDF page position, color, and width in single-page Word conversions. See [source body rules](docs/development.md#word出力用の本文罫線).
+
 Strict mode rejects detected quality loss instead of publishing the output. OCR is opt-in and requires the `ocr-onnx` feature, external model files, and `pdftoppm`; see the [OCR setup guide](docs/ocr_runtime.md).
 
 Source line segments record confirmed PDF stroke patterns in `ParsedGraphicElement.dashed`. Conversion emits an editable Word dashed border for a ruled table cell edge covered by a dashed stroke without a solid overlap. Initialize the field to `false` for hand-built graphics without a verified pattern.

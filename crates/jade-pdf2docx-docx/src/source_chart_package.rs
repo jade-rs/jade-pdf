@@ -1,6 +1,7 @@
-//! 原本のグラフを、編集可能なDrawingMLの用紙固定描画に変換する。
+//! 原本のグラフや本文罫線を、編集可能なDrawingMLの用紙固定描画に変換する。
 use super::{
-    ConvertError, ParsedBounds, ParsedDocument, SourceCharacterSpacing, pdf_points_to_emu,
+    ConvertError, ParsedBounds, ParsedDocument, SourceCharacterSpacing, StructuredTextLine,
+    StructuredTextPage, pdf_points_to_emu, structured_line_max_font_size,
 };
 use docx_rs::Paragraph;
 use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
@@ -38,6 +39,8 @@ pub(super) fn mark(paragraph: Paragraph, page: usize) -> Paragraph {
 pub(super) fn plan(
     parsed: &ParsedDocument,
     spacing: &SourceCharacterSpacing,
+    pages: &[StructuredTextPage],
+    allow_body_rules: bool,
     mut page_has_layout: impl FnMut(usize) -> bool,
 ) -> Drawings {
     let mut result = Drawings::new();
@@ -48,23 +51,108 @@ pub(super) fn plan(
     {
         let number = paths[0].page;
         if page_has_layout(number)
+            && pages
+                .binary_search_by_key(&number, |page| page.page)
+                .is_ok_and(|index| !pages[index].lines.is_empty())
             && let Some(page) = parsed
                 .pages
                 .iter()
                 .find(|p| p.page_number == number && p.rotation == 0)
-            && let Some(drawing) = group(paths, page.height, prior_paths)
+            && let Some(drawing) = group(
+                paths.iter(),
+                page.height,
+                number,
+                prior_paths,
+                "PDF chart graphics",
+                "PDF chart path",
+            )
         {
             result.insert(number, drawing);
         }
         prior_paths += paths.len();
     }
+    if allow_body_rules
+        && parsed.page_count == 1
+        && let [page] = pages
+        && page_has_layout(page.page)
+        && let Some(drawing) = body_drawing(parsed, spacing, page)
+    {
+        result.entry(page.page).or_default().push_str(&drawing);
+    }
     result
 }
 
-/// 重なり順を保持し、他の本文と重ならない一つの用紙anchorに全グラフ図形を束ねる。
-fn group(paths: &[SourceChartPath], height: f32, start: usize) -> Option<String> {
-    let mut bounds = paths.first()?.bounds;
-    for path in &paths[1..] {
+/// 単一ページの本文について、行間にある独立した実線を元の位置へ置く。
+fn body_drawing(
+    parsed: &ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    page: &StructuredTextPage,
+) -> Option<String> {
+    if spacing.body_rules().is_empty() {
+        return None;
+    }
+    let source = parsed
+        .pages
+        .iter()
+        .find(|source| source.page_number == page.page && source.rotation == 0)?;
+    let rules: Vec<_> = spacing
+        .body_rules()
+        .iter()
+        .filter(|rule| rule.page == page.page && separates_body_lines(rule, &page.lines))
+        .collect();
+    group(
+        rules.iter().copied(),
+        source.height,
+        parsed.page_count + page.page,
+        spacing.chart_vectors().len(),
+        "PDF body rules",
+        "PDF body rule",
+    )
+}
+
+/// 同じ横位置にある前後の本文が線を挟み、線と文字に重なりがないことを確認する。
+fn separates_body_lines(rule: &SourceChartPath, lines: &[StructuredTextLine]) -> bool {
+    let b = rule.bounds;
+    let Some(stroke) = rule.stroke else {
+        return false;
+    };
+    let pad = stroke.width / 2. + 1.;
+    // 同じ行から分けた左右の段落は、個別の上端が数ptずれることがある。
+    let overlapping = lines
+        .iter()
+        .filter(|line| b.x0 < line.right_x && line.left_x < b.x1);
+    let Some(above) = overlapping
+        .clone()
+        .filter(|line| line.top_y > b.y0)
+        .min_by(|a, b| a.top_y.total_cmp(&b.top_y))
+    else {
+        return false;
+    };
+    let Some(below) = overlapping
+        .filter(|line| line.top_y <= b.y0)
+        .max_by(|a, b| a.top_y.total_cmp(&b.top_y))
+    else {
+        return false;
+    };
+    let above_em = structured_line_max_font_size(above);
+    let below_em = structured_line_max_font_size(below);
+    let upper_gap = above.top_y - above_em - b.y0;
+    let lower_gap = b.y0 - below.top_y;
+    (pad..=2. * above_em).contains(&upper_gap) && (pad..=2. * below_em).contains(&lower_gap)
+}
+
+/// 重なり順を保持し、一つの用紙anchorに図形を束ねる。
+fn group<'a>(
+    paths: impl Iterator<Item = &'a SourceChartPath> + Clone,
+    height: f32,
+    page_id: usize,
+    start: usize,
+    group_name: &str,
+    shape_name: &str,
+) -> Option<String> {
+    let mut members = paths.clone();
+    let mut bounds = members.next()?.bounds;
+    for path in members {
         bounds.x0 = bounds.x0.min(path.bounds.x0);
         bounds.y0 = bounds.y0.min(path.bounds.y0);
         bounds.x1 = bounds.x1.max(path.bounds.x1);
@@ -78,20 +166,26 @@ fn group(paths: &[SourceChartPath], height: f32, start: usize) -> Option<String>
         return None;
     }
     // 通常画像と内側図形のIDから範囲を分ける。
-    let id = CHART_DRAWING_ID_START.checked_add(u32::try_from(paths[0].page).ok()?)?;
-    let mut xml = String::with_capacity(850 + 700 * paths.len());
+    let id = CHART_DRAWING_ID_START.checked_add(u32::try_from(page_id).ok()?)?;
+    let mut xml = String::with_capacity(850 + 700 * paths.size_hint().0);
     write!(xml, concat!(
         "<w:r><mc:AlternateContent><mc:Choice Requires=\"wpg\"><w:drawing>",
         "<wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"0\" behindDoc=\"1\" locked=\"0\" layoutInCell=\"0\" allowOverlap=\"1\">",
         "<wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\"><wp:posOffset>{x}</wp:posOffset></wp:positionH>",
         "<wp:positionV relativeFrom=\"page\"><wp:posOffset>{y}</wp:posOffset></wp:positionV><wp:extent cx=\"{w}\" cy=\"{h}\"/>",
-        "<wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:wrapNone/><wp:docPr id=\"{id}\" name=\"PDF chart graphics\"/><wp:cNvGraphicFramePr/>",
+        "<wp:effectExtent l=\"0\" t=\"0\" r=\"0\" b=\"0\"/><wp:wrapNone/><wp:docPr id=\"{id}\" name=\"{group_name}\"/><wp:cNvGraphicFramePr/>",
         "<a:graphic xmlns:a=\"{drawing}\"><a:graphicData uri=\"{group}\"><wpg:wgp><wpg:cNvGrpSpPr/><wpg:grpSpPr>",
         "<a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{w}\" cy=\"{h}\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"{w}\" cy=\"{h}\"/></a:xfrm>",
         "</wpg:grpSpPr>"
-    ), x=x,y=y,w=w,h=h,id=id,drawing=DRAWING_NAMESPACE,group=GROUP_NAMESPACE).ok()?;
-    for (index, path) in paths.iter().enumerate() {
-        shape(&mut xml, path, bounds, start.checked_add(index)?)?;
+    ), x=x,y=y,w=w,h=h,id=id,group_name=group_name,drawing=DRAWING_NAMESPACE,group=GROUP_NAMESPACE).ok()?;
+    for (index, path) in paths.enumerate() {
+        shape(
+            &mut xml,
+            path,
+            bounds,
+            start.checked_add(index)?,
+            shape_name,
+        )?;
     }
     xml.push_str("</wpg:wgp></a:graphicData></a:graphic></wp:anchor></w:drawing></mc:Choice><mc:Fallback/></mc:AlternateContent></w:r>");
     Some(xml)
@@ -103,6 +197,7 @@ fn shape(
     path: &SourceChartPath,
     group: ParsedBounds,
     index: usize,
+    shape_name: &str,
 ) -> Option<()> {
     let b = path.bounds;
     let x = emu(b.x0 - group.x0)?;
@@ -113,11 +208,11 @@ fn shape(
     let fill = if path.fill.is_some() { "norm" } else { "none" };
     let stroke = u8::from(path.stroke.is_some());
     write!(xml, concat!(
-        "<wps:wsp><wps:cNvPr id=\"{id}\" name=\"PDF chart path {index}\"/><wps:cNvSpPr/><wps:spPr>",
+        "<wps:wsp><wps:cNvPr id=\"{id}\" name=\"{shape_name} {index}\"/><wps:cNvSpPr/><wps:spPr>",
         "<a:xfrm><a:off x=\"{x}\" y=\"{y}\"/><a:ext cx=\"{w}\" cy=\"{h}\"/></a:xfrm>",
         "<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l=\"l\" t=\"t\" r=\"r\" b=\"b\"/>",
         "<a:pathLst><a:path w=\"{w}\" h=\"{h}\" fill=\"{fill}\" stroke=\"{stroke}\">"
-    ),id=id,index=index,x=x,y=y,w=w,h=h,fill=fill,stroke=stroke).ok()?;
+    ),id=id,shape_name=shape_name,index=index,x=x,y=y,w=w,h=h,fill=fill,stroke=stroke).ok()?;
     for command in &path.commands {
         match command {
             SourceChartCommand::Move(p) => {

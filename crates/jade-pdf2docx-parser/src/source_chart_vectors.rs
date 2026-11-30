@@ -1,4 +1,4 @@
-//! 原本で確認したグラフ領域から、色・座標・可視範囲が判明した描画を取り出す。
+//! 色・座標・可視範囲が判明したグラフ描画と本文罫線を取り出す。
 use super::{
     ParsedPageViewport,
     stroked_rectangles::{drawing_operand, joined, resources},
@@ -42,7 +42,7 @@ pub struct SourceChartStroke {
     pub miter: f32,
 }
 
-/// グラフ領域にある可視の単色描画。
+/// 原本ページにある可視の単色描画。
 #[derive(Debug, PartialEq)]
 pub struct SourceChartPath {
     /// 原本ページ番号（0始まり）。
@@ -230,6 +230,11 @@ fn channel(v: f32) -> Option<u8> {
 #[path = "source_chart_clip.rs"]
 mod chart_clip;
 
+/// 単独で本文を区切れる長さの水平線を候補にする。
+fn horizontal_rule_bounds(bounds: ParsedBounds) -> bool {
+    bounds.y0 == bounds.y1 && bounds.x1 - bounds.x0 >= 48.
+}
+
 /// clipに含まれるpaintだけを確定し、順序付きの出力に移す。
 #[allow(clippy::too_many_arguments)]
 fn emit(
@@ -242,12 +247,26 @@ fn emit(
     page_clip: &Clip,
     fill: bool,
     stroke: bool,
-    output: &mut Vec<SourceChartPath>,
+    capture_body: bool,
+    output: &mut Collection,
 ) -> Option<()> {
     let Some(b) = path.bounds else {
         return Some(());
     };
-    if path.invalid || path.clips || path.commands.len() < 2 || !in_plot(grids, b) {
+    if path.invalid || path.clips || path.commands.len() < 2 {
+        return Some(());
+    }
+    let chart = in_plot(grids, b);
+    if !chart
+        && (!capture_body
+            || fill
+            || !stroke
+            || !horizontal_rule_bounds(b)
+            || !matches!(
+                path.commands.as_slice(),
+                [SourceChartCommand::Move(_), SourceChartCommand::Line(_)]
+            ))
+    {
         return Some(());
     }
     if fill
@@ -296,8 +315,15 @@ fn emit(
             std::mem::take(&mut path.commands),
             fill,
             stroke,
-            output,
+            if chart {
+                &mut output.paths
+            } else {
+                &mut output.body_rules
+            },
         );
+    }
+    if !chart {
+        return Some(());
     }
     for (fill, stroke, clipped) in [
         (
@@ -328,7 +354,15 @@ fn emit(
         if let Some(clipped) = clipped.flatten()
             && let Some(bounds) = clipped.bounds
         {
-            append(budget, page, bounds, clipped.commands, fill, stroke, output)?;
+            append(
+                budget,
+                page,
+                bounds,
+                clipped.commands,
+                fill,
+                stroke,
+                &mut output.paths,
+            )?;
         }
     }
     Some(())
@@ -367,7 +401,8 @@ fn scan(
     page_clip: &Clip,
     device_gray: bool,
     device_rgb: bool,
-    output: &mut Vec<SourceChartPath>,
+    capture_body: bool,
+    output: &mut Collection,
 ) -> Option<()> {
     let clips = content_clip::scan(budget, content, IDENTITY);
     if clips.unsupported {
@@ -391,8 +426,12 @@ fn scan(
         bytes: content,
         cursor: 0,
     };
-    let output_start = output.len();
-    while let Some((token, span)) = lexer.next_spanned() {
+    let path_start = output.paths.len();
+    let rule_start = output.body_rules.len();
+    loop {
+        let Some((token, span)) = lexer.next_spanned() else {
+            return Some(());
+        };
         if budget.is_stopped() {
             return None;
         }
@@ -407,8 +446,7 @@ fn scan(
                     .map(Operand::Number)
                     .or_else(|| drawing_operand(&mut lexer, token, span.start));
                 let Some(value) = value else {
-                    output.truncate(output_start);
-                    return Some(());
+                    break;
                 };
                 if count < args.len() {
                     args[count] = value;
@@ -513,6 +551,14 @@ fn scan(
                 if matches!(word, b"s" | b"b" | b"b*") {
                     path.push(budget, SourceChartCommand::Close)?;
                 }
+                let fill = !matches!(word, b"S" | b"s");
+                if fill && capture_body {
+                    // 後続の塗りで隠れうる線は、用紙の罫線として再出力しない。
+                    output
+                        .body_rules
+                        .extract_if(rule_start.., |rule| may_cover_rule(&path, rule))
+                        .for_each(drop);
+                }
                 emit(
                     budget,
                     &mut path,
@@ -521,8 +567,9 @@ fn scan(
                     grids,
                     clips.get(span.start),
                     page_clip,
-                    !matches!(word, b"S" | b"s"),
+                    fill,
                     !matches!(word, b"f" | b"F" | b"f*"),
+                    capture_body,
                     output,
                 )?;
                 path.clear();
@@ -530,20 +577,35 @@ fn scan(
             (b"n", []) => path.clear(),
             (b"Do" | b"sh" | b"BI" | b"gs", _) => {
                 // クリップ内で他の描画が覆った位置や表示条件は未確認。
-                output.truncate(output_start);
-                return Some(());
+                break;
             }
             (b"BDC", [Operand::Name(name), _])
                 if crate::metadata_names::resource_name_order(name, "OC").is_eq() =>
             {
-                output.truncate(output_start);
-                return Some(());
+                break;
             }
             _ => {}
         }
         count = 0;
     }
+    output.paths.truncate(path_start);
+    output.body_rules.truncate(rule_start);
     Some(())
+}
+
+/// 後続の塗り範囲と線のインクが重なりうるかを保守的に判定する。
+fn may_cover_rule(path: &Path, rule: &SourceChartPath) -> bool {
+    if path.invalid {
+        return true;
+    }
+    path.bounds.is_some_and(|paint| {
+        let b = rule.bounds;
+        let pad = rule.stroke.map_or(0., |line| line.width / 2.);
+        b.x0 - pad <= paint.x1
+            && b.x1 + pad >= paint.x0
+            && b.y0 - pad <= paint.y1
+            && b.y1 + pad >= paint.y0
+    })
 }
 
 /// 軸の罫線だけが並ぶページに新しい図形を足さないため、実データの痕跡を確認する。
@@ -580,11 +642,13 @@ fn has_chart_marks<'a>(paths: impl IntoIterator<Item = &'a SourceChartPath>) -> 
     false
 }
 
-/// 出力できるグラフのベクターと、同じ確認を通過した元グリッド。
+/// 出力できる原本ベクターと、グラフ確認を通過した元グリッド。
 #[derive(Default)]
 pub(super) struct Collection {
     /// 原本の表示位置に置く可視ベクター。
     pub(super) paths: Vec<SourceChartPath>,
+    /// 本文の行間に置けるかを後段で確認する水平線。
+    pub(super) body_rules: Vec<SourceChartPath>,
     /// page順の、ラベル位置にも使う確認済みグリッド。
     pub(super) label_grids: Vec<(usize, Vec<SourceChartGrid>)>,
 }
@@ -599,7 +663,7 @@ pub(super) fn label_grids_for_page(
         .map_or(&[], |index| &grids[index].1)
 }
 
-/// ページ本文の既展開データを再利用し、実際にグリッドがあるページだけ走査する。
+/// 既展開データを再利用し、対象の描画を持つページだけ走査する。
 pub(super) fn collect(
     budget: &DecodeBudget,
     source: &[u8],
@@ -608,7 +672,9 @@ pub(super) fn collect(
     viewports: &[ParsedPageViewport],
 ) -> Option<Collection> {
     let mut output = Collection::default();
-    if graphics.len() < 8 || !budget.has_page_tree() {
+    // 複数ページの本文はWord側で再び改ページされるため、元のページ位置には固定しない。
+    let capture_body = viewports.len() == 1;
+    if graphics.is_empty() || (!capture_body && graphics.len() < 8) || !budget.has_page_tree() {
         return Some(output);
     }
     let mut resources = None;
@@ -632,9 +698,15 @@ pub(super) fn collect(
         }
         let lo = graphics.partition_point(|g| g.page < page);
         let hi = graphics.partition_point(|g| g.page <= page);
-        let plan = source_chart_grid_plan(&graphics[lo..hi], viewport.page.width, true);
+        let page_graphics = &graphics[lo..hi];
+        let plan = source_chart_grid_plan(page_graphics, viewport.page.width, true);
         let grids = plan.grids;
-        if grids.is_empty() {
+        if grids.is_empty()
+            && !(capture_body
+                && page_graphics
+                    .iter()
+                    .any(|g| horizontal_rule_bounds(g.bounds)))
+        {
             continue;
         }
         let (actual, content, _) = joined(budget, streams, start)?;
@@ -669,7 +741,8 @@ pub(super) fn collect(
             &page_clip,
             gray,
             rgb,
-            &mut output.paths,
+            capture_body,
+            &mut output,
         )?;
         let paths = &output.paths[start..];
         let has_data = if plan.independent_scale_frame.is_some() {
