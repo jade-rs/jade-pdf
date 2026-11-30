@@ -54,7 +54,12 @@ fn source_span_columns_survive_repeated_in_cell_numeric_anchors() {
     assert_eq!(tables[0].spans[0][1].col_span, 2);
     assert_eq!(tables[0].spans[0][3].col_span, 2);
     assert_eq!(
-        tables[0].rows.iter().flatten().flat_map(|s| s.split_whitespace()).count(),
+        tables[0]
+            .rows
+            .iter()
+            .flatten()
+            .flat_map(|s| s.split_whitespace())
+            .count(),
         18
     );
 }
