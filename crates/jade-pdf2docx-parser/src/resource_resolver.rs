@@ -32,9 +32,14 @@ pub(crate) struct ResourceResolver<'objects, 'bytes> {
     cache: Cache<CacheEntry<'bytes>>,
     /// 線幅と不透明度が続けて同じ辞書を参照する際に表の再走査を避ける。
     graphics_state: Option<GraphicsState<'bytes>>,
+    /// 構文を検証した直近のExtGState表。同じ表の別名を引いても再検証しない。
+    validated_state_table: Option<&'bytes [u8]>,
     /// 回帰テストで数えるExtGState表の走査回数。
     #[cfg(test)]
     state_table_scans: usize,
+    /// 回帰テストで数えるExtGState表の構文検証回数。
+    #[cfg(test)]
+    state_table_validations: usize,
     /// 回帰テストで数える実 object lookup の回数。
     #[cfg(test)]
     object_reads: usize,
@@ -56,8 +61,11 @@ impl<'objects, 'bytes> ResourceResolver<'objects, 'bytes> {
             budget,
             cache: Cache::default(),
             graphics_state: None,
+            validated_state_table: None,
             #[cfg(test)]
             state_table_scans: 0,
+            #[cfg(test)]
+            state_table_validations: 0,
             #[cfg(test)]
             object_reads: 0,
         }
@@ -94,8 +102,18 @@ impl<'objects, 'bytes> ResourceResolver<'objects, 'bytes> {
         {
             self.state_table_scans += 1;
         }
-        if !metadata::dictionary_entries_complete(table) {
-            return None;
+        if self
+            .validated_state_table
+            .is_none_or(|validated| !std::ptr::eq(validated, table))
+        {
+            #[cfg(test)]
+            {
+                self.state_table_validations += 1;
+            }
+            if !metadata::dictionary_entries_complete(table) {
+                return None;
+            }
+            self.validated_state_table = Some(table);
         }
         let mut selected = None;
         for (key, value) in metadata::entries(table)? {
@@ -212,6 +230,34 @@ mod tests {
             Some(b"<< /LW 6 >>".as_slice())
         );
         assert_eq!(resolver.state_table_scans, 3);
+    }
+
+    /// 同じ表の別の名前を解決しても、表全体の構文検証は初回だけ行う。
+    #[test]
+    fn graphics_state_table_is_validated_once_for_distinct_names() {
+        let objects = Objects::default();
+        let budget = crate::decode::DecodeBudget::default();
+        let mut resolver = ResourceResolver::new(&objects, &budget);
+        let resources = b"<< /ExtGState << /A << /LW 3 >> /B << /LW 6 >> >> >>";
+        let table = metadata::value(resources, b"ExtGState").unwrap();
+        assert_eq!(
+            resolver.graphics_state(&budget, resources, table, b"A"),
+            Some(b"<< /LW 3 >>".as_slice())
+        );
+        assert_eq!(
+            resolver.graphics_state(&budget, resources, table, b"B"),
+            Some(b"<< /LW 6 >>".as_slice())
+        );
+        assert_eq!(resolver.state_table_validations, 1);
+        assert_eq!(
+            resolver.graphics_state(&budget, b"broken", b"<< /A << /LW 9 >> /B >>", b"A"),
+            None
+        );
+        assert_eq!(
+            resolver.graphics_state(&budget, resources, table, b"A"),
+            Some(b"<< /LW 3 >>".as_slice())
+        );
+        assert_eq!(resolver.state_table_validations, 2);
     }
 
     /// cache を使わない有限走査で参照解決の期待値を独立に計算する。
