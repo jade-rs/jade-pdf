@@ -10,6 +10,8 @@ use std::{collections::BTreeMap, fmt::Write};
 const GROUP_NAMESPACE: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingGroup";
 const DRAWING_NAMESPACE: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
 const PREFIX: &[u8] = b"_JadePdfChart_";
+/// 現行serializerが用紙固定段落の書式に付ける空の文字書式。
+const EMPTY_RUN_PROPERTIES: &[u8] = b"<w:rPr />";
 
 /// 原本ページごとに、図形を挿入するbookmarkと完成XMLを束ねる。
 pub(super) type Drawings = BTreeMap<usize, String>;
@@ -199,7 +201,7 @@ fn error(value: impl std::fmt::Display) -> ConvertError {
     ConvertError::Pack(format!("source chart drawings: {value}"))
 }
 
-/// 予約したbookmarkの対だけを置換し、本文テキストや他のbookmarkを変更しない。
+/// 予約したbookmarkを図形へ置換し、用紙固定段落の書式をWordの要素順へ揃える。
 pub(super) fn apply(document: &mut Vec<u8>, mut drawings: Drawings) -> Result<(), ConvertError> {
     if drawings.is_empty() {
         return Ok(());
@@ -221,6 +223,23 @@ pub(super) fn apply(document: &mut Vec<u8>, mut drawings: Drawings) -> Result<()
         }
         match &event {
             Event::Eof => break,
+            Event::Start(tag)
+                if tag.name().as_ref() == b"w:pPr"
+                    && reader
+                        .get_ref()
+                        .strip_prefix(EMPTY_RUN_PROPERTIES)
+                        .is_some_and(|rest| rest.starts_with(b"<w:framePr ")) =>
+            {
+                let properties = reader.read_to_end(tag.name()).map_err(error)?;
+                let body = &document[properties.start as usize..properties.end as usize];
+                writer.write_event(event).map_err(error)?;
+                let output = writer.get_mut();
+                if !write_ordered_frame_properties(body, output)? {
+                    output.extend_from_slice(body);
+                }
+                output.extend_from_slice(b"</w:pPr>");
+                continue;
+            }
             Event::Empty(tag) if tag.name().as_ref() == b"w:bookmarkStart" => {
                 if let Some(name) = tag.try_get_attribute(b"w:name").map_err(error)?
                     && let Some(index) = name.value.strip_prefix(PREFIX)
@@ -252,4 +271,43 @@ pub(super) fn apply(document: &mut Vec<u8>, mut drawings: Drawings) -> Result<()
     }
     *document = writer.into_inner();
     Ok(())
+}
+
+/// 位置指定ラベルで生成する段落書式だけを、frame・tabs・spacing・文字書式の順にする。
+fn write_ordered_frame_properties(body: &[u8], output: &mut Vec<u8>) -> Result<bool, ConvertError> {
+    let children = &body[EMPTY_RUN_PROPERTIES.len()..];
+    let mut reader = Reader::from_reader(children);
+    let mut ordered = [None, None, None, None, None];
+    loop {
+        let start = reader.buffer_position() as usize;
+        let event = reader.read_event().map_err(error)?;
+        let (name, empty) = match &event {
+            Event::Eof => break,
+            Event::Empty(tag) => (tag.name().into_inner(), true),
+            Event::Start(tag) => (tag.name().into_inner(), false),
+            _ => return Ok(false),
+        };
+        let index = match name {
+            b"w:framePr" => 0,
+            b"w:tabs" => 1,
+            b"w:spacing" => 2,
+            b"w:ind" => 3,
+            b"w:jc" => 4,
+            _ => return Ok(false),
+        };
+        if !empty {
+            reader
+                .read_to_end(quick_xml::name::QName(name))
+                .map_err(error)?;
+        }
+        let end = reader.buffer_position() as usize;
+        if ordered[index].replace(&children[start..end]).is_some() {
+            return Ok(false);
+        }
+    }
+    for child in ordered.into_iter().flatten() {
+        output.extend_from_slice(child);
+    }
+    output.extend_from_slice(EMPTY_RUN_PROPERTIES);
+    Ok(true)
 }

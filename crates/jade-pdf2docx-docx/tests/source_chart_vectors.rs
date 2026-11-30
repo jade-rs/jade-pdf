@@ -94,3 +94,76 @@ fn grid_rules_alone_do_not_add_a_chart_group() {
     assert!(!xml.contains("<wpg:wgp>"));
     assert!(xml.contains("Unchanged body"));
 }
+
+/// 共通の副目盛りと、間隔が異なる主目盛りを持つ原本を作る。
+fn unequal_scales(frame: bool, right_mark: bool) -> String {
+    let mut body = String::from("BT /F1 12 Tf 52 734 Td (Unequal source scales) Tj ET\n");
+    if frame {
+        body.push_str(".9 w 52 585 m 602 585 l S 52 699 m 602 699 l S 306 584.5 m 306 699 l S\n");
+    }
+    body.push_str(".55 G .45 w\n");
+    for (x, levels, label) in [
+        (312, &[600, 608, 616, 635, 654, 673][..], 81003),
+        (450, &[600, 608, 616, 625, 644, 663, 682][..], 82003),
+    ] {
+        for y in levels {
+            writeln!(body, "{x} {y} m {} {y} l S", x + 126).unwrap();
+        }
+        writeln!(body, "BT /F1 7 Tf {} 623 Td ({label}) Tj ET", x + 129).unwrap();
+    }
+    body.push_str(".08 .55 .31 RG 1 w 314 628 m 339 651 375 630 420 661 c S\n");
+    if right_mark {
+        body.push_str(".24 .32 .75 RG 1 w 452 628 m 477 651 513 630 558 661 c S\n");
+    }
+    body.push_str("BT /F1 11 Tf 52 570 Td (Following paragraph) Tj ET\n");
+    pdf_builders::pdf_with_page(&body, true, 612, 792)
+}
+
+/// 公開のバイト変換からWord本文のXMLを読む。
+fn unequal_scales_xml(frame: bool, right_mark: bool) -> String {
+    let source = unequal_scales(frame, right_mark);
+    let bytes = convert_minimum_pdf_bytes_to_docx_bytes("scales.pdf", source.as_bytes()).unwrap();
+    let mut package = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut xml = String::new();
+    package
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+/// 同じ枠の両方のグラフと目盛りを対応するページ座標に置く。
+#[test]
+fn independently_scaled_charts_keep_both_plots_and_labels() {
+    let xml = unequal_scales_xml(true, true);
+    assert_eq!(xml.matches("<wpg:wgp>").count(), 1);
+    assert_eq!(xml.matches("<a:cubicBezTo>").count(), 2);
+    for color in ["148C4F", "3D52BF"] {
+        assert!(xml.contains(&format!("<a:srgbClr val=\"{color}\"")));
+    }
+    for label in [
+        "Unequal source scales",
+        "81003",
+        "82003",
+        "Following paragraph",
+    ] {
+        let label_text = format!(">{label}</w:t>");
+        let paragraph = xml
+            .split("</w:p>")
+            .find(|p| p.contains(&label_text))
+            .expect(label);
+        assert!(paragraph.contains("<w:pPr><w:framePr "), "{paragraph}");
+    }
+}
+
+/// 共通枠または片側のデータが確認できない場合、罫線をグラフとして復元しない。
+#[test]
+fn independent_scales_require_a_shared_frame_and_data_in_both_plots() {
+    for (frame, right_mark) in [(false, true), (true, false)] {
+        let xml = unequal_scales_xml(frame, right_mark);
+        assert!(!xml.contains("<wpg:wgp>"), "{frame} {right_mark}");
+        assert!(!xml.contains("<w:framePr "), "{frame} {right_mark}");
+        assert!(xml.contains("Following paragraph"));
+    }
+}

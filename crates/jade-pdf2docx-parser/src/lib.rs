@@ -148,4 +148,6 @@ pub use source_character_spacing::{
 };
 
 pub use parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
-pub use source_chart_grids::{SourceChartGrid, paired_chart_grids};
+pub use source_chart_grids::{
+    SourceChartGrid, SourceChartGridPlan, paired_chart_grids, source_chart_grid_plan,
+};

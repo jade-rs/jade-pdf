@@ -7,11 +7,25 @@ pub(super) struct Layout {
     grids: Vec<jade_pdf2docx_parser::SourceChartGrid>,
     /// 上下の罫線と縦の仕切りで囲まれる見出し・項目の範囲。
     bands: Vec<ParsedBounds>,
+    /// 左右の目盛りと両方の描画を確認済みの、一体として配置するグラフ枠。
+    independent_scales: bool,
 }
 
 /// 隣接する二つのグリッドを原本に確認したページで、本文と独立したラベルを選ぶ。
-pub(super) fn detect(graphics: &[ParsedGraphicElement], width: f32) -> Option<Layout> {
-    let grids = jade_pdf2docx_parser::paired_chart_grids(graphics, width);
+pub(super) fn detect(
+    graphics: &[ParsedGraphicElement],
+    width: f32,
+    has_chart_vectors: bool,
+) -> Option<Layout> {
+    let plan = jade_pdf2docx_parser::source_chart_grid_plan(graphics, width, has_chart_vectors);
+    let grids = plan.grids;
+    if let Some(frame) = plan.independent_scale_frame {
+        return Some(Layout {
+            grids,
+            bands: vec![frame],
+            independent_scales: true,
+        });
+    }
     let first = grids.first()?;
     let last = grids.last()?;
     let mut boundaries = graphics
@@ -55,12 +69,19 @@ pub(super) fn detect(graphics: &[ParsedGraphicElement], width: f32) -> Option<La
         }
     }
     bands.sort_unstable_by(|left, right| left.y0.total_cmp(&right.y0));
-    Some(Layout { grids, bands })
+    Some(Layout {
+        grids,
+        bands,
+        independent_scales: false,
+    })
 }
 
 impl Layout {
     /// 水平の枠で区切られた複数パネルを持つ帳票では、前後の本文も原本ページへ配置する。
     pub(super) fn has_report_bands(&self) -> bool {
+        if self.independent_scales {
+            return true;
+        }
         let mut lowest = BTreeMap::<(u32, u32), f32>::new();
         for band in &self.bands {
             let top = lowest
