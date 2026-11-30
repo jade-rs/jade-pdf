@@ -28,37 +28,59 @@ fn marker(text: &str) -> bool {
 
 /// 名称列を根拠にせず、別々の二つ以上の数値列が一致する実測基線を返す。
 fn numeric_baseline(row: &[&ParsedTextElement], xs: &[i32], size: f32) -> Option<f32> {
-    let mut baseline: Option<f32> = None;
-    let mut columns = BTreeSet::new();
+    let mut numbers = Vec::new();
     for e in row.iter().filter(|e| {
         (e.font_size - size).abs() <= 0.05 && source_numeric_table_pairs::decimal(&e.text)
     }) {
         let col = source_numeric_table_pairs::column(e, xs)?;
-        if col == 0 {
-            continue;
+        if col != 0 {
+            numbers.push((e.baseline_y?, col));
         }
-        let y = e.baseline_y?;
-        if baseline.is_some_and(|b| (y - b).abs() > 0.05) {
-            return None;
-        }
-        baseline.get_or_insert(y);
-        columns.insert(col);
     }
-    (columns.len() >= 2).then_some(baseline).flatten()
+    numbers.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let mut groups: Vec<(f32, BTreeSet<usize>)> = Vec::new();
+    for (y, col) in numbers {
+        if let Some((baseline, columns)) = groups.last_mut()
+            && (*baseline - y).abs() <= 0.05
+        {
+            columns.insert(col);
+        } else {
+            groups.push((y, BTreeSet::from([col])));
+        }
+    }
+    let mut anchors = groups.iter().filter(|(_, columns)| columns.len() >= 2);
+    let baseline = anchors.next()?.0;
+    anchors.next().is_none().then_some(baseline)
 }
 
-/// 同じ通常字高の名称だけを一意な数値行へ結び、原本座標と数値の許容差は変えない。
+/// 名称または名称と最初の数値列だけの部分行を、一意な独立数値行へ結ぶ。
 fn recover_labels(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32], size: f32) -> Option<()> {
     let anchors = rows
         .iter()
         .map(|row| numeric_baseline(row, xs, size))
         .collect::<Vec<_>>();
     let mut moves = Vec::new();
+    let mut numeric_targets = BTreeSet::new();
     for (source, row) in rows.iter().enumerate() {
-        if !row.iter().all(|e| {
-            (e.font_size - size).abs() <= 0.05
-                && source_numeric_table_pairs::column(e, xs) == Some(0)
-        }) {
+        let mut labels = 0;
+        let mut values = 0;
+        let prefix = row.iter().all(|e| {
+            if (e.font_size - size).abs() > 0.05 {
+                return false;
+            }
+            match source_numeric_table_pairs::column(e, xs) {
+                Some(0) => {
+                    labels += 1;
+                    true
+                }
+                Some(1) if source_numeric_table_pairs::decimal(&e.text) => {
+                    values += 1;
+                    true
+                }
+                _ => false,
+            }
+        });
+        if !prefix || labels == 0 || values > 1 {
             continue;
         }
         let mut targets = anchors.iter().enumerate().filter_map(|(target, baseline)| {
@@ -68,19 +90,23 @@ fn recover_labels(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32], size: f32
                         && row
                             .iter()
                             .all(|e| e.baseline_y.is_some_and(|y| (y - baseline).abs() <= 0.25))
+                        && (values == 0
+                            || !rows[target]
+                                .iter()
+                                .any(|e| source_numeric_table_pairs::column(e, xs) == Some(1)))
                 })
                 .map(|_| target)
         });
         if let Some(target) = targets.next() {
-            if targets.next().is_some() {
+            if targets.next().is_some() || values != 0 && !numeric_targets.insert(target) {
                 return None;
             }
             moves.push((source, target));
         }
     }
     for (source, target) in moves {
-        let labels = std::mem::take(&mut rows[source]);
-        rows[target].extend(labels);
+        let prefix = std::mem::take(&mut rows[source]);
+        rows[target].extend(prefix);
     }
     rows.retain(|row| !row.is_empty());
     Some(())
@@ -123,7 +149,21 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
             .iter()
             .filter(|e| e.baseline_y.is_some_and(|y| (y - baseline).abs() > 0.05))
         {
-            if source_numeric_table_pairs::column(note, xs) == Some(0)
+            let col = source_numeric_table_pairs::column(note, xs)?;
+            let left_prefix = col == 1
+                && source_numeric_table_pairs::decimal(&note.text)
+                && row
+                    .iter()
+                    .filter(|e| source_numeric_table_pairs::column(e, xs) == Some(1))
+                    .count()
+                    == 1
+                && row.iter().any(|e| {
+                    source_numeric_table_pairs::column(e, xs) == Some(0)
+                        && (e.font_size - size).abs() <= 0.05
+                        && e.baseline_y
+                            .is_some_and(|y| (y - note.baseline_y.unwrap()).abs() <= 0.05)
+                });
+            if (col == 0 || left_prefix)
                 && (note.font_size - size).abs() <= 0.05
                 && (note.baseline_y? - baseline).abs() <= 0.25
                 && numeric_baseline(row, xs, size).is_some()
