@@ -1336,8 +1336,9 @@ fn byte_conversion_preserves_pdf_vertical_gap_between_paragraphs() {
     let _ = fs::remove_file(output_docx);
 }
 
+/// 一ページの装飾付き番号は、移動先を確認できないため本文に一度だけ残す。
 #[test]
-fn byte_conversion_ignores_pdf_footer_page_numbers() {
+fn byte_conversion_preserves_unverified_decorated_pdf_footer_numbers() {
     let pdf_bytes = flate_pdf_with_page_contents(&[&[
         b"BT /F1 10 Tf 1 0 0 1 20 150 Tm (Body text) Tj ET".as_slice(),
         b"BT /F1 10 Tf 1 0 0 1 96 12 Tm (-) Tj ET".as_slice(),
@@ -1345,7 +1346,10 @@ fn byte_conversion_ignores_pdf_footer_page_numbers() {
         b"BT /F1 10 Tf 1 0 0 1 108 12 Tm (-) Tj ET".as_slice(),
     ]
     .concat()]);
-    let output_docx = temp_file_path("minimum_conversion_ignores_page_numbers", "docx");
+    let output_docx = temp_file_path(
+        "minimum_conversion_preserves_unverified_page_number",
+        "docx",
+    );
 
     let docx_bytes = convert_minimum_pdf_bytes_to_docx_bytes("page-number-footer.pdf", &pdf_bytes)
         .expect("byte conversion must succeed");
@@ -1353,7 +1357,11 @@ fn byte_conversion_ignores_pdf_footer_page_numbers() {
 
     assert_eq!(
         paragraph_texts_in_docx(&output_docx),
-        vec!["Body text".to_string()]
+        vec!["Body text".to_string(), "-1-".to_string()]
+    );
+    assert!(
+        !read_document_xml(&output_docx).contains("<w:footerReference "),
+        "a single unverified label stays in the body without inventing a footer role"
     );
 
     let _ = fs::remove_file(output_docx);
