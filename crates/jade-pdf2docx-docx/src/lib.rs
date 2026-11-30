@@ -3187,6 +3187,8 @@ struct RepeatedPageChromeLine {
     right_indent_twips: i32,
     /// sectionと同じ表示幅のtwip値。未確認寸法は配置補正に使わない。
     page_width_twips: Option<u32>,
+    /// 原本のem矩形または一意な単一spanと既知基線で確認したfooterの行高。
+    footer_line_height_twips: Option<i32>,
 }
 
 /// PDF page の反復 header/footer 候補。
@@ -3263,7 +3265,10 @@ fn repeated_footer(chrome: &RepeatedPageChrome, layout: &SectionProperty) -> Opt
         .as_ref()
         .map(|line| {
             let mut paragraph = paragraph_from_repeated_page_chrome_line(line, layout);
-            if let Some(spacing) = footer_line_pitch::spacing(&line.line) {
+            if let Some(spacing) = line
+                .footer_line_height_twips
+                .and_then(|height| native_line_pitch::spacing_twips(height, 0, 0))
+            {
                 paragraph = paragraph.line_spacing(spacing);
             }
             Footer::new().add_paragraph(paragraph)

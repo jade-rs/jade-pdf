@@ -61,6 +61,8 @@ struct OutputLine {
     right: Option<i32>,
     /// sectionと同じ表示ページ幅。
     width: Option<u32>,
+    /// 実際の段落へ出力する行高。証拠が異なる見出しを共有しない。
+    footer_line_height: Option<i32>,
 }
 
 /// 書式と位置が同じ出現だけを、共有可能な見出しとして扱う。
@@ -74,6 +76,7 @@ fn output_key(chrome: &RepeatedPageChrome) -> Vec<Option<OutputLine>> {
                 left: pdf_points_to_indent_twips(line.line.left_x),
                 right: pdf_points_to_indent_twips(line.line.right_x),
                 width: line.page_width_twips,
+                footer_line_height: line.footer_line_height_twips,
             })
         })
         .collect()
@@ -98,6 +101,7 @@ fn occurrence(
         edge_distance_twips: pdf_points_to_floor_twips(distance.max(0.))?,
         right_indent_twips: pdf_points_to_indent_twips((width - line.right_x).max(0.))?,
         page_width_twips: parsed_page_size_twips(parsed_page).map(|size| size.0),
+        footer_line_height_twips: (!header).then(|| footer_line_pitch::height(line)).flatten(),
     })
 }
 
@@ -185,6 +189,7 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
                     page,
                     line,
                     baseline: None,
+                    line_height: None,
                 })
                 .collect()
         };
@@ -194,6 +199,9 @@ pub(super) fn extract(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> 
                 let mut chrome = occurrence(parsed, selected.page, &selected.line, false)?;
                 if let Some(baseline) = selected.baseline {
                     chrome.edge_distance_twips = pdf_points_to_floor_twips(baseline)?;
+                }
+                if let Some(height) = selected.line_height {
+                    chrome.footer_line_height_twips = Some(height);
                 }
                 Some((selected.page, chrome))
             })

@@ -2,7 +2,7 @@
 use super::*;
 
 /// 既知baselineと同じfont・字高の実測矩形を持つ単純な一行だけを採用する。
-pub(super) fn spacing(line: &StructuredTextLine) -> Option<LineSpacing> {
+pub(super) fn height(line: &StructuredTextLine) -> Option<i32> {
     if line.runs.is_empty() || line.runs.len() > 64 {
         return None;
     }
@@ -32,5 +32,37 @@ pub(super) fn spacing(line: &StructuredTextLine) -> Option<LineSpacing> {
     {
         return None;
     }
-    native_line_pitch::spacing(height, 0, 0)
+    Some((f64::from(height) * 20.).round() as i32)
+}
+
+/// 既存の所有・遮蔽検査に合格した単一spanだけ、短い字面矩形をem高と混同せず扱う。
+pub(super) fn confirmed_single_span_height(
+    source: &ParsedTextElement,
+    run: &StructuredTextRun,
+) -> Option<i32> {
+    let baseline = source.baseline_y?;
+    let b = source.bounds;
+    let size = source.font_size;
+    if !(1. ..=128.).contains(&size)
+        || ![baseline, b.x0, b.y0, b.x1, b.y1]
+            .into_iter()
+            .all(f32::is_finite)
+        || b.x0 >= b.x1
+        || b.y0 >= b.y1
+        || (b.y0 - baseline).abs() > 0.001
+        || b.y1 - baseline > size + 0.001
+        || source.text.is_empty()
+        || source.text != run.text
+        || source.font_name.is_none()
+        || source.font_name != run.style.font_name
+        || size != run.style.font_size
+        || source.source_background.is_some()
+        || source.fill_stroke_width.is_some()
+        || run.style.fill_stroke_width.is_some()
+        || run.style.baseline_offset.is_some()
+        || run.style.ruby.is_some()
+    {
+        return None;
+    }
+    Some((f64::from(size) * 20.).round() as i32)
 }
