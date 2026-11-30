@@ -1213,13 +1213,9 @@ fn extract_text_elements_with_paint_resources(
     resource_source: &[u8],
     pending: &mut crate::source_character_spacing::Pending,
 ) -> Vec<ParsedTextElement> {
-    let font_names = parse_font_resource_base_fonts(decode_budget, bytes);
-    let font_encodings = parse_font_resource_encodings(decode_budget, bytes);
-    let font_cmaps = parse_font_resource_tounicode_cmaps(decode_budget, bytes);
     let mut type3_rule_pages = Vec::new();
     let page_font_resources =
         parse_page_font_resources_with_type3(decode_budget, bytes, &mut type3_rule_pages);
-    let cmap = parse_tounicode_cmap(decode_budget, bytes);
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         extract_flate_streams(decode_budget, bytes)
@@ -1235,6 +1231,19 @@ fn extract_text_elements_with_paint_resources(
     let Some(streams) = crate::form_storage::pages(decode_budget, streams) else {
         return Vec::new();
     };
+    // 空でも検証済みの局所資源を持つページは、従来どおり全体の対応に頼らない。
+    let (font_names, font_encodings, font_cmaps, cmap) = streams
+        .iter()
+        .any(|(page, _)| page_font_resources.get(*page).is_none())
+        .then(|| {
+            (
+                parse_font_resource_base_fonts(decode_budget, bytes),
+                parse_font_resource_encodings(decode_budget, bytes),
+                parse_font_resource_tounicode_cmaps(decode_budget, bytes),
+                parse_tounicode_cmap(decode_budget, bytes),
+            )
+        })
+        .unwrap_or_default();
     // gsがある場合だけ索引を用意し、通常本文のmetadata予約量を増やさない。
     let alpha_source = streams
         .iter()
