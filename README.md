@@ -45,7 +45,7 @@ Editable horizontal Japanese paragraphs preserve explicit PDF character spacing 
 
 The Word parser's `SourceCharacterSpacing::numeric_tj_pair` can also expose two separately measured numeric operands joined in the ordinary text element. The companion preserves source coordinates without changing ordinary extraction; consumers must independently verify table-column ownership. See the same [source-spacing API guide](docs/development.md#word出力用の原本字間).
 
-`SourceCharacterSpacing::measured_text_fragments` additionally exposes up to 64 measured fragments from the same `TJ`, including labels joined with multiple numbers. It preserves ordinary extraction and requires an unchanged, unique owner. Fragment storage shares the parser's metadata budget; these coordinates alone do not establish table cells.
+`SourceCharacterSpacing::measured_text_fragments` additionally exposes up to 64 measured fragments joined from `Tj`/`TJ` operands in one text object, including labels and multiple numbers. It preserves ordinary extraction and requires an unchanged, unique owner. Fragment storage shares the parser's metadata budget; these coordinates alone do not establish table cells.
 
 Source baselines can separate numeric body rows from small unit headings that span columns in an open-sided ruled table. The [row and cell validation notes](docs/source_numeric_row_bands.md) record the population-table improvement and the remaining layout failures.
 

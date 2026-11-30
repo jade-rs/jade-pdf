@@ -2964,7 +2964,7 @@ fn extract_text_elements_with_matrices<'clip>(
     let mut last_measured = false;
     // 二operandの補助情報は、推定・切り抜き・派生字形を一つも含まない親だけに付ける。
     let mut last_pair_safe = false;
-    // 既存要素が別show命令と結合済みの場合、その親を同じTJだけの根拠にはしない。
+    // 同じ文字objectの結合済み親について、全描画の実測根拠が連続しているか保持する。
     let mut last_fragments_safe = false;
     // 一つの元operand内の空白や散文を、結合で補った数値間隔と取り違えない。
     let mut last_numeric_atoms = false;
@@ -3298,7 +3298,6 @@ fn extract_text_elements_with_matrices<'clip>(
                 && derived.is_none()
                 && glyph_clip.is_none()
                 && source_baseline.is_some()
-                && last_sequence == Some(sequence)
                 && page_matrix.zip(last_draw).is_some_and(
                     |(current, (last_begin, matrix, width))| {
                         last_begin == begin

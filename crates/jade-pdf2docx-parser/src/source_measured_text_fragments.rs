@@ -1,4 +1,4 @@
-//! 同じTJで結合した実測断片を、通常IRに追加せず完全一致の親へ対応させる。
+//! 結合したTj/TJの実測断片を、通常IRに追加せず完全一致の親へ対応させる。
 use super::{Geometry, geometry};
 use crate::{ParsedBounds, ParsedTextElement, decode::DecodeBudget};
 
@@ -9,7 +9,7 @@ pub(super) struct Index {
     entries: Vec<Entry>,
 }
 
-/// 同じ描画命令で実測された部分列と、結合後の本文との対応。
+/// 同じ文字objectで実測された部分列と、結合後の本文との対応。
 struct Entry {
     /// 丸めずに照合する元の表示座標。
     geometry: Geometry,
@@ -160,7 +160,7 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// 同じTJの安全な結合だけを蓄積し、途中欠落や上限超過から部分的な根拠を返さない。
+    /// 安全な実測描画の結合だけを蓄積し、途中欠落や上限超過から部分的な根拠を返さない。
     pub(super) fn record(
         &mut self,
         budget: &DecodeBudget,

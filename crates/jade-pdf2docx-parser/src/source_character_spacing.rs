@@ -14,7 +14,7 @@ pub struct SourceCharacterSpacing {
     entries: Vec<Entry>,
     /// 通常IRで結合したまま保持する、別々に実測済みの数値operand。
     pairs: numeric_pairs::Index,
-    /// 同じTJから結合した、ラベルを含む実測済み断片。
+    /// 同じ親へ結合したTj/TJから、ラベルを含めて実測した断片。
     fragments: measured_fragments::Index,
 }
 
@@ -36,7 +36,7 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
-    /// 同じTJ内で実測され、一意な親へ対応する断片を返す。セル所属は利用側で検証する。
+    /// 結合済み本文の一意な親へ対応する実測断片を返す。セル所属は利用側で検証する。
     pub fn measured_text_fragments(
         &self,
         element: &ParsedTextElement,
@@ -200,7 +200,7 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
-    /// Contents・Formを連結する前の番号へ、同じTJの断片を対応させる。
+    /// Contents・Formを連結する前の番号へ、隣接する実測描画の断片を対応させる。
     pub(crate) fn record_fragments(
         &mut self,
         budget: &DecodeBudget,
