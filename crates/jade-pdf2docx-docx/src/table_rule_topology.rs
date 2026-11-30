@@ -5,11 +5,11 @@ use super::{ParsedBounds, ParsedDocument, ParsedGraphicElement, normalized_bound
 
 #[cfg(test)]
 thread_local! {
-    /// ページごとの罫線表候補を集める際に参照した原本の罫線数。
+    /// ページ別の罫線候補や余白を求める際に参照した文書全体の原本罫線数。
     pub(super) static SOURCE_RULE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// 表候補で共有する原本罫線を、複数ページのときだけページ別に索引化する。
+/// 表候補や余白に使う原本罫線を、複数ページのときだけページ別に索引化する。
 pub(super) struct PageRules<'a> {
     /// 従来と同じ描画順の罫線と文書のページ情報。
     parsed: &'a ParsedDocument,
@@ -18,7 +18,7 @@ pub(super) struct PageRules<'a> {
 }
 
 impl<'a> PageRules<'a> {
-    /// 表候補が罫線を必要とする時点まで索引を作らない。
+    /// 呼出側が罫線を必要とする時点まで索引を作らない。
     pub(super) fn new(parsed: &'a ParsedDocument) -> Self {
         Self {
             parsed,
@@ -31,21 +31,35 @@ impl<'a> PageRules<'a> {
         if self.parsed.page_count <= 1 {
             return page(self.parsed, page_number);
         }
-        let pages = self.by_page.get_or_init(|| {
-            let mut pages = BTreeMap::<usize, Vec<_>>::new();
-            for rule in original_rules(self.parsed) {
-                pages.entry(rule.page).or_default().push(rule);
-            }
-            pages
-        });
-        pages.get(&page_number).map_or_else(Vec::new, |rules| {
-            merge(rules.iter().copied().cloned().collect())
-        })
+        merge(self.rules(page_number).iter().copied().cloned().collect())
+    }
+
+    /// Wordの左余白に使う、指定ページだけの罫線左端。
+    pub(super) fn left_x(&self, page_number: usize) -> Option<f32> {
+        if self.parsed.page_count <= 1 {
+            return left_x(self.parsed, page_number);
+        }
+        left_x_from_rules(self.rules(page_number).iter().copied())
+    }
+
+    /// 描画順を維持した指定ページの原本罫線を返す。
+    fn rules(&self, page_number: usize) -> &[&'a ParsedGraphicElement] {
+        self.by_page
+            .get_or_init(|| {
+                let mut pages = BTreeMap::<usize, Vec<_>>::new();
+                for rule in original_rules(self.parsed) {
+                    pages.entry(rule.page).or_default().push(rule);
+                }
+                pages
+            })
+            .get(&page_number)
+            .map(Vec::as_slice)
+            .unwrap_or_default()
     }
 }
 
 /// 原本にある全ページの罫線を描画順で読む。
-fn original_rules(parsed: &ParsedDocument) -> impl Iterator<Item = &ParsedGraphicElement> {
+fn original_rules(parsed: &ParsedDocument) -> impl Iterator<Item = &ParsedGraphicElement> + Clone {
     parsed.graphics.iter().inspect(|_| {
         #[cfg(test)]
         SOURCE_RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
@@ -140,16 +154,18 @@ pub(super) fn page(parsed: &ParsedDocument, page: usize) -> Vec<ParsedGraphicEle
 
 /// ページの非負の罫線左端。非負の区間は結合しても全体の左端が変わらない。
 pub(super) fn left_x(parsed: &ParsedDocument, page_number: usize) -> Option<f32> {
+    left_x_from_rules(original_rules(parsed).filter(|g| g.page == page_number))
+}
+
+/// 負の罫線があるときは、連結後に非負となる区間だけを余白計算に使う。
+fn left_x_from_rules<'a>(
+    rules: impl Iterator<Item = &'a ParsedGraphicElement> + Clone,
+) -> Option<f32> {
     let mut left = None::<f32>;
-    for bounds in parsed
-        .graphics
-        .iter()
-        .filter(|g| g.page == page_number)
-        .filter_map(projected_bounds)
-    {
+    for bounds in rules.clone().filter_map(projected_bounds) {
         if bounds.x0 < 0.0 {
             // 負側とつながる区間は結合後に左余白の候補から外れる。
-            return page(parsed, page_number)
+            return merge(rules.cloned().collect())
                 .into_iter()
                 .map(|g| g.bounds.x0)
                 .filter(|x| *x >= 0.0)

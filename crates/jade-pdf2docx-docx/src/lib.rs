@@ -952,6 +952,7 @@ fn build_structured_docx_with_image_payloads(
     } else {
         pages.first()
     };
+    let page_rules = table_rule_topology::PageRules::new(parsed);
     let mut docx = document_layout_page
         .map(|page| {
             structured_docx_with_page_layout(
@@ -959,6 +960,7 @@ fn build_structured_docx_with_image_payloads(
                 positioned_tables,
                 page,
                 page_chrome.page(page.page),
+                &page_rules,
             )
         })
         .unwrap_or_else(Docx::new);
@@ -1010,6 +1012,7 @@ fn build_structured_docx_with_image_payloads(
                 positioned_tables,
                 page,
                 page_chrome.page(page.page),
+                &page_rules,
             );
             let section = if let Some(lines) = recognized.get(&page.page) {
                 page_ocr::add_lines(section, lines)
@@ -1024,6 +1027,7 @@ fn build_structured_docx_with_image_payloads(
                     image_payloads,
                     chart_drawings.contains_key(&page.page),
                     &image_rows,
+                    &page_rules,
                 )?
             };
             let layout = structured_docx_with_page_layout(
@@ -1031,6 +1035,7 @@ fn build_structured_docx_with_image_payloads(
                 positioned_tables,
                 page,
                 page_chrome.page(page.page),
+                &page_rules,
             )
             .document
             .section_property;
@@ -1061,6 +1066,7 @@ fn build_structured_docx_with_image_payloads(
                     image_payloads,
                     chart_drawings.contains_key(&page.page),
                     &image_rows,
+                    &page_rules,
                 )?
             };
         }
@@ -1122,6 +1128,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     mut anchor_chart: bool,
     image_rows: &source_image_rows::Source<'_>,
+    page_rules: &table_rule_topology::PageRules<'_>,
 ) -> Result<C, ConvertError> {
     let image_inside_table =
         if page.lines.is_empty() && text_column_layout.is_none() && !anchor_chart {
@@ -1198,7 +1205,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             })
         })
         .and_then(|first_column_block| first_column_block.checked_sub(1));
-    let section_origin_x = structured_page_left_x(parsed, positioned_tables, page);
+    let section_origin_x = structured_page_left_x(
+        parsed,
+        positioned_tables,
+        page,
+        page_rules.left_x(page.page),
+    );
     let origin_x = if section_origin_x.is_finite() {
         section_origin_x
     } else {
@@ -1545,11 +1557,13 @@ fn build_docx_with_page_sections(
     let last_page = pages
         .last()
         .expect("multi-page text layout must have pages");
+    let page_rules = table_rule_topology::PageRules::new(parsed);
     let mut docx = structured_docx_with_page_layout(
         parsed,
         positioned_tables,
         last_page,
         page_chrome.page(last_page.page),
+        &page_rules,
     );
     let image_rows = source_image_rows::Source::new(parsed);
     for (page_index, page) in pages.iter().enumerate() {
@@ -1562,7 +1576,7 @@ fn build_docx_with_page_sections(
         let follows_vertical =
             page_index > 0 && vertical_pages.contains_key(&pages[page_index - 1].page);
         docx.document.section_property =
-            structured_docx_with_page_layout(parsed, positioned_tables, page, chrome)
+            structured_docx_with_page_layout(parsed, positioned_tables, page, chrome, &page_rules)
                 .document
                 .section_property;
         let vertical = vertical_pages.get(&page.page);
@@ -1611,6 +1625,7 @@ fn build_docx_with_page_sections(
             image_payloads,
             chart_drawings.contains_key(&page.page),
             &image_rows,
+            &page_rules,
         )?;
     }
     Ok(PreparedDocx::new(
@@ -1750,7 +1765,12 @@ fn detected_text_columns_for_page(
     }
     let frame = column_frame::Frame::for_lines(
         page_width,
-        structured_page_left_x(parsed, positioned_tables, page),
+        structured_page_left_x(
+            parsed,
+            positioned_tables,
+            page,
+            table_rule_topology::left_x(parsed, page.page),
+        ),
         column_lines,
         &columns,
         page.column_rule_x,
@@ -1779,9 +1799,10 @@ fn structured_docx_with_page_layout(
     positioned_tables: &[PositionedTable],
     page: &StructuredTextPage,
     chrome: &RepeatedPageChrome,
+    page_rules: &table_rule_topology::PageRules<'_>,
 ) -> Docx {
     let Some(((width, height), margin)) =
-        structured_page_layout(parsed, positioned_tables, page, chrome)
+        structured_page_layout(parsed, positioned_tables, page, chrome, page_rules)
     else {
         return Docx::new();
     };
@@ -1795,9 +1816,10 @@ fn structured_section_with_page_layout(
     positioned_tables: &[PositionedTable],
     page: &StructuredTextPage,
     chrome: &RepeatedPageChrome,
+    page_rules: &table_rule_topology::PageRules<'_>,
 ) -> Section {
     let Some(((width, height), margin)) =
-        structured_page_layout(parsed, positioned_tables, page, chrome)
+        structured_page_layout(parsed, positioned_tables, page, chrome, page_rules)
     else {
         return Section::new();
     };
@@ -1830,6 +1852,7 @@ fn structured_page_left_x(
     parsed: &ParsedDocument,
     positioned_tables: &[PositionedTable],
     page: &StructuredTextPage,
+    source_rule_x: Option<f32>,
 ) -> f32 {
     let source_left = positioned_tables
         .iter()
@@ -1843,7 +1866,7 @@ fn structured_page_left_x(
                 .filter(|image| image.page == page.page && !image.floating)
                 .map(|image| image.bounds.x0),
         )
-        .chain(table_rule_topology::left_x(parsed, page.page))
+        .chain(source_rule_x)
         .filter(|value| value.is_finite() && *value >= 0.0)
         .fold(f32::INFINITY, f32::min);
     source_left.min(rotated_text_fallback::left_x(parsed, page).unwrap_or(f32::INFINITY))
@@ -1855,6 +1878,7 @@ fn structured_page_layout(
     positioned_tables: &[PositionedTable],
     page: &StructuredTextPage,
     chrome: &RepeatedPageChrome,
+    page_rules: &table_rule_topology::PageRules<'_>,
 ) -> Option<((u32, u32), PageMargin)> {
     let parsed_page = parsed
         .pages
@@ -1872,7 +1896,12 @@ fn structured_page_layout(
             .any(|image| image.page == page.page && !image.floating);
     let display_height = parsed_page_display_size_points(parsed_page).1;
     let min_x = if has_flow {
-        structured_page_left_x(parsed, positioned_tables, page)
+        structured_page_left_x(
+            parsed,
+            positioned_tables,
+            page,
+            page_rules.left_x(page.page),
+        )
     } else {
         0.
     };
