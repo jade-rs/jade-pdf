@@ -1564,6 +1564,7 @@ dependencies = [
  "hmac-sha256",
  "jade-pdf2docx-ocr",
  "jade-pdf2docx-parser",
+ "memchr",
  "proptest",
  "quick-xml",
  "same-file",
