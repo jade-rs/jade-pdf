@@ -1,12 +1,70 @@
 //! PDFで明示された和文のTcを、未変更の水平文字要素と照合する。
 use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_draws::State};
-use std::cmp::Ordering;
+use std::{cmp::Ordering, ops::Range};
 
-/// 原本で一様な字間を確認でき、正規化後の文字と座標が一意な要素の索引。
+/// Wordへ渡す、正規化後の原本の字間・フォーム欄・描画の根拠。
 #[derive(Default)]
 pub struct SourceCharacterSpacing {
+    /// 元ページで罫線として保持したType3 glyphのnative照合根拠。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) type3_rules: Vec<crate::parser::type3_rules::Recovered>,
+    /// 一つのType3字形から復元した二重罫線。表示座標でページ順に並ぶ。
+    pub(crate) type3_double_rules: Vec<[crate::ParsedGraphicElement; 2]>,
     /// 座標・本文・font順の確認済み要素。該当がなければ確保しない。
     entries: Vec<Entry>,
+    /// 原本で表示位置と整列を確認したフォーム欄。
+    widget_anchors: Vec<WidgetEntry>,
+    /// 明示的なFooter印の中で実際に描かれた文字の表示矩形。
+    pub(crate) tagged_page_footers: Vec<(usize, crate::ParsedBounds)>,
+    /// 原本のグラフ内で確認済みの描画順を保持する。
+    pub(crate) chart_vectors: Vec<crate::SourceChartPath>,
+    /// 原本の色と座標が確認できた独立した実線。
+    pub(crate) body_rules: Vec<crate::SourceChartPath>,
+    /// 正規化後に連続する、同じTJで描いた確認済みグラフラベル。
+    pub(crate) chart_label_groups: Vec<Range<usize>>,
+}
+
+/// PDFのフォーム欄で確認済みの文字の整列。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SourceWidgetAlignment {
+    /// 左揃え。
+    Left,
+    /// 中央揃え。
+    Center,
+    /// 右揃え。
+    Right,
+}
+
+/// フォーム欄の表示位置。両端の空白を差し引いた範囲を持つ。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SourceWidgetAnchor {
+    /// 表示文字の左端。
+    pub left: f32,
+    /// 表示文字の右端。
+    pub right: f32,
+    /// 表示座標の基線。
+    pub baseline: f32,
+    /// 原本の欄内での整列。
+    pub alignment: SourceWidgetAlignment,
+}
+
+/// フォーム欄と実際に追加した文字を、近似なしで照合する根拠。
+struct WidgetEntry {
+    /// ページ・文字領域・基線・サイズ。
+    geometry: Geometry,
+    /// 保持したUnicode。
+    text: String,
+    /// 表示時に使う標準Font名。
+    font: Option<String>,
+    /// 欄で確認した整列と位置。
+    anchor: SourceWidgetAnchor,
+}
+
+impl WidgetEntry {
+    /// 元の文字を一意に識別する比較キー。
+    fn key(&self) -> (Geometry, &str, Option<&str>) {
+        (self.geometry, &self.text, self.font.as_deref())
+    }
 }
 
 /// 座標と書式の値を、浮動小数点近似なしで比較するキー。
@@ -27,6 +85,104 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 指定ページに一つだけ確認できたFooter文字の表示矩形を返す。
+    pub fn tagged_page_footer(&self, page: usize) -> Option<crate::ParsedBounds> {
+        let first = self.tagged_page_footers.partition_point(|(p, _)| *p < page);
+        let last = self
+            .tagged_page_footers
+            .partition_point(|(p, _)| *p <= page);
+        let [(_, bounds)] = &self.tagged_page_footers[first..last] else {
+            return None;
+        };
+        Some(*bounds)
+    }
+
+    /// 元の同じTJでつながった左右のspanを、正規化後の要素番号でまとめる。
+    pub(crate) fn add_chart_break(&mut self, budget: &DecodeBudget, right: usize) -> Option<()> {
+        if let Some(group) = self.chart_label_groups.last_mut()
+            && group.end == right
+        {
+            group.end += 1;
+        } else {
+            crate::metadata_workspace::try_push(
+                budget,
+                &mut self.chart_label_groups,
+                right - 1..right + 1,
+            )?;
+        }
+        Some(())
+    }
+
+    /// 指定ページで同じType3字形が描いた二本の罫線を返す。
+    pub fn type3_double_rules(&self, page: usize) -> &[[crate::ParsedGraphicElement; 2]] {
+        let first = self
+            .type3_double_rules
+            .partition_point(|pair| pair[0].page < page);
+        let last = self
+            .type3_double_rules
+            .partition_point(|pair| pair[0].page <= page);
+        &self.type3_double_rules[first..last]
+    }
+
+    /// Wordへ出力できるグラフの可視ベクターを描画順で返す。
+    pub fn chart_vectors(&self) -> &[crate::SourceChartPath] {
+        &self.chart_vectors
+    }
+
+    /// 本文の行間に置く候補の実線を、原本の描画順で返す。
+    pub fn body_rules(&self) -> &[crate::SourceChartPath] {
+        &self.body_rules
+    }
+
+    /// フォーム欄の横位置を取得できる候補が存在するか返す。
+    pub fn has_widget_anchors(&self) -> bool {
+        !self.widget_anchors.is_empty()
+    }
+
+    /// 表示座標・文字・Fontが一致する一意なフォーム欄だけを返す。
+    pub fn widget_anchor(&self, element: &ParsedTextElement) -> Option<SourceWidgetAnchor> {
+        if self.widget_anchors.is_empty() {
+            return None;
+        }
+        let key = (
+            geometry(element)?,
+            element.text.as_str(),
+            element.font_name.as_deref(),
+        );
+        let index = self
+            .widget_anchors
+            .partition_point(|entry| entry.key() < key);
+        let entry = self.widget_anchors.get(index)?;
+        (entry.key() == key
+            && self
+                .widget_anchors
+                .get(index + 1)
+                .is_none_or(|next| next.key() != key))
+        .then_some(entry.anchor)
+    }
+
+    /// 照合用の文字・Fontを予算内で記録する。
+    pub(crate) fn push_widget_anchor(
+        &mut self,
+        budget: &DecodeBudget,
+        element: &ParsedTextElement,
+        anchor: SourceWidgetAnchor,
+    ) -> Option<()> {
+        let entry = WidgetEntry {
+            geometry: geometry(element)?,
+            text: crate::text_result_storage::copy(budget, Some(&element.text))??,
+            font: crate::text_result_storage::copy(budget, element.font_name.as_deref())?,
+            anchor,
+        };
+        crate::metadata_workspace::try_push(budget, &mut self.widget_anchors, entry)
+    }
+
+    /// 確認済みの横位置を本文から二分探索できる順序にする。
+    pub(crate) fn sort_widget_anchors(&mut self) {
+        self.widget_anchors
+            .sort_unstable_by(|a, b| a.key().cmp(&b.key()));
+    }
+
     /// 座標・本文・fontが原本と一致する要素の明示字間を返す。
     pub fn get(&self, element: &ParsedTextElement) -> Option<i32> {
         self.index(element).map(|i| self.entries[i].spacing)
@@ -111,10 +267,20 @@ fn compare(entry: &Entry, geometry: Geometry, element: &ParsedTextElement) -> Or
 /// Contents・Formを連結する前の文字要素番号と、有効な明示字間。
 #[derive(Default)]
 pub(crate) struct Pending {
+    /// 明示的なFooter印に対応した、正規化前の描画文字の矩形。
+    pub(crate) tagged_page_footers: Vec<(usize, crate::ParsedBounds)>,
+    /// ページの正規化前に実際の描画から回収したType3罫線。
+    pub(crate) type3_rules: Vec<crate::parser::type3_rules::Recovered>,
+    /// 範囲全体を復元できたType3文字描画の診断根拠。
+    pub(crate) type3_shows: crate::parser::type3_rules::Shows,
+    /// 実際にプロットを確認できたページの、位置判定用グリッド。
+    pub(crate) chart_grids: Vec<(usize, Vec<crate::SourceChartGrid>)>,
     /// 現在のstreamより前に追加済みの文字要素の数。
     pub(crate) offset: usize,
     /// 元の文字要素番号順の符号付き字間。通常入力では空のまま。
     pub(crate) entries: Vec<(usize, i32)>,
+    /// 確認したTJの空きを持つ右側spanの、正規化前の要素番号。
+    pub(crate) chart_breaks: Vec<usize>,
 }
 
 impl Pending {

@@ -143,7 +143,7 @@ fn commands(
             count += 1;
             continue;
         };
-        if let Some(number) = crate::page_attributes::number_value(word) {
+        if let Some(number) = crate::syntax::number_word(word) {
             if count == args.len() || !number.is_finite() {
                 return None;
             }

@@ -14,6 +14,9 @@ pub(super) struct Limits {
     pub(super) advance: f64,
 }
 
+/// より細かい単位を優先してよい、原本の幅の量子化誤差の差。
+const ERROR_TOLERANCE: f64 = 1e-9;
+
 /// 実際のPDF幅の最大量子化誤差を最小化し、同等なら細かい単位を選ぶ。
 pub(super) fn choose_units(budget: &DecodeBudget, widths: &[f64], limits: &Limits) -> Option<u16> {
     if widths.len() > 256
@@ -68,13 +71,17 @@ pub(super) fn choose_units(budget: &DecodeBudget, widths: &[f64], limits: &Limit
         for &width in widths {
             let rounded = (width * scale + 0.5).floor();
             error = error.max((rounded / scale - width).abs());
-            if error > best_error + 1e-9 {
+            if error > best_error + ERROR_TOLERANCE {
                 break;
             }
         }
-        if error + 1e-9 < best_error {
+        if error + ERROR_TOLERANCE < best_error {
             best = Some(units);
             best_error = error;
+            // 誤差は負にならず、それ以下の単位へ進んでも更新条件を満たせない。
+            if best_error <= ERROR_TOLERANCE {
+                break;
+            }
         }
     }
     if budget.is_stopped() { None } else { best }

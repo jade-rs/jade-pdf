@@ -12,9 +12,14 @@ const TEXT: &str = "「短い見出し」では、句読点を詰める。";
 
 /// 原本の全角送りを固定し、文字送りの命令だけをテスト側で指定する。
 fn source(content: impl FnOnce(&str) -> String) -> Vec<u8> {
+    source_with_text(TEXT, content)
+}
+
+/// 指定した文字だけを持つ全角CID fontと、呼び出し側の描画命令を使う。
+fn source_with_text(text: &str, content: impl FnOnce(&str) -> String) -> Vec<u8> {
     let mut codes = String::new();
     let mut unique = BTreeSet::new();
-    for code in TEXT.encode_utf16() {
+    for code in text.encode_utf16() {
         write!(codes, "{code:04X}").unwrap();
         unique.insert(code);
     }
@@ -114,6 +119,74 @@ fn ambiguous_overprint_does_not_reuse_tracking() {
     let parsed = jade_pdf2docx_parser::parse_pdf_bytes("owned-cjk-overprint.pdf", &pdf).unwrap();
     assert_eq!(parsed.text_elements.len(), 2);
     check_bytes(&pdf, None);
+}
+
+/// 二つの和文断片のほかに左余白を決める別の行を置く。
+fn neighboring_text(first_spacing: f32, right: f32, authored_space: bool) -> Vec<u8> {
+    let value = if authored_space {
+        "　適用金額"
+    } else {
+        "適用金額"
+    };
+    source_with_text(&format!("項目番号{value}基点"), |codes| {
+        let (first, rest) = codes.split_at(16);
+        let (second, anchor) = rest.split_at(value.chars().count() * 4);
+        format!(
+            "BT /F 12 Tf {first_spacing} Tc 24 250 Td <{first}> Tj ET \
+             BT /F 12 Tf -0.5 Tc {right} 250 Td <{second}> Tj ET \
+             BT /F 12 Tf 0 Tc 12 285 Td <{anchor}> Tj ET"
+        )
+    })
+}
+
+/// 左余白12ptから126ptへのタブを出し、前後の原本字間と編集可能な文字を保持する。
+#[test]
+fn neighboring_cjk_fragments_keep_the_second_origin() {
+    for spacing in [-1.25, 0., 11.5] {
+        let input = neighboring_text(spacing, 126., false);
+        let parsed = jade_pdf2docx_parser::parse_pdf_bytes("owned-neighbor.pdf", &input).unwrap();
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .any(|text| text.text == "適用金額"
+                    && text.bounds.x0 == 126.
+                    && text.baseline_y == Some(250.))
+        );
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("owned-neighbor.pdf", &input).unwrap();
+        let xml = document_xml(Cursor::new(docx));
+        let line = xml
+            .split("</w:p>")
+            .find(|line| line.contains("項目番号") && line.contains("適用金額"))
+            .unwrap();
+        assert!(line.contains(r#"w:pos="2280""#), "{line}");
+        assert!(line.contains("<w:tab />"), "{line}");
+        assert!(line.contains(r#"<w:spacing w:val="-10""#), "{line}");
+        if spacing != 0. {
+            assert!(
+                line.contains(&format!(
+                    r#"<w:spacing w:val="{}""#,
+                    (spacing * 20.).round()
+                )),
+                "{line}"
+            );
+        }
+    }
+}
+
+/// タブまでの余裕が足りない場合と、原文の空白がある場合はタブを出さない。
+#[test]
+fn neighboring_cjk_tabs_keep_authored_spaces_and_avoid_overrun() {
+    for (input, value) in [
+        (neighboring_text(11.5, 118., false), "適用金額"),
+        (neighboring_text(0., 126., true), "　適用金額"),
+    ] {
+        let docx =
+            convert_minimum_pdf_bytes_to_docx_bytes("owned-neighbor-control.pdf", &input).unwrap();
+        let xml = document_xml(Cursor::new(docx));
+        assert!(!xml.contains("<w:tabs>"), "{xml}");
+        assert!(xml.contains("項目番号") && xml.contains(value), "{xml}");
+    }
 }
 
 /// Pdfium照合とファイル出力を経ても、原本と同じ水平文字要素は字間を保持する。

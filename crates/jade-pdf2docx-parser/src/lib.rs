@@ -63,6 +63,7 @@ mod page_contents;
 mod page_geometry_diagnostics;
 mod page_resources;
 mod page_tree;
+mod pagination_footers;
 mod parser;
 mod pdf_binary_string;
 #[path = "type1_outline_pdf_encodings.rs"]
@@ -94,6 +95,8 @@ mod registered_cid;
 mod resource_cache;
 mod resource_resolver;
 mod source_character_spacing;
+mod source_chart_grids;
+mod source_widget_text;
 mod stream_index;
 mod structure;
 mod syntax;
@@ -107,6 +110,7 @@ mod text_baseline;
 mod text_clipping;
 mod text_draws;
 mod text_geometry;
+mod text_overprint;
 mod text_rendering;
 mod text_result_storage;
 mod text_stroke_paint;
@@ -142,4 +146,11 @@ pub use quality::{
     ImageReplacementReason, ParseOptions, QualityIssue, QualityReport, UnsupportedFontReason,
     UnsupportedXObjectReason, image_requires_ocr, text_is_visible,
 };
-pub use source_character_spacing::SourceCharacterSpacing;
+pub use source_character_spacing::{
+    SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
+};
+
+pub use parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
+pub use source_chart_grids::{
+    SourceChartGrid, SourceChartGridPlan, paired_chart_grids, source_chart_grid_plan,
+};

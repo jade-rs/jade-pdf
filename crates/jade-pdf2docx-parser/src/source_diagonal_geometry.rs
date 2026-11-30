@@ -31,7 +31,7 @@ pub(super) fn point(matrix: [f32; 6], x: f32, y: f32) -> Option<[f32; 2]> {
 }
 
 /// 複数subpathの後続fillでも、隠し得る全領域の外接矩形を追跡する。
-pub(super) fn grow(bounds: &mut Option<ParsedBounds>, p: [f32; 2]) {
+pub(in crate::parser) fn grow(bounds: &mut Option<ParsedBounds>, p: [f32; 2]) {
     if let Some(b) = bounds {
         b.x0 = b.x0.min(p[0]);
         b.x1 = b.x1.max(p[0]);

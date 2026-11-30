@@ -238,7 +238,11 @@ fn object_names_count_utf8_and_non_font_slots() {
     let names = font_object_names(&target, &objects, b"Encoding");
     assert_eq!(names.get(&9).map(String::as_str), Some("é"));
     assert_eq!(
-        names.into_iter().map(|(n, _, _)| n).collect::<Vec<_>>(),
+        names
+            .as_ref()
+            .iter()
+            .map(|(n, _, _)| *n)
+            .collect::<Vec<_>>(),
         [3, 9]
     );
     target.check().unwrap();

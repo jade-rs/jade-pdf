@@ -26,10 +26,15 @@ impl<'a> Lexer<'a> {
     /// コメントと空白を除き、次の字句を読む。
     pub(crate) fn next(&mut self) -> Option<Token<'a>> {
         self.skip_trivia();
+        self.next_token()
+    }
+
+    /// 空白とコメントを除いた現在位置から字句を読む。
+    fn next_token(&mut self) -> Option<Token<'a>> {
         let start = self.cursor;
-        self.bytes.get(start)?;
+        let first = *self.bytes.get(start)?;
         self.cursor += 1;
-        match self.bytes[start] {
+        match first {
             b'(' => {
                 let mut depth = 1usize;
                 while let Some(&byte) = self.bytes.get(self.cursor) {
@@ -85,7 +90,7 @@ impl<'a> Lexer<'a> {
     pub(crate) fn next_spanned(&mut self) -> Option<(Token<'a>, std::ops::Range<usize>)> {
         self.skip_trivia();
         let start = self.cursor;
-        let token = self.next()?;
+        let token = self.next_token()?;
         Some((token, start..self.cursor))
     }
 
@@ -156,15 +161,46 @@ pub(crate) fn whitespace(byte: u8) -> bool {
 
 /// PDF token を区切る byte かを判定する。
 fn delimiter(byte: u8) -> bool {
-    whitespace(byte) || b"()<>[]{}/%".contains(&byte)
+    whitespace(byte)
+        || matches!(
+            byte,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
+}
+
+/// 取得済みの数値wordを、字句の再走査なしで有限のf32に変換する。
+pub(crate) fn number_word(word: &[u8]) -> Option<f32> {
+    if !word
+        .iter()
+        .all(|byte| matches!(*byte, b'0'..=b'9' | b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let number = std::str::from_utf8(word).ok()?.parse::<f32>().ok()?;
+    number.is_finite().then_some(number)
 }
 
 /// 非負整数を追加 allocation なしで読む。
 pub(crate) fn integer(word: &[u8]) -> Option<usize> {
-    if word.is_empty() || !word.iter().all(u8::is_ascii_digit) {
+    if word.is_empty() {
         return None;
     }
-    std::str::from_utf8(word).ok()?.parse().ok()
+    // 最大値より桁数が少なければ、各桁の加算で範囲を超えない。
+    if word.len() > usize::MAX.ilog10() as usize {
+        if !word.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        return std::str::from_utf8(word).ok()?.parse().ok();
+    }
+    let mut value = 0;
+    for &byte in word {
+        let digit = byte.wrapping_sub(b'0');
+        if digit > 9 {
+            return None;
+        }
+        value = value * 10 + usize::from(digit);
+    }
+    Some(value)
 }
 
 /// #xx escape を復元しながら PDF 名を比較する。
@@ -195,4 +231,165 @@ pub(crate) fn name_is(raw: &[u8], expected: &[u8]) -> bool {
         }
     }
     cursor == raw.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lexer, Token, delimiter};
+
+    /// 従来の文字種と標準整数parseの結果を比較基準にする。
+    fn reference_integer(word: &[u8]) -> Option<usize> {
+        if !word.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        std::str::from_utf8(word).ok()?.parse().ok()
+    }
+
+    /// 通常の短い値・固定幅の値・アーキテクチャごとの上限を確認する。
+    #[test]
+    fn integer_keeps_unsigned_grammar_and_overflow() {
+        for word in [
+            b"".as_slice(),
+            b"0",
+            b"0000000001",
+            b"12",
+            b"+1",
+            b"-1",
+            b"1.0",
+            b"12 0",
+            b"3\xff",
+        ] {
+            assert_eq!(super::integer(word), reference_integer(word), "{word:?}");
+        }
+        let maximum = usize::MAX.to_string();
+        assert_eq!(super::integer(maximum.as_bytes()), Some(usize::MAX));
+        assert_eq!(super::integer(format!("{maximum}0").as_bytes()), None);
+        assert_eq!(
+            super::integer(format!("{:0>48}", maximum).as_bytes()),
+            Some(usize::MAX)
+        );
+    }
+
+    proptest::proptest! {
+        /// 先頭ゼロ・文字種違反・境界付近の値も従来の結果と同じにする。
+        #[test]
+        fn integer_matches_reference(
+            number in proptest::prop_oneof![0usize..10_000, proptest::prelude::any::<usize>()],
+            width in 0usize..48,
+            index in 0usize..48,
+            byte in proptest::prelude::any::<u8>(),
+        ) {
+            let mut word = format!("{number:0width$}").into_bytes();
+            proptest::prop_assert_eq!(super::integer(&word), Some(number));
+            let at = index % word.len();
+            word[at] = byte;
+            proptest::prop_assert_eq!(super::integer(&word), reference_integer(&word));
+        }
+    }
+
+    /// 数値wordを再走査せず、以前の有限値と符号付きゼロをビット単位で保つ。
+    #[test]
+    fn numeric_words_match_existing_number_values() {
+        for word in [
+            b"-0".as_slice(),
+            b"-.0",
+            b"+0.",
+            b".25",
+            b"10.5",
+            b"16777217",
+            b"1.000000059604644775390625",
+            b"0.000000000000000000000000000000000000000000001",
+            b"340282350000000000000000000000000000000",
+            b"340282360000000000000000000000000000000",
+            b"1e2",
+            b"NaN",
+            b"Infinity",
+            b"1-2",
+            b".",
+            b"+",
+            b"--1",
+            b"1..0",
+            b"cm",
+            b"12\xff",
+        ] {
+            let expected = reference_number_word(word).map(f32::to_bits);
+            assert_eq!(
+                super::number_word(word).map(f32::to_bits),
+                expected,
+                "{word:?}"
+            );
+            assert_eq!(
+                crate::page_attributes::number_value(word).map(f32::to_bits),
+                expected
+            );
+        }
+    }
+
+    /// 最適化前のwordの文字種と標準の丸めを比較基準にする。
+    fn reference_number_word(word: &[u8]) -> Option<f32> {
+        if !word
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || matches!(*byte, b'+' | b'-' | b'.'))
+        {
+            return None;
+        }
+        let number = std::str::from_utf8(word).ok()?.parse::<f32>().ok()?;
+        number.is_finite().then_some(number)
+    }
+
+    /// 辞書の値にはPDFの空白とコメントを許すが、二つ目の字句は許さない。
+    #[test]
+    fn numeric_value_requires_a_single_word() {
+        let read = crate::page_attributes::number_value;
+        assert_eq!(read(b"\0 % first\r\n-.25% tail"), Some(-0.25));
+        assert_eq!(read(b"12\0"), Some(12.));
+        assert_eq!(read(b"12 % done\n 0 R"), None);
+        assert_eq!(read(b"12[3]"), None);
+        assert_eq!(read(b"[12]"), None);
+    }
+
+    /// 全バイトについて、従来どおりの空白または区切り文字を識別する。
+    #[test]
+    fn token_boundaries_accept_the_same_bytes() {
+        for byte in 0..=u8::MAX {
+            let expected = b"\0\t\n\x0c\r ()<>[]{}/%".contains(&byte);
+            assert_eq!(delimiter(byte), expected, "{byte:#04x}");
+        }
+    }
+
+    /// コメント・空白・入れ子文字列がある入力で、返す値とPDF内の範囲を揃える。
+    #[test]
+    fn token_spans_exclude_trivia_and_include_string_delimiters() {
+        let bytes = b"\0% entries\r\n  /F1 [123 (a\\)b(c)) <3031>]/Length 12 % trailing";
+        let mut lexer = Lexer { bytes, cursor: 0 };
+        let mut plain = lexer.clone();
+        for expected in [
+            b"/F1".as_slice(),
+            b"[",
+            b"123",
+            b"(a\\)b(c))",
+            b"<3031>",
+            b"]",
+            b"/Length",
+            b"12",
+        ] {
+            let (token, range) = lexer.next_spanned().unwrap();
+            assert_eq!(&bytes[range], expected);
+            match (token, plain.next().unwrap()) {
+                (Token::Name(a), Token::Name(b)) | (Token::Word(a), Token::Word(b)) => {
+                    assert_eq!(a, b)
+                }
+                (Token::Open(a), Token::Open(b)) | (Token::Close(a), Token::Close(b)) => {
+                    assert_eq!(a, b)
+                }
+                (Token::Other, Token::Other) => {}
+                _ => panic!("token mismatch at {}", lexer.cursor),
+            }
+            assert_eq!(lexer.cursor, plain.cursor);
+        }
+        assert!(lexer.next_spanned().is_none());
+        assert!(plain.next().is_none());
+        assert_eq!(lexer.cursor, bytes.len());
+        assert_eq!(plain.cursor, bytes.len());
+    }
 }

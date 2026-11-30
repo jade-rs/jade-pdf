@@ -72,9 +72,9 @@ pub(super) fn apply(
         let hash = original.bytes.iter().fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ u64::from(*b)).wrapping_mul(0x100000001b3)
         });
-        let design = name.rsplit('+').next()?;
-        let family = format!("JadeLineMetrics-{hash:016x}-{index}+{design}");
-        if original_names.contains(&family.to_ascii_lowercase()) {
+        // SFNTとOOXMLで同じfamilyを選べるよう、Wordの31文字以内で生成する。
+        let family = format!("JadeLM-{hash:016x}-{index:x}");
+        if family.len() > 31 || original_names.contains(&family.to_ascii_lowercase()) {
             return None;
         }
         // 生成後の全bytesを元の保存量以内にし、解析時の累積font上限を増やさない。

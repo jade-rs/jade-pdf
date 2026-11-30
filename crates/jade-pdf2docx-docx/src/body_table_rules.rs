@@ -6,7 +6,7 @@ use super::*;
 /// 原本文字を照合した表と四辺を確認し、本文の書式候補だけを絞る。
 pub(super) fn remove_outer_frames(
     graphics: &mut Vec<ParsedGraphicElement>,
-    tables: &[PositionedTable],
+    tables: &[&PositionedTable],
 ) {
     let frames = tables
         .iter()
@@ -32,6 +32,8 @@ pub(super) fn remove_outer_frames(
 pub(super) struct TableRules<'a> {
     /// 原本ページを整数gridへ投影した罫線。
     pub(super) all: &'a [ParsedGraphicElement],
+    /// 同じ論理境界を描く反復した二重罫線。
+    pub(super) doubles: double_table_rules::DoubleRules,
     /// 閉じた外枠に完全に収まる独立した子grid。
     nested_frames: Vec<NestedFrame>,
     /// 表候補すべてで再利用する、ページ全体の文字下線候補。
@@ -57,6 +59,7 @@ impl<'a> TableRules<'a> {
         if components.len() < 2 {
             return Self {
                 all,
+                doubles: Default::default(),
                 nested_frames: Vec::new(),
                 page_underlines: Cow::Borrowed(all),
             };
@@ -108,6 +111,7 @@ impl<'a> TableRules<'a> {
         let page_underlines = without_nested_grid_rules(all, &nested_frames);
         Self {
             all,
+            doubles: Default::default(),
             nested_frames,
             page_underlines,
         }
@@ -116,7 +120,7 @@ impl<'a> TableRules<'a> {
     /// 閉じた子gridに近い独立した下線を、緩い接続による行境界の推定から除く。
     pub(super) fn for_table_geometry(
         &self,
-        parsed: &ParsedDocument,
+        table_text: &native_table_text::TableTextSource<'_>,
         components: &[Vec<ParsedGraphicElement>],
     ) -> Cow<'a, [ParsedGraphicElement]> {
         if self.nested_frames.is_empty() {
@@ -130,7 +134,7 @@ impl<'a> TableRules<'a> {
                 };
                 self.nested_frames
                     .iter()
-                    .any(|frame| is_caption_underline(graphic, frame, &parsed.text_elements))
+                    .any(|frame| is_caption_underline(graphic, frame, table_text))
                     .then_some(graphic)
             })
             .collect::<Vec<_>>();
@@ -159,7 +163,7 @@ impl<'a> TableRules<'a> {
 fn is_caption_underline(
     graphic: &ParsedGraphicElement,
     frame: &NestedFrame,
-    texts: &[ParsedTextElement],
+    table_text: &native_table_text::TableTextSource<'_>,
 ) -> bool {
     let Some(b) = line(graphic, frame.page) else {
         return false;
@@ -182,10 +186,7 @@ fn is_caption_underline(
     if gap <= 0.0 || gap > tolerance {
         return false;
     }
-    texts.iter().any(|text| {
-        if text.page != frame.page || text.text.trim().is_empty() {
-            return false;
-        }
+    table_text.nonempty_texts(frame.page).any(|text| {
         let text_bounds = normalized_bounds(text.bounds);
         text_bounds.y0 >= b.y0
             && (above || text_bounds.y1 <= frame.bounds.y0)

@@ -1,5 +1,5 @@
 //! CCITTの符号化行を検査し、画像辞書のsample配置で画素またはPNGへ変換する。
-use super::{DecodeBudget, encode_rgb8_png};
+use super::{DecodeBudget, encode_gray8_png, encode_rgb8_png, encode_rgba8_png, image_smask};
 
 #[path = "image_ccitt_parameters.rs"]
 mod parameter_reader;
@@ -43,11 +43,11 @@ pub(super) fn decode(
     height: u32,
     dictionary: &[u8],
 ) -> Option<Vec<u8>> {
-    let rgb = decode_rgb(decode_budget, pdf_bytes, data, width, height, dictionary)?;
+    let rgb = decode_samples::<3>(decode_budget, pdf_bytes, data, width, height, dictionary)?;
     encode_rgb8_png(decode_budget, width, height, &rgb)
 }
 
-/// 画像辞書のGray1 Decodeをfilter極性の後、soft mask合成の前に適用する。
+/// 確認済みのGray1画像で、Decodeと外部maskをPNG符号化の前に適用する。
 pub(super) fn decode_source(
     budget: &DecodeBudget,
     pdf: &[u8],
@@ -57,16 +57,28 @@ pub(super) fn decode_source(
     dictionary: &[u8],
 ) -> Option<Vec<u8>> {
     let parameters = super::image_decode_parameters(budget, pdf, dictionary)?;
-    if super::image_sample_decode::require_codec_identity(budget, pdf, dictionary).is_some() {
-        return decode(budget, pdf, data, width, height, &parameters);
+    if let Some(mapping) =
+        super::image_sample_decode::SampleDecode::read_ccitt(budget, pdf, dictionary)
+    {
+        let mut gray = decode_gray(budget, pdf, data, width, height, &parameters)?;
+        if image_smask::is_present(dictionary) {
+            let text = crate::metadata_input::text(budget, dictionary)?;
+            let mask = image_smask::decode_with_verified_source(budget, pdf, &text, width, height)?;
+            let rgba = mask.combine_gray(budget, &mut gray, &mapping)?;
+            return encode_rgba8_png(budget, width, height, &rgba);
+        }
+        if !mapping.is_device_identity() {
+            mapping.apply(budget, &mut gray)?;
+        }
+        let png = encode_gray8_png(budget, width, height, &gray)?;
+        return (!budget.is_stopped()).then_some(png);
     }
-    let mapping = super::image_sample_decode::SampleDecode::read_ccitt(budget, pdf, dictionary)?;
-    let mut rgb = decode_rgb(budget, pdf, data, width, height, &parameters)?;
-    mapping.apply(budget, &mut rgb)?;
-    encode_rgb8_png(budget, width, height, &rgb)
+    super::image_sample_decode::require_codec_identity(budget, pdf, dictionary)?;
+    let png = decode(budget, pdf, data, width, height, &parameters)?;
+    image_smask::apply_to_png(budget, pdf, dictionary, png)
 }
 
-/// 外部maskの二値sampleを、RGB配列の容量を保持したままGrayへ詰める。
+/// 二値sampleを、画素ごとに一成分の配列へ復号する。
 pub(super) fn decode_gray(
     budget: &DecodeBudget,
     pdf: &[u8],
@@ -75,23 +87,12 @@ pub(super) fn decode_gray(
     height: u32,
     parameters: &[u8],
 ) -> Option<Vec<u8>> {
-    let mut samples = decode_rgb(budget, pdf, data, width, height, parameters)?;
-    let count = usize::try_from(u64::from(width) * u64::from(height)).ok()?;
-    if samples.len() != count.checked_mul(3)? {
-        return None;
-    }
-    for index in 0..count {
-        if index % 4096 == 0 && budget.is_stopped() {
-            return None;
-        }
-        samples[index] = samples[index * 3];
-    }
-    samples.truncate(count);
+    let samples = decode_samples::<1>(budget, pdf, data, width, height, parameters)?;
     (!budget.is_stopped()).then_some(samples)
 }
 
-/// 行終端とsample配置を検査し、共通の予算付きRGB画素を返す。
-fn decode_rgb(
+/// 行終端とsample配置を検査し、指定成分数で予算付き画素を返す。
+fn decode_samples<const CHANNELS: usize>(
     decode_budget: &DecodeBudget,
     pdf_bytes: &[u8],
     data: &[u8],
@@ -140,8 +141,9 @@ fn decode_rgb(
     if reserved_rows < layout.required_rows()? {
         return None;
     }
-    let capacity = usize::try_from(u64::from(columns) * u64::from(reserved_rows) * 3).ok()?;
-    let mut rgb = decode_budget.image_vector(capacity)?;
+    let capacity =
+        usize::try_from(u64::from(columns) * u64::from(reserved_rows) * CHANNELS as u64).ok()?;
+    let mut decoded = decode_budget.image_vector(capacity)?;
     let parameters = Parameters {
         columns: columns as u16,
         rows: declared_rows,
@@ -156,16 +158,16 @@ fn decode_rgb(
         },
     };
     if k < 0 {
-        group_four::decode(&mut rgb, data, parameters, Some(decode_budget))?;
+        group_four::decode::<CHANNELS>(&mut decoded, data, parameters, Some(decode_budget))?;
     } else {
-        group_three::decode(&mut rgb, data, parameters, Some(decode_budget))?;
+        group_three::decode::<CHANNELS>(&mut decoded, data, parameters, Some(decode_budget))?;
     }
-    let actual_rows = u32::try_from(rgb.len() / (usize::from(columns as u16) * 3)).ok()?;
+    let actual_rows = u32::try_from(decoded.len() / (columns as usize * CHANNELS)).ok()?;
     if actual_rows < layout.required_rows()? {
         return None;
     }
     if width == columns && height == actual_rows {
-        return Some(rgb);
+        return Some(decoded);
     }
-    layout.image_rgb(decode_budget, &rgb, black_is_one)
+    layout.image::<CHANNELS>(decode_budget, &decoded, black_is_one)
 }

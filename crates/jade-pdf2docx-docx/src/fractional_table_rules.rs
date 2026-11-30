@@ -33,6 +33,12 @@ pub(super) fn physical_grid(
     Some(Grid { xs: x, ys: y })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// 原本線分を照合するループで訪問した要素数。
+    static RULE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// 同じページの既存連結成分内で、各整数境界の原本軸座標をただ一つ照合する。
 fn edges(
     graphics: &[ParsedGraphicElement],
@@ -43,45 +49,45 @@ fn edges(
 ) -> Option<Vec<f32>> {
     let lo = *cross.first()? as f32;
     let hi = *cross.last()? as f32;
-    if keys.len() < 2 || lo >= hi {
+    if keys.len() < 2 || lo >= hi || keys.windows(2).any(|pair| pair[0] >= pair[1]) {
         return None;
     }
-    let values = keys
-        .iter()
-        .map(|key| {
-            let mut value = None;
-            for g in graphics {
-                if page.is_some_and(|page| g.page != page) {
-                    continue;
-                }
-                let b = g.bounds;
-                if ![b.x0, b.y0, b.x1, b.y1, g.stroke_width]
-                    .iter()
-                    .all(|v| v.is_finite())
-                    || g.stroke_width <= 0.
-                {
-                    continue;
-                }
-                let (fixed, end, start, stop) = if vertical {
-                    (b.x0, b.x1, b.y0, b.y1)
-                } else {
-                    (b.y0, b.y1, b.x0, b.x1)
-                };
-                if fixed != end
-                    || fixed.round() as f64 != f64::from(*key)
-                    || start.max(stop) <= lo
-                    || start.min(stop) >= hi
-                {
-                    continue;
-                }
-                if value.is_some_and(|old| old != fixed) {
-                    return None;
-                }
-                value = Some(fixed);
-            }
-            value
-        })
-        .collect::<Option<Vec<_>>>()?;
+    // 入力は有限値に限定されるため、NaNのslotは原本未確認の境界を表す。
+    let mut values = vec![f32::NAN; keys.len()];
+    for g in graphics {
+        #[cfg(test)]
+        RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
+        if page.is_some_and(|page| g.page != page) {
+            continue;
+        }
+        let b = g.bounds;
+        if ![b.x0, b.y0, b.x1, b.y1, g.stroke_width]
+            .iter()
+            .all(|v| v.is_finite())
+            || g.stroke_width <= 0.
+        {
+            continue;
+        }
+        let (fixed, end, start, stop) = if vertical {
+            (b.x0, b.x1, b.y0, b.y1)
+        } else {
+            (b.y0, b.y1, b.x0, b.x1)
+        };
+        if fixed != end || start.max(stop) <= lo || start.min(stop) >= hi {
+            continue;
+        }
+        let Ok(key) = i32::try_from(fixed.round() as i64) else {
+            continue;
+        };
+        let Ok(index) = keys.binary_search(&key) else {
+            continue;
+        };
+        let value = &mut values[index];
+        if !value.is_nan() && *value != fixed {
+            return None;
+        }
+        *value = fixed;
+    }
     values
         .windows(2)
         .all(|p| p[1] > p[0] && f64::from(p[1]) - f64::from(p[0]) <= f64::from(i32::MAX) / 20.)
@@ -278,6 +284,45 @@ mod tests {
         }
         assert!(physical_grid(&graphics, &[0, 1], &[10, 20], None).is_none());
         assert!(physical_grid(&[], &[0, 20], &[10, 20], None).is_none());
+    }
+
+    /// 格子の各境界を確認するとき、原本の全罫線を軸ごとに一度だけ走査する。
+    #[test]
+    fn dense_grid_scans_source_rules_only_once_per_axis() {
+        let xs = (0..240).map(|x| x * 3).collect::<Vec<_>>();
+        let ys = (0..260).map(|y| y * 4).collect::<Vec<_>>();
+        let horizontal = ys.iter().map(|y| ParsedBounds {
+            x0: 0.,
+            y0: *y as f32 + 0.25,
+            x1: *xs.last().unwrap() as f32,
+            y1: *y as f32 + 0.25,
+        });
+        let vertical = xs.iter().map(|x| ParsedBounds {
+            x0: *x as f32 + 0.25,
+            y0: 0.,
+            x1: *x as f32 + 0.25,
+            y1: *ys.last().unwrap() as f32,
+        });
+        let graphics = horizontal
+            .chain(vertical)
+            .map(|bounds| ParsedGraphicElement {
+                dashed: false,
+                page: 0,
+                bounds,
+                stroke_width: 0.5,
+            })
+            .collect::<Vec<_>>();
+        RULE_VISITS.with(|visits| visits.set(0));
+        let grid = physical_grid(&graphics, &xs, &ys, Some(0)).unwrap();
+        assert_eq!(
+            grid.xs,
+            xs.iter().map(|x| *x as f32 + 0.25).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            grid.ys,
+            ys.iter().map(|y| *y as f32 + 0.25).collect::<Vec<_>>()
+        );
+        assert_eq!(RULE_VISITS.with(std::cell::Cell::get), 2 * graphics.len());
     }
 
     proptest! {

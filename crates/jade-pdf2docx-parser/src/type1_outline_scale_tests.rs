@@ -48,6 +48,21 @@ fn decimal_pdf_widths_choose_exact_legal_units() {
     );
 }
 
+/// ゼロでない微小誤差でも、許容差内の最大単位を選ぶ。
+#[test]
+fn sub_tolerance_error_keeps_the_largest_acceptable_unit() {
+    let limits = Limits {
+        coordinate: 1200.,
+        delta: 1700.,
+        metric: 1000.,
+        advance: 1200.,
+    };
+    assert_eq!(
+        choose_units(&DecodeBudget::default(), &[500., 600., 7e-10], &limits),
+        Some(16380)
+    );
+}
+
 /// advanceはPDF側で上書きし、輪郭は同じ比率だけ拡大して描画命令順を保つ。
 #[test]
 fn pdf_width_takes_priority_without_changing_the_outline_shape() {
@@ -113,6 +128,37 @@ fn invalid_or_unrepresentable_values_do_not_fallback() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 許容範囲内の最初の候補で止めても、全候補を調べたときと同じ単位を返す。
+    #[test]
+    fn selected_units_match_full_search(
+        values in prop::collection::vec(1_u32..10_000, 1..16),
+        denominator in prop_oneof![Just(1.), Just(10.), Just(97.), Just(1000.)],
+        upper in 16_u16..=16384,
+    ) {
+        let widths: Vec<_> = values.iter().map(|value| f64::from(*value) / denominator).collect();
+        let upper = upper.min((65535. * 1000. / widths.iter().copied().fold(0., f64::max)).floor() as u16);
+        let limits = Limits {
+            coordinate: 32767. * 1000. / (f64::from(upper) + 0.5),
+            delta: 0.,
+            metric: 0.,
+            advance: 0.,
+        };
+        let mut expected = None;
+        let mut best_error = f64::INFINITY;
+        for units in (16..=upper).rev() {
+            let scale = f64::from(units) / 1000.;
+            let error = widths
+                .iter()
+                .map(|width| (((width * scale + 0.5).floor() / scale) - width).abs())
+                .fold(0., f64::max);
+            if error + 1e-9 < best_error {
+                expected = Some(units);
+                best_error = error;
+            }
+        }
+        prop_assert_eq!(choose_units(&DecodeBudget::default(), &widths, &limits), expected);
+    }
+
     /// 任意の小数第一位の幅も、選んだ単位で物理advanceを失わない。
     #[test]
     fn tenths_preserve_pdf_advance(value in 1_u32..12000) {
