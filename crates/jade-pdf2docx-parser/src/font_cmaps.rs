@@ -85,13 +85,36 @@ pub(super) fn read(
             })
             && !cmap.is_empty()
         {
-            entries.push((number, *generation, cmap));
+            entries.push((
+                number,
+                *generation,
+                with_font_code_space(budget, cmap, dictionary, &mut resolver),
+            ));
         }
         if budget.is_stopped() {
             return Index::default();
         }
     }
     Index { entries }
+}
+
+/// pure経路で、Identity-H の Type0 Font にある矛盾した ToUnicode の桁幅を補う。
+pub(super) fn with_font_code_space<'bytes>(
+    budget: &DecodeBudget,
+    cmap: ToUnicodeCMap,
+    dictionary: &'bytes [u8],
+    resolver: &mut crate::resource_resolver::ResourceResolver<'_, 'bytes>,
+) -> ToUnicodeCMap {
+    cmap.with_identity_code_space(|| {
+        // Pdfium経路は既に文字を確定でき、原本との空白照合を含む既存の配置を使う。
+        !budget.uses_pdfium_text
+            && crate::metadata::value(dictionary, b"Encoding")
+                .and_then(|value| resolver.resolve(value))
+                .is_some_and(|(value, _)| crate::metadata::is_name(value, b"Identity-H"))
+            && crate::metadata::value(dictionary, b"Subtype")
+                .and_then(|value| resolver.resolve(value))
+                .is_some_and(|(value, _)| crate::metadata::is_name(value, b"Type0"))
+    })
 }
 
 /// ToUnicode参照を借用解析し、存在する最新objectと世代が一致する場合だけ返す。

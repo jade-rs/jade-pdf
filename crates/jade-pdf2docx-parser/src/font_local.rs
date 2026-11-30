@@ -198,6 +198,12 @@ pub(super) fn build_with_type3(
             })
         }) && !cmap.is_empty()
         {
+            let cmap = super::font_cmaps::with_font_code_space(
+                decode_budget,
+                cmap,
+                dictionary.as_bytes(),
+                &mut resolver,
+            );
             crate::metadata_map::save(decode_budget, &mut page_resources.cmaps, name, cmap);
         }
     }
