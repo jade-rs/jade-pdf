@@ -102,28 +102,47 @@ fn has_dash_gaps<'a>(raw: &'a [u8], mut number: impl FnMut(&'a [u8]) -> Option<f
     }
 }
 
-/// 所属ページのExtGStateで指定されたdashだけを上書きする。
-pub(super) fn resolve_dash<'a>(
+/// ExtGStateが上書きする罫線属性。Noneは直前の設定を維持する。
+#[derive(Clone, Copy)]
+pub(super) struct StrokeUpdate {
+    /// 罫線の線幅。
+    width: Option<f32>,
+    /// 罫線に可視の隙間があるか。
+    dashed: Option<bool>,
+}
+
+/// 所属ページのExtGStateで指定された線幅とdashを解決する。
+pub(super) fn resolve_stroke<'a>(
     budget: &DecodeBudget,
     resolver: &mut ResourceResolver<'_, 'a>,
     resources: Option<&'a [u8]>,
     name: &[u8],
-) -> Option<Option<bool>> {
+) -> Option<StrokeUpdate> {
     let state = super::image_draws::resources::state_dictionary(budget, resolver, resources, name)?;
     let mut dash = None;
+    let mut width = None;
+    let mut unique_dash = true;
+    let mut unique_width = true;
     for (key, value) in metadata::entries(state)? {
         if budget.is_stopped() {
             return None;
         }
-        if crate::metadata_names::resource_name_order(key, "D").is_eq()
-            && dash.replace(value).is_some()
-        {
-            return None;
+        if crate::metadata_names::resource_name_order(key, "D").is_eq() {
+            unique_dash &= dash.replace(value).is_none();
+        } else if crate::metadata_names::resource_name_order(key, "LW").is_eq() {
+            unique_width &= width.replace(value).is_none();
         }
     }
-    let Some(value) = dash else {
-        return Some(None);
-    };
+    Some(StrokeUpdate {
+        width: width.filter(|_| unique_width).and_then(|value| {
+            number_value(resolver.resolve(value)?.0).filter(|width| *width >= 0.)
+        }),
+        dashed: dash.map(|value| unique_dash && dash_pattern(resolver, value).unwrap_or(false)),
+    })
+}
+
+/// 間接配列・各要素を解決し、有効なdashで可視の隙間があるかを読む。
+fn dash_pattern<'a>(resolver: &mut ResourceResolver<'_, 'a>, value: &'a [u8]) -> Option<bool> {
     let (value, _) = resolver.resolve(value)?;
     let mut entries = metadata::array_entries(value, 2)?;
     let (pattern, _) = resolver.resolve(entries.next()??)?;
@@ -131,22 +150,48 @@ pub(super) fn resolve_dash<'a>(
     if entries.next().is_some() || number_value(phase)? < 0.0 {
         return None;
     }
-    Some(Some(has_dash_gaps(pattern, |entry| {
+    Some(has_dash_gaps(pattern, |entry| {
         number_value(resolver.resolve(entry)?.0)
-    })))
+    }))
 }
 
-/// /Dを設定できる字句があるかを保守的に調べ、無関係なPDFでの索引確保を避ける。
-pub(super) fn may_define_dash(source: &[u8]) -> bool {
+/// 数値の開始をPDFの空白またはコメントで区切った/LW字句の後から読む。
+fn may_define_width(tail: &[u8]) -> bool {
+    let value = match tail {
+        [b'L', rest @ ..] | [b'#', b'4', b'C' | b'c', rest @ ..] => match rest {
+            [b'W', value @ ..] | [b'#', b'5', b'7', value @ ..] => value,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if !matches!(
+        value.first(),
+        Some(b'%' | b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+    ) {
+        return false;
+    }
+    let mut lexer = Lexer {
+        bytes: value,
+        cursor: 0,
+    };
+    matches!(lexer.next(), Some(Token::Word(number)) if crate::syntax::number_word(number).is_some_and(|width| width >= 0.))
+}
+
+/// /Dまたは/LWを設定できる字句を調べ、無関係なPDFでの索引確保を避ける。
+pub(super) fn may_define_stroke(source: &[u8]) -> bool {
     let mut offset = 0;
     source.split_inclusive(|&byte| byte == b'/').any(|segment| {
         offset += segment.len();
         if !segment.ends_with(b"/") {
             return false;
         }
-        let Some(value) = source[offset..]
+        let tail = &source[offset..];
+        if may_define_width(tail) {
+            return true;
+        }
+        let Some(value) = tail
             .strip_prefix(b"D")
-            .or_else(|| source[offset..].strip_prefix(b"#44"))
+            .or_else(|| tail.strip_prefix(b"#44"))
             .filter(|value| {
                 matches!(
                     value.first(),
@@ -202,8 +247,8 @@ pub(super) fn append_filtered(
     content: &[u8],
     output: &mut Vec<ParsedGraphicElement>,
     mut confirmed_white: impl FnMut(usize) -> bool,
-    mut may_define_dash: impl FnMut() -> bool,
-    mut resolve_dash: impl FnMut(usize, &[u8]) -> Option<Option<bool>>,
+    mut may_define_stroke: impl FnMut() -> bool,
+    mut resolve_stroke: impl FnMut(usize, &[u8]) -> Option<StrokeUpdate>,
 ) -> Option<()> {
     if budget.is_stopped() {
         return None;
@@ -218,7 +263,7 @@ pub(super) fn append_filtered(
     let mut array_start = None;
     let mut dash_operand = None;
     let mut name_operand = None;
-    let mut last_dash = None;
+    let mut recent_strokes = [None; 2];
     let mut state = State::default();
     let mut saved = Vec::new();
     let mut point = None;
@@ -333,21 +378,31 @@ pub(super) fn append_filtered(
                     && args[0] >= 0.0
                     && dash_operand.is_some_and(|raw| has_dash_gaps(raw, number_value));
             }
-            b"gs" if name_operand.is_some() && (state.dashed || may_define_dash()) => {
-                // 連続して使う同じResourceの辞書を、描画ごとに走査し直さない。
-                let resolved = name_operand.and_then(|name| match last_dash {
-                    Some((previous, result)) if previous == name => result,
-                    _ => {
-                        let result = resolve_dash(page, name);
-                        last_dash = Some((name, result));
-                        result
+            b"gs" if name_operand.is_some() && (state.dashed || may_define_stroke()) => {
+                // 連続または交互に使うResourceを、描画ごとに走査し直さない。
+                let resolved = name_operand.and_then(|name| {
+                    if let Some((cached, result)) = recent_strokes[0]
+                        && cached == name
+                    {
+                        return result;
                     }
+                    if let Some((cached, result)) = recent_strokes[1]
+                        && cached == name
+                    {
+                        recent_strokes.swap(0, 1);
+                        return result;
+                    }
+                    let result = resolve_stroke(page, name);
+                    recent_strokes[1] = recent_strokes[0];
+                    recent_strokes[0] = Some((name, result));
+                    result
                 });
-                state.dashed = match resolved {
-                    Some(None) => state.dashed,
-                    Some(Some(dashed)) => dashed,
-                    None => false,
-                };
+                if let Some(update) = resolved {
+                    state.width = update.width.unwrap_or(state.width);
+                    state.dashed = update.dashed.unwrap_or(state.dashed);
+                } else {
+                    state.dashed = false;
+                }
             }
             b"gs" => state.dashed = false,
             b"S" => {

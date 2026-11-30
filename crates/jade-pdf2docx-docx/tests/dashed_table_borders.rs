@@ -55,3 +55,14 @@ fn resource_dash_matches_the_equivalent_content_operator() {
     assert_ne!(dashed, solid);
     assert_eq!(table("[2 2] 0 d /Solid gs", "", resources), solid);
 }
+
+/// ExtGStateの線幅と破線を、同じwとd命令で描いたWordのセル罫線と照合する。
+#[test]
+fn resource_width_matches_the_equivalent_content_operator() {
+    for (entry, operator, style) in [("", "", "single"), ("/D [[2 2] 0]", "[2 2] 0 d", "dashed")] {
+        let resources = format!("/ExtGState << /Wide << /LW 1.5 {entry} >> >>");
+        let expected = table(&format!("1.5 w {operator}"), "", &resources);
+        assert!(expected.contains(&format!("<w:bottom w:val=\"{style}\" w:sz=\"12\"")));
+        assert_eq!(table("/Wide gs", "", &resources), expected);
+    }
+}

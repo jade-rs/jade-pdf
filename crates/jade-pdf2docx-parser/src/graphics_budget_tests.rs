@@ -115,16 +115,43 @@ fn graphics_distinguishes_dash_metadata_from_destination_arrays() {
         b"<< /#44 6 0 R >>",
         b"<< /D % /in a comment\n [6 0 R 7 0 R] >>",
         b"<< /D[ % /another comment\n [3] 2] >>",
+        b"<< /LW .5 >>",
+        b"<< /L#57 6 0 R >>",
+        b"<< /#4c#57% width\n0 >>",
     ] {
-        assert!(graphics_draws::may_define_dash(input), "{input:?}");
+        assert!(graphics_draws::may_define_stroke(input), "{input:?}");
     }
     for input in [
         b"/DeviceGray /Decode [[0 1] 2]".as_slice(),
         b"<< /S /GoTo /D [67 0 R /FitH 27] >>",
         b"<< /D (name) >>",
+        b"<< /LWidth 0 >>",
+        b"<< /LW /Name >>",
+        b"<< /LW -2 >>",
     ] {
-        assert!(!graphics_draws::may_define_dash(input), "{input:?}");
+        assert!(!graphics_draws::may_define_stroke(input), "{input:?}");
     }
+}
+
+/// 交互に指定される2つのResourceを、現在の描画状態とは独立に一度ずつ解決する。
+#[test]
+fn graphics_resolves_alternating_stroke_resources_once_each() {
+    let mut lookups = Vec::new();
+    graphics_draws::append_filtered(
+        &DecodeBudget::default(),
+        0,
+        b"/A gs q /B gs Q /A gs /B gs /A gs",
+        &mut Vec::new(),
+        |_| false,
+        || true,
+        |page, name| {
+            assert_eq!(page, 0);
+            lookups.push(name.to_vec());
+            None
+        },
+    )
+    .unwrap();
+    assert_eq!(lookups, [b"A", b"B"]);
 }
 
 /// 区間端がi32上限へ丸められても隣接判定はoverflowしない。
