@@ -134,16 +134,25 @@ fn word_cell_sides() -> Vec<(String, String)> {
         .unwrap();
     let mut reader = Reader::from_str(&xml);
     let mut inside = false;
+    let mut in_borders = false;
     let mut sides = (String::new(), String::new());
     let mut cells = Vec::new();
     loop {
         match reader.read_event().unwrap() {
             Event::Start(tag) if tag.name().as_ref() == b"w:tc" => {
                 inside = true;
+                in_borders = false;
                 sides = (String::new(), String::new());
+            }
+            Event::Start(tag) if inside && tag.name().as_ref() == b"w:tcBorders" => {
+                in_borders = true;
+            }
+            Event::End(tag) if tag.name().as_ref() == b"w:tcBorders" => {
+                in_borders = false;
             }
             Event::Empty(tag)
                 if inside
+                    && in_borders
                     && [b"w:left".as_slice(), b"w:right".as_slice()]
                         .contains(&tag.name().as_ref()) =>
             {
