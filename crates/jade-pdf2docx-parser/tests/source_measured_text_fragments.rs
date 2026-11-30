@@ -55,7 +55,7 @@ fn mixed_label_and_three_numbers_keep_measured_source_fragments() {
     assert_eq!(parsed.text_elements.len(), 1);
     let owner = &parsed.text_elements[0];
     let parts = proof
-        .measured_tj_fragments(owner)
+        .measured_text_fragments(owner)
         .expect("measured TJ fragments");
     assert_eq!(
         parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
@@ -82,7 +82,7 @@ fn mixed_label_keeps_wide_tj_gaps_under_a_scaled_text_matrix() {
     assert_eq!(parsed.text_elements, ordinary.text_elements);
     assert_eq!(parsed.text_elements.len(), 1);
     let parts = proof
-        .measured_tj_fragments(&parsed.text_elements[0])
+        .measured_text_fragments(&parsed.text_elements[0])
         .expect("wide measured mixed TJ fragments");
     assert_eq!(
         parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
@@ -94,6 +94,67 @@ fn mixed_label_keeps_wide_tj_gaps_under_a_scaled_text_matrix() {
         parts
             .iter()
             .all(|p| p.font_size == 10. && p.baseline_y == Some(600.))
+    );
+}
+
+/// 字間変更のため別TJへ分かれた一数値も、隣接する描画の全実測断片として保持する。
+#[test]
+fn adjacent_tj_commands_with_tracking_changes_keep_the_complete_owner() {
+    let content = "BT /F 1 Tf 10 0 0 10 20 600 Tm [(Y) -2500 (120) -1800 (96)] TJ 0.0003 Tc [(3) 0 (,038) -1800 (-5)] TJ ET";
+    let (parsed, proof) = word(content, true, "");
+    let ordinary =
+        parse_pdf_bytes("owned-adjacent-TJ-tracking.pdf", &source(content, true, "")).unwrap();
+    assert_eq!(parsed.text_elements, ordinary.text_elements);
+    assert_eq!(parsed.text_elements.len(), 1);
+    let parts = proof
+        .measured_text_fragments(&parsed.text_elements[0])
+        .expect("all measured adjacent TJ fragments");
+    assert_eq!(
+        parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+        ["Y", "120", "96", "3", ",038", "-5"]
+    );
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.font_size == 10. && p.baseline_y == Some(600.))
+    );
+}
+
+/// 同じ文字object内の独立Tjも、元の実測位置を保つ全断片へ対応させる。
+#[test]
+fn adjacent_tj_literals_keep_their_measured_positions() {
+    let (parsed, proof) = word("BT /F 10 Tf 20 600 Td (Y) Tj (120) Tj ET", true, "");
+    assert_eq!(parsed.text_elements.len(), 1);
+    let parts = proof
+        .measured_text_fragments(&parsed.text_elements[0])
+        .expect("measured adjacent Tj literals");
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].text, "Y");
+    assert_eq!(parts[1].text, "120");
+    assert_eq!(parts[0].bounds.x0, 20.);
+    assert_eq!(parts[1].bounds.x0, 25.);
+}
+
+/// 別文字objectの近接本文を一つの親へ混ぜず、後続object内の根拠だけを返す。
+#[test]
+fn separate_text_objects_do_not_share_fragment_ownership() {
+    let (parsed, proof) = word(
+        "BT /F 10 Tf 20 600 Td (Z) Tj ET BT /F 10 Tf 25 600 Td [(2024Y) -600 (120) -800 (-5)] TJ ET",
+        true,
+        "",
+    );
+    assert_eq!(parsed.text_elements.len(), 2);
+    assert!(
+        proof
+            .measured_text_fragments(&parsed.text_elements[0])
+            .is_none()
+    );
+    let parts = proof
+        .measured_text_fragments(&parsed.text_elements[1])
+        .unwrap();
+    assert_eq!(
+        parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+        ["2024Y", "120", "-5"]
     );
 }
 
@@ -109,12 +170,7 @@ fn literal_unmeasured_separate_hidden_rotated_and_clipped_inputs_have_no_fragmen
         ),
         (draw.into(), false, ""),
         (
-            "BT /F 10 Tf 20 600 Td (2024Y) Tj (120) Tj ET".into(),
-            true,
-            "",
-        ),
-        (
-            "BT /F 10 Tf 20 600 Td (Z) Tj [(2024Y) -600 (120) -800 (-5)] TJ ET".into(),
+            "BT /F 10 Tf 20 600 Td (2024Y) Tj ET BT /F 10 Tf 45 600 Td (120) Tj ET".into(),
             true,
             "",
         ),
@@ -138,7 +194,7 @@ fn literal_unmeasured_separate_hidden_rotated_and_clipped_inputs_have_no_fragmen
             parsed
                 .text_elements
                 .iter()
-                .all(|e| proof.measured_tj_fragments(e).is_none()),
+                .all(|e| proof.measured_text_fragments(e).is_none()),
             "{content}: {attributes}"
         );
     }
@@ -153,11 +209,11 @@ fn duplicate_and_modified_owners_have_no_fragments() {
         duplicate
             .text_elements
             .iter()
-            .all(|e| proof.measured_tj_fragments(e).is_none())
+            .all(|e| proof.measured_text_fragments(e).is_none())
     );
     let (parsed, proof) = word(draw, true, "");
     let owner = &parsed.text_elements[0];
-    assert!(proof.measured_tj_fragments(owner).is_some());
+    assert!(proof.measured_text_fragments(owner).is_some());
     for i in 0..8 {
         let mut altered = owner.clone();
         match i {
@@ -170,7 +226,7 @@ fn duplicate_and_modified_owners_have_no_fragments() {
             6 => altered.fill_color = Some("FF0000".into()),
             _ => altered.font_weight = Some(700),
         }
-        assert!(proof.measured_tj_fragments(&altered).is_none());
+        assert!(proof.measured_text_fragments(&altered).is_none());
     }
 }
 
@@ -183,7 +239,7 @@ fn crop_translation_keeps_each_measured_fragment() {
         "/CropBox [10 20 500 700]",
     );
     let parts = proof
-        .measured_tj_fragments(&parsed.text_elements[0])
+        .measured_text_fragments(&parsed.text_elements[0])
         .unwrap();
     assert_eq!(parts[0].bounds.x0, 10.);
     assert!((parts[1].bounds.x0 - 41.).abs() < 0.001);
@@ -199,7 +255,7 @@ fn more_than_sixty_four_operands_do_not_return_partial_fragments() {
         parsed
             .text_elements
             .iter()
-            .all(|e| proof.measured_tj_fragments(e).is_none())
+            .all(|e| proof.measured_text_fragments(e).is_none())
     );
 }
 
@@ -245,7 +301,7 @@ fn fragment_storage_obeys_the_shared_metadata_budget() {
     let (parsed, proof) = parse(low).unwrap();
     assert!(
         proof
-            .measured_tj_fragments(&parsed.text_elements[0])
+            .measured_text_fragments(&parsed.text_elements[0])
             .is_some()
     );
 }
@@ -258,7 +314,7 @@ proptest! {
         let content=format!("BT /F {size} Tf {x} {y} Td [(Y) -{gap} (12) -{gap} (34)] TJ ET");
         let (parsed,proof)=word(&content,true,"");
         prop_assert_eq!(parsed.text_elements.len(),1);
-        let parts=proof.measured_tj_fragments(&parsed.text_elements[0]);
+        let parts=proof.measured_text_fragments(&parsed.text_elements[0]);
         prop_assert!(parts.is_some());let parts=parts.unwrap();
         prop_assert_eq!(parts.len(),3);
         prop_assert_eq!(parts.iter().map(|p|p.text.as_str()).collect::<Vec<_>>(),["Y","12","34"]);

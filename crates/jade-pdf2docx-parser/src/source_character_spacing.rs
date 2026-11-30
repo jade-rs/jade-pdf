@@ -2,7 +2,7 @@
 use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_draws::State};
 use std::cmp::Ordering;
 
-#[path = "source_measured_tj_fragments.rs"]
+#[path = "source_measured_text_fragments.rs"]
 mod measured_fragments;
 #[path = "source_numeric_tj_pairs.rs"]
 mod numeric_pairs;
@@ -37,7 +37,7 @@ struct Entry {
 
 impl SourceCharacterSpacing {
     /// 同じTJ内で実測され、一意な親へ対応する断片を返す。セル所属は利用側で検証する。
-    pub fn measured_tj_fragments(
+    pub fn measured_text_fragments(
         &self,
         element: &ParsedTextElement,
     ) -> Option<&[ParsedTextElement]> {
