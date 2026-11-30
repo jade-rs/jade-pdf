@@ -100,7 +100,7 @@ fn encode_with_buffer(
             budget,
             bytes: compressed,
         },
-        Compression::default(),
+        Compression::new(5),
     );
     for row in pixels[..row_len * height as usize].chunks_exact(row_len) {
         encoder.write_all(&[0]).ok()?;
