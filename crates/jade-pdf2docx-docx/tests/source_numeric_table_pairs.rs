@@ -46,6 +46,9 @@ fn source_with_witness_change(
         "[(12) -800 (34)]"
     };
     content.push_str(&format!("BT /F 8 Tf 20 100 Td {array} TJ ET "));
+    if change == "wide-units" {
+        content.push_str("BT /F 6 Tf 34 120 Td (Population) Tj ET BT /F 6 Tf 34 112 Td (Thousands) Tj ET BT /F 8 Tf 14 40 Td (All) Tj ET ");
+    }
     for (i, y) in [80, 60].into_iter().take(witnesses).enumerate() {
         let (left, right) = if i == 0 { (56, 78) } else { (90, 11) };
         let right_x = if change == "right-edge" { 36.4 } else { 34.4 };
@@ -165,6 +168,40 @@ fn shifted_staggered_prose_and_overprinted_witnesses_do_not_prove_columns() {
             "{change}: {rows:?}"
         );
     }
+}
+
+/// 数値列をまたぐ小さい単位二行があっても、下の数値の原本行を揃えたまま編集可能にする。
+#[test]
+fn wide_unit_headings_do_not_displace_numeric_body_rows() {
+    let rows = rows(&source_with_witness_change(0, 0, 1, 2, false, "wide-units"));
+    let mut expected = vec!["12".to_string(), "34".to_string()];
+    expected.extend(vec!["22".to_string(); 11]);
+    assert_eq!(
+        rows.iter().filter(|r| **r == expected).count(),
+        1,
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.iter().any(|s| s == "Population")),
+        "{rows:?}"
+    );
+    assert!(
+        rows.iter().any(|r| r.iter().any(|s| s == "Thousands")),
+        "{rows:?}"
+    );
+}
+
+/// 名称しかない原本行も独立した十三セルに保ち、前後の数値へずらして対応付けない。
+#[test]
+fn a_label_only_source_row_keeps_twelve_empty_numeric_cells() {
+    let rows = rows(&source_with_witness_change(0, 0, 1, 2, false, "wide-units"));
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r.len() == 13 && r[0] == "All" && r[1..].iter().all(String::is_empty))
+            .count(),
+        1,
+        "{rows:?}"
+    );
 }
 
 proptest! {
