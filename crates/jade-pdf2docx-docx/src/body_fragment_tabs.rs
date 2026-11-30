@@ -120,3 +120,7 @@ fn is_fullwidth_cjk(ch: char) -> bool {
             | '\u{ff01}'..='\u{ff60}'
     )
 }
+
+#[cfg(test)]
+#[path = "unaffected_body_font_tests.rs"]
+mod tests;
