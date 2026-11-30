@@ -1000,8 +1000,9 @@ fn build_structured_docx_with_image_payloads(
     let image_rows = source_image_rows::Source::new(parsed);
     for (page_index, page) in pages.iter().enumerate() {
         if page_index > 0 && !has_mixed_page_sizes {
-            docx =
-                docx.add_paragraph(Paragraph::new().add_run(Run::new().add_break(BreakType::Page)));
+            docx = docx.add_paragraph(
+                page_end::empty_page(None).add_run(Run::new().add_break(BreakType::Page)),
+            );
         }
         if has_mixed_page_sizes && page_index + 1 < pages.len() {
             let section = structured_section_with_page_layout(
