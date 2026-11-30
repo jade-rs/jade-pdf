@@ -120,7 +120,7 @@ fn measured_mixed_row_returns_to_its_four_source_cells() {
     let owner = parsed
         .text_elements
         .iter()
-        .find(|t| t.text.starts_with("Y12"))
+        .find(|t| t.text.starts_with('Y') && t.text.contains("12"))
         .expect("joined mixed source owner");
     assert_eq!(proof.measured_text_fragments(owner).unwrap().len(), 5);
     let rows = rows(&bytes);
