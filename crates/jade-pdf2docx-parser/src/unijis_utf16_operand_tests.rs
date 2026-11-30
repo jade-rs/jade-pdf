@@ -57,7 +57,8 @@ fn unijis_utf16_malformed_codes_never_emit_partial_text() {
 /// 明示ToUnicodeの対応が全codeを覆う場合は、named encodingより優先する。
 #[test]
 fn explicit_tounicode_still_precedes_unijis_utf16() {
-    let cmap=parse_tounicode_cmap_from_bytes(b"1 beginbfchar <0041> <65E5> endbfchar");
+    let budget=DecodeBudget::default();
+    let cmap=parse_tounicode_cmap_from_bytes(&budget,b"1 beginbfchar <0041> <65E5> endbfchar").finish(&budget);
     for literal in [false,true] {
         assert_eq!(operand::decode_bytes(&DecodeBudget::default(), &[0,65], literal, &cmap, Some("UniJIS-UTF16-H")).as_deref(),Some("日"));
     }
