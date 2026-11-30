@@ -168,6 +168,18 @@ fn delimiter(byte: u8) -> bool {
         )
 }
 
+/// 取得済みの数値wordを、字句の再走査なしで有限のf32に変換する。
+pub(crate) fn number_word(word: &[u8]) -> Option<f32> {
+    if !word
+        .iter()
+        .all(|byte| matches!(*byte, b'0'..=b'9' | b'+' | b'-' | b'.'))
+    {
+        return None;
+    }
+    let number = std::str::from_utf8(word).ok()?.parse::<f32>().ok()?;
+    number.is_finite().then_some(number)
+}
+
 /// 非負整数を追加 allocation なしで読む。
 pub(crate) fn integer(word: &[u8]) -> Option<usize> {
     if word.is_empty() || !word.iter().all(u8::is_ascii_digit) {
@@ -209,6 +221,67 @@ pub(crate) fn name_is(raw: &[u8], expected: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{Lexer, Token, delimiter};
+
+    /// 数値wordを再走査せず、以前の有限値と符号付きゼロをビット単位で保つ。
+    #[test]
+    fn numeric_words_match_existing_number_values() {
+        for word in [
+            b"-0".as_slice(),
+            b"-.0",
+            b"+0.",
+            b".25",
+            b"10.5",
+            b"16777217",
+            b"1.000000059604644775390625",
+            b"0.000000000000000000000000000000000000000000001",
+            b"340282350000000000000000000000000000000",
+            b"340282360000000000000000000000000000000",
+            b"1e2",
+            b"NaN",
+            b"Infinity",
+            b"1-2",
+            b".",
+            b"+",
+            b"--1",
+            b"1..0",
+            b"cm",
+            b"12\xff",
+        ] {
+            let expected = reference_number_word(word).map(f32::to_bits);
+            assert_eq!(
+                super::number_word(word).map(f32::to_bits),
+                expected,
+                "{word:?}"
+            );
+            assert_eq!(
+                crate::page_attributes::number_value(word).map(f32::to_bits),
+                expected
+            );
+        }
+    }
+
+    /// 最適化前のwordの文字種と標準の丸めを比較基準にする。
+    fn reference_number_word(word: &[u8]) -> Option<f32> {
+        if !word
+            .iter()
+            .all(|byte| byte.is_ascii_digit() || matches!(*byte, b'+' | b'-' | b'.'))
+        {
+            return None;
+        }
+        let number = std::str::from_utf8(word).ok()?.parse::<f32>().ok()?;
+        number.is_finite().then_some(number)
+    }
+
+    /// 辞書の値にはPDFの空白とコメントを許すが、二つ目の字句は許さない。
+    #[test]
+    fn numeric_value_requires_a_single_word() {
+        let read = crate::page_attributes::number_value;
+        assert_eq!(read(b"\0 % first\r\n-.25% tail"), Some(-0.25));
+        assert_eq!(read(b"12\0"), Some(12.));
+        assert_eq!(read(b"12 % done\n 0 R"), None);
+        assert_eq!(read(b"12[3]"), None);
+        assert_eq!(read(b"[12]"), None);
+    }
 
     /// 全バイトについて、従来どおりの空白または区切り文字を識別する。
     #[test]

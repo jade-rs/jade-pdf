@@ -387,11 +387,11 @@ impl Appearance {
             let Token::Word(component) = token else {
                 return None;
             };
-            let first = page_attributes::number_value(component)?;
+            let first = crate::syntax::number_word(component)?;
             match lexer.next()? {
                 Token::Word(b"g") => [first; 3],
                 Token::Word(second) => {
-                    let second = page_attributes::number_value(second)?;
+                    let second = crate::syntax::number_word(second)?;
                     let third = number(&mut lexer)?;
                     if !matches!(lexer.next(), Some(Token::Word(b"rg"))) {
                         return None;
@@ -463,7 +463,7 @@ fn number(lexer: &mut Lexer<'_>) -> Option<f32> {
     let Token::Word(word) = lexer.next()? else {
         return None;
     };
-    page_attributes::number_value(word)
+    crate::syntax::number_word(word)
 }
 
 /// 既存IRのRGB属性形式で、容量予約後に色を保持する。
