@@ -26,10 +26,15 @@ impl<'a> Lexer<'a> {
     /// コメントと空白を除き、次の字句を読む。
     pub(crate) fn next(&mut self) -> Option<Token<'a>> {
         self.skip_trivia();
+        self.next_token()
+    }
+
+    /// 空白とコメントを除いた現在位置から字句を読む。
+    fn next_token(&mut self) -> Option<Token<'a>> {
         let start = self.cursor;
-        self.bytes.get(start)?;
+        let first = *self.bytes.get(start)?;
         self.cursor += 1;
-        match self.bytes[start] {
+        match first {
             b'(' => {
                 let mut depth = 1usize;
                 while let Some(&byte) = self.bytes.get(self.cursor) {
@@ -85,7 +90,7 @@ impl<'a> Lexer<'a> {
     pub(crate) fn next_spanned(&mut self) -> Option<(Token<'a>, std::ops::Range<usize>)> {
         self.skip_trivia();
         let start = self.cursor;
-        let token = self.next()?;
+        let token = self.next_token()?;
         Some((token, start..self.cursor))
     }
 
@@ -156,7 +161,11 @@ pub(crate) fn whitespace(byte: u8) -> bool {
 
 /// PDF token を区切る byte かを判定する。
 fn delimiter(byte: u8) -> bool {
-    whitespace(byte) || b"()<>[]{}/%".contains(&byte)
+    whitespace(byte)
+        || matches!(
+            byte,
+            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+        )
 }
 
 /// 非負整数を追加 allocation なしで読む。
@@ -195,4 +204,54 @@ pub(crate) fn name_is(raw: &[u8], expected: &[u8]) -> bool {
         }
     }
     cursor == raw.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Lexer, Token, delimiter};
+
+    /// 全バイトについて、従来どおりの空白または区切り文字を識別する。
+    #[test]
+    fn token_boundaries_accept_the_same_bytes() {
+        for byte in 0..=u8::MAX {
+            let expected = b"\0\t\n\x0c\r ()<>[]{}/%".contains(&byte);
+            assert_eq!(delimiter(byte), expected, "{byte:#04x}");
+        }
+    }
+
+    /// コメント・空白・入れ子文字列がある入力で、返す値とPDF内の範囲を揃える。
+    #[test]
+    fn token_spans_exclude_trivia_and_include_string_delimiters() {
+        let bytes = b"\0% entries\r\n  /F1 [123 (a\\)b(c)) <3031>]/Length 12 % trailing";
+        let mut lexer = Lexer { bytes, cursor: 0 };
+        let mut plain = lexer.clone();
+        for expected in [
+            b"/F1".as_slice(),
+            b"[",
+            b"123",
+            b"(a\\)b(c))",
+            b"<3031>",
+            b"]",
+            b"/Length",
+            b"12",
+        ] {
+            let (token, range) = lexer.next_spanned().unwrap();
+            assert_eq!(&bytes[range], expected);
+            match (token, plain.next().unwrap()) {
+                (Token::Name(a), Token::Name(b)) | (Token::Word(a), Token::Word(b)) => {
+                    assert_eq!(a, b)
+                }
+                (Token::Open(a), Token::Open(b)) | (Token::Close(a), Token::Close(b)) => {
+                    assert_eq!(a, b)
+                }
+                (Token::Other, Token::Other) => {}
+                _ => panic!("token mismatch at {}", lexer.cursor),
+            }
+            assert_eq!(lexer.cursor, plain.cursor);
+        }
+        assert!(lexer.next_spanned().is_none());
+        assert!(plain.next().is_none());
+        assert_eq!(lexer.cursor, bytes.len());
+        assert_eq!(plain.cursor, bytes.len());
+    }
 }
