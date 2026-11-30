@@ -32,6 +32,21 @@ pub(super) fn with_alpha(budget: &DecodeBudget, rgb: &[u8], alpha: &[u8]) -> Opt
     Some(rgba)
 }
 
+/// Gray8と同じ画素数のalphaをRGBA8へ直接合成する。
+pub(super) fn with_gray_alpha(budget: &DecodeBudget, gray: &[u8], alpha: &[u8]) -> Option<Vec<u8>> {
+    if gray.len() != alpha.len() {
+        return None;
+    }
+    let mut rgba = budget.image_vector(alpha.len().checked_mul(4)?)?;
+    for (index, (&gray, &alpha)) in gray.iter().zip(alpha).enumerate() {
+        if index % 4096 == 0 && budget.is_stopped() {
+            return None;
+        }
+        rgba.extend_from_slice(&[gray, gray, gray, alpha]);
+    }
+    (!budget.is_stopped()).then_some(rgba)
+}
+
 /// Gray8を最近傍で指定寸法へリサンプルし、出力画素数と容量を制限する。
 pub(super) fn resample_gray(
     budget: &DecodeBudget,
