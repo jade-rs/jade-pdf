@@ -58,6 +58,7 @@ mod identifier_description_tables;
 mod layout_space;
 mod long_text_lists;
 mod normal_weight_package;
+mod open_side_table_grid;
 mod partially_ruled_amount_table;
 mod positioned_type1;
 mod roman_fallback;
@@ -5391,6 +5392,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
         ys = augmented_ys;
     }
     xs = graphic_table_outer_edges::augment(&xs, &ys, &vertical, &horizontal);
+    let open_side_columns = open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal);
+    let has_open_side_columns = open_side_columns.is_some();
+    if let Some(columns) = open_side_columns {
+        xs = columns;
+    }
     xs = augment_xs_from_partial_verticals(&xs, &ys, &vertical);
     let augmented_ys = augment_ys_from_partial_horizontals(&xs, &ys, &horizontal);
     if horizontal_only && augmented_ys != ys {
@@ -5408,6 +5414,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         && xs.len() >= 2
         && ys.len() >= 2
         && !has_side_framed_rows
+        && !has_open_side_columns
         // 結合見出しも含め、各列に原本の縦罫線がある表はセル内アンカーで置き換えない。
         && !(xs.len() > 2
             && (has_grid_lines(&page_graphics, &xs, &ys)
@@ -5430,6 +5437,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                     && !has_span_grid_lines(&page_graphics, &xs, &ys)
                     && !has_relaxed_span_grid_lines(&page_graphics, &xs, &ys)
                     && !has_borderless_grid_lines(&page_graphics, &xs, &ys)
+                    && !has_open_side_columns
                     && !has_side_framed_rows)))
     {
         return None;
