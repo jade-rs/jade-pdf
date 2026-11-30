@@ -47,7 +47,7 @@ The Word parser's `SourceCharacterSpacing::numeric_tj_pair` can also expose two 
 
 `SourceCharacterSpacing::measured_text_fragments` additionally exposes up to 64 measured fragments joined from `Tj`/`TJ` operands in one text object, including labels and multiple numbers. It preserves ordinary extraction and requires an unchanged, unique owner. Fragment storage shares the parser's metadata budget; these coordinates alone do not establish table cells.
 
-Source baselines can separate numeric body rows from small unit headings that span columns in an open-sided ruled table. The [row and cell validation notes](docs/source_numeric_row_bands.md) record the population-table improvement and the remaining layout failures.
+Source baselines can separate numeric body rows from small unit headings that span columns in an open-sided ruled table. A bounded bottom-rule overhang can preserve verified header columns, and small reference numbers use the original unrounded column edges. The [row and cell validation notes](docs/source_numeric_row_bands.md) record the population-table improvement (155/240 criteria pass) and the remaining pagination and rendering failures.
 
 Strict mode rejects detected quality loss instead of publishing the output. OCR is opt-in and requires the `ocr-onnx` feature, external model files, and `pdftoppm`; see the [OCR setup guide](docs/ocr_runtime.md).
 
