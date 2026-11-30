@@ -1242,6 +1242,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             && source_page.is_some_and(|source| source.rotation.rem_euclid(360) == 0)
         {
             body_prose_alignment::align(&mut blocks, origin_x, width);
+            algorithm_comment_tabs::align_steps(&mut blocks, width);
         }
         let count =
             split_body_row_tabs::combine(&mut blocks, origin_x, width, &parsed.embedded_fonts);

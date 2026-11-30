@@ -551,6 +551,47 @@ fn repeated_algorithm_comments_use_right_tabs() {
     assert!(!xml.contains("<w:tab w:val=\"right\""));
 }
 
+/// 連番と右注記で確認した長い手順には、同じ左原点で使える幅を残す。
+#[test]
+fn numbered_algorithm_steps_keep_their_full_line_width() {
+    let mut parsed = staggered_tab_row(&[695.]);
+    let sample = parsed.text_elements.pop().unwrap();
+    for (index, (text, left, right)) in [
+        ("Algorithm example", 222., 390.),
+        ("1: Prepare", 79., 133.),
+        (
+            "2: Process the data and write the result into the source array",
+            79.,
+            529.,
+        ),
+        ("▷ Keep the measured values", 406., 529.),
+        ("3: Verify", 79., 133.),
+        ("4: Return", 79., 133.),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut element = sample.clone();
+        let y = 700. - index as f32 * 15.;
+        element.bounds = ParsedBounds {
+            x0: left,
+            x1: right,
+            y0: y,
+            y1: y + 11.,
+        };
+        element.text = text.into();
+        element.baseline_y = Some(y);
+        parsed.text_elements.push(element);
+    }
+    let (xml, _) = package_source(parsed.clone());
+    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 1);
+    assert!(xml.contains("2: Process the data"));
+
+    parsed.text_elements[4].text = "8: Verify".into();
+    let (xml, _) = package_source(parsed);
+    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 2);
+}
+
 /// WordでCourier Newを選ぶ原本の別名も、確認済み等幅をタブ配置に使う。
 #[test]
 fn courier_alias_tab_fields_use_the_emitted_word_family_width() {
