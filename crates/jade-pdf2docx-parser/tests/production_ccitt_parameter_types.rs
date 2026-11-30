@@ -71,7 +71,7 @@ fn assert_pixels(pdf: &[u8], width: usize, rows: &[u8]) {
         .unwrap();
     let expected: Vec<_> = rows
         .iter()
-        .flat_map(|&gray| std::iter::once(0).chain(std::iter::repeat_n(gray, width * 3)))
+        .flat_map(|&gray| std::iter::once(0).chain(std::iter::repeat_n(gray, width)))
         .collect();
     assert_eq!(pixels, expected);
 }

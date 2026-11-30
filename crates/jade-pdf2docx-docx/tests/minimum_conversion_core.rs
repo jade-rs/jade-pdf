@@ -1251,7 +1251,7 @@ fn byte_conversion_decodes_ccitt_group3_byte_aligned_eol_image_xobject_as_png() 
     assert_eq!(u32::from_be_bytes(media[16..20].try_into().unwrap()), 8);
     assert_eq!(u32::from_be_bytes(media[20..24].try_into().unwrap()), 2);
     assert!(
-        png_rgb_has_non_white_pixel(&media),
+        png_has_non_white_pixel(&media),
         "byte-aligned CCITT Group3 stream must preserve black pixels"
     );
 
@@ -1284,7 +1284,7 @@ fn byte_conversion_replaces_unsupported_ccitt_mixed_mode_with_white_image() {
     assert_eq!(u32::from_be_bytes(media[16..20].try_into().unwrap()), 8);
     assert_eq!(u32::from_be_bytes(media[20..24].try_into().unwrap()), 2);
     assert!(
-        !png_rgb_has_non_white_pixel(&media),
+        !png_has_non_white_pixel(&media),
         "unsupported mixed CCITT data must not be decoded as Group 4"
     );
 
@@ -4309,14 +4309,14 @@ fn parsed_document_for_auto_ocr(
     }
 }
 
-fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
+fn png_has_non_white_pixel(bytes: &[u8]) -> bool {
     if bytes.len() < 33 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
         return false;
     }
     let mut cursor = 8usize;
     let mut width = 0u32;
     let mut height = 0u32;
-    let mut color_type = 0u8;
+    let mut color_type = None;
     let mut idat = Vec::new();
     while cursor + 8 <= bytes.len() {
         let length = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
@@ -4334,7 +4334,7 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
                 width = u32::from_be_bytes(bytes[data_start..data_start + 4].try_into().unwrap());
                 height =
                     u32::from_be_bytes(bytes[data_start + 4..data_start + 8].try_into().unwrap());
-                color_type = bytes[data_start + 9];
+                color_type = Some(bytes[data_start + 9]);
             }
             b"IDAT" => idat.extend_from_slice(&bytes[data_start..data_end]),
             b"IEND" => break,
@@ -4343,8 +4343,9 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
         cursor = data_end + 4;
     }
     let channels = match color_type {
-        2 => 3usize,
-        6 => 4usize,
+        Some(0) => 1usize,
+        Some(2) => 3usize,
+        Some(6) => 4usize,
         _ => return false,
     };
     let row_len = width as usize * channels;
@@ -4362,7 +4363,7 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
             &scanlines[start + 1..start + 1 + row_len.min(scanlines.len() - start - 1)];
         if row_pixels
             .chunks_exact(channels)
-            .any(|pixel| pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255)
+            .any(|pixel| pixel.iter().take(3).any(|&sample| sample != 255))
         {
             return true;
         }

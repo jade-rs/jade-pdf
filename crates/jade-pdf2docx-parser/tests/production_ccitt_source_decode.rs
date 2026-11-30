@@ -30,6 +30,26 @@ fn pixels(black: [bool; 2], black_is_one: bool, decode: &str, mask: bool) -> Vec
     fixture::scanline(&parsed.image_elements[0].png_bytes)
 }
 
+/// 不透明なDeviceGrayのCCITT画像は一成分PNGとして保持する。
+#[test]
+fn opaque_ccitt_uses_one_channel_png() {
+    let pdf = fixture::source_image_pdf_with_bits(
+        "/ColorSpace /DeviceGray /Filter /CCITTFaxDecode /DecodeParms << /K -1 /Columns 2 >>",
+        &codec::encoded_mask(&[vec![true, false]]),
+        "",
+        1,
+    );
+    let parsed =
+        parse_pdf_bytes_with_options("opaque-ccitt.pdf", &pdf, &ParseOptions::default()).unwrap();
+    assert_eq!(
+        parsed.quality.issues,
+        [QualityIssue::OcrRequired { page: 0 }]
+    );
+    let png = &parsed.image_elements[0].png_bytes;
+    assert_eq!(png[25], 0);
+    assert_eq!(fixture::scanline(png), [0, 0, 255]);
+}
+
 /// BlackIs1とDecode反転は別々に適用し、二重反転は元の色へ戻す。
 #[test]
 fn source_polarity_and_inverse_decode_are_independent() {
@@ -38,15 +58,7 @@ fn source_polarity_and_inverse_decode_are_independent() {
             let first = if black_is_one { 0 } else { 255 };
             assert_eq!(
                 pixels([true, false], black_is_one, decode, false),
-                [
-                    0,
-                    first,
-                    first,
-                    first,
-                    255 - first,
-                    255 - first,
-                    255 - first
-                ]
+                [0, first, 255 - first]
             );
         }
     }
@@ -71,7 +83,7 @@ proptest! {
             let sample_is_one = black == black_is_one;
             let endpoint = if sample_is_one { high } else { low };
             let gray = (f64::from(endpoint)/4.0).clamp(0.0, 1.0).mul_add(255.0, 0.0).round() as u8;
-            expected.extend([gray;3]);
+            expected.push(gray);
         }
         prop_assert_eq!(pixels([first,second], black_is_one, &decode, false), expected);
     }
@@ -94,7 +106,7 @@ fn group_three_source_decode_maps_endpoints() {
     );
     assert_eq!(
         fixture::scanline(&parsed.image_elements[0].png_bytes),
-        [0, 64, 64, 64, 191, 191, 191]
+        [0, 64, 191]
     );
 }
 
