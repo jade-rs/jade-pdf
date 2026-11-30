@@ -117,6 +117,7 @@ mod source_image_rows;
 mod source_prose_columns;
 mod table_monospace_spacing;
 mod table_rule_topology;
+mod terminal_body_gap;
 mod text_column_gutter;
 mod text_grid_limits;
 mod text_grid_ownership;
@@ -1024,6 +1025,7 @@ fn build_structured_docx_with_image_payloads(
                     positioned_tables,
                     None,
                     StructuredPageSectionRefs::default(),
+                    None,
                     image_payloads,
                     chart_drawings.contains_key(&page.page),
                     &image_rows,
@@ -1063,6 +1065,12 @@ fn build_structured_docx_with_image_payloads(
                         column_before_trailing: column_section_before_trailing.as_ref(),
                         page_end: None,
                     },
+                    (page_index > 0
+                        && !has_mixed_page_sizes
+                        && page_chrome.page(page.page).header.is_none()
+                        && page_chrome.page(page.page).footer.is_none()
+                        && page_chrome.page(page.page).tabbed_footer.is_none())
+                    .then_some(&base_section_property.page_margin),
                     image_payloads,
                     chart_drawings.contains_key(&page.page),
                     &image_rows,
@@ -1125,6 +1133,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     positioned_tables: &[PositionedTable],
     text_column_layout: Option<&DetectedTextColumnLayout>,
     section_refs: StructuredPageSectionRefs<'_>,
+    uniform_body_margin: Option<&PageMargin>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     mut anchor_chart: bool,
     image_rows: &source_image_rows::Source<'_>,
@@ -1216,11 +1225,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     } else {
         0.0
     };
-    let page_width = parsed
+    let source_page = parsed
         .pages
         .iter()
-        .find(|parsed_page| parsed_page.page_number == page.page)
-        .map(|parsed_page| parsed_page_display_size_points(parsed_page).0);
+        .find(|parsed_page| parsed_page.page_number == page.page);
+    let page_width = source_page.map(|source| parsed_page_display_size_points(source).0);
     if text_column_layout.is_none()
         && let Some(width) = page_width
     {
@@ -1238,6 +1247,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         || table_rule_topology::page(parsed, page.page),
     );
     let block_count = blocks.len();
+    let terminal_gap = uniform_body_margin
+        .filter(|_| {
+            text_column_layout.is_none()
+                && anchored_images.is_empty()
+                && !page.has_charts
+                && !anchor_chart
+        })
+        .zip(source_page.filter(|source| source.rotation.rem_euclid(360) == 0))
+        .and_then(|(margin, source)| terminal_body_gap::correction(&blocks, source.height, margin));
     let gap_after_block = blocks
         .iter()
         .enumerate()
@@ -1407,7 +1425,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         image_payloads,
                     ));
                 }
-                let before = pdf_vertical_blank_gap_twips(previous_line.as_ref(), &line)
+                let before = terminal_gap
+                    .filter(|(index, _)| *index == block_index)
+                    .map(|(_, before)| before)
+                    .or_else(|| pdf_vertical_blank_gap_twips(previous_line.as_ref(), &line))
                     .or_else(|| {
                         previous_nonparagraph_bottom_y.and_then(|bottom_y| {
                             pdf_vertical_blank_gap_between_y(bottom_y, line.top_y)
@@ -1622,6 +1643,7 @@ fn build_docx_with_page_sections(
                 column_before_trailing: sections.column_before_trailing.as_ref(),
                 page_end: (!is_last_page).then_some(&sections.final_section),
             },
+            None,
             image_payloads,
             chart_drawings.contains_key(&page.page),
             &image_rows,

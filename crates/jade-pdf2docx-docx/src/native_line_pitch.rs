@@ -3,11 +3,16 @@ use docx_rs::{LineSpacing, LineSpacingType};
 
 /// 有限・正でtwips表現可能なem高だけを採用し、段落前後の空白はそのまま保持する。
 pub(super) fn spacing(height: f32, before: u32, after: u32) -> Option<LineSpacing> {
+    spacing_twips(height_twips(height)?, before, after)
+}
+
+/// 本文段落とページ内の積算で、同じ整数行高を使う。
+pub(super) fn height_twips(height: f32) -> Option<i32> {
     let twips = (f64::from(height) * 20.0).round();
     if !twips.is_finite() || !(1.0..=f64::from(i32::MAX)).contains(&twips) {
         return None;
     }
-    spacing_twips(twips as i32, before, after)
+    Some(twips as i32)
 }
 
 /// 累積末端から確定済みの正の整数行高を、再度pointへ戻して丸めずに出力する。
