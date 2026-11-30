@@ -8,9 +8,16 @@ pub(super) struct Stops {
     positions: Vec<(usize, usize)>,
     /// 最後の断片の占有右端。
     right: f64,
+    /// 折り返しが必要な場合も同じ欄へそろえる、末尾のタブ座標。
+    continuation: Option<i32>,
 }
 
 impl Stops {
+    /// 最後の欄が折り返す可能性がある場合だけ、二行目以降の左端を返す。
+    pub(super) fn continuation_position(&self) -> Option<i32> {
+        self.continuation
+    }
+
     /// 原本の各runと後続断片用のWordタブを段落へ出す。
     pub(super) fn paragraph(self, line: &StructuredTextLine) -> Paragraph {
         let mut stops = self.positions.into_iter().peekable();
@@ -132,6 +139,9 @@ fn merge(
     }
     let target = origin + position;
     let left_end = if let Some(stops) = tabs.as_ref() {
+        if stops.continuation.is_some() {
+            return false;
+        }
         Some(stops.right)
     } else {
         occupied_end(left, (f64::from(left.left_x) * 20.).round(), widths)
@@ -139,15 +149,30 @@ fn merge(
     let Some(right_end) = occupied_end(right, target, widths) else {
         return false;
     };
-    if left_end.is_none_or(|end| end + 1. >= target) || right_end + 1. > limit {
+    if left_end.is_none_or(|end| end + 1. >= target) {
         return false;
     }
+    let continuation = if right_end + 1. > limit {
+        // 折り返した場合、段落が独立していたときと同じ横位置と行高を使う。
+        if left.alignment != ParagraphAlignment::Left
+            || right.alignment != ParagraphAlignment::Left
+            || structured_line_max_font_size(left) != structured_line_max_font_size(right)
+            || f64::from(right.right_x) * 20. + 1. > limit
+        {
+            return false;
+        }
+        Some(position as i32)
+    } else {
+        None
+    };
     let stops = tabs.get_or_insert_with(|| Stops {
         positions: Vec::new(),
         right: right_end,
+        continuation,
     });
     stops.positions.push((left.runs.len(), position as usize));
     stops.right = right_end;
+    stops.continuation = continuation;
     left.tab_baseline = Some(baseline);
     left.runs.append(&mut right.runs);
     left.text.push_str(&right.text);

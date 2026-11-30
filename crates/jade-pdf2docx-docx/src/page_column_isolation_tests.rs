@@ -391,6 +391,20 @@ fn courier_alias_tab_fields_use_the_emitted_word_family_width() {
     assert_eq!(xml.matches("<w:tab w:val=\"left\"").count(), 1);
 }
 
+/// 最後の欄が折り返す可能性がある場合も、一行目と二行目以降で原本の横位置を保つ。
+#[test]
+fn wide_terminal_tab_field_preserves_its_continuation_indent() {
+    let mut parsed = staggered_tab_row(&[695., 695.]);
+    let right = &mut parsed.text_elements[1];
+    right.text = "illuminated ".repeat(12).trim_end().to_owned();
+    right.bounds.x0 = 330.;
+    right.bounds.x1 = 502.;
+    let (xml, _) = package_source(parsed);
+    assert!(xml.contains("Field 1") && xml.contains("illuminated illuminated"));
+    assert_eq!(xml.matches("<w:tab w:val=\"left\"").count(), 1);
+    assert!(xml.contains("w:left=\"5640\"") && xml.contains("w:hanging=\"5640\""));
+}
+
 /// 隣の基線との差だけを使って、別の高さの断片まで連鎖で取り込まない。
 #[test]
 fn successive_offsets_cannot_expand_a_single_tab_row_past_half_a_point() {

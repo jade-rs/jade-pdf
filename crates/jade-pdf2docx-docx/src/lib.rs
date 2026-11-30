@@ -1370,6 +1370,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 if column_layout.is_some() {
                     line.alignment = ParagraphAlignment::Left;
                 }
+                let continuation = tabs
+                    .as_ref()
+                    .and_then(split_body_row_tabs::Stops::continuation_position);
                 let source_tabs = tabs.map(|tabs| tabs.paragraph(&line)).or_else(|| {
                     column_layout
                         .filter(|layout| layout.column_rule_x.is_some())
@@ -1404,6 +1407,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     page_width,
                     Some(section_origin_x),
                 );
+                if let Some(position) = continuation
+                    && let Some(first) =
+                        pdf_points_to_indent_twips((line.left_x - paragraph_origin_x).max(0.))
+                    && first < position
+                {
+                    paragraph = paragraph.indent(
+                        Some(position),
+                        Some(docx_rs::SpecialIndentType::Hanging(position - first)),
+                        None,
+                        None,
+                    );
+                }
                 if let Some(indent) =
                     column_origin_twips
                         .zip(page_width)
