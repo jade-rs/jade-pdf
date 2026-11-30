@@ -24,6 +24,10 @@ fn source(dx: u8, dy: u8, scale: u8, witnesses: usize, change: &str) -> Vec<u8> 
     }
     if change == "literal" {
         content.push_str("BT /F 8 Tf 12 100 Td (Y12 34 56) Tj ET ");
+    } else if change.starts_with("label-pair") {
+        content.push_str("BT /F 8 Tf 12 100 Td [(Y) -750 (12)] TJ ET BT /F 8 Tf 42 100 Td (34) Tj ET BT /F 8 Tf 62 100 Td (56) Tj ET ");
+    } else if change == "numeric-pairs" {
+        content.push_str("BT /F 8 Tf 12 100 Td (Y) Tj ET BT /F 8 Tf 31.9 100 Td [(12) -262.5 (34)] TJ ET BT /F 8 Tf 62 100 Td (56) Tj ET ");
     } else {
         let tail = if change == "cell-gap" {
             "[-12.5 (6)]"
@@ -36,12 +40,26 @@ fn source(dx: u8, dy: u8, scale: u8, witnesses: usize, change: &str) -> Vec<u8> 
     }
     for (index, y) in [80, 60].into_iter().take(witnesses).enumerate() {
         let label = if index == 0 { "A" } else { "B" };
-        content.push_str(&format!("BT /F 8 Tf 12 {y} Td ({label}) Tj ET "));
+        if change != "label-pair-no-labels" {
+            let x = if change == "label-pair-shifted-labels" {
+                12.8
+            } else {
+                12.
+            };
+            content.push_str(&format!("BT /F 8 Tf {x} {y} Td ({label}) Tj ET "));
+        }
         let values = if index == 0 {
             ["78", "11", "33"]
         } else {
             ["90", "22", "44"]
         };
+        if change == "numeric-pairs" {
+            content.push_str(&format!(
+                "BT /F 8 Tf 31.9 {y} Td [({}) -262.5 ({})] TJ ET BT /F 8 Tf 62 {y} Td ({}) Tj ET ",
+                values[0], values[1], values[2]
+            ));
+            continue;
+        }
         for ((column, x), value) in [22., 42., 62.].into_iter().enumerate().zip(values) {
             let x = if change == "right-edge" && column == 1 {
                 x + 0.8
@@ -144,6 +162,46 @@ fn measured_mixed_row_returns_to_its_four_source_cells() {
     }
 }
 
+/// 注記で後続数値と分かれた名称と一数値も、別の二名称行と数値右端で照合する。
+#[test]
+fn measured_label_and_one_number_keep_their_two_columns() {
+    let rows = rows(&source(0, 0, 1, 2, "label-pair"));
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r == &&["Y", "12", "34", "56"])
+            .count(),
+        1,
+        "{rows:?}"
+    );
+}
+
+/// 裏付け側も元の数値対として結合している場合、実測済みの各列を相互に照合する。
+#[test]
+fn measured_numeric_pairs_can_use_other_measured_rows_as_witnesses() {
+    let rows = rows(&source(0, 0, 1, 2, "numeric-pairs"));
+    assert_eq!(
+        rows.iter()
+            .filter(|r| r == &&["Y", "12", "34", "56"])
+            .count(),
+        1,
+        "{rows:?}"
+    );
+}
+
+/// 数値の右端だけでは名称の所属を断定せず、同じ左端の別名称行も必要とする。
+#[test]
+fn label_pairs_require_independent_label_anchors() {
+    for change in ["label-pair-no-labels", "label-pair-shifted-labels"] {
+        let rows = rows(&source(0, 0, 1, 2, change));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.first().is_some_and(|s| s.starts_with('Y'))),
+            "{change}: {rows:?}"
+        );
+    }
+}
+
 /// literalの空白や不足する裏付けを、数値を別セルへ分ける根拠にしない。
 #[test]
 fn literal_and_insufficient_witnesses_do_not_split_mixed_source_text() {
@@ -175,6 +233,14 @@ proptest! {
     #[test]
     fn source_cell_associations_survive_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2){
         let rows=rows(&source(dx,dy,scale,2,"none"));
+        prop_assert_eq!(rows.iter().filter(|r|r==&&["Y","12","34","56"]).count(),1);
+    }
+
+    /// 移動・拡大しても、二断片だけの名称対と数値対を原本のセルへ戻す。
+    #[test]
+    fn two_fragment_cells_survive_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2,numeric in any::<bool>()) {
+        let change=if numeric {"numeric-pairs"}else{"label-pair"};
+        let rows=rows(&source(dx,dy,scale,2,change));
         prop_assert_eq!(rows.iter().filter(|r|r==&&["Y","12","34","56"]).count(),1);
     }
 }
