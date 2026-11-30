@@ -129,6 +129,11 @@ fn source_with_sparse_label(
 
 /// 丸める前の実線と注記位置を独立に指定し、一文字分離れた参照番号を描く。
 fn source_with_fractional_note(note_x: f32) -> Vec<u8> {
+    source_with_fractional_note_and_sparse_rows(note_x, false)
+}
+
+/// 通常の同期行だけの場合と、原本同様の一数値行・名称だけの行がある場合を分ける。
+fn source_with_fractional_note_and_sparse_rows(note_x: f32, sparse: bool) -> Vec<u8> {
     let mut content = String::from("0.5 w ");
     for y in [10.24, 80.24, 100.24] {
         content.push_str(&format!("10.24 {y} m 130.24 {y} l S "));
@@ -136,6 +141,9 @@ fn source_with_fractional_note(note_x: f32) -> Vec<u8> {
     content.push_str("50.48 10.24 m 50.48 100.24 l S 90.48 80.24 m 90.48 100.24 l S ");
     for x in [14, 59, 100] {
         content.push_str(&format!("BT /F 6 Tf {x} 85 Td (H) Tj ET "));
+    }
+    if sparse {
+        content.push_str("BT /F 10 Tf 14 70 Td (Z) Tj ET BT /F 10 Tf 59 70 Td (999) Tj ET BT /F 10 Tf 14 15 Td (C) Tj ET ");
     }
     for (y, values) in [
         (60, ["Y", "123", "456"]),
@@ -394,6 +402,52 @@ fn header_stubs_without_a_body_spine_do_not_prove_sparse_rows() {
     assert!(!result.rows.iter().any(
         |r| r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>() == ["Z", "99", "", ""]
     ));
+}
+
+/// 疎な原本行を含む帯でも、一文字分離れた注記を独立数値行へ戻して書式を保持する。
+#[test]
+fn source_note_sparse_band_after_one_em_keeps_the_source_row() {
+    let result = inspect(&source_with_fractional_note_and_sparse_rows(84., true));
+    assert_eq!(result.rows.len(), 6);
+    assert_eq!(
+        result
+            .rows
+            .iter()
+            .filter(|row| row
+                .cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                == ["Y", "1231)", "456"])
+            .count(),
+        1
+    );
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].1, Some(12));
+    assert_eq!(result.notes[0].2, Some(6));
+}
+
+/// 疎な原本行と小数座標の罫線があっても、丸める前の実線内にある注記だけを保つ。
+#[test]
+fn source_note_sparse_band_inside_unrounded_rule_keeps_the_source_row() {
+    let result = inspect(&source_with_fractional_note_and_sparse_rows(84.24, true));
+    assert_eq!(result.rows.len(), 6);
+    assert_eq!(
+        result
+            .rows
+            .iter()
+            .filter(|row| row
+                .cells
+                .iter()
+                .map(|c| c.text.as_str())
+                .collect::<Vec<_>>()
+                == ["Y", "1231)", "456"])
+            .count(),
+        1
+    );
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].1, Some(12));
+    assert_eq!(result.notes[0].2, Some(6));
 }
 
 /// 通常字高の名称の微小な基線差だけを、同じ数値行の名称セルへ戻す。
