@@ -63,7 +63,8 @@ fn reference_must_be_immediate_name_value() {
 fn stream_payload_references_are_not_font_aliases() {
     let payload = "endstream /Fake 1 0 R";
     let source = format!(
-        "9 0 obj << /Length {} >>\nstream\n{payload}\nendstream\nendobj\n/Good 1 0 R",
+        "8 0 obj << /Widths [100 200 300] >>\nendobj\n\
+         9 0 obj << /Nested << /Length 0 >> /Len#67th {} >>\nstream\n{payload}\nendstream\nendobj\n/Good 1 0 R",
         payload.len()
     );
     let target = DecodeBudget::default();
@@ -71,6 +72,26 @@ fn stream_payload_references_are_not_font_aliases() {
     assert!(maps.get("Fake").is_none());
     assert_eq!(maps.get("Good").map(String::as_str), Some("A"));
     target.check().unwrap();
+}
+
+/// 閉じたobjectや次の最外値を越えて古いLengthをstreamに適用しない。
+#[test]
+fn stream_search_discards_stale_dictionary_lengths() {
+    let fallback = "endstream /Good 1 0 R";
+    for boundary in ["endobj", "[0]", "<< /Other 0 >>"] {
+        let source = format!(
+            "<< /Length {} >>\n{boundary}\nstream\n{fallback}\nendstream",
+            fallback.len()
+        );
+        let target = DecodeBudget::default();
+        let maps = build(&target, &source, [(1, 0, "A".to_owned())]);
+        assert_eq!(
+            maps.get("Good").map(String::as_str),
+            Some("A"),
+            "{boundary}"
+        );
+        target.check().unwrap();
+    }
 }
 
 /// 表現が似た不正なnumber/generation/keywordを完全参照へ丸めない。
