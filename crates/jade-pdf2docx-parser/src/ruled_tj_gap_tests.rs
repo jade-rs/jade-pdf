@@ -2,6 +2,9 @@
 use super::{encode_alias_pdf, page_attribute_pdf, shared_alias_objects};
 use proptest::prelude::*;
 
+#[path = "bounded_form_rule_occlusion_tests.rs"]
+mod bounded_form_rule_occlusion_tests;
+
 /// 二つの原本glyphを広いTJ間隔へ置き、縦罫線と本文を同じ正のCTMで動かす。
 fn ruled_alias_pdf(rule: &str, scale: f32, x: f32, y: f32) -> Vec<u8> {
     let (mut objects, program) = shared_alias_objects(2, 0x672c, false);
