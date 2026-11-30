@@ -15,6 +15,10 @@ use tounicode::parse_tounicode_cmap_from_bytes;
 mod operand_budget_tests;
 
 #[cfg(test)]
+#[path = "unijis_utf16_operand_tests.rs"]
+mod unijis_utf16_operand_tests;
+
+#[cfg(test)]
 #[path = "text_code_budget_tests.rs"]
 mod code_budget_tests;
 
