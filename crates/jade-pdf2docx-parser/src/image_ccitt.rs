@@ -1,5 +1,7 @@
 //! CCITTの符号化行を検査し、画像辞書のsample配置で画素またはPNGへ変換する。
-use super::{DecodeBudget, encode_gray8_png, encode_rgb8_png};
+use super::{
+    DecodeBudget, encode_gray8_png, encode_rgb8_png, encode_rgba8_png, image_pixels, image_smask,
+};
 
 #[path = "image_ccitt_parameters.rs"]
 mod parameter_reader;
@@ -47,7 +49,7 @@ pub(super) fn decode(
     encode_rgb8_png(decode_budget, width, height, &rgb)
 }
 
-/// 確認済みのGray1画像を、filter極性とDecodeを反映した一成分PNGにする。
+/// 確認済みのGray1画像で、Decodeと外部maskをPNG符号化の前に適用する。
 pub(super) fn decode_source(
     budget: &DecodeBudget,
     pdf: &[u8],
@@ -64,13 +66,21 @@ pub(super) fn decode_source(
         if !mapping.is_device_identity() {
             mapping.apply(budget, &mut gray)?;
         }
-        return encode_gray8_png(budget, width, height, &gray);
+        if image_smask::is_present(dictionary) {
+            let text = crate::metadata_input::text(budget, dictionary)?;
+            let mask = image_smask::decode(budget, pdf, &text, width, height)?;
+            let rgba = image_pixels::with_gray_alpha(budget, &gray, &mask.alpha)?;
+            return encode_rgba8_png(budget, width, height, &rgba);
+        }
+        let png = encode_gray8_png(budget, width, height, &gray)?;
+        return (!budget.is_stopped()).then_some(png);
     }
     super::image_sample_decode::require_codec_identity(budget, pdf, dictionary)?;
-    decode(budget, pdf, data, width, height, &parameters)
+    let png = decode(budget, pdf, data, width, height, &parameters)?;
+    image_smask::apply_to_png(budget, pdf, dictionary, png)
 }
 
-/// 外部maskの二値sampleを、画素ごとに一成分の配列へ復号する。
+/// 二値sampleを、画素ごとに一成分の配列へ復号する。
 pub(super) fn decode_gray(
     budget: &DecodeBudget,
     pdf: &[u8],

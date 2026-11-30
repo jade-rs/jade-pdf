@@ -2280,8 +2280,7 @@ fn decode_single_filter_image(
         return image_smask::apply_to_png(decode_budget, pdf_bytes, dict, png);
     }
     if filter == ImageFilter::Ccitt {
-        let png = image_ccitt::decode_source(decode_budget, pdf_bytes, data, width, height, dict)?;
-        return image_smask::apply_to_png(decode_budget, pdf_bytes, dict, png);
+        return image_ccitt::decode_source(decode_budget, pdf_bytes, data, width, height, dict);
     }
     if width == 0 || height == 0 {
         return None;
