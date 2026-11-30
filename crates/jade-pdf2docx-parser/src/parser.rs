@@ -274,6 +274,7 @@ fn parse_file(
     budget.omit_white_page_images = omit_white_page_images;
     budget.capture_widget_text = omit_white_page_images;
     budget.capture_character_spacing = capture_character_spacing;
+    budget.uses_pdfium_text = cfg!(not(target_arch = "wasm32"));
     budget.check()?;
     let bytes = crate::input::read(fs::File::open(path)?, &options.limits, &budget)?;
     #[cfg(not(target_arch = "wasm32"))]

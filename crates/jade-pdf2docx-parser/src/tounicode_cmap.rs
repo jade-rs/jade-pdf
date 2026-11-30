@@ -22,6 +22,8 @@ enum Decoding {
     Wide,
     /// bit 0～7がhex一桁～八桁の幅を表す。
     Compact(u8),
+    /// 下位範囲の桁幅を誤記した ToUnicode を、確認済み Identity-H の2byteで読む。
+    IdentityTwoByte,
     /// ToUnicode不在時に検証したFont局所の登録CID対応。
     Registered(crate::registered_cid::Collection),
 }
@@ -140,8 +142,39 @@ impl ToUnicodeCMap {
     pub(super) fn short_width_mask(&self) -> Option<u8> {
         match self.decoding {
             Decoding::Compact(mask) => Some(mask),
+            Decoding::IdentityTwoByte => Some(1 << 3),
             _ => None,
         }
+    }
+
+    /// 全明示対応が2byteで下位範囲だけ幅を誤記した場合、Font固有の復号方法を選ぶ。
+    pub(crate) fn with_identity_code_space(mut self, is_identity_h: impl FnOnce() -> bool) -> Self {
+        if matches!(
+            self.code_space_ranges.as_slice(),
+            [
+                CodeSpaceRange {
+                    width: 2,
+                    start: 0,
+                    end: 0xff,
+                },
+                CodeSpaceRange {
+                    width: 4,
+                    start: 0x100,
+                    end: 0xffff,
+                },
+            ]
+        ) && self
+            .mappings
+            .keys()
+            .next()
+            .is_some_and(|key| key.starts_with("00"))
+            && is_identity_h()
+            && self.mappings.keys().all(|key| key.len() == 4)
+        {
+            // 共有map本体は変更せず、同じstreamを使う他のFontへこの例外を広げない。
+            self.decoding = Decoding::IdentityTwoByte;
+        }
+        self
     }
     /// 完成 map の保存領域を共有しているか検査する。
     #[cfg(test)]
@@ -203,6 +236,9 @@ impl ToUnicodeCMap {
 
     /// CID hex が code space で許可されているか返す。
     pub(super) fn key_is_allowed(&self, key: &str) -> bool {
+        if matches!(self.decoding, Decoding::IdentityTwoByte) {
+            return key.len() == 4;
+        }
         if self.code_space_ranges.is_empty() {
             return true;
         }
