@@ -21,6 +21,10 @@ mod owned_allocation_tests;
 #[path = "bold_standard_metrics_tests.rs"]
 mod bold_standard_metrics_tests;
 
+#[cfg(test)]
+#[path = "unijis_writing_mode_tests.rs"]
+mod unijis_writing_mode_tests;
+
 /// 現在対応する標準 Font の幅表。
 #[derive(Debug, Clone, Copy)]
 enum Standard {
