@@ -83,7 +83,7 @@ fn rows(bytes: &[u8]) -> Vec<Vec<String>> {
             Event::Start(t) if t.name().as_ref() == b"w:tc" => cell.clear(),
             Event::Start(t) if t.name().as_ref() == b"w:t" => in_text = true,
             Event::End(t) if t.name().as_ref() == b"w:t" => in_text = false,
-            Event::Text(t) if in_text => cell.push_str(&t.xml_content().unwrap()),
+            Event::Text(t) if in_text => cell.push_str(&t.decode().unwrap()),
             Event::End(t) if t.name().as_ref() == b"w:tc" => row.push(cell.clone()),
             Event::End(t) if t.name().as_ref() == b"w:tr" => result.push(row.clone()),
             Event::Eof => break,
