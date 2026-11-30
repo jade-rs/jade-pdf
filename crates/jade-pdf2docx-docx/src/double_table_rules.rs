@@ -27,7 +27,7 @@ struct AxisRules {
 struct Pair {
     /// 整数gridに残す実在の罫線座標。
     keep: i32,
-    /// 表構造から除くもう一方の罫線座標。
+    /// もう一方の罫線座標。代表と同じ整数座標なら除かない。
     remove: i32,
     /// 原本文字の有無を確認する二本の固定座標。
     band: [f32; 2],
@@ -59,7 +59,10 @@ impl DoubleRules {
                                 || rules
                                     .pairs
                                     .binary_search_by_key(&(fixed as i32), |p| p.remove)
-                                    .is_err()
+                                    .ok()
+                                    .is_none_or(|index| {
+                                        rules.pairs[index].keep == rules.pairs[index].remove
+                                    })
                         })
                     })
                 })
@@ -240,7 +243,7 @@ fn detect_type3_pair(
     });
     let (band, span, width) = candidates.next()?;
     let [first, second] = band.map(f32::round);
-    if candidates.next().is_some() || !(1. ..=3.).contains(&(second - first)) {
+    if candidates.next().is_some() || !(0. ..=3.).contains(&(second - first)) {
         return None;
     }
 
@@ -258,7 +261,8 @@ fn detect_type3_pair(
         rail_count += usize::from(fixed == first || fixed == second);
         high = fixed;
     }
-    if rail_count != 2
+    let expected_rails = 1 + usize::from(first != second);
+    if rail_count != expected_rails
         || high <= second
         || perpendicular_joins(graphics, vertical, span)? != [low, high]
     {
