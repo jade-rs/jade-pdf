@@ -161,6 +161,86 @@ fn adjacent_style_runs_do_not_gain_unproven_layout_clearance() {
     assert!(paragraph(&line, 0., 4000., &[font]).is_none());
 }
 
+/// 対象外のlookupでも、glyphを読み飛ばし得るflagsや未知のfont機構は信用しない。
+#[test]
+fn filtering_flags_and_unhandled_layout_tables_are_rejected() {
+    let (_, mut table) = single(b"GSUB", 0);
+    table[50..52].copy_from_slice(&8u16.to_be_bytes());
+    assert!(unaffected_layout_font::advance(&font(&[(*b"GSUB", table)]).bytes, "日").is_none());
+    for tag in [b"kern", b"fvar", b"morx", b"mort", b"kerx"] {
+        assert!(
+            unaffected_layout_font::advance(&font(&[(*tag, vec![0; 16])]).bytes, "日").is_none()
+        );
+    }
+    for tag in [b"GSUB", b"GPOS"] {
+        let (_, mut table) = single(tag, 0);
+        table[2..4].copy_from_slice(&1u16.to_be_bytes());
+        assert!(unaffected_layout_font::advance(&font(&[(*tag, table)]).bytes, "日").is_none());
+    }
+}
+
+/// 空列・未対応字形・規定より長い列は、部分的な文字列の幅で成功させない。
+#[test]
+fn text_and_lookup_limits_keep_fallback() {
+    let ordinary = font(&[]);
+    for text in ["".into(), "月".into(), "日".repeat(129)] {
+        assert_eq!(
+            unaffected_layout_font::advance(&ordinary.bytes, &text),
+            None
+        );
+    }
+    assert_eq!(
+        unaffected_layout_font::advance(&ordinary.bytes, &"日".repeat(128)),
+        Some(128.)
+    );
+    let (_, mut table) = single(b"GSUB", 0);
+    table[44..46].copy_from_slice(&33u16.to_be_bytes());
+    assert!(unaffected_layout_font::advance(&font(&[(*b"GSUB", table)]).bytes, "日").is_none());
+}
+
+/// 非整列・重複・範囲外のcoverageを、非作用の判定に利用しない。
+#[test]
+fn invalid_coverage_is_not_mistaken_for_disjoint_glyphs() {
+    for subtable in [
+        vec![2, 8, 1, 0, 1, 2, 1, 0],
+        vec![2, 8, 1, 0, 1, 2, 0, 0],
+        vec![2, 8, 1, 0, 1, 1, 2],
+        vec![2, 8, 1, 0, 2, 1, 1, 0, 0],
+        vec![2, 8, 1, 0, 2, 1, 0, 0, 1],
+    ] {
+        let table = layout(1, 0, b"ccmp", &subtable);
+        assert_eq!(
+            unaffected_layout_font::advance(&font(&[(*b"GSUB", table)]).bytes, "日"),
+            None
+        );
+    }
+}
+
+/// 位置調整を受けるmarkがない場合だけ、base coverageの重なりで全列を拒否しない。
+#[test]
+fn mark_base_membership_alone_does_not_adjust_a_base_glyph() {
+    // Format1、mark=gid0、base=gid1、anchor未使用。markは入力にない。
+    let table = layout(
+        4,
+        0,
+        b"mark",
+        &[1, 12, 18, 1, 24, 30, 1, 1, 0, 1, 1, 1, 1, 0, 0, 1, 0],
+    );
+    let font = font(&[(*b"GPOS", table)]);
+    assert_eq!(unaffected_layout_font::advance(&font.bytes, "日"), Some(1.));
+}
+
+/// 無関係な規則があっても、右端や次のstopを越すrunのタブを増やさない。
+#[test]
+fn measured_run_must_still_fit_source_stop_and_right_edge() {
+    let font = font(&[single(b"GSUB", 0)]);
+    assert!(paragraph(&line(), 0., 2100., std::slice::from_ref(&font)).is_none());
+    let mut row = line();
+    row.runs[0].text = "日".repeat(10);
+    row.runs[0].style.source_bounds.as_mut().unwrap().x1 = 120.;
+    assert!(paragraph(&row, 0., 4000., &[font]).is_none());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 不完全なlayout表が対象外のlookupとして通らず、panicも起こさない。
@@ -172,5 +252,15 @@ proptest! {
             table.truncate(cut);
             prop_assert!(paragraph(&line(), 0., 4000., &[font(&[(*tag, table)])]).is_none());
         }
+    }
+
+    /// 合字は完全一致した場合だけ拒否し、作用しないprefixだけで元advanceを失わない。
+    #[test]
+    fn ligature_matching_and_nonmatching_sequences_are_distinct(count in 1usize..33) {
+        let text = "日".repeat(count);
+        let inactive = layout(4, 0, b"ccmp", &[1, 8, 1, 14, 1, 1, 1, 1, 4, 1, 2, 0]);
+        prop_assert_eq!(unaffected_layout_font::advance(&font(&[(*b"GSUB", inactive)]).bytes, &text), Some(count as f64));
+        let active = layout(4, 0, b"ccmp", &[1, 8, 1, 14, 1, 1, 1, 1, 4, 1, 2, 1]);
+        prop_assert_eq!(unaffected_layout_font::advance(&font(&[(*b"GSUB", active)]).bytes, &text), if count == 1 {Some(1.)} else {None});
     }
 }

@@ -13,6 +13,10 @@ pub(super) fn advance(bytes: &[u8], text: &str) -> Option<f64> {
     let mut count = 0;
     let mut width = 0u64;
     for ch in text.chars() {
+        // 結合文字へ正規化され得る仮名や互換文字を、この非shaping経路へ渡さない。
+        if !stable_cjk(ch) {
+            return None;
+        }
         if count == glyphs.len() {
             return None;
         }
@@ -69,6 +73,12 @@ pub(super) fn advance(bytes: &[u8], text: &str) -> Option<f64> {
         }
     }
     Some(width as f64 / f64::from(face.units_per_em()))
+}
+
+/// 通常の統合漢字と、結合濁点・半濁点へ分解されない全角仮名に対象を限定する。
+fn stable_cjk(ch: char) -> bool {
+    matches!(ch, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}' | '\u{3041}'..='\u{3096}' | '\u{30a1}'..='\u{30fa}')
+        && !"がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔガギグゲゴザジズゼゾダヂヅデドバビブベボパピプペポヴヷヸヹヺ".contains(ch)
 }
 
 /// 拡張lookupの再帰をreaderへ渡さず、version・数・境界を先に制限する。
