@@ -45,6 +45,8 @@ Editable horizontal Japanese paragraphs preserve explicit PDF character spacing 
 
 The Word parser's `SourceCharacterSpacing::numeric_tj_pair` can also expose two separately measured numeric operands joined in the ordinary text element. The companion preserves source coordinates without changing ordinary extraction; consumers must independently verify table-column ownership. See the same [source-spacing API guide](docs/development.md#word出力用の原本字間).
 
+Source baselines can separate numeric body rows from small unit headings that span columns in an open-sided ruled table. The [row and cell validation notes](docs/source_numeric_row_bands.md) record the population-table improvement and the remaining layout failures.
+
 Strict mode rejects detected quality loss instead of publishing the output. OCR is opt-in and requires the `ocr-onnx` feature, external model files, and `pdftoppm`; see the [OCR setup guide](docs/ocr_runtime.md).
 
 Source line segments record confirmed PDF stroke patterns in `ParsedGraphicElement.dashed`. Conversion emits an editable Word dashed border for a ruled table cell edge covered by a dashed stroke without a solid overlap. Initialize the field to `false` for hand-built graphics without a verified pattern.

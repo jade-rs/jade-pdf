@@ -379,3 +379,63 @@ fn vertical_covers(graphics: &[ParsedGraphicElement], x: i32, bottom: f32, top: 
     }
     false
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// 線の字幅や本文から境界を推定せず、所有する原本線分を直接与える。
+    fn vertical(x: f32, bottom: f32, top: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                x1: x,
+                y0: bottom,
+                y1: top,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        }
+    }
+
+    /// 接した線分の和は使い、部分的な線や実在する中断を全高の辺へ延長しない。
+    #[test]
+    fn only_complete_source_segment_unions_become_cell_sides() {
+        assert!(!vertical_covers(&[], 10, 0., 20.));
+        assert!(vertical_covers(&[vertical(10., 0., 20.)], 10, 0., 20.));
+        assert!(vertical_covers(
+            &[vertical(10., 10., 20.), vertical(10., 0., 10.)],
+            10,
+            0.,
+            20.
+        ));
+        assert!(!vertical_covers(
+            &[vertical(10., 0., 9.), vertical(10., 10., 20.)],
+            10,
+            0.,
+            20.
+        ));
+        assert!(!vertical_covers(&[vertical(10., 8., 12.)], 10, 0., 20.));
+        assert!(vertical_intersects(&[vertical(10., 8., 12.)], 10, 0., 20.));
+        assert!(!vertical_intersects(
+            &[vertical(10., 0., 8.), vertical(10., 12., 20.)],
+            10,
+            8.,
+            12.
+        ));
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+        /// 線分を移動・拡大しても、原本の空隙を新しい縦辺で埋めない。
+        #[test]
+        fn interrupted_sides_remain_absent_under_source_transforms(dx in 0i32..100,dy in 0u16..100,scale in 1u16..4,gap in 1u16..20) {
+            let bottom=f32::from(dy);let middle=bottom+10.*f32::from(scale);let gap=f32::from(gap)/4.;let top=middle+gap+10.*f32::from(scale);
+            let lines=[vertical(dx as f32,bottom,middle),vertical(dx as f32,middle+gap,top)];
+            prop_assert!(!vertical_covers(&lines,dx,bottom,top));
+            prop_assert!(!vertical_intersects(&lines,dx,middle,middle+gap));
+        }
+    }
+}

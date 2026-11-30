@@ -90,14 +90,7 @@ fn source_with_witness_change(
 
 /// 実際のDOCXにある編集可能なセルの本文を行順で読み、描画前の文字列だけで判定しない。
 fn rows(bytes: &[u8]) -> Vec<Vec<String>> {
-    let docx =
-        convert_minimum_pdf_bytes_to_docx_bytes("owned-numeric-table-pair.pdf", bytes).unwrap();
-    let mut zip = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
-    let mut xml = String::new();
-    zip.by_name("word/document.xml")
-        .unwrap()
-        .read_to_string(&mut xml)
-        .unwrap();
+    let xml = document_xml(bytes);
     let mut reader = Reader::from_str(&xml);
     let mut result = Vec::new();
     let mut row = Vec::new();
@@ -112,11 +105,67 @@ fn rows(bytes: &[u8]) -> Vec<Vec<String>> {
             Event::Text(t) if in_text => cell.push_str(&t.decode().unwrap()),
             Event::End(t) if t.name().as_ref() == b"w:tc" => row.push(cell.clone()),
             Event::End(t) if t.name().as_ref() == b"w:tr" => result.push(row.clone()),
-            Event::Eof => break,
+            Event::Eof => return result,
             _ => (),
         }
     }
-    result
+}
+
+/// 編集可能なセルと描画辺の検査へ、同じ公開変換の実際のXMLを渡す。
+fn document_xml(bytes: &[u8]) -> String {
+    let docx =
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-numeric-table-pair.pdf", bytes).unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+/// 行高と、各セルの横結合・上辺・下辺。余白要素を罫線とは読まない。
+type Geometry = Vec<(u32, Vec<(usize, bool, bool)>)>;
+
+/// 実際のWord行から、元の総高を変えず内側の横辺を加えないことを調べる。
+fn geometry(bytes: &[u8]) -> Geometry {
+    let xml = document_xml(bytes);
+    let mut reader = Reader::from_str(&xml);
+    let mut result = Vec::new();
+    let mut row = (0, Vec::new());
+    let mut cell = (1, false, false);
+    let mut in_borders = false;
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Start(t) if t.name().as_ref() == b"w:tr" => row = (0, Vec::new()),
+            Event::Start(t) if t.name().as_ref() == b"w:tc" => {
+                cell = (1, false, false);
+                in_borders = false;
+            }
+            Event::Start(t) if t.name().as_ref() == b"w:tcBorders" => in_borders = true,
+            Event::End(t) if t.name().as_ref() == b"w:tcBorders" => in_borders = false,
+            Event::Empty(t) => {
+                if let Some(v) = t
+                    .attributes()
+                    .map(Result::unwrap)
+                    .find(|a| a.key.as_ref() == b"w:val")
+                {
+                    let v = std::str::from_utf8(&v.value).unwrap();
+                    match t.name().as_ref() {
+                        b"w:trHeight" => row.0 = v.parse().unwrap(),
+                        b"w:gridSpan" => cell.0 = v.parse().unwrap(),
+                        b"w:top" if in_borders => cell.1 = v != "nil",
+                        b"w:bottom" if in_borders => cell.2 = v != "nil",
+                        _ => (),
+                    }
+                }
+            }
+            Event::End(t) if t.name().as_ref() == b"w:tc" => row.1.push(cell),
+            Event::End(t) if t.name().as_ref() == b"w:tr" => result.push(row.clone()),
+            Event::Eof => return result,
+            _ => (),
+        }
+    }
 }
 
 /// 同じ実測位置に二行の裏付けがあれば、先頭数値対もそれぞれの列へ戻す。
@@ -204,6 +253,23 @@ fn a_label_only_source_row_keeps_twelve_empty_numeric_cells() {
     );
 }
 
+/// 単位見出しを三列へ結合しても総高を増やさず、本文の論理行に架空の横辺を加えない。
+#[test]
+fn wide_unit_spans_preserve_total_height_and_absent_body_rules() {
+    let before = geometry(&source(0, 0, 1, 2, false));
+    let after = geometry(&source_with_witness_change(0, 0, 1, 2, false, "wide-units"));
+    assert_eq!(
+        before.iter().map(|r| r.0).sum::<u32>(),
+        after.iter().map(|r| r.0).sum::<u32>()
+    );
+    assert_eq!(after.len(), 8);
+    for row in &after[2..4] {
+        assert!(row.1.iter().any(|c| c.0 == 3));
+    }
+    assert!(after[3..7].iter().flat_map(|r| &r.1).all(|c| !c.1 && !c.2));
+    assert!(after[7].1.iter().all(|c| c.2));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 移動・一様拡大でも、文字列から座標を推定せず同じ列と論理行へ所有を戻す。
@@ -211,5 +277,13 @@ proptest! {
     fn numeric_pair_column_ownership_follows_source_transform(dx in 0u8..25,dy in 0u8..25,scale in 1u8..3) {
         let rows = rows(&source(dx,dy,scale,2,false));
         prop_assert_eq!(rows.iter().filter(|r| r.len()==13 && r[0]=="12" && r[1]=="34" && r[2..].iter().all(|s| s=="22")).count(),1);
+    }
+
+    /// 幅広見出し・三行の数値・名称だけの行を、移動と拡大でも同じ所有に保つ。
+    #[test]
+    fn wide_headings_and_ragged_rows_follow_source_transform(dx in 0u8..25,dy in 0u8..25,scale in 1u8..3) {
+        let rows=rows(&source_with_witness_change(dx,dy,scale,2,false,"wide-units"));
+        prop_assert_eq!(rows.iter().filter(|r| r.len()==13 && r[0]=="12" && r[1]=="34" && r[2..].iter().all(|s| s=="22")).count(),1);
+        prop_assert_eq!(rows.iter().filter(|r| r.len()==13 && r[0]=="All" && r[1..].iter().all(String::is_empty)).count(),1);
     }
 }
