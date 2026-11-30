@@ -33,27 +33,47 @@ impl Stops {
     }
 }
 
-/// Wordの半point以内に収まる、元の断片の基線範囲。
+/// 同一行に収まる、元の断片の基線範囲。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) struct Baseline {
     /// 原本基線の下端。
     low: f32,
     /// 原本基線の上端。
     high: f32,
+    /// 同じ段の目盛りと対応する文字では、軸のわずかなずれを許容する。
+    chart_tick: bool,
 }
 
 impl Baseline {
     /// 一つの入力要素に対応する有限な実基線を取得する。
     fn from_text(text: &ParsedTextElement) -> Option<Self> {
         let y = text.baseline_y.filter(|y| y.is_finite())?;
-        Some(Self { low: y, high: y })
+        Some(Self {
+            low: y,
+            high: y,
+            chart_tick: false,
+        })
+    }
+
+    /// 原本の独立した軸で同じ段にあることを確認済み。
+    pub(super) fn chart_tick(self) -> Self {
+        Self {
+            chart_tick: true,
+            ..self
+        }
     }
 
     /// 全断片を合わせた基線差を確認し、隣接する差だけの連鎖を防ぐ。
     pub(super) fn join(self, other: Self) -> Option<Self> {
         let low = self.low.min(other.low);
         let high = self.high.max(other.high);
-        (high - low <= 0.5).then_some(Self { low, high })
+        let chart_tick = self.chart_tick && other.chart_tick;
+        let limit = if chart_tick { 1. } else { 0.5 };
+        (high - low <= limit).then_some(Self {
+            low,
+            high,
+            chart_tick,
+        })
     }
 }
 

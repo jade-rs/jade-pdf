@@ -50,6 +50,7 @@ mod body_fragment_tabs;
 mod body_prose_alignment;
 mod body_tab_font_width;
 mod body_table_rules;
+mod chart_tick_rows;
 mod double_table_rules;
 mod embedded_face;
 #[cfg(test)]
@@ -2413,6 +2414,9 @@ fn text_lines_with_source_layout<'a>(
             let positioned_report = chart_layout
                 .as_ref()
                 .is_some_and(source_chart_labels::Layout::has_report_bands);
+            let chart_axes = (recover_ruby && !has_images && chart_layout.is_none())
+                .then(|| chart_tick_rows::Axes::detect(&graphics, page_width))
+                .flatten();
             let mut page_graphics = table_rule_topology::merge(graphics);
             body_table_rules::remove_outer_frames(&mut page_graphics, &tables);
             let fractions =
@@ -2494,6 +2498,7 @@ fn text_lines_with_source_layout<'a>(
                 .iter()
                 .zip(&cuts)
                 .flat_map(|(row, cuts)| {
+                    let chart_ticks = chart_axes.as_ref().is_some_and(|axes| axes.confirms(row));
                     text_row_segments::split(row, gutter, cuts)
                         .into_iter()
                         .filter_map(|segment| {
@@ -2515,6 +2520,13 @@ fn text_lines_with_source_layout<'a>(
                                 );
                                 line
                             })
+                        })
+                        .map(move |mut line| {
+                            if chart_ticks {
+                                line.tab_baseline =
+                                    line.tab_baseline.map(|baseline| baseline.chart_tick());
+                            }
+                            line
                         })
                 })
                 .filter(|line| !is_pdf_page_number_line(parsed, page, footer_limit, line))
