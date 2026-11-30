@@ -1,5 +1,56 @@
 //! 原本の小数座標を変更せず、従来の表推定だけへ整数gridの互換viewを作る。
+use std::{cell::OnceCell, collections::BTreeMap};
+
 use super::{ParsedBounds, ParsedDocument, ParsedGraphicElement, normalized_bounds};
+
+#[cfg(test)]
+thread_local! {
+    /// ページごとの罫線表候補を集める際に参照した原本の罫線数。
+    pub(super) static SOURCE_RULE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 表候補で共有する原本罫線を、複数ページのときだけページ別に索引化する。
+pub(super) struct PageRules<'a> {
+    /// 従来と同じ描画順の罫線と文書のページ情報。
+    parsed: &'a ParsedDocument,
+    /// 原本への参照を描画順で保持する。
+    by_page: OnceCell<BTreeMap<usize, Vec<&'a ParsedGraphicElement>>>,
+}
+
+impl<'a> PageRules<'a> {
+    /// 表候補が罫線を必要とする時点まで索引を作らない。
+    pub(super) fn new(parsed: &'a ParsedDocument) -> Self {
+        Self {
+            parsed,
+            by_page: OnceCell::new(),
+        }
+    }
+
+    /// 指定ページだけを投影し、呼出側が変更できる罫線候補を返す。
+    pub(super) fn projected(&self, page_number: usize) -> Vec<ParsedGraphicElement> {
+        if self.parsed.page_count <= 1 {
+            return page(self.parsed, page_number);
+        }
+        let pages = self.by_page.get_or_init(|| {
+            let mut pages = BTreeMap::<usize, Vec<_>>::new();
+            for rule in original_rules(self.parsed) {
+                pages.entry(rule.page).or_default().push(rule);
+            }
+            pages
+        });
+        pages.get(&page_number).map_or_else(Vec::new, |rules| {
+            merge(rules.iter().copied().cloned().collect())
+        })
+    }
+}
+
+/// 原本にある全ページの罫線を描画順で読む。
+fn original_rules(parsed: &ParsedDocument) -> impl Iterator<Item = &ParsedGraphicElement> {
+    parsed.graphics.iter().inspect(|_| {
+        #[cfg(test)]
+        SOURCE_RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
+    })
+}
 
 /// 向き・ページ・固定座標・区間端を整数へ正規化した比較キー。
 fn key(line: &ParsedGraphicElement) -> (bool, usize, i32, i32, i32) {
@@ -80,9 +131,7 @@ pub(super) fn merge(mut lines: Vec<ParsedGraphicElement>) -> Vec<ParsedGraphicEl
 /// 一ページの罫線を従来と同じ整数gridへ投影し、元のParsedDocumentを変更しない。
 pub(super) fn page(parsed: &ParsedDocument, page: usize) -> Vec<ParsedGraphicElement> {
     merge(
-        parsed
-            .graphics
-            .iter()
+        original_rules(parsed)
             .filter(|g| g.page == page)
             .cloned()
             .collect(),
