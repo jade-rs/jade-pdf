@@ -79,6 +79,8 @@ fn source(dx: u8, dy: u8, scale: u8, witnesses: usize, change: &str) -> Vec<u8> 
             let draw = format!("BT /F 8 Tf {x} {y} Td ({value}) Tj ET ");
             content.push_str(&draw);
             if change == "overprint" {
+                content.push_str(&format!("0.25 g {draw} 0 g "));
+            } else if change == "identical-overprint" {
                 content.push_str(&draw);
             }
         }
@@ -223,6 +225,13 @@ fn shifted_staggered_prose_and_duplicate_rows_are_not_witnesses() {
             "{change}"
         );
     }
+}
+
+/// 一つの可視描画に正規化できた同じ色・字形の重ね刷りは、元の行の裏付けを保つ。
+#[test]
+fn identical_overprint_keeps_the_same_visible_row_witness() {
+    let ordinary = rows(&source(0, 0, 1, 2, "none"));
+    assert_eq!(rows(&source(0, 0, 1, 2, "identical-overprint")), ordinary);
 }
 
 proptest! {
