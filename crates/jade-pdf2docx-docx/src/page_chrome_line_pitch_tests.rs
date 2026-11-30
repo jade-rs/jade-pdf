@@ -26,13 +26,22 @@ fn verified_native_footer_uses_its_source_em_line_height() {
             .next()
             .unwrap();
         let footer = chrome_part(&parts, section, b"footerReference").unwrap();
-        assert_eq!(attribute(footer, b"spacing", b"w:line").as_deref(), Some(twips));
+        assert_eq!(
+            attribute(footer, b"spacing", b"w:line").as_deref(),
+            Some(twips)
+        );
         assert_eq!(
             attribute(footer, b"spacing", b"w:lineRule").as_deref(),
             Some("exact")
         );
-        assert_eq!(attribute(footer, b"spacing", b"w:before").as_deref(), Some("0"));
-        assert_eq!(attribute(footer, b"spacing", b"w:after").as_deref(), Some("0"));
+        assert_eq!(
+            attribute(footer, b"spacing", b"w:before").as_deref(),
+            Some("0")
+        );
+        assert_eq!(
+            attribute(footer, b"spacing", b"w:after").as_deref(),
+            Some("0")
+        );
         assert_eq!(number(section, b"pgMar", b"w:left"), 1920.);
         let header = chrome_part(&parts, section, b"headerReference").unwrap();
         assert!(attribute(header, b"spacing", b"w:line").is_none());
