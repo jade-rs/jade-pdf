@@ -69,6 +69,7 @@ mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
 mod source_grid_selection_tests;
+mod source_measured_table_fragments;
 mod source_numeric_table_pairs;
 #[cfg(test)]
 mod source_table_pagination_tests;
@@ -5488,6 +5489,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .filter(|text| text.page == page && !text.text.trim().is_empty())
         .flat_map(|text| table_text.fragments(text, &xs, &ys, numeric_pair_columns_verified))
     {
+        let text = text.as_ref();
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let Some(col) = column_index_for_x(center_x, &xs) else {

@@ -1,0 +1,179 @@
+//! 結合済みの実測描画を、罫線列と別の同期数値行の両方で確認してセルへ戻す。
+use super::*;
+
+/// 同じ原本列へ完全に収まった実測断片の集合。
+struct Group {
+    /// 文字から推定していない罫線列の番号。
+    col: usize,
+    /// 同じ列に属する元の文字。literal内部は分割しない。
+    text: String,
+    /// 数値の配置を別行と比較する実測右端。
+    right: f32,
+}
+
+/// 三列以上へ分かれ、少なくとも二つの数値列を別の二行が同時に裏付ける場合だけ認める。
+pub(super) fn cells(
+    parsed: &ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    fragments: &[ParsedTextElement],
+    xs: &[i32],
+    ys: &[i32],
+) -> Option<Vec<ParsedTextElement>> {
+    check(parsed, spacing, fragments, xs, ys)?;
+    let mut result: Vec<ParsedTextElement> = Vec::new();
+    let mut last_col = None;
+    for part in fragments {
+        let col = source_numeric_table_pairs::column(part, xs)?;
+        if last_col == Some(col) {
+            let previous = result.last_mut()?;
+            previous.text.push_str(&part.text);
+            previous.bounds = ParsedBounds {
+                x0: previous.bounds.x0.min(part.bounds.x0),
+                x1: previous.bounds.x1.max(part.bounds.x1),
+                y0: previous.bounds.y0.min(part.bounds.y0),
+                y1: previous.bounds.y1.max(part.bounds.y1),
+            };
+        } else {
+            result.push(part.clone());
+            last_col = Some(col);
+        }
+    }
+    Some(result)
+}
+
+/// 既存出力への安全なfallbackを保ち、断片・列・照合元の件数を局所的に制限する。
+fn check(
+    parsed: &ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    fragments: &[ParsedTextElement],
+    xs: &[i32],
+    ys: &[i32],
+) -> Option<()> {
+    if parsed.text_elements.len() > 8192 || xs.len() > 65 {
+        return None;
+    }
+    let groups = partition(fragments, xs, ys)?;
+    let numeric = groups
+        .iter()
+        .filter(|g| source_numeric_table_pairs::decimal(&g.text))
+        .collect::<Vec<_>>();
+    if groups.len() < 3 || numeric.len() < 2 {
+        return None;
+    }
+    let first = fragments.first()?;
+    let baseline = first.baseline_y?;
+    let row = row_index_for_y(baseline, ys)?;
+    let mut witnesses = vec![Vec::new(); numeric.len()];
+    for owner in &parsed.text_elements {
+        let Some(y) = owner.baseline_y.filter(|y| y.is_finite()) else {
+            continue;
+        };
+        if owner.page != first.page
+            || (owner.font_size - first.font_size).abs() > 0.05
+            || (y - baseline).abs() <= 0.05
+            || row_index_for_y(y, ys) != Some(row)
+        {
+            continue;
+        }
+        let candidate = if let Some(parts) = spacing
+            .measured_text_fragments(owner)
+            .and_then(|p| partition(p, xs, ys))
+        {
+            parts
+        } else {
+            if !source_numeric_table_pairs::decimal(&owner.text) {
+                continue;
+            }
+            let Some(ordinary) = source_numeric_table_pairs::column(owner, xs) else {
+                continue;
+            };
+            vec![Group {
+                col: ordinary,
+                text: owner.text.clone(),
+                right: owner.bounds.x1,
+            }]
+        };
+        for group in candidate
+            .iter()
+            .filter(|g| source_numeric_table_pairs::decimal(&g.text))
+        {
+            if let Some(index) = numeric
+                .iter()
+                .position(|g| g.col == group.col && (g.right - group.right).abs() <= 0.5)
+            {
+                witnesses[index].push(y);
+            }
+        }
+    }
+    for values in &mut witnesses {
+        values.sort_unstable_by(f32::total_cmp);
+        // 同じ基線の二重描画や複数候補を独立した裏付けとして数えない。
+        if values.len() < 2 || values.windows(2).any(|v| v[1] - v[0] <= 0.1) {
+            return None;
+        }
+    }
+    let count = witnesses[0]
+        .iter()
+        .filter(|&&y| {
+            witnesses[1..].iter().all(|values| {
+                let index = values.partition_point(|value| *value < y);
+                values.get(index).is_some_and(|v| (*v - y).abs() <= 0.05)
+                    || index
+                        .checked_sub(1)
+                        .and_then(|i| values.get(i))
+                        .is_some_and(|v| (*v - y).abs() <= 0.05)
+            })
+        })
+        .take(2)
+        .count();
+    (count == 2).then_some(())
+}
+
+/// 実測矩形全体が同じ罫線行と列へ収まる場合だけ、隣接する元断片を列内で連結する。
+fn partition(parts: &[ParsedTextElement], xs: &[i32], ys: &[i32]) -> Option<Vec<Group>> {
+    if !(2..=64).contains(&parts.len()) || xs.len() < 4 || xs.windows(2).any(|v| v[0] >= v[1]) {
+        return None;
+    }
+    let first = parts.first()?;
+    let baseline = first.baseline_y.filter(|y| y.is_finite())?;
+    let row = row_index_for_y(baseline, ys)?;
+    let mut groups: Vec<Group> = Vec::new();
+    for part in parts {
+        let col = source_numeric_table_pairs::column(part, xs)?;
+        if part.page != first.page
+            || part.font_size != first.font_size
+            || part.font_name != first.font_name
+            || part.baseline_y != Some(baseline)
+            || row_index_for_y(part.bounds.y0, ys) != Some(row)
+            || row_index_for_y(part.bounds.y1, ys) != Some(row)
+            || part.text.trim().is_empty()
+        {
+            return None;
+        }
+        if let Some(last) = groups.last_mut() {
+            if col < last.col {
+                return None;
+            }
+            if col == last.col {
+                if (part.bounds.x0 - last.right).abs() > 0.05 {
+                    return None;
+                }
+                last.text.push_str(part.text.trim());
+                last.right = last.right.max(part.bounds.x1);
+                continue;
+            }
+            if last.right >= xs[col] as f32 || part.bounds.x0 <= xs[col] as f32 {
+                return None;
+            }
+        }
+        groups.push(Group {
+            col,
+            text: part.text.trim().to_owned(),
+            right: part.bounds.x1,
+        });
+    }
+    groups
+        .iter()
+        .all(|g| g.col == 0 || source_numeric_table_pairs::decimal(&g.text))
+        .then_some(groups)
+}

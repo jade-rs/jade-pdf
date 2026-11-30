@@ -47,15 +47,24 @@ impl<'a> TableTextSource<'a> {
         }
     }
 
-    /// 列罫線と複数の同期した数値行を照合できた場合だけ、元の二operandを割り当てる。
+    /// 列罫線と複数の同期数値行を照合し、元の実測断片を所属するセルへ割り当てる。
     pub(super) fn fragments<'b>(
         &'b self,
         text: &'b ParsedTextElement,
         xs: &[i32],
         ys: &[i32],
         ruled_columns: bool,
-    ) -> &'b [ParsedTextElement] {
-        if ruled_columns
+    ) -> impl Iterator<Item = std::borrow::Cow<'b, ParsedTextElement>> {
+        let owned = ruled_columns
+            .then_some(self.character_spacing)
+            .flatten()
+            .and_then(|source| {
+                let parts = source.measured_text_fragments(text)?;
+                source_measured_table_fragments::cells(self.parsed, source, parts, xs, ys)
+            });
+        let borrowed: &'b [ParsedTextElement] = if owned.is_some() {
+            &[]
+        } else if ruled_columns
             && let Some(pair) = self
                 .character_spacing
                 .and_then(|source| source.numeric_tj_pair(text))
@@ -64,7 +73,12 @@ impl<'a> TableTextSource<'a> {
             pair
         } else {
             std::slice::from_ref(text)
-        }
+        };
+        owned
+            .into_iter()
+            .flatten()
+            .map(std::borrow::Cow::Owned)
+            .chain(borrowed.iter().map(std::borrow::Cow::Borrowed))
     }
 
     /// 原本のフォント名と照合し、すべての表候補に同じ空白用フォント名を返す。

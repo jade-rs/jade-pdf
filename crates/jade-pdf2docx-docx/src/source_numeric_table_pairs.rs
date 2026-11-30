@@ -80,7 +80,7 @@ pub(super) fn verified(
 }
 
 /// 一つの文字矩形全体が収まる原本列を、中心だけの近似でなく確認する。
-fn column(text: &ParsedTextElement, xs: &[i32]) -> Option<usize> {
+pub(super) fn column(text: &ParsedTextElement, xs: &[i32]) -> Option<usize> {
     let b = text.bounds;
     if ![b.x0, b.x1, b.y0, b.y1, text.font_size]
         .into_iter()

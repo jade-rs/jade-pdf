@@ -25,9 +25,14 @@ fn source(dx: u8, dy: u8, scale: u8, witnesses: usize, change: &str) -> Vec<u8> 
     if change == "literal" {
         content.push_str("BT /F 8 Tf 12 100 Td (Y12 34 56) Tj ET ");
     } else {
-        content.push_str(
-            "BT /F 8 Tf 12 100 Td [(Y) -750 (12) -1500 (34) -1500 (5)] TJ 0.0003 Tc [(6)] TJ ET ",
-        );
+        let tail = if change == "cell-gap" {
+            "[-12.5 (6)]"
+        } else {
+            "[(6)]"
+        };
+        content.push_str(&format!(
+            "BT /F 8 Tf 12 100 Td [(Y) -750 (12) -1500 (34) -1500 (5)] TJ 0.0003 Tc {tail} TJ ET "
+        ));
     }
     for (index, y) in [80, 60].into_iter().take(witnesses).enumerate() {
         let label = if index == 0 { "A" } else { "B" };
@@ -154,7 +159,7 @@ fn literal_and_insufficient_witnesses_do_not_split_mixed_source_text() {
 /// 右端・基線・数値構文・重ね刷りが一致しない行を独立した裏付けとして数えない。
 #[test]
 fn shifted_staggered_prose_and_duplicate_rows_are_not_witnesses() {
-    for change in ["right-edge", "baseline", "prose", "overprint"] {
+    for change in ["right-edge", "baseline", "prose", "overprint", "cell-gap"] {
         assert!(
             !rows(&source(0, 0, 1, 2, change))
                 .iter()
