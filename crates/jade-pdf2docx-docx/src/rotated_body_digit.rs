@@ -99,6 +99,7 @@ mod tests {
             alignment: ParagraphAlignment::Left,
             runs: Vec::new(),
             tab_baseline: None,
+            algorithm_marker_baseline: None,
             split_from_row: false,
             text: "2".into(),
         };

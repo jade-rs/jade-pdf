@@ -45,6 +45,7 @@ mod visible_source_content;
 use prepared_docx::PreparedDocx;
 mod accounting_text_grid;
 mod adjacent_source_tables;
+mod algorithm_comment_tabs;
 mod body_fragment_tabs;
 mod body_tab_font_width;
 mod body_table_rules;
@@ -2566,6 +2567,7 @@ fn structured_text_line_with_guides(
         } else {
             None
         },
+        algorithm_marker_baseline: algorithm_comment_tabs::marker_baseline(&text, segment),
         split_from_row: segment.split_from_row,
         text,
     })
@@ -3398,6 +3400,8 @@ struct StructuredTextLine {
     runs: Vec<StructuredTextRun>,
     /// 分割した断片の全てで確認できた原本baseline。
     tab_baseline: Option<split_body_row_tabs::Baseline>,
+    /// 疑似コードの手順番号または注記記号で確認した原本baseline。
+    algorithm_marker_baseline: Option<f32>,
     /// 水平ギャップでのrow分割、または確認済みの段組み本文区間に由来するか。
     split_from_row: bool,
     /// 行テキスト。

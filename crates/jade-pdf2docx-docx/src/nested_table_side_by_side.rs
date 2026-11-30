@@ -92,6 +92,7 @@ impl TextBands {
                     alignment: ParagraphAlignment::Left,
                     runs: Vec::new(),
                     tab_baseline: None,
+                    algorithm_marker_baseline: None,
                     split_from_row: false,
                     text: String::new(),
                 });
