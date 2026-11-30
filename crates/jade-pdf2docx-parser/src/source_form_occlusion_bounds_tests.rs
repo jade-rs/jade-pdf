@@ -39,6 +39,35 @@ fn cancellation_does_not_shrink_the_actual_form_clip() {
     assert!(f64::from(result.x1) >= exact_right);
 }
 
+/// 座標の積和自体をf32で丸めるrendererでも、相殺後の左端8ptをclip外へ落とさない。
+#[test]
+fn pointwise_f32_rounding_is_not_excluded_by_the_f64_hull() {
+    let result = bounds(
+        "<< /Subtype /Form /BBox [100000000 0 100000008 10] /Matrix [1.0000001 0 0 1 -100000000 0] >>",
+        "<< /XObject << /Fm 1 0 R >> >>",
+        [1., 0., 0., 1., 0., 0.],
+    )
+    .unwrap();
+    assert!(result.x0 <= 8.0, "{result:?}");
+    assert!(result.x1 >= 16.0, "{result:?}");
+}
+
+/// rendererの非融合f32積和を、f64で計算する実装とは別の参照経路で求める。
+fn point32(point: [f32; 2], matrix: [f32; 6]) -> [f32; 2] {
+    [
+        matrix[0] * point[0] + matrix[2] * point[1] + matrix[4],
+        matrix[1] * point[0] + matrix[3] * point[1] + matrix[5],
+    ]
+}
+
+/// 積和を融合する場合も、同じ原本の座標を囲う保守的な範囲に含める。
+fn fused_point32(point: [f32; 2], matrix: [f32; 6]) -> [f32; 2] {
+    [
+        matrix[0].mul_add(point[0], matrix[2].mul_add(point[1], matrix[4])),
+        matrix[1].mul_add(point[0], matrix[3].mul_add(point[1], matrix[5])),
+    ]
+}
+
 /// 必須属性・唯一性・型・数値を確認できないFormを、小さな領域と推測しない。
 #[test]
 fn unverified_or_ambiguous_form_geometry_keeps_unknown_occlusion() {
@@ -172,7 +201,7 @@ fn resource_and_form_dictionary_limits_decline_without_partial_bounds() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
-    /// 回転・反転・shear・大きな平行移動でも、二段で求めた全頂点を丸めた外接矩形が覆う。
+    /// 回転・反転・shear・大きな平行移動でも、f64と融合・非融合f32の全頂点を覆う。
     #[test]
     fn transformed_form_hull_encloses_all_two_stage_corners(
         a in -2f32..2., b in -2f32..2., c in -2f32..2., d in -2f32..2.,
@@ -184,10 +213,15 @@ proptest! {
         let body=format!("<< /Subtype /Form /BBox [{x} {y} {right} {top}] /Matrix [1 0 0 1 {tx} {ty}] >>");
         let result=bounds(&body,"<< /XObject << /Fm 1 0 R >> >>",parent).unwrap();
         for p in [[x,y],[right,y],[right,top],[x,top]] {
-            let local=crate::content_clip::transform(p.map(f64::from),local);
-            let actual=crate::content_clip::transform(local,parent);
+            let local64=crate::content_clip::transform(p.map(f64::from),local);
+            let actual=crate::content_clip::transform(local64,parent);
             prop_assert!(f64::from(result.x0)<=actual[0] && actual[0]<=f64::from(result.x1));
             prop_assert!(f64::from(result.y0)<=actual[1] && actual[1]<=f64::from(result.y1));
+            let combined=crate::parser::concat_matrix(parent,local);
+            for actual in [point32(point32(p,local),parent),fused_point32(fused_point32(p,local),parent),point32(p,combined),fused_point32(p,combined)] {
+                prop_assert!(result.x0<=actual[0] && actual[0]<=result.x1);
+                prop_assert!(result.y0<=actual[1] && actual[1]<=result.y1);
+            }
         }
     }
 }
