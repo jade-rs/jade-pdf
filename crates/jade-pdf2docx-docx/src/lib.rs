@@ -74,6 +74,7 @@ mod roman_fallback;
 mod roman_fallback_tests;
 mod single_spine_row_anchors;
 mod single_spine_row_lines;
+mod single_spine_row_notes;
 mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
@@ -6056,6 +6057,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                 text: table_text,
                 rules: table_rules,
                 graphics: page_graphics,
+                original_graphics: &parsed.graphics,
                 xs: &xs,
                 ys: &ys,
                 texts: &cell_source_texts,

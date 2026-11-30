@@ -9,22 +9,24 @@ mod fixture;
 
 /// 一本の本文区切り、見出しの列線、共通端点を持つ三本の横罫線を描く。
 fn source(cols: u8, dx: u8, dy: u8, scale: u8, spine: bool) -> Vec<u8> {
-    source_with_body(cols, dx, dy, scale, spine, true)
+    source_with_layout(cols, dx, dy, scale, spine, 0, true)
 }
 
-/// 罫線が同じ署名欄では、最下段を独立した数値行ではなくラベルで描く。
-fn source_with_body(
+/// 離れた下端罫線と、数値行または署名欄の本文を個別に指定する。
+fn source_with_layout(
     cols: u8,
     dx: u8,
     dy: u8,
     scale: u8,
     spine: bool,
+    overhang: u8,
     numeric_body: bool,
 ) -> Vec<u8> {
     let right = 10 + u16::from(cols) * 20;
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
     for y in [20, 130, 170] {
-        content.push_str(&format!("10 {y} m {right} {y} l S "));
+        let end = right + if y == 20 { u16::from(overhang) } else { 0 };
+        content.push_str(&format!("10 {y} m {end} {y} l S "));
     }
     content.push_str(&format!("30 150 m {right} 150 l S "));
     for x in (30..right).step_by(20) {
@@ -86,10 +88,29 @@ fn source_header_rules_precede_text_column_synthesis() {
     assert_eq!(tables[0].rows[2], ["100", "101", "102"]);
 }
 
+/// 原本下線の張り出しがあっても、十列と元の数値のセル対応を維持する。
+#[test]
+fn bottom_rule_overhang_keeps_the_ten_source_columns() {
+    let parsed = parse_pdf_bytes(
+        "owned-single-spine-bottom-overhang.pdf",
+        &source_with_layout(10, 0, 0, 1, true, 8, true),
+    )
+    .unwrap();
+    let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].col_count(), Some(10));
+    assert_eq!(tables[0].row_count(), 3);
+    for (row, cells) in tables[0].rows.iter().enumerate() {
+        for (col, cell) in cells.iter().enumerate() {
+            assert_eq!(cell, &(140 - row * 20 + col).to_string());
+        }
+    }
+}
+
 /// 同じ開いた枠でも、署名欄を数値表の列へ分割しない。
 #[test]
 fn signature_band_does_not_prove_numeric_body_columns() {
-    let bytes = source_with_body(4, 0, 0, 1, true, false);
+    let bytes = source_with_layout(4, 0, 0, 1, true, 0, false);
     let parsed = parse_pdf_bytes("owned-signature-band.pdf", &bytes).unwrap();
     let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
     assert!(!tables.iter().any(|table| table.col_count() == Some(4)));
@@ -101,6 +122,21 @@ proptest! {
     #[test]
     fn single_spine_columns_survive_source_transforms(cols in 3u8..=11, dx in 0u8..=20, dy in 0u8..=20, scale in 1u8..=2) {
         let parsed = parse_pdf_bytes("owned-single-spine-transform.pdf", &source(cols, dx, dy, scale, true)).unwrap();
+        let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
+        prop_assert_eq!(tables.len(), 1);
+        prop_assert_eq!(tables[0].col_count(), Some(usize::from(cols)));
+        prop_assert_eq!(tables[0].row_count(), 3);
+        for (row, cells) in tables[0].rows.iter().enumerate() {
+            for (col, cell) in cells.iter().enumerate() {
+                prop_assert_eq!(cell, &(140 - row * 20 + col).to_string());
+            }
+        }
+    }
+
+    /// 張り出し・移動・拡大・列数を変えても、見出しの列数と全数値の所属を保つ。
+    #[test]
+    fn bottom_overhang_survives_source_transforms(cols in 3u8..=11, dx in 0u8..=20, dy in 0u8..=20, scale in 1u8..=2, overhang in 2u8..=10) {
+        let parsed = parse_pdf_bytes("owned-bottom-cover-transform.pdf", &source_with_layout(cols, dx, dy, scale, true, overhang, true)).unwrap();
         let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
         prop_assert_eq!(tables.len(), 1);
         prop_assert_eq!(tables[0].col_count(), Some(usize::from(cols)));
