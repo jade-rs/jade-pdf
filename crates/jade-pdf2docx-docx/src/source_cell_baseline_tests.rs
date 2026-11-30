@@ -83,8 +83,10 @@ fn single_grid_uses_the_source_baseline_and_natural_font_line() {
     assert_eq!(xml.matches("w:before=\"235\"").count(), 4);
     assert_eq!(xml.matches("<w:trHeight w:val=\"800\"").count(), 2);
     assert_eq!(xml.matches("AAA").count(), 4);
-    assert!(fonts.contains("JadeLineMetrics-"));
-    assert!(fonts.contains("+OwnedGridProof"));
+    let generated = fonts.split_once(r#"<w:font w:name="JadeLM-"#).unwrap().1;
+    let identifier = generated.split_once('"').unwrap().0;
+    assert!(identifier.len() + "JadeLM-".len() <= 31);
+    assert!(xml.contains(&format!("JadeLM-{identifier}")));
     assert!(xml.contains("<w:color w:val=\"123456\""));
     assert_eq!(p, before);
 }
@@ -96,7 +98,7 @@ fn one_unknown_source_baseline_keeps_the_whole_existing_table_path() {
     p.text_elements[0].baseline_y = None;
     let (xml, fonts) = output(&p);
     assert!(!xml.contains("w:lineRule=\"atLeast\""));
-    assert!(!fonts.contains("JadeLineMetrics-"));
+    assert!(!fonts.contains("JadeLM-"));
 }
 
 proptest! {
@@ -108,7 +110,7 @@ proptest! {
         let (xml,fonts)=output(&p);let half=table_border_size_for_pdf_rule(0.5*s)as f32/16.;let before=((20.*s-8.*s-half)*20.).round()as u32;
         prop_assert_eq!(xml.matches("w:lineRule=\"atLeast\"").count(),4);
         prop_assert_eq!(xml.matches(&format!("w:before=\"{before}\"")).count(),4);
-        prop_assert!(fonts.contains("JadeLineMetrics-"));
+        prop_assert!(fonts.contains("JadeLM-"));
         prop_assert_eq!(xml.matches("AAA").count(),4);
         prop_assert_eq!(xml.matches(&format!("<w:trHeight w:val=\"{}\"",800*scale)).count(),2);
     }

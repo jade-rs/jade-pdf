@@ -2,11 +2,11 @@
 use super::*;
 
 /// 同じ表候補の罫線・通常本文・確認済み列。保存するPDFや公開IRは増やさない。
-pub(super) struct Source<'a, 'p> {
+pub(super) struct Source<'a, 'p, 'r> {
     /// 同じ原本の空白・font・数値断片の文脈。
     pub(super) text: &'a native_table_text::TableTextSource<'p>,
     /// 元ページの下線と罫線の所有。
-    pub(super) rules: &'a body_table_rules::TableRules<'p>,
+    pub(super) rules: &'a body_table_rules::TableRules<'r>,
     /// 対象の連結成分内の原本罫線。
     pub(super) graphics: &'a [ParsedGraphicElement],
     /// 文字から推定していない列位置。
@@ -28,7 +28,7 @@ struct Split {
 }
 
 /// 幅広の小さい見出しが原因で通常の同期行分割ができない場合だけ復元する。
-pub(super) fn refine(table: PositionedTable, source: &Source<'_, '_>) -> PositionedTable {
+pub(super) fn refine(table: PositionedTable, source: &Source<'_, '_, '_>) -> PositionedTable {
     if table.source_rule_grid.is_some()
         || !table.nested_tables.is_empty()
         || !table.source_cell_runs.is_empty()
@@ -80,7 +80,7 @@ fn split(
     native: &[Option<native_table_text::Cell>],
     height: f32,
     index: usize,
-    source: &Source<'_, '_>,
+    source: &Source<'_, '_, '_>,
 ) -> Option<Split> {
     let cols = source.xs.len().checked_sub(1)?;
     if cols < 3

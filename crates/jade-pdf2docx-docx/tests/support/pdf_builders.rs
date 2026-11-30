@@ -2,16 +2,34 @@
 
 /// 正確な Length・xref offset を持つ単一ページ PDF を作る。
 pub fn pdf(contents: &str, font: bool) -> String {
+    pdf_with_page(contents, font, 200, 200)
+}
+
+/// テストで指定したサイズの単一ページPDFを作る。
+pub fn pdf_with_page(contents: &str, font: bool, width: u32, height: u32) -> String {
+    pdf_with_page_resources(contents, font, width, height, "")
+}
+
+/// 既定のフォントに任意のページResourceを追加してPDFを作る。
+pub fn pdf_with_page_resources(
+    contents: &str,
+    font: bool,
+    width: u32,
+    height: u32,
+    extra_resources: &str,
+) -> String {
+    let font_resource = if font { "/Font << /F1 5 0 R >>" } else { "" };
+    let resources = match (font, extra_resources.is_empty()) {
+        (false, true) => String::new(),
+        (true, false) => format!("/Resources << {font_resource} {extra_resources} >>"),
+        (true, true) => format!("/Resources << {font_resource} >>"),
+        (false, false) => format!("/Resources << {extra_resources} >>"),
+    };
     let mut objects = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R {} >>",
-            if font {
-                "/Resources << /Font << /F1 5 0 R >> >>"
-            } else {
-                ""
-            }
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /Contents 4 0 R {resources} >>"
         ),
         format!(
             "<< /Length {} >>\nstream\n{contents}\nendstream",

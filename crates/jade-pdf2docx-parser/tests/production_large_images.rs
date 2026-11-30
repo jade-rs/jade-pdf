@@ -60,20 +60,15 @@ fn large_flate_pixels_survive_with_inclusive_explicit_limit() {
             &png[16..24],
             [width.to_be_bytes(), height.to_be_bytes()].concat()
         );
-        assert_eq!(png[25], 2);
+        assert_eq!(png[25], 0);
         let raw = scanlines(png);
-        assert_eq!(raw.len(), (width as usize * 3 + 1) * height as usize);
+        assert_eq!(raw.len(), (width as usize + 1) * height as usize);
         for (row, expected) in raw
-            .chunks_exact(width as usize * 3 + 1)
+            .chunks_exact(width as usize + 1)
             .zip(samples.chunks_exact(width as usize))
         {
             assert_eq!(row[0], 0);
-            assert!(
-                row[1..]
-                    .chunks_exact(3)
-                    .zip(expected)
-                    .all(|(rgb, gray)| rgb == [*gray; 3])
-            );
+            assert_eq!(&row[1..], expected);
         }
         for strict in [false, true] {
             let mut rejected = options.clone();

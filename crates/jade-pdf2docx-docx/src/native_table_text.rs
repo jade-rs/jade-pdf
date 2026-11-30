@@ -1,4 +1,6 @@
 //! 原本gridへ割り当てた本文を、セルごとの表示行とstyle付き段落へ戻す。
+use std::cell::OnceCell;
+
 use super::*;
 
 #[path = "nested_table_side_by_side.rs"]
@@ -8,18 +10,24 @@ pub(super) mod side_by_side;
 thread_local! {
     /// 罫線表を比較する際に、文書全体の空白font名を選んだ回数。
     static SPACE_FAMILY_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 表候補のページ選択で読み取った原本文字要素数。
+    pub(super) static TABLE_TEXT_SOURCE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// 同じ文書の罫線表候補で、空白候補と選択済みの空白用フォント名を共有する。
+/// 同じ文書の表候補で、原本文字・空白候補・空白用フォント名を共有する。
 pub(super) struct TableTextSource<'a> {
     /// セルの配置と書式を取り出す原本。
-    parsed: &'a ParsedDocument,
+    pub(super) parsed: &'a ParsedDocument,
     /// 通常IRを変更せずに対応させる、Word parserの確認済み原本断片。
     character_spacing: Option<&'a SourceCharacterSpacing>,
+    /// 罫線表と反復列の候補が共有する、ページ別の原本罫線。
+    pub(super) rules: table_rule_topology::PageRules<'a>,
+    /// 罫線表と反復列の候補が共有する、描画順で索引化した原本文字。
+    nonempty_by_page: OnceCell<BTreeMap<usize, Vec<&'a ParsedTextElement>>>,
     /// 描画順を維持したページごとの空白候補。
     spaces: native_spacing::PageSpaces<'a>,
     /// セル復元が必要になった時点で選ぶ、文書全体で衝突しないフォント名。
-    space_family: std::cell::OnceCell<String>,
+    space_family: OnceCell<String>,
 }
 
 impl<'a> TableTextSource<'a> {
@@ -42,8 +50,10 @@ impl<'a> TableTextSource<'a> {
         Self {
             parsed,
             character_spacing,
+            rules: table_rule_topology::PageRules::new(parsed),
+            nonempty_by_page: OnceCell::new(),
             spaces,
-            space_family: std::cell::OnceCell::new(),
+            space_family: OnceCell::new(),
         }
     }
 
@@ -53,18 +63,37 @@ impl<'a> TableTextSource<'a> {
         text: &'b ParsedTextElement,
         xs: &[i32],
         ys: &[i32],
-        ruled_columns: bool,
+        ruled_columns: impl FnOnce() -> bool,
     ) -> &'b [ParsedTextElement] {
-        if ruled_columns
-            && let Some(pair) = self
-                .character_spacing
-                .and_then(|source| source.numeric_tj_pair(text))
-            && source_numeric_table_pairs::verified(self.parsed, pair, xs, ys)
+        if let Some(pair) = self
+            .character_spacing
+            .and_then(|source| source.numeric_tj_pair(text))
+            && ruled_columns()
+            && source_numeric_table_pairs::verified(self, pair, xs, ys)
         {
             pair
         } else {
             std::slice::from_ref(text)
         }
+    }
+
+    /// 原本の描画順で、指定ページの空でない文字を返す。
+    pub(super) fn nonempty_texts(
+        &self,
+        page: usize,
+    ) -> impl Iterator<Item = &'a ParsedTextElement> + '_ {
+        let by_page = self.nonempty_by_page.get_or_init(|| {
+            let mut by_page = BTreeMap::<usize, Vec<_>>::new();
+            for text in &self.parsed.text_elements {
+                #[cfg(test)]
+                TABLE_TEXT_SOURCE_VISITS.with(|visits| visits.set(visits.get() + 1));
+                if !text.text.trim().is_empty() {
+                    by_page.entry(text.page).or_default().push(text);
+                }
+            }
+            by_page
+        });
+        by_page.get(&page).into_iter().flatten().copied()
     }
 
     /// 原本のフォント名と照合し、すべての表候補に同じ空白用フォント名を返す。
@@ -100,8 +129,8 @@ pub(super) struct Cell {
     fallback_runs: Vec<StructuredTextRun>,
     /// 原本の数値群で確認した右寄せ。分割済みなら一行でも元の上端と余白を使う。
     logical_row_right_anchor: Option<bool>,
-    /// 一行の独立した文字群へだけ設定する、セル左端からの確認済みタブ位置。
-    source_tabs: Option<Vec<Option<usize>>>,
+    /// セル左端に対する、表示行ごとに確認済みのタブ位置。
+    source_tabs: Option<source_cell_tab_stops::CellTabs>,
     /// 原本の右辺近くに収まる、代替fontを使う混植一行の前進幅。
     fitted_source_width: Option<usize>,
 }
@@ -322,7 +351,7 @@ pub(super) fn cells(
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
     let source = TableTextSource::new(parsed);
-    let graphics = projected_graphics_for_cells(parsed, texts);
+    let graphics = projected_graphics_for_cells(&source, texts);
     let rules = body_table_rules::TableRules::new(&graphics, &[]);
     cells_with_geometry(&source, &rules, xs, ys, texts, model, None)
 }
@@ -431,14 +460,14 @@ pub(super) fn boxed_cells(
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
-    let graphics = projected_graphics_for_cells(source.parsed, texts);
+    let graphics = projected_graphics_for_cells(source, texts);
     let rules = body_table_rules::TableRules::new(&graphics, &[]);
     cells_impl(source, &rules, xs, ys, texts, model, GridKind::ClosedBoxes)
 }
 
 /// 罫線候補を直接受け取らない閉枠経路でも、元ページの線幅を維持する。
 fn projected_graphics_for_cells(
-    parsed: &ParsedDocument,
+    source: &TableTextSource<'_>,
     texts: &[Vec<Vec<ParsedTextElement>>],
 ) -> Vec<ParsedGraphicElement> {
     texts
@@ -446,7 +475,7 @@ fn projected_graphics_for_cells(
         .flatten()
         .flatten()
         .next()
-        .map(|text| table_rule_topology::page(parsed, text.page))
+        .map(|text| source.rules.projected(text.page))
         .unwrap_or_default()
 }
 
@@ -598,6 +627,15 @@ fn cells_impl(
                         edge_width,
                     );
                     let rows = source_rows(elements, closed_boxes);
+                    let row_count = rows.len();
+                    let numeric_edges = if !closed_boxes && row_span == 1 && cell.grid_span == 1 {
+                        source_cell_tab_stops::numeric_edges(&rows)
+                    } else {
+                        None
+                    };
+                    let mut numeric_tabs = numeric_edges
+                        .as_ref()
+                        .map(|_| Vec::with_capacity(row_count));
                     // 同じ字形・fontでも別断片の位置を混同せず、確認済み行内の基線差だけを渡す。
                     let offsets = rows
                         .iter()
@@ -635,11 +673,39 @@ fn cells_impl(
                                     left,
                                     right,
                                     &parsed.embedded_fonts,
-                                );
+                                )
+                                .map(|tabs| {
+                                    source_cell_tab_stops::CellTabs {
+                                        rows: vec![tabs],
+                                        alignment: docx_rs::TabValueType::Left,
+                                    }
+                                });
+                            }
+                            if let Some(edges) = numeric_edges.as_ref()
+                                && let Some(tabs) = numeric_tabs.as_mut()
+                            {
+                                if let Some(positions) = source_cell_tab_stops::numeric_positions(
+                                    &row,
+                                    &line,
+                                    left,
+                                    right,
+                                    &parsed.embedded_fonts,
+                                    edges,
+                                ) {
+                                    tabs.push(positions);
+                                } else {
+                                    numeric_tabs = None;
+                                }
                             }
                             Some(line)
                         })
                         .collect::<Vec<_>>();
+                    if let Some(rows) = numeric_tabs.filter(|tabs| tabs.len() == row_count) {
+                        source_tabs = Some(source_cell_tab_stops::CellTabs {
+                            rows,
+                            alignment: docx_rs::TabValueType::Right,
+                        });
+                    }
                     (!lines.is_empty()
                         && characters(
                             &lines
@@ -1035,12 +1101,17 @@ fn positioned_cell(
         });
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let spacing = spacing?;
-        let paragraph =
-            if let Some(tabs) = cell.source_tabs.as_ref().filter(|_| cell.lines.len() == 1) {
-                source_cell_tab_stops::paragraph(&line.runs, tabs)
-            } else {
-                cell_line_paragraph(&line.runs, cell.fitted_source_width)
-            };
+        let paragraph = cell
+            .source_tabs
+            .as_ref()
+            .and_then(|tabs| {
+                Some(source_cell_tab_stops::aligned_paragraph(
+                    &line.runs,
+                    tabs.rows.get(index)?,
+                    tabs.alignment,
+                ))
+            })
+            .unwrap_or_else(|| cell_line_paragraph(&line.runs, cell.fitted_source_width));
         let mut paragraph = position_structured_paragraph(paragraph, line, cell.left, None, None)
             .line_spacing(spacing);
         if right_anchors[index] && cell.source_tabs.is_none() {

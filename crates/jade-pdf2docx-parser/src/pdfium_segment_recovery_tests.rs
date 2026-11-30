@@ -84,6 +84,35 @@ fn native_recovery_retains_a_coherent_heading_span() {
     assert_eq!(heading[0].text.trim(), title);
 }
 
+/// 直角回転した長方形ページでも、元の座標内にある両端の文字を照合に使う。
+#[test]
+fn native_rotated_preview_covers_the_source_page() {
+    for (rotation, crop, expected) in [
+        (90, "/CropBox [10 20 195 780]", ["Lower", "Upper"]),
+        (270, "", ["Upper", "Lower"]),
+    ] {
+        let source = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 800] /Rotate {rotation} {crop} /Contents 4 0 R /Resources << /Font << /F 5 0 R >> >> >>"
+            ),
+            stream("BT /F 12 Tf 1 0 0 1 40 60 Tm (Lower) Tj 1 0 0 1 40 710 Tm (Upper) Tj ET"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        ]);
+        let limits = ParseLimits::default();
+        let parsed = crate::pdfium_backend::parse_pdf(
+            std::path::Path::new("owned-rotated-native-preview.pdf"),
+            &source,
+            &limits,
+            &DecodeBudget::new(&limits),
+        )
+        .unwrap();
+        let preview = parsed.text_preview.split_whitespace().collect::<Vec<_>>();
+        assert_eq!(preview, expected, "rotation {rotation}");
+    }
+}
+
 /// 照合は確保不要でも停止済み予算を尊重し、反復・並び替え・未知文字を同一視しない。
 #[test]
 fn preview_comparison_preserves_repetition_unicode_and_stopped_budget() {
