@@ -269,9 +269,15 @@ fn scan<'a>(
             _ => {}
         }
         if let (b"gs", [Operand::Name(name)]) = (word, &args[..count])
-            && let Some(width) = resources::resolved_width(resolver, page_resources, name)
+            && let Some((width, cap)) =
+                resources::resolved_diagonal_style(resolver, page_resources, name)
         {
-            state.width = width;
+            if let Some(width) = width {
+                state.width = width;
+            }
+            if let Some(cap) = cap {
+                state.cap = Some(cap);
+            }
         }
         count = 0;
     }
