@@ -44,12 +44,32 @@ pub(crate) fn decode_bytes(
         });
     }
     if !cmap.is_empty() {
-        let mut hex = budget.metadata_vector(bytes.len().checked_mul(2)?)?;
-        for &byte in bytes {
-            hex.push(b"0123456789ABCDEF"[usize::from(byte >> 4)]);
-            hex.push(b"0123456789ABCDEF"[usize::from(byte & 15)]);
-        }
-        let hex = std::str::from_utf8(&hex).ok()?;
+        let inline_hex;
+        let heap_hex;
+        let hex: &[u8] = match *bytes {
+            [byte] => {
+                let [high, low] = hex_digits(byte);
+                inline_hex = [high, low, 0, 0];
+                &inline_hex[..2]
+            }
+            [first, second] => {
+                let [a, b] = hex_digits(first);
+                let [c, d] = hex_digits(second);
+                inline_hex = [a, b, c, d];
+                &inline_hex
+            }
+            _ => {
+                let mut hex = budget.metadata_vector(bytes.len().checked_mul(2)?)?;
+                for &byte in bytes {
+                    let [high, low] = hex_digits(byte);
+                    hex.push(high);
+                    hex.push(low);
+                }
+                heap_hex = hex;
+                &heap_hex
+            }
+        };
+        let hex = std::str::from_utf8(hex).ok()?;
         if cmap.key_is_allowed(hex)
             && let Some(value) = cmap.mappings.get(hex)
         {
@@ -124,6 +144,15 @@ pub(crate) fn decode_bytes(
         return utf16(budget, bytes, true);
     }
     collect(budget, |emit| visit_encoding(bytes, SHIFT_JIS, emit))
+}
+
+/// raw byteをToUnicodeの大文字hexキー二桁へ変換する。
+fn hex_digits(byte: u8) -> [u8; 2] {
+    let alphabet = b"0123456789ABCDEF";
+    [
+        alphabet[usize::from(byte >> 4)],
+        alphabet[usize::from(byte & 15)],
+    ]
 }
 
 /// 八桁を超える互換CMapでは、従来どおり全候補の容量を予約してから幅を並べる。
