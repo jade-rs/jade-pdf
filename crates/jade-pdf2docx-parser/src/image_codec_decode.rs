@@ -53,8 +53,7 @@ pub(super) fn decode(
         let text = crate::metadata_input::text(budget, dictionary)?;
         let mask =
             super::image_smask::decode_with_verified_source(budget, pdf, &text, width, height)?;
-        let mut rgba = super::image_pixels::with_alpha(budget, &image.rgb, &mask.alpha)?;
-        mask.apply_source_decode(budget, &mut rgba, &mapping)?;
+        let rgba = mask.combine_rgb(budget, &image.rgb, Some(&mapping))?;
         super::encode_rgba8_png(budget, width, height, &rgba)
     } else {
         mapping.apply(budget, &mut image.rgb)?;

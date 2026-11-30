@@ -4,13 +4,20 @@ use fax::maps::{black, white};
 use super::{Parameters, bits::InputBits};
 
 /// 正常行を追加し、終端または宣言行数まで復号する。
-pub(super) fn decode(
-    rgb: &mut Vec<u8>,
+pub(super) fn decode<const CHANNELS: usize>(
+    samples: &mut Vec<u8>,
     data: &[u8],
     parameters: Parameters,
     budget: Option<&super::DecodeBudget>,
 ) -> Option<()> {
-    let repaired = super::row_decoder::decode(rgb, data, parameters, budget, decode_row, terminal)?;
+    let repaired = super::row_decoder::decode::<CHANNELS>(
+        samples,
+        data,
+        parameters,
+        budget,
+        decode_row::<CHANNELS>,
+        terminal,
+    )?;
     if let Some(budget) = budget {
         budget.record_ccitt_repairs(repaired)?;
     }
@@ -29,7 +36,11 @@ fn terminal(bits: &mut InputBits<'_>, parameters: &Parameters) -> Option<()> {
 }
 
 /// 1D符号のrunを検査し、予約済み配列へ1行を追加する。
-fn decode_row(rgb: &mut Vec<u8>, bits: &mut InputBits<'_>, parameters: &Parameters) -> Option<()> {
+fn decode_row<const CHANNELS: usize>(
+    samples: &mut Vec<u8>,
+    bits: &mut InputBits<'_>,
+    parameters: &Parameters,
+) -> Option<()> {
     let mut remaining = parameters.columns;
     let mut black_run = false;
     while remaining > 0 {
@@ -54,11 +65,13 @@ fn decode_row(rgb: &mut Vec<u8>, bits: &mut InputBits<'_>, parameters: &Paramete
         } else {
             255
         };
-        let end = rgb.len().checked_add(usize::from(run).checked_mul(3)?)?;
-        if end > rgb.capacity() {
+        let end = samples
+            .len()
+            .checked_add(usize::from(run).checked_mul(CHANNELS)?)?;
+        if end > samples.capacity() {
             return None;
         }
-        rgb.resize(end, value);
+        samples.resize(end, value);
         black_run = !black_run;
     }
     Some(())
@@ -104,15 +117,20 @@ mod tests {
         fn runs_preserve_pixels_and_polarity(runs in prop::collection::vec(1u16..=4096, 1..=8), inverted in any::<bool>()) {
             let columns: u16 = runs.iter().sum();
             let data = encoded_runs(&runs);
-            let mut rgb = Vec::with_capacity(usize::from(columns) * 3);
-            prop_assert_eq!(decode(&mut rgb, &data, Parameters {
+            let parameters = || Parameters {
                 columns, rows: 1, black_is_one: inverted, end_of_line: false, byte_aligned: false, end_of_block: false, damaged_rows: 0,
-            }, None), Some(()));
-            let expected: Vec<u8> = runs.iter().enumerate().flat_map(|(index, &run)| {
+            };
+            let mut rgb = Vec::with_capacity(usize::from(columns) * 3);
+            let mut gray = Vec::with_capacity(usize::from(columns));
+            prop_assert_eq!(decode::<3>(&mut rgb, &data, parameters(), None), Some(()));
+            prop_assert_eq!(decode::<1>(&mut gray, &data, parameters(), None), Some(()));
+            let expected_gray: Vec<u8> = runs.iter().enumerate().flat_map(|(index, &run)| {
                 let gray = if (index % 2 == 1) != inverted { 0 } else { 255 };
-                std::iter::repeat_n(gray, usize::from(run) * 3)
+                std::iter::repeat_n(gray, usize::from(run))
             }).collect();
-            prop_assert_eq!(rgb, expected);
+            let expected_rgb: Vec<_> = expected_gray.iter().flat_map(|&gray| [gray; 3]).collect();
+            prop_assert_eq!(rgb, expected_rgb);
+            prop_assert_eq!(gray, expected_gray);
         }
     }
 }

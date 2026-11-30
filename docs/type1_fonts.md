@@ -4,7 +4,7 @@ PDF の Type1 `/FontFile` に含まれる対応済みの静的描画プログラ
 
 元の PDF code、Encoding/Differences、ToUnicode、Widths を対応付けます。同じ source glyph に異なる幅が指定されている場合や、複数 Unicode 文字に対応する ligature では、必要な face を分けます。通常の `f` の連続を元の `ff` glyph に誤変換しないよう、ligature 用 face の適用範囲を元の描画 code に限定します。`Tc`、`Tw`、`Tz`、`TJ` の位置計算は元の code 幅に従います。Form 内の同名 resource は、ページ側の同名 font と区別します。
 
-変換した family 名は `JadeT1-` で始まる SHA-256 由来の識別名です。元 program、幅、文字対応、属性、権利表示、実際の glyph 出力を識別に含め、元の予約 family 名を再利用しません。PDF の名前の部分文字列から bold/italic を推定せず、生成 SFNT の属性を DOCX run と埋め込み slot に反映します。
+変換した family 名は `JadeT1-` で始まる SHA-256 由来の識別名です。元 program、幅、文字対応、属性、権利表示、実際の glyph 出力を識別に含め、元の予約 family 名を再利用しません。 名は Word の上限に収まる31文字で、`ParsedTextElement::font_name` と `ParsedEmbeddedFont::font_name` が同じ名を返します。解析中は SHA-256 全体との対応を保持し、別の指紋が同じ短い名を使う場合は同じ文書内で別の名を割り当てます。PDF の名前の部分文字列から bold/italic を推定せず、生成 SFNT の属性を DOCX run と埋め込み slot に反映します。
 
 ## 元glyphと空白の位置
 

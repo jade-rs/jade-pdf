@@ -289,6 +289,16 @@ fn decoded_name_bytes(raw: &[u8]) -> Option<Vec<u8>> {
 /// 次の値の範囲を、入れ子・間接参照を含めて読む。
 pub(crate) fn value_span(lexer: &mut Lexer<'_>) -> Option<std::ops::Range<usize>> {
     let (token, mut span) = lexer.next_spanned()?;
+    extend_value_span(lexer, token, &mut span)?;
+    Some(span)
+}
+
+/// 取得済みの最初の字句から値の末尾まで進む。
+fn extend_value_span(
+    lexer: &mut Lexer<'_>,
+    token: Token<'_>,
+    span: &mut std::ops::Range<usize>,
+) -> Option<()> {
     if matches!(token, Token::Open(_)) {
         let mut depth = 1usize;
         while depth > 0 {
@@ -311,7 +321,7 @@ pub(crate) fn value_span(lexer: &mut Lexer<'_>) -> Option<std::ops::Range<usize>
     } else if matches!(token, Token::Close(_)) {
         return None;
     }
-    Some(span)
+    Some(())
 }
 
 /// 配列要素をコピーせず、要素数と終端を検査して順に借用する。
@@ -346,9 +356,10 @@ impl<'a> ArrayValues<'a> {
         if self.finished {
             return Some(None);
         }
-        let mut closing = self.lexer.clone();
-        if matches!(closing.next(), Some(Token::Close(false))) {
-            if closing.next().is_some() {
+        let mut next = self.lexer.clone();
+        let first = next.next_spanned();
+        if matches!(&first, Some((Token::Close(false), _))) {
+            if next.next().is_some() {
                 return None;
             }
             self.finished = true;
@@ -357,7 +368,12 @@ impl<'a> ArrayValues<'a> {
         if self.count >= self.maximum {
             return None;
         }
-        let span = value_span(&mut self.lexer)?;
+        let span = first.and_then(|(token, mut span)| {
+            extend_value_span(&mut next, token, &mut span)?;
+            Some(span)
+        });
+        self.lexer = next;
+        let span = span?;
         self.count += 1;
         Some(Some(&self.lexer.bytes[span]))
     }
@@ -373,32 +389,12 @@ pub(crate) fn array_entries(
     bytes: &[u8],
     maximum: usize,
 ) -> Option<impl Iterator<Item = Option<&[u8]>>> {
-    let mut lexer = Lexer { bytes, cursor: 0 };
-    if !matches!(lexer.next()?, Token::Open(false)) {
-        return None;
-    }
-    let mut count = 0usize;
-    let mut finished = false;
+    let mut values = Some(ArrayValues::new(bytes, maximum)?);
     Some(std::iter::from_fn(move || {
-        if finished {
-            return None;
-        }
-        let mut closing = lexer.clone();
-        if matches!(closing.next(), Some(Token::Close(false))) {
-            finished = true;
-            return closing.next().is_some().then_some(None);
-        }
-        if count >= maximum {
-            finished = true;
-            return Some(None);
-        }
-        match value_span(&mut lexer) {
-            Some(span) => {
-                count += 1;
-                Some(Some(&bytes[span]))
-            }
+        match values.as_mut()?.next_value() {
+            Some(value) => value.map(Some),
             None => {
-                finished = true;
+                values = None;
                 Some(None)
             }
         }
@@ -432,6 +428,31 @@ mod tests {
             assert_eq!(values.next_value(), None);
         }
         assert!(super::ArrayValues::new(b"<<>>", 1).is_none());
+    }
+
+    /// 間接参照・値の範囲を保ち、破損を反復子から一度だけ返す。
+    #[test]
+    fn array_iterator_preserves_values_and_reports_one_error() {
+        let source = b"[.125 17 % generation follows\n 0 R [3] << /X 4 >> <50>] % tail";
+        let mut entries = super::array_entries(source, 5).unwrap();
+        for expected in [
+            b".125".as_slice(),
+            b"17 % generation follows\n 0 R",
+            b"[3]",
+            b"<< /X 4 >>",
+            b"<50>",
+        ] {
+            assert_eq!(entries.next(), Some(Some(expected)));
+        }
+        assert_eq!(entries.next(), None);
+        assert_eq!(entries.next(), None);
+        for malformed in [b"[1 2]".as_slice(), b"[1] junk", b"[1", b"[1 >>]"] {
+            let mut entries = super::array_entries(malformed, 1).unwrap();
+            assert_eq!(entries.next(), Some(Some(b"1".as_slice())));
+            assert_eq!(entries.next(), Some(None));
+            assert_eq!(entries.next(), None);
+            assert_eq!(entries.next(), None);
+        }
     }
 
     /// #xx は符号付き数値ではなく二桁の十六進数だけを許す。

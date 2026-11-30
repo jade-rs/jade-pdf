@@ -183,7 +183,10 @@ fn first_in_rect<'a>(
 }
 
 /// 本文・属性の保存コピーを予約し、容量不足を公開エラーへ伝播する。
-fn copy(budget: &DecodeBudget, source: Option<&str>) -> Result<Option<String>, ParseError> {
+pub(crate) fn copy(
+    budget: &DecodeBudget,
+    source: Option<&str>,
+) -> Result<Option<String>, ParseError> {
     crate::metadata_workspace::ensure_active(budget)?;
     let result = crate::text_result_storage::copy(budget, source);
     budget.check()?;

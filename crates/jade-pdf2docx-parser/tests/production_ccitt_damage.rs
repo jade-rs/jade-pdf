@@ -34,7 +34,7 @@ fn encoded(rows: &[u8], aligned: bool, rtc: bool) -> Vec<u8> {
     writer.finish()
 }
 
-/// PNGのfilter 0のRGB scanlineを独立に取り出す。
+/// PNGのfilter 0のGray scanlineを独立に取り出す。
 fn scanlines(png: &[u8]) -> Vec<u8> {
     let mut compressed = Vec::new();
     let mut offset = 8;
@@ -65,7 +65,7 @@ fn expected(rows: &[u8], inverted: bool) -> Vec<u8> {
         // 補完した白行も正常な白runと同じBlackIs1の写像を通す。
         let gray = if (color == 0) != inverted { 0 } else { 255 };
         raw.push(0);
-        raw.extend_from_slice(&[gray; 9]);
+        raw.extend_from_slice(&[gray; 3]);
         previous = row;
     }
     raw

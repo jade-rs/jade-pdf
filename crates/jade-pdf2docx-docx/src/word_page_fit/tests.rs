@@ -62,7 +62,10 @@ fn fitted_run_width_scales_with_the_page() {
 #[test]
 fn section_boundary_preserves_paragraph_ownership_and_order() {
     let input=br#"<w:document><w:body><w:p><w:pPr><w:sectPr><w:pgSz w:w="40000" w:h="20000"/></w:sectPr></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>first</w:t></w:r></w:p><w:p><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>second</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="20000" w:h="10000"/></w:sectPr></w:body></w:document>"#;
-    let out = String::from_utf8(xml::scale(input, &plans(input).unwrap(), true).unwrap()).unwrap();
+    let mut package = docx_rs::Docx::new().build();
+    package.document = input.to_vec();
+    let plans = ordered_plans(&mut package).unwrap();
+    let out = String::from_utf8(xml::scale(&package.document, &plans, true).unwrap()).unwrap();
     assert_eq!(out.matches(r#"<w:sz w:val="32"/>"#).count(), 1);
     assert_eq!(out.matches(r#"<w:sz w:val="40"/>"#).count(), 1);
     assert!(out.find("first").unwrap() < out.find("second").unwrap());
@@ -130,6 +133,39 @@ fn inherited_headers_and_footers_are_cloned_for_scaled_sections_only() {
         ),
         before
     );
+}
+
+/// 本文と縮小前後のヘッダーで図のIDを共有せず、グラフと画像参照を保持する。
+#[test]
+fn picture_ids_are_unique_after_scaling_shared_headers() {
+    let mut package = docx_rs::Docx::new().build();
+    package.document = br#"<w:document><w:body><w:p><w:pPr><w:sectPr><w:headerReference w:type="default" r:id="H"/><w:pgSz w:w="40000" w:h="20000"/></w:sectPr></w:pPr><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Figure" /><a:blip r:embed="rIdImage1"/></wp:inline></w:drawing></w:r><w:r><w:drawing><wp:anchor><wp:docPr id="1" name="Figure" /><a:blip r:embed="rIdImage2"/></wp:anchor></w:drawing></w:r><w:r><w:drawing><wp:anchor><wp:docPr id="1000000001" name="PDF chart graphics"/></wp:anchor></w:drawing></w:r></w:p><w:sectPr><w:pgSz w:w="20000" w:h="10000"/></w:sectPr></w:body></w:document>"#.to_vec();
+    package.document_rels =
+        br#"<Relationships><Relationship Id="H" Target="header1.xml"/></Relationships>"#.to_vec();
+    package.headers = vec![br#"<w:hdr><w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="Figure" /><a:blip r:embed="rIdHeaderImage"/></wp:inline></w:drawing></w:r></w:p></w:hdr>"#.to_vec()];
+    package.header_rels = vec![b"original header image relationship".to_vec()];
+    fit(&mut package).unwrap();
+
+    let document = String::from_utf8_lossy(&package.document);
+    assert_eq!(document.matches(r#"id="1" name="Figure""#).count(), 1);
+    assert_eq!(document.matches(r#"id="2" name="Figure""#).count(), 1);
+    assert!(document.contains(r#"id="1000000001" name="PDF chart graphics""#));
+    assert!(document.contains(r#"r:embed="rIdImage1""#));
+    assert!(document.contains(r#"r:embed="rIdImage2""#));
+    assert_eq!(package.headers.len(), 2);
+    for (header, id) in package.headers.iter().zip([3, 4]) {
+        let xml = String::from_utf8_lossy(header);
+        assert!(
+            xml.contains(&format!(r#"id="{id}" name="Figure""#)),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"r:embed="rIdHeaderImage""#));
+    }
+    assert_eq!(package.header_rels[0], package.header_rels[1]);
+
+    let before = (package.document.clone(), package.headers.clone());
+    fit(&mut package).unwrap();
+    assert_eq!((package.document, package.headers), before);
 }
 
 proptest::proptest! {

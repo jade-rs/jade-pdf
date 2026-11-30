@@ -211,7 +211,7 @@ pub(super) fn apply(
     {
         return None;
     }
-    let page_break = Paragraph::new().add_run(Run::new().add_break(BreakType::Page));
+    let page_break = page_end::empty_page(None).add_run(Run::new().add_break(BreakType::Page));
     let mut cursor = 0;
     let mut previous_page = 0;
     let mut plans = Vec::new();

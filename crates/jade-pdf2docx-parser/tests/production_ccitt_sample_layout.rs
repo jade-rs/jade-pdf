@@ -87,7 +87,7 @@ fn assert_pixels(pdf: &[u8], width: usize, height: usize, expected: &[u8]) {
         .unwrap();
     let expected: Vec<u8> = expected
         .chunks_exact(width)
-        .flat_map(|row| std::iter::once(0).chain(row.iter().flat_map(|&gray| [gray; 3])))
+        .flat_map(|row| std::iter::once(0).chain(row.iter().copied()))
         .collect();
     assert_eq!(actual, expected);
 }

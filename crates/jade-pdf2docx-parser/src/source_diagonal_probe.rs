@@ -34,7 +34,7 @@ pub(super) fn has_candidate(budget: &DecodeBudget, content: &[u8]) -> bool {
             }
             continue;
         };
-        if let Some(value) = crate::page_attributes::number_value(word) {
+        if let Some(value) = crate::syntax::number_word(word) {
             if count < args.len() {
                 args[count] = Operand::Number(value);
                 count += 1;
