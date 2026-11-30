@@ -144,7 +144,7 @@ pub(crate) fn parse_pdf_with_source_spacing(
         limits.max_pages as u64,
     )?;
     let mut pdfium_pages = pages::reserve(decode_budget, document.pages().len() as usize)?;
-    let mut text_elements = Vec::new();
+    let mut text_elements = crate::text_result_storage::PageChunks::default();
     let mut text_preview = String::new();
     for (page_number, page) in document.pages().iter().enumerate() {
         decode_budget.check()?;
@@ -248,15 +248,20 @@ pub(crate) fn parse_pdf_with_source_spacing(
         }
         decode_budget.check()?;
         normalize_native_page_text(&viewports, page_number, &mut elements);
-        crate::text_result_storage::append(decode_budget, &mut text_elements, elements);
-        decode_budget.check()?;
+        if text_elements.push(decode_budget, elements).is_none() {
+            decode_budget.check()?;
+            return Err(pdfium_error(path, "text aggregation failed"));
+        }
     }
 
+    let collected = text_elements.finish(decode_budget);
+    decode_budget.check()?;
+    let collected = collected.ok_or_else(|| pdfium_error(path, "text aggregation failed"))?;
     let text_elements = chart_labels::restore(
         decode_budget,
         &parsed.text_elements,
         &spacing.chart_label_groups,
-        text_elements,
+        collected,
     )?;
     parsed.page_count = document.pages().len() as usize;
     parsed.pages = pages::merge(decode_budget, &parsed.pages, pdfium_pages)?;

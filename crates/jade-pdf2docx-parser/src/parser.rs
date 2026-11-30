@@ -1222,7 +1222,7 @@ fn extract_text_elements_with_paint_resources(
     } else {
         streams
     };
-    let mut elements = Vec::new();
+    let mut elements = crate::text_result_storage::PageChunks::default();
     let empty_metrics = BTreeMap::new();
     let empty_outlines =
         crate::metadata_map::Map::<String, std::sync::Arc<type1_fonts::Routes>>::default();
@@ -1349,15 +1349,11 @@ fn extract_text_elements_with_paint_resources(
                 text.source_background = None;
             }
         }
-        if crate::text_result_storage::append(decode_budget, &mut elements, texts).is_none() {
+        if elements.push(decode_budget, texts).is_none() {
             return Vec::new();
         }
     }
-    if decode_budget.is_stopped() {
-        Vec::new()
-    } else {
-        elements
-    }
+    elements.finish(decode_budget).unwrap_or_default()
 }
 
 /// 通常のFont資源だけを確認する既存のテスト向け入口。
