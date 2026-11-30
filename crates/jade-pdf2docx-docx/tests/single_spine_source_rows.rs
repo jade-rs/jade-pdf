@@ -1,0 +1,254 @@
+//! 本文の縦線が一本の表で、疎な数値行・名称だけの行・元の小注記と下線を保持する。
+use jade_pdf2docx_docx::convert_minimum_pdf_bytes_to_docx_bytes;
+use proptest::prelude::*;
+use quick_xml::{Reader, events::Event};
+use std::io::{Cursor, Read};
+#[allow(dead_code)]
+#[path = "../../jade-pdf2docx-parser/tests/support/page_attribute_pdf.rs"]
+mod fixture;
+
+/// 同じ物理範囲に三つの同期行と任意の疎な行・小注記・下線を描く。
+fn source(
+    dx: u8,
+    dy: u8,
+    scale: u8,
+    sparse: bool,
+    note: bool,
+    underline: bool,
+    spine: bool,
+) -> Vec<u8> {
+    let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
+    for y in [20, 130, 170] {
+        content.push_str(&format!("10 {y} m 80 {y} l S "));
+    }
+    let bottom = if spine { 20 } else { 130 };
+    content.push_str(&format!(
+        "20 150 m 80 150 l S 20 {bottom} m 20 170 l S 40 130 m 40 170 l S 60 130 m 60 170 l S "
+    ));
+    for y in [135, 155] {
+        for x in [12, 22, 42, 62] {
+            content.push_str(&format!("BT /F 6 Tf {x} {y} Td (10) Tj ET "));
+        }
+    }
+    if sparse {
+        content
+            .push_str("BT /F 8 Tf 12 115 Td [(Z) -750 (99)] TJ ET BT /F 8 Tf 12 40 Td (C) Tj ET ");
+    }
+    for (y, values) in [
+        (100, ["Y", "12", "34", "56"]),
+        (80, ["A", "78", "11", "33"]),
+        (60, ["B", "90", "22", "44"]),
+    ] {
+        for (x, text) in [12, 22, 42, 62].into_iter().zip(values) {
+            content.push_str(&format!("BT /F 8 Tf {x} {y} Td ({text}) Tj ET "));
+        }
+    }
+    if note {
+        content.push_str("BT /F 5 Tf 30.5 104 Td (1\x5c)) Tj ET ");
+    }
+    if underline {
+        content.push_str("22 58.5 m 30 58.5 l S ");
+    }
+    content.push('Q');
+    fixture::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {} {}] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>",
+            100 * u16::from(scale) + u16::from(dx),
+            200 * u16::from(scale) + u16::from(dy)
+        ),
+        fixture::stream(&content),
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{}] >>",
+            vec!["500"; 95].join(" ")
+        ),
+    ])
+}
+
+/// 描画後の文字位置を推測せず、実際のWord行・セル・runから読む結果。
+#[derive(Default)]
+struct Observation {
+    /// 編集可能なWordの行。
+    rows: Vec<Row>,
+    /// 小注記の本文・元のhalf-point字高・基線位置。
+    notes: Vec<(String, Option<u32>, Option<i32>)>,
+}
+
+/// Word行の総高と、その行の実在するセル。
+#[derive(Default)]
+struct Row {
+    /// w:trHeightのtwip値。
+    height: u32,
+    /// 各w:tcの内容と描画辺。
+    cells: Vec<Cell>,
+}
+
+/// 段落余白を罫線と取り違えずに確認したセル。
+#[derive(Default)]
+struct Cell {
+    /// 空白だけを除いた編集可能な本文。
+    text: String,
+    /// 実際に指定された上辺。
+    top: bool,
+    /// 実際に指定された下辺。
+    bottom: bool,
+    /// 明示的なrunの下線。
+    underlined: bool,
+}
+
+/// 保存PDFやfontを追加せず、公開変換の実際のOOXMLだけを検査する。
+fn inspect(bytes: &[u8]) -> Observation {
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("owned-single-spine-source-rows.pdf", bytes)
+        .unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let mut reader = Reader::from_str(&xml);
+    let mut result = Observation::default();
+    let mut row = Row::default();
+    let mut cell = Cell::default();
+    let mut in_text = false;
+    let mut in_borders = false;
+    let mut run = (String::new(), None, None);
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Start(t) if t.name().as_ref() == b"w:tr" => row = Row::default(),
+            Event::Start(t) if t.name().as_ref() == b"w:tc" => {
+                cell = Cell::default();
+                in_borders = false;
+            }
+            Event::Start(t) if t.name().as_ref() == b"w:tcBorders" => in_borders = true,
+            Event::End(t) if t.name().as_ref() == b"w:tcBorders" => in_borders = false,
+            Event::Start(t) if t.name().as_ref() == b"w:r" => run = (String::new(), None, None),
+            Event::Start(t) if t.name().as_ref() == b"w:t" => in_text = true,
+            Event::End(t) if t.name().as_ref() == b"w:t" => in_text = false,
+            Event::Text(t) if in_text => {
+                let text = t.decode().unwrap();
+                cell.text
+                    .extend(text.chars().filter(|c| !c.is_whitespace()));
+                run.0.push_str(&text);
+            }
+            Event::Empty(t) => {
+                let value = t
+                    .attributes()
+                    .map(Result::unwrap)
+                    .find(|a| a.key.as_ref() == b"w:val")
+                    .map(|a| String::from_utf8(a.value.into_owned()).unwrap());
+                if let Some(v) = value {
+                    match t.name().as_ref() {
+                        b"w:trHeight" => row.height = v.parse().unwrap(),
+                        b"w:top" if in_borders => cell.top = v != "nil",
+                        b"w:bottom" if in_borders => cell.bottom = v != "nil",
+                        b"w:u" => cell.underlined |= v != "none",
+                        b"w:sz" => run.1 = Some(v.parse().unwrap()),
+                        b"w:position" => run.2 = Some(v.parse().unwrap()),
+                        _ => (),
+                    }
+                }
+            }
+            Event::End(t) if t.name().as_ref() == b"w:r" => {
+                if run.0.trim() == "1)" {
+                    result.notes.push(run.clone());
+                }
+            }
+            Event::End(t) if t.name().as_ref() == b"w:tc" => {
+                row.cells.push(std::mem::take(&mut cell))
+            }
+            Event::End(t) if t.name().as_ref() == b"w:tr" => {
+                result.rows.push(std::mem::take(&mut row))
+            }
+            Event::Eof => return result,
+            _ => (),
+        }
+    }
+}
+
+/// 小注記以外の文字を変更せず、所有する五つの本文行を一度ずつ確認する。
+fn assert_rows(result: &Observation, note: bool) {
+    assert_eq!(result.rows.len(), 7);
+    let pop = if note { "121)" } else { "12" };
+    for expected in [
+        ["Z", "99", "", ""],
+        ["Y", pop, "34", "56"],
+        ["A", "78", "11", "33"],
+        ["B", "90", "22", "44"],
+        ["C", "", "", ""],
+    ] {
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .filter(|r| r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>() == expected)
+                .count(),
+            1,
+            "missing source row {expected:?}"
+        );
+    }
+}
+
+/// 一数値だけの行と名称だけの行でも、元の空セルを埋めず全五行を保つ。
+#[test]
+fn sparse_and_label_only_source_rows_retain_empty_cells() {
+    assert_rows(&inspect(&source(0, 0, 1, true, false, false, true)), false);
+}
+
+/// 小さい上付き注記を新しい行へせず、元の五pointと四pointの基線差をrunへ残す。
+#[test]
+fn source_note_keeps_its_cell_font_size_and_baseline_rise() {
+    let result = inspect(&source(0, 0, 1, true, true, false, true));
+    assert_rows(&result, true);
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].1, Some(10));
+    assert_eq!(result.notes[0].2, Some(8));
+}
+
+/// 元の総高を保存し、追加行に横罫線や他の行への下線を発明しない。
+#[test]
+fn source_rows_preserve_total_height_and_only_original_rules() {
+    let dense = inspect(&source(0, 0, 1, false, false, false, true));
+    let result = inspect(&source(0, 0, 1, true, true, true, true));
+    assert_rows(&result, true);
+    assert_eq!(
+        dense.rows.iter().map(|r| r.height).sum::<u32>(),
+        result.rows.iter().map(|r| r.height).sum::<u32>()
+    );
+    assert!(
+        result.rows[2..6]
+            .iter()
+            .flat_map(|r| &r.cells)
+            .all(|c| !c.bottom)
+    );
+    assert!(
+        result.rows[3..7]
+            .iter()
+            .flat_map(|r| &r.cells)
+            .all(|c| !c.top)
+    );
+    for row in &result.rows[2..] {
+        for cell in &row.cells {
+            assert_eq!(cell.underlined, cell.text == "90");
+        }
+    }
+}
+
+/// 見出し内の棒だけでは、疎な本文を同じ列の論理行として復元しない。
+#[test]
+fn header_stubs_without_a_body_spine_do_not_prove_sparse_rows() {
+    let result = inspect(&source(0, 0, 1, true, false, false, false));
+    assert!(!result.rows.iter().any(
+        |r| r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>() == ["Z", "99", "", ""]
+    ));
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+    /// 移動・拡大しても、空欄を含む行と元の注記の所属を保つ。
+    #[test]
+    fn sparse_source_rows_survive_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2,note in any::<bool>()){
+        let result=inspect(&source(dx,dy,scale,true,note,false,true));assert_rows(&result,note);
+    }
+}
