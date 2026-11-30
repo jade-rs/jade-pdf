@@ -1,5 +1,6 @@
 //! 小さい原本footerがWordの既定行高で本文の末尾を押し出さない回帰。
 use super::*;
+use proptest::prelude::*;
 
 /// 同じ実測em矩形と既知baselineを持つfooterだけ、指定した原本字高へ変える。
 fn source_with_footer_size(size: f32) -> ParsedDocument {
@@ -71,5 +72,33 @@ fn footer_without_a_verified_em_box_keeps_natural_line_height() {
         for (_, footer) in footers {
             assert!(attribute(footer, b"spacing", b"w:line").is_none());
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+    /// 原本の字高と上下位置が変わっても、footerの文字・位置を保ち、その行高だけを明示する。
+    #[test]
+    fn footer_line_pitch_preserves_source_ownership_under_vertical_transforms(
+        half_points in 8u16..=32,
+        shift in 0u8..=16,
+    ) {
+        let size = f32::from(half_points) / 2.;
+        let mut parsed = source_with_footer_size(size);
+        for text in &mut parsed.text_elements {
+            if text.text == "RUNNING FOOTER" {
+                text.bounds.y0 += f32::from(shift);
+                text.bounds.y1 += f32::from(shift);
+                text.baseline_y = text.baseline_y.map(|y| y + f32::from(shift));
+            }
+        }
+        let parts = parts(parsed);
+        let section = parts["word/document.xml"].split("<w:sectPr").nth(1).unwrap().split("</w:sectPr>").next().unwrap();
+        let footer = chrome_part(&parts, section, b"footerReference").unwrap();
+        prop_assert!(footer.contains("RUNNING FOOTER"));
+        prop_assert!(!parts["word/document.xml"].contains("RUNNING FOOTER"));
+        prop_assert_eq!(number(footer, b"spacing", b"w:line"), f64::from(half_points * 10));
+        prop_assert_eq!(number(section, b"pgMar", b"w:footer"), f64::from(31 + u16::from(shift)) * 20.);
+        prop_assert!((word_anchor(footer, section) / 20. - 270.).abs() <= 0.025);
     }
 }
