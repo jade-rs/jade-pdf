@@ -50,6 +50,44 @@ impl Clip {
         })
     }
 
+    /// グラフの線端を切り詰められる、軸平行で隅まで可視の矩形を返す。
+    pub(crate) fn axis_aligned_rectangle(&self) -> Option<[f64; 4]> {
+        let points = self.polygon.as_ref()?;
+        if points.len() < 4 {
+            return None;
+        }
+        let [x0, y0, x1, y1] = points.iter().fold(
+            [
+                f64::INFINITY,
+                f64::INFINITY,
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+            ],
+            |[x0, y0, x1, y1], &[x, y]| [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
+        );
+        // clipping演算で微小な値の違いが出ても、実領域の外にはみ出さない。
+        let [x0, y0, x1, y1] = [x0 + 0.0001, y0 + 0.0001, x1 - 0.0001, y1 - 0.0001];
+        (x1 > x0
+            && y1 > y0
+            && [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]
+                .into_iter()
+                .all(|p| self.contains_point(p)))
+        .then_some([x0, y0, x1, y1])
+    }
+
+    /// 閉じた描画輪郭と、確認済み凸clipの交差を返す。
+    pub(crate) fn clip_polygon(
+        &self,
+        budget: &DecodeBudget,
+        polygon: Vec<Point>,
+    ) -> Option<Vec<Point>> {
+        if let Some(clip) = &self.polygon {
+            intersect(budget, Cow::Owned(polygon), clip)
+        } else {
+            Some(polygon)
+        }
+    }
+
     /// 検証済みページ矩形から初期領域を作り、頂点の保存容量を確保前に予約する。
     pub(crate) fn page(
         budget: &DecodeBudget,

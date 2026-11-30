@@ -50,7 +50,7 @@ fn has_candidate(content: &[u8]) -> bool {
             count = 0;
             continue;
         };
-        if let Some(n) = crate::page_attributes::number_value(word) {
+        if let Some(n) = crate::syntax::number_word(word) {
             if count < 4 {
                 values[count] = n;
                 count += 1;
@@ -122,7 +122,7 @@ pub(super) fn scan(budget: &DecodeBudget, content: &[u8]) -> Option<Backgrounds>
             count += 1;
             continue;
         };
-        if let Some(n) = crate::page_attributes::number_value(word) {
+        if let Some(n) = crate::syntax::number_word(word) {
             if count == 6 || !n.is_finite() {
                 return None;
             }

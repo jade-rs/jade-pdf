@@ -46,17 +46,11 @@ fn operand_storage_is_exact_and_inclusive() {
     }
 }
 
-/// CMapの多文字出力も確保前に容量不足を返す。
+/// 標準幅の分割は再確保せず、CMapの多文字出力は確保前に容量不足を返す。
 #[test]
 fn mapped_output_and_split_widths_are_bounded() {
     let cmap = mapping("文語");
-    for (raw, cost) in [
-        (b"(A)".as_slice(), 9),
-        (
-            b"(AA)".as_slice(),
-            6 + std::mem::size_of::<usize>() as u64 + 12,
-        ),
-    ] {
+    for (raw, cost) in [(b"(A)".as_slice(), 7), (b"(AA)".as_slice(), 14)] {
         let enough = budget(cost);
         assert_eq!(
             decode(&enough, raw, &cmap),
@@ -73,6 +67,48 @@ fn mapped_output_and_split_widths_are_bounded() {
             matches!(short.check(), Err(ParseError::ResourceLimit { actual, .. }) if actual == cost)
         );
     }
+}
+
+/// 1〜2byteのCMap operandは固定領域を使い、他の長さは従来の予算で制限する。
+#[test]
+fn short_mapped_operands_do_not_charge_hex_workspace() {
+    let cmap = mapping("文語");
+    for (length, hex_storage) in [(1, 0), (2, 0), (3, 6)] {
+        let raw = format!("({})", "A".repeat(length));
+        let cost = (length * 7 + hex_storage) as u64;
+        let enough = budget(cost);
+        assert_eq!(
+            decode(&enough, raw.as_bytes(), &cmap),
+            "文語".repeat(length)
+        );
+        assert!(enough.check().is_ok());
+        let short = budget(cost - 1);
+        assert!(decode(&short, raw.as_bytes(), &cmap).is_empty());
+        assert!(
+            matches!(short.check(), Err(ParseError::ResourceLimit { actual, .. }) if actual == cost)
+        );
+    }
+}
+
+/// 幅が重なるときは、固定幅集合でも互換配列でも最長の対応を先に使う。
+#[test]
+fn mapped_operand_prefers_longest_code_in_both_width_paths() {
+    let prepare = DecodeBudget::default();
+    let mut data = ToUnicodeCMapData::default();
+    for (key, value) in [("41", "a"), ("4141", "b"), ("4141414141", "c")] {
+        data.reserve_mapping(&prepare).unwrap();
+        data.insert_mapping(key.to_owned(), value.to_owned());
+    }
+    let wide = data.finish(&prepare);
+    assert_eq!(decode(&DecodeBudget::default(), b"(AAAAAA)", &wide), "ca");
+
+    let compact = parse_tounicode_body(
+        &prepare,
+        b"2 begincodespacerange\n<00> <FF>\n<0000> <FFFF>\nendcodespacerange\n2 beginbfchar\n<41> <0061>\n<4141> <0062>\nendbfchar",
+    );
+    let compact_budget = budget(11);
+    assert_eq!(decode(&compact_budget, b"(AAA)", &compact), "ba");
+    assert!(compact_budget.check().is_ok());
 }
 
 /// 解放後も累積し、最初のエラーを取得した後も再開しない。

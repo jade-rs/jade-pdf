@@ -137,3 +137,120 @@ proptest::proptest! {
         }
     }
 }
+
+/// fontTableから埋め込まれたfamilyだけを定義順に読む。
+fn embedded_names(bytes: &[u8]) -> Vec<String> {
+    xml(bytes, "word/fontTable.xml")
+        .split(r#"<w:font w:name=""#)
+        .skip(1)
+        .filter(|part| part.split("</w:font>").next().unwrap().contains("<w:embed"))
+        .map(|part| part.split('"').next().unwrap().to_owned())
+        .collect()
+}
+
+/// 同名でも異なるフォント本体は、別の文書を開いた場合に同じ別名を共有しない。
+#[test]
+fn word_source_alias_includes_the_embedded_program_identity() {
+    let source = "ABCDEE+An Embedded Source Font With A Long Name";
+    let italic = embedded_names(&package(1, 0x100, source));
+    let regular = embedded_names(&package(64, 0x100, source));
+    assert_eq!(italic.len(), 1);
+    assert_eq!(regular.len(), 1);
+    assert_ne!(italic, regular);
+}
+
+/// Wordの31文字上限を超える選択だけに別名を使い、各part・face・元の文字列を保持する。
+#[test]
+fn overlong_source_fonts_receive_distinct_word_aliases() {
+    use docx_rs::{Docx, Header, Paragraph, Run, RunFonts};
+    let long = "ABCDEE+Source Family With A Long & Shared Prefix";
+    let other = "ABCDEE+Source Family With A Long & Shared Variant";
+    let long_utf16 = "𐐀".repeat(16);
+    let unused = "ABCDEE+Unused Font Only Mentioned In Ordinary Text";
+    let fonts: Vec<_> = [long, other, long_utf16.as_str(), unused]
+        .into_iter()
+        .enumerate()
+        .map(|(index, font_name)| ParsedEmbeddedFont {
+            font_name: font_name.into(),
+            bytes: metadata_font(if index == 0 { 1 } else { 64 }, 0x100),
+        })
+        .collect();
+    let make = |occupied: Option<&str>| {
+        let mut paragraph = Paragraph::new()
+            .add_run(Run::new().add_text(format!("{long} and {unused}")))
+            .add_run(
+                Run::new()
+                    .fonts(
+                        RunFonts::new()
+                            .ascii(long)
+                            .hi_ansi(long)
+                            .east_asia(long)
+                            .cs(long),
+                    )
+                    .italic()
+                    .add_text("first"),
+            )
+            .add_run(
+                Run::new()
+                    .fonts(RunFonts::new().ascii(other))
+                    .add_text("second"),
+            );
+        if let Some(name) = occupied {
+            paragraph = paragraph.add_run(
+                Run::new()
+                    .fonts(RunFonts::new().ascii(name))
+                    .add_text("reserved"),
+            );
+        }
+        Docx::new().add_paragraph(paragraph).header(
+            Header::new().add_paragraph(
+                Paragraph::new().add_run(
+                    Run::new()
+                        .fonts(RunFonts::new().ascii(long_utf16.as_str()))
+                        .add_text("header"),
+                ),
+            ),
+        )
+    };
+    let initial = pack_docx_to_bytes(make(None), &fonts).unwrap();
+    let aliases = embedded_names(&initial);
+    assert_eq!(aliases.len(), 3, "{aliases:?}");
+    assert!(aliases.iter().all(|name| name.encode_utf16().count() <= 31));
+    assert_ne!(aliases[0], aliases[1]);
+
+    let collision = aliases[0].to_ascii_uppercase();
+    let bytes = pack_docx_to_bytes(make(Some(&collision)), &fonts).unwrap();
+    assert_eq!(
+        bytes,
+        pack_docx_to_bytes(make(Some(&collision)), &fonts).unwrap()
+    );
+    let mut duplicate = fonts.clone();
+    duplicate.push(ParsedEmbeddedFont {
+        font_name: long.into(),
+        bytes: metadata_font(64, 0),
+    });
+    assert_eq!(
+        bytes,
+        pack_docx_to_bytes(make(Some(&collision)), &duplicate).unwrap()
+    );
+    let renamed = embedded_names(&bytes);
+    assert!(!renamed[0].eq_ignore_ascii_case(&collision));
+    assert_eq!(&renamed[1..], &aliases[1..]);
+    let body = xml(&bytes, "word/document.xml");
+    for key in ["ascii", "hAnsi", "eastAsia", "cs"] {
+        assert!(body.contains(&format!("w:{key}=\"{}\"", renamed[0])));
+    }
+    assert!(body.contains(&format!("w:ascii=\"{collision}\"")));
+    assert!(body.contains("Shared Prefix and ABCDEE+Unused Font"));
+    assert!(xml(&bytes, "word/header1.xml").contains(&renamed[2]));
+    let table = xml(&bytes, "word/fontTable.xml");
+    assert!(table.contains("embedItalic"));
+    assert_eq!(table.matches(r#"w:subsetted="false""#).count(), 3);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let mut file = crate::package::pack_docx_to_file(make(Some(&collision)), &fonts).unwrap();
+        let mut file_bytes = Vec::new();
+        file.read_to_end(&mut file_bytes).unwrap();
+        assert_eq!(file_bytes, bytes);
+    }
+}
