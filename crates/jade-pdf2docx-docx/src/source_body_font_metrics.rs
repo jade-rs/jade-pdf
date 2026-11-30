@@ -64,6 +64,7 @@ fn signed(bytes: &[u8], at: usize) -> Option<i16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// 未使用の末尾tableが欠けても、部分fontの行metricsだけで有効にしない。
     #[test]
@@ -74,5 +75,16 @@ mod tests {
         );
         assert!(read(&font.bytes).is_some());
         assert!(read(&font.bytes[..font.bytes.len() - 1]).is_none());
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+        /// 任意位置で切れた所有fontは、参照範囲を越えず全文書の従来配置へ戻す。
+        #[test]
+        fn every_truncated_font_keeps_fallback(cut in 0usize..4096) {
+            let font=crate::source_grid_selection_tests::owned_character_font("OwnedBodyTruncation",'日' as u16);
+            let end=cut.min(font.bytes.len()-1);
+            prop_assert!(read(&font.bytes[..end]).is_none());
+        }
     }
 }

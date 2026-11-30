@@ -1,5 +1,6 @@
 //! 一致した原本fontの自然なascentから、本文の基線と行間を保持する回帰。
 use super::*;
+use proptest::prelude::*;
 use std::io::{Cursor, Read};
 
 /// 二ページに二行ずつ、同じ寸法と確認済みbaselineを持つ所有本文を作る。
@@ -139,4 +140,130 @@ fn glyph_sequence_that_would_wrap_keeps_the_existing_line_box() {
     parsed.text_elements[1].text = "日".repeat(200);
     let (xml, _) = output(&parsed);
     assert!(!xml.contains("w:lineRule=\"atLeast\""));
+}
+
+/// 試験側のSFNT directoryを使い、hhea・typo・Winを一致させてchecksumを更新する。
+fn change_metrics(font: &mut ParsedEmbeddedFont, ascent: u16) {
+    let face = ttf_parser::Face::parse(&font.bytes, 0).unwrap();
+    let records = face
+        .raw_face()
+        .table_records
+        .into_iter()
+        .collect::<Vec<_>>();
+    let at = |tag: &[u8; 4]| {
+        records
+            .iter()
+            .find(|r| r.tag == ttf_parser::Tag::from_bytes(tag))
+            .unwrap()
+            .offset as usize
+    };
+    let (h, o, head) = (at(b"hhea"), at(b"OS/2"), at(b"head"));
+    let descent = (i32::from(ascent) - 1000) as i16 as u16;
+    for (offset, value) in [
+        (h + 4, ascent),
+        (h + 6, descent),
+        (o + 68, ascent),
+        (o + 70, descent),
+        (o + 74, ascent),
+        (o + 76, 1000 - ascent),
+    ] {
+        font.bytes[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+    }
+    font.bytes[head + 8..head + 12].fill(0);
+    let checksum = |bytes: &[u8]| {
+        bytes.chunks(4).fold(0u32, |sum, chunk| {
+            let mut word = [0; 4];
+            word[..chunk.len()].copy_from_slice(chunk);
+            sum.wrapping_add(u32::from_be_bytes(word))
+        })
+    };
+    for (index, record) in records.iter().enumerate() {
+        let start = record.offset as usize;
+        let end = start + record.length as usize;
+        let sum = checksum(&font.bytes[start..end]);
+        font.bytes[12 + index * 16 + 4..12 + index * 16 + 8].copy_from_slice(&sum.to_be_bytes());
+    }
+    let adjustment = 0xb1b0afbau32.wrapping_sub(checksum(&font.bytes));
+    font.bytes[head + 8..head + 12].copy_from_slice(&adjustment.to_be_bytes());
+    assert_eq!(checksum(&font.bytes), 0xb1b0afba);
+}
+
+/// 特定の0.8emを固定せず、確認済みの0.7/0.9em ascentから実際の余白を求める。
+#[test]
+fn different_consistent_source_ascents_determine_their_own_margins() {
+    for (ascent, expected) in [(700, 1432), (900, 1384)] {
+        let mut parsed = source();
+        change_metrics(&mut parsed.embedded_fonts[0], ascent);
+        let (xml, _) = output(&parsed);
+        assert_eq!(xml.matches("w:lineRule=\"atLeast\"").count(), 4);
+        assert!(xml.contains(&format!("<w:pgMar w:top=\"{expected}\"")));
+        assert_eq!(xml.matches('日').count(), 8);
+    }
+}
+
+/// 同じsection内で自然ascentの異なるfontを混在させず、全段落を従来配置に残す。
+#[test]
+fn mixed_font_ascents_do_not_share_a_guessed_margin() {
+    let mut parsed = source();
+    let mut other =
+        source_grid_selection_tests::owned_character_font("OtherBodyBaseline", '日' as u16);
+    change_metrics(&mut other, 700);
+    parsed.embedded_fonts.push(other);
+    for text in &mut parsed.text_elements[2..] {
+        text.font_name = Some("OtherBodyBaseline".into());
+    }
+    let (xml, _) = output(&parsed);
+    assert!(!xml.contains("w:lineRule=\"atLeast\""));
+}
+
+/// fontの自然ascent外へ出る実字形を、行高の推測でclipしない。
+#[test]
+fn glyph_outside_natural_font_line_keeps_fallback() {
+    let mut parsed = source();
+    change_metrics(&mut parsed.embedded_fonts[0], 600);
+    let (xml, _) = output(&parsed);
+    assert!(!xml.contains("w:lineRule=\"atLeast\""));
+}
+
+/// 回転・診断・同名font・混合sizeのいずれも、部分的な行高変更を認めない。
+#[test]
+fn unverified_document_contexts_keep_all_original_lines() {
+    for case in 0..4 {
+        let mut parsed = source();
+        match case {
+            0 => parsed.pages[1].rotation = 90,
+            1 => parsed
+                .quality
+                .issues
+                .push(jade_pdf2docx_parser::QualityIssue::UnsupportedCurvedPath { page: 1 }),
+            2 => parsed.embedded_fonts.push(parsed.embedded_fonts[0].clone()),
+            _ => {
+                parsed.text_elements[2].font_size = 14.;
+                parsed.text_elements[2].bounds.y1 += 2.;
+            }
+        }
+        let (xml, _) = output(&parsed);
+        assert!(!xml.contains("w:lineRule=\"atLeast\""), "case {case}");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(32))]
+    /// 座標と縮尺を独立に変えても、原本のbaseline・ascent・行間から同じ配置を得る。
+    #[test]
+    fn natural_baseline_plan_follows_source_translation_and_scale(scale in 1u16..5, dx in 20u16..60, dy in 50u16..100) {
+        let s=f32::from(scale);let mut parsed=source();
+        for page in &mut parsed.pages {page.width=1000.;page.height=1000.;}
+        for text in &mut parsed.text_elements {
+            text.bounds.x0=text.bounds.x0*s+f32::from(dx);text.bounds.x1=text.bounds.x1*s+f32::from(dx);
+            text.bounds.y0=text.bounds.y0*s+f32::from(dy);text.bounds.y1=text.bounds.y1*s+f32::from(dy);
+            text.baseline_y=text.baseline_y.map(|v|v*s+f32::from(dy));text.font_size*=s;
+        }
+        let before=parsed.clone();let (xml,_)=output(&parsed);
+        let top=((1000.-(120.*f64::from(scale)+f64::from(dy))-9.6*f64::from(scale))*20.).round() as i32;
+        prop_assert!(xml.contains(&format!("<w:pgMar w:top=\"{top}\"")));
+        prop_assert_eq!(xml.matches("w:lineRule=\"atLeast\"").count(),4);
+        prop_assert_eq!(xml.matches(&format!("w:before=\"{}\"",560*scale)).count(),2);
+        prop_assert_eq!(xml.matches('日').count(),8);prop_assert_eq!(parsed,before);
+    }
 }
