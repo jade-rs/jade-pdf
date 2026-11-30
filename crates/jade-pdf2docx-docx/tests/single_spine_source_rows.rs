@@ -83,7 +83,7 @@ fn source_with_prefix(
     if let Some(delta) = label_delta {
         content.push_str(&format!(
             "BT /F 8 Tf 16 {} Td (m) Tj ET ",
-            100. + prefix_delta.unwrap_or(0.) + delta
+            100. + delta
         ));
     }
     if ambiguous {
