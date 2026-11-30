@@ -18,6 +18,8 @@ thread_local! {
 pub(super) struct TableTextSource<'a> {
     /// セルの配置と書式を取り出す原本。
     pub(super) parsed: &'a ParsedDocument,
+    /// 罫線表と反復列の候補が共有する、ページ別の原本罫線。
+    pub(super) rules: table_rule_topology::PageRules<'a>,
     /// 罫線表と反復列の候補が共有する、描画順で索引化した原本文字。
     nonempty_by_page: OnceCell<BTreeMap<usize, Vec<&'a ParsedTextElement>>>,
     /// 描画順を維持したページごとの空白候補。
@@ -36,6 +38,7 @@ impl<'a> TableTextSource<'a> {
         };
         Self {
             parsed,
+            rules: table_rule_topology::PageRules::new(parsed),
             nonempty_by_page: OnceCell::new(),
             spaces,
             space_family: OnceCell::new(),
@@ -272,7 +275,7 @@ pub(super) fn cells(
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
     let source = TableTextSource::new(parsed);
-    let graphics = projected_graphics_for_cells(parsed, texts);
+    let graphics = projected_graphics_for_cells(&source, texts);
     let rules = body_table_rules::TableRules::new(&graphics, &[]);
     cells_with_geometry(&source, &rules, xs, ys, texts, model, None)
 }
@@ -360,14 +363,14 @@ pub(super) fn boxed_cells(
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
-    let graphics = projected_graphics_for_cells(source.parsed, texts);
+    let graphics = projected_graphics_for_cells(source, texts);
     let rules = body_table_rules::TableRules::new(&graphics, &[]);
     cells_impl(source, &rules, xs, ys, texts, model, GridKind::ClosedBoxes)
 }
 
 /// 罫線候補を直接受け取らない閉枠経路でも、元ページの線幅を維持する。
 fn projected_graphics_for_cells(
-    parsed: &ParsedDocument,
+    source: &TableTextSource<'_>,
     texts: &[Vec<Vec<ParsedTextElement>>],
 ) -> Vec<ParsedGraphicElement> {
     texts
@@ -375,7 +378,7 @@ fn projected_graphics_for_cells(
         .flatten()
         .flatten()
         .next()
-        .map(|text| table_rule_topology::page(parsed, text.page))
+        .map(|text| source.rules.projected(text.page))
         .unwrap_or_default()
 }
 

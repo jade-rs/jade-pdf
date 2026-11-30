@@ -4647,7 +4647,6 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
             (
                 page,
                 infer_positioned_tables_from_pdf_graphics_page(
-                    parsed,
                     page,
                     &table_text,
                     spacing.map_or(&[], |source| source.type3_double_rules(page)),
@@ -4872,12 +4871,12 @@ pub fn infer_ocr_table_from_pdf_graphics(parsed: &ParsedDocument) -> Option<OcrT
 
 /// 指定 page の PDF 罫線 graphics を位置付き `OcrTable` 群へ変換する。
 fn infer_positioned_tables_from_pdf_graphics_page(
-    parsed: &ParsedDocument,
     page: usize,
     table_text: &native_table_text::TableTextSource<'_>,
     type3_pairs: &[[ParsedGraphicElement; 2]],
 ) -> Vec<PositionedTable> {
-    let mut page_graphics = table_rule_topology::page(parsed, page);
+    let parsed = table_text.parsed;
+    let mut page_graphics = table_text.rules.projected(page);
     if let Some(table) =
         separated_box_table::infer_with_table_text(parsed, page, &page_graphics, table_text)
     {
@@ -6346,7 +6345,7 @@ fn infer_positioned_table_from_text_grid_page(
 ) -> Option<PositionedTable> {
     let parsed = table_text.parsed;
     let mut page_texts = text_grid_limits::fragments(table_text.nonempty_texts(page))?;
-    let page_graphics = table_rule_topology::page(parsed, page);
+    let page_graphics = table_text.rules.projected(page);
     let has_page_graphics = !page_graphics.is_empty();
     let min_texts = if has_page_graphics { 4 } else { 6 };
     let min_rows = if has_page_graphics { 2 } else { 3 };

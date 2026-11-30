@@ -159,9 +159,9 @@ fn identical_complete_grid_is_rebuilt_only_once() {
     GRAPHIC_TABLE_INFERENCE_PASSES.with(|passes| assert_eq!(passes.get(), 1));
 }
 
-/// 混在した原本順でも、表の文字一覧は文書全体から一度だけ読み取る。
+/// 混在した原本順でも、表の罫線と文字は文書全体から一度だけ読み取る。
 #[test]
-fn table_inference_indexes_source_text_once_across_pages() {
+fn table_inference_indexes_source_rules_and_text_once_across_pages() {
     let mut parsed = source();
     let source_page = parsed.pages[0].clone();
     let page_numbers = (1..=24).rev().map(|n| n * 3).collect::<Vec<_>>();
@@ -198,6 +198,7 @@ fn table_inference_indexes_source_text_once_across_pages() {
         .collect();
 
     native_table_text::TABLE_TEXT_SOURCE_VISITS.with(|visits| visits.set(0));
+    table_rule_topology::SOURCE_RULE_VISITS.with(|visits| visits.set(0));
     let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
     assert_eq!(tables.len(), parsed.page_count);
     for (table, &page) in tables.iter().zip(page_numbers.iter().rev()) {
@@ -207,6 +208,9 @@ fn table_inference_indexes_source_text_once_across_pages() {
     }
     native_table_text::TABLE_TEXT_SOURCE_VISITS.with(|visits| {
         assert_eq!(visits.get(), parsed.text_elements.len());
+    });
+    table_rule_topology::SOURCE_RULE_VISITS.with(|visits| {
+        assert_eq!(visits.get(), parsed.graphics.len());
     });
 }
 
