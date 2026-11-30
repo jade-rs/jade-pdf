@@ -1,5 +1,5 @@
 //! CCITTの符号化行を検査し、画像辞書のsample配置で画素またはPNGへ変換する。
-use super::{DecodeBudget, encode_rgb8_png};
+use super::{DecodeBudget, encode_gray8_png, encode_rgb8_png};
 
 #[path = "image_ccitt_parameters.rs"]
 mod parameter_reader;
@@ -47,7 +47,7 @@ pub(super) fn decode(
     encode_rgb8_png(decode_budget, width, height, &rgb)
 }
 
-/// 画像辞書のGray1 Decodeをfilter極性の後、soft mask合成の前に適用する。
+/// 確認済みのGray1画像を、filter極性とDecodeを反映した一成分PNGにする。
 pub(super) fn decode_source(
     budget: &DecodeBudget,
     pdf: &[u8],
@@ -57,13 +57,17 @@ pub(super) fn decode_source(
     dictionary: &[u8],
 ) -> Option<Vec<u8>> {
     let parameters = super::image_decode_parameters(budget, pdf, dictionary)?;
-    if super::image_sample_decode::require_codec_identity(budget, pdf, dictionary).is_some() {
-        return decode(budget, pdf, data, width, height, &parameters);
+    if let Some(mapping) =
+        super::image_sample_decode::SampleDecode::read_ccitt(budget, pdf, dictionary)
+    {
+        let mut gray = decode_gray(budget, pdf, data, width, height, &parameters)?;
+        if !mapping.is_device_identity() {
+            mapping.apply(budget, &mut gray)?;
+        }
+        return encode_gray8_png(budget, width, height, &gray);
     }
-    let mapping = super::image_sample_decode::SampleDecode::read_ccitt(budget, pdf, dictionary)?;
-    let mut rgb = decode_samples::<3>(budget, pdf, data, width, height, &parameters)?;
-    mapping.apply(budget, &mut rgb)?;
-    encode_rgb8_png(budget, width, height, &rgb)
+    super::image_sample_decode::require_codec_identity(budget, pdf, dictionary)?;
+    decode(budget, pdf, data, width, height, &parameters)
 }
 
 /// 外部maskの二値sampleを、画素ごとに一成分の配列へ復号する。
