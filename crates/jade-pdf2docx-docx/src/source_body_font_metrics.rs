@@ -59,3 +59,19 @@ fn signed(bytes: &[u8], at: usize) -> Option<i16> {
         bytes.get(at..at.checked_add(2)?)?.try_into().ok()?,
     ))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 未使用の末尾tableが欠けても、部分fontの行metricsだけで有効にしない。
+    #[test]
+    fn truncated_declared_table_keeps_fallback() {
+        let font = crate::source_grid_selection_tests::owned_character_font(
+            "OwnedBodyMetrics",
+            '日' as u16,
+        );
+        assert!(read(&font.bytes).is_some());
+        assert!(read(&font.bytes[..font.bytes.len() - 1]).is_none());
+    }
+}
