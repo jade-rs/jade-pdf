@@ -398,3 +398,8 @@ pub(crate) fn helvetica_glyph_width(ch: char) -> Option<u16> {
         _ => return None,
     })
 }
+
+/// Helvetica-BoldのWinAnsi ASCII幅を返す。
+pub(crate) fn helvetica_bold_glyph_width(ch: char) -> Option<u16> {
+    standard_bold_widths::width(u8::try_from(ch).ok()?, false)
+}

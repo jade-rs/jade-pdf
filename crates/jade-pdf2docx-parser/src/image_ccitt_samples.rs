@@ -36,16 +36,17 @@ impl Layout {
             .ok()
     }
 
-    /// packed byteを追加確保せずsample位置を対応させ、予約済み画像RGBへ保存する。
-    pub(super) fn image_rgb(
+    /// packed byteを追加確保せずsample位置を対応させ、予約済み画像へ保存する。
+    pub(super) fn image<const CHANNELS: usize>(
         &self,
         budget: &DecodeBudget,
         decoded: &[u8],
         black_is_one: bool,
     ) -> Option<Vec<u8>> {
-        let length =
-            usize::try_from((u64::from(self.width) * u64::from(self.height)).checked_mul(3)?)
-                .ok()?;
+        let length = usize::try_from(
+            (u64::from(self.width) * u64::from(self.height)).checked_mul(CHANNELS as u64)?,
+        )
+        .ok()?;
         let mut image = budget.image_vector(length)?;
         for row in 0..self.height {
             for x in 0..self.width {
@@ -56,12 +57,13 @@ impl Layout {
                 let gray = if column >= u64::from(self.columns) {
                     if black_is_one { 0 } else { 255 }
                 } else {
-                    let index =
-                        usize::try_from((filter_row * u64::from(self.columns) + column) * 3)
-                            .ok()?;
+                    let index = usize::try_from(
+                        (filter_row * u64::from(self.columns) + column) * CHANNELS as u64,
+                    )
+                    .ok()?;
                     *decoded.get(index)?
                 };
-                image.extend_from_slice(&[gray; 3]);
+                image.extend_from_slice(&[gray; CHANNELS]);
             }
         }
         Some(image)

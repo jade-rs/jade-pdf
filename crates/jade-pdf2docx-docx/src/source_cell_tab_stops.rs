@@ -1,5 +1,54 @@
-//! 閉じたセルの一行にある明確な空隙を、文字群の原点を持つWordタブへ渡す。
+//! セルの離れた文字群と右端のそろった数値列を、原本位置を持つWordタブへ渡す。
 use super::*;
+use docx_rs::TabValueType;
+
+/// 各表示行のタブ位置と、その位置へ合わせる側。
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct CellTabs {
+    /// セルの左端に対する位置。表示行と、その中のrunの順。
+    pub(super) rows: Vec<Vec<Option<usize>>>,
+    /// 単一行の文字群は左揃え、数値列は右揃え。
+    pub(super) alignment: TabValueType,
+}
+
+/// 三行以上で桁幅が変わっても右端がそろう数値列を、左から順に確認する。
+pub(super) fn numeric_edges(rows: &[Vec<&ParsedTextElement>]) -> Option<Vec<f32>> {
+    let first = rows.first()?;
+    if rows.len() < 3 || first.len() < 3 || rows.iter().any(|row| row.len() != first.len()) {
+        return None;
+    }
+    for (index, reference) in first.iter().enumerate().skip(1) {
+        let em = reference.font_size;
+        let right = reference.bounds.x1;
+        if !em.is_finite() || em <= 0. || !right.is_finite() {
+            return None;
+        }
+        let mut min_left = f32::INFINITY;
+        let mut max_left = f32::NEG_INFINITY;
+        for row in rows {
+            let value = row[index];
+            let previous = row[index - 1];
+            if !native_numeric_alignment::numeric_token(&value.text)
+                || value.page != reference.page
+                || !value.font_size.is_finite()
+                || (value.font_size - em).abs() > 0.01
+                || !value.bounds.x0.is_finite()
+                || !value.bounds.x1.is_finite()
+                || !previous.bounds.x1.is_finite()
+                || (value.bounds.x1 - right).abs() > 0.05
+                || value.bounds.x0 - previous.bounds.x1 <= 0.5
+            {
+                return None;
+            }
+            min_left = min_left.min(value.bounds.x0);
+            max_left = max_left.max(value.bounds.x0);
+        }
+        if max_left - min_left < em * 0.5 {
+            return None;
+        }
+    }
+    Some(first[1..].iter().map(|item| item.bounds.x1).collect())
+}
 
 /// 本文・font・幾何を全断片で確認し、大きな空隙がある行だけ局所位置を返す。
 pub(super) fn positions(
@@ -8,6 +57,38 @@ pub(super) fn positions(
     left: f32,
     right: f32,
     fonts: &[ParsedEmbeddedFont],
+) -> Option<Vec<Option<usize>>> {
+    checked_positions(row, line, left, right, fonts, None)
+}
+
+/// 右端を確認した数値列を、前のrunに干渉しない右揃えの位置へ渡す。
+pub(super) fn numeric_positions(
+    row: &[&ParsedTextElement],
+    line: &StructuredTextLine,
+    left: f32,
+    right: f32,
+    fonts: &[ParsedEmbeddedFont],
+    edges: &[f32],
+) -> Option<Vec<Option<usize>>> {
+    if edges.len().checked_add(1)? != row.len()
+        || row[1..].iter().zip(edges).any(|(text, edge)| {
+            !native_numeric_alignment::numeric_token(&text.text)
+                || (text.bounds.x1 - edge).abs() > 0.05
+        })
+    {
+        return None;
+    }
+    checked_positions(row, line, left, right, fonts, Some(edges))
+}
+
+/// 左揃えは原本の原点、右揃えは数値の右端までにWordのrunが収まるか確認する。
+fn checked_positions(
+    row: &[&ParsedTextElement],
+    line: &StructuredTextLine,
+    left: f32,
+    right: f32,
+    fonts: &[ParsedEmbeddedFont],
+    numeric_edges: Option<&[f32]>,
 ) -> Option<Vec<Option<usize>>> {
     if row.len() < 2
         || row.len() != line.runs.len()
@@ -60,26 +141,21 @@ pub(super) fn positions(
         }
         large_gap |= gap > style.font_size.max(prior.font_size) * 2.;
         if gap > 0.5 {
-            let pos = pdf_points_to_twips(b.x0 - left)?;
+            let target = numeric_edges.map_or(b.x0, |edges| edges[index - 1]);
+            let pos = pdf_points_to_twips(target - left)?;
             if pos == 0 {
                 return None;
             }
             output[index] = Some(usize::try_from(pos).ok()?);
+        } else if numeric_edges.is_some() {
+            return None;
         }
     }
-    if !large_gap {
+    if !large_gap && numeric_edges.is_none() {
         return None;
     }
     let mut cursor = f64::from(row[0].bounds.x0);
     for ((text, run), position) in row.iter().zip(&line.runs).zip(&output) {
-        if let Some(pos) = position {
-            let target = f64::from(left) + *pos as f64 / 20.;
-            // 次のstopを既に越えたWord runにタブを渡すと、既定stopや次行へ飛んでしまう。
-            if cursor + 0.05 >= target {
-                return None;
-            }
-            cursor = target;
-        }
         let value = if position.is_some() {
             run.text.trim_start()
         } else {
@@ -96,7 +172,21 @@ pub(super) fn positions(
             f64::from(text.bounds.x1 - text.bounds.x0)
                 .max(value.chars().count() as f64 * f64::from(run.style.font_size))
         };
-        cursor += width;
+        if let Some(pos) = position {
+            let target = f64::from(left) + *pos as f64 / 20.;
+            let (start, end) = if numeric_edges.is_some() {
+                (target - width, target)
+            } else {
+                (target, target + width)
+            };
+            // 前のrunがstopで指定した文字の開始位置に達すると、Wordでは既定stopへ飛ぶ。
+            if cursor + 0.05 >= start {
+                return None;
+            }
+            cursor = end;
+        } else {
+            cursor += width;
+        }
         if !cursor.is_finite() || cursor > f64::from(right) {
             return None;
         }
@@ -141,10 +231,19 @@ pub(super) fn add_tab(
 
 /// タブの境界空白だけを置換し、runの書式と非空白文字をそのまま保持する。
 pub(super) fn paragraph(runs: &[StructuredTextRun], positions: &[Option<usize>]) -> Paragraph {
+    aligned_paragraph(runs, positions, TabValueType::Left)
+}
+
+/// 数値列または文字群の位置へ、計算済みの揃え方でWordのrunを置く。
+pub(super) fn aligned_paragraph(
+    runs: &[StructuredTextRun],
+    positions: &[Option<usize>],
+    alignment: TabValueType,
+) -> Paragraph {
     let mut paragraph = Paragraph::new();
     for (run, pos) in runs.iter().zip(positions) {
         if let Some(pos) = pos {
-            paragraph = add_tab(paragraph, *pos, docx_rs::TabValueType::Left);
+            paragraph = add_tab(paragraph, *pos, alignment);
             let mut trimmed = run.clone();
             trimmed.text = trimmed.text.trim_start().to_string();
             paragraph = paragraph.add_run(native_table_text::cell_run(&trimmed));
@@ -193,6 +292,8 @@ mod tests {
             alignment: ParagraphAlignment::Left,
             text: runs.iter().map(|run| run.text.as_str()).collect(),
             runs,
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
             split_from_row: false,
         };
         (texts, line)

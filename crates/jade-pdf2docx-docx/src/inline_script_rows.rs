@@ -1,6 +1,9 @@
 //! 固定の行閾値から離れた小文字行を、検証済みの隣接本文へまとめて戻す。
 use super::{ParsedTextElement, inline_baseline, native_baseline, text_column_gutter::Gutter};
 
+#[path = "inline_script_accents.rs"]
+mod accents;
+
 /// 密集した候補行は曖昧と扱い、glyphごとの全行走査を避ける。
 const MAX_CANDIDATE_ROWS: usize = 16;
 
@@ -149,6 +152,7 @@ fn recover_local<'a>(rows: &mut [Vec<&'a ParsedTextElement>]) -> Vec<bool> {
     if rows.is_empty() || rows.iter().any(Vec::is_empty) {
         return changed;
     }
+    accents::recover(rows, &mut changed);
     let metadata = rows.iter().map(|r| Row::new(r)).collect::<Vec<_>>();
     if metadata.iter().any(|r| !r.seed_y.is_finite())
         || metadata.windows(2).any(|r| r[0].seed_y < r[1].seed_y)

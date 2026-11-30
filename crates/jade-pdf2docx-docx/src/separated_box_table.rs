@@ -74,11 +74,7 @@ pub(super) fn infer_with_table_text(
         y1: *ys.last()? as f32,
     };
     let mut texts = vec![vec![Vec::<ParsedTextElement>::new(); width]; height];
-    for text in parsed
-        .text_elements
-        .iter()
-        .filter(|t| t.page == page && !t.text.trim().is_empty())
-    {
+    for text in table_text.nonempty_texts(page) {
         let b = text.bounds;
         if ![b.x0, b.x1, b.y0, b.y1].iter().all(|n| n.is_finite()) || b.x1 <= b.x0 || b.y1 <= b.y0 {
             return None;
@@ -182,7 +178,6 @@ pub(super) fn infer_with_table_text(
     Some(PositionedTable {
         page,
         bounds,
-        allow_top_origin_text_y: false,
         stroke_width: stroke,
         font_name: font_name.clone(),
         font_embedded: font.is_some(),
@@ -199,6 +194,7 @@ pub(super) fn infer_with_table_text(
         cell_underlines: vec![vec![false; width]; height],
         cell_alignments: vec![vec![ParagraphAlignment::Left; width]; height],
         plain_source_grid: false,
+        row_heights_are_minimums: false,
         docx_table: Some(model),
         native_cells,
         source_cell_runs: Vec::new(),
@@ -311,5 +307,6 @@ fn borders(cell: ParsedBounds, graphics: &[ParsedGraphicElement], stroke: f32) -
         size_eighths_pt: table_border_size_for_pdf_rule(stroke),
         source_side_sizes: [None; 4],
         source_side_dashes: [false; 4],
+        source_side_doubles: [None; 4],
     }
 }

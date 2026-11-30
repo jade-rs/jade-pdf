@@ -67,6 +67,41 @@ fn checked_inline_fonts_share_one_stream() {
     assert!(budget.check().is_ok());
 }
 
+/// Identity-H の2byte明示対応を、共有 CMap の誤った1byte下位範囲から復元する。
+#[test]
+fn identity_h_keeps_explicit_two_byte_codes_in_the_low_range() {
+    let inline = "<< /Type /Font /Subtype /Type0 /BaseFont /InlineCID /Encoding /Identity-H /ToUnicode 11 0 R >>";
+    let mut objects = fixture::pages(&format!(
+        "/MediaBox [0 0 200 200] /Resources << /Font << /Ref 10 0 R /Inline {inline} /Other 12 0 R >> >>"
+    ));
+    objects[4] = fixture::stream(
+        "BT /Ref 12 Tf 10 140 Td <0201001105290018> Tj /Inline 12 Tf 0 -20 Td <0201001105290018> Tj ET",
+    );
+    objects[5] = fixture::stream("BT /Other 12 Tf 10 140 Td <0529> Tj 0 -20 Td <0011> Tj ET");
+    objects.push(
+        "<< /Type /Font /Subtype /Type0 /BaseFont /ReferencedCID /Encoding /Identity-H /ToUnicode 11 0 R >>"
+            .into(),
+    );
+    objects.push(fixture::stream(
+        "2 begincodespacerange\n<00> <FF>\n<0100> <FFFF>\nendcodespacerange\n4 beginbfchar\n<0011> <0030>\n<0018> <0037>\n<0201> <0041>\n<0529> <D835DC67>\nendbfchar",
+    ));
+    objects.push("<< /Type /Font /Subtype /Type0 /BaseFont /OtherCID /ToUnicode 11 0 R >>".into());
+    let bytes = fixture::pdf(&objects);
+    let parsed = parse_pdf_bytes("identity-h-low-codes.pdf", &bytes).unwrap();
+    let get_text = |page| {
+        parsed
+            .text_elements
+            .iter()
+            .filter(|item| item.page == page)
+            .map(|item| item.text.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(get_text(0), ["A0𝑧7", "A0𝑧7"]);
+    let other = get_text(1);
+    assert_eq!(other.first(), Some(&"𝑧"));
+    assert!(!other.contains(&"0"));
+}
+
 /// 文書全体の集約も二回目は payload と保存領域を増やさない。
 #[test]
 fn checked_global_aggregate_is_shared_without_reparsing() {

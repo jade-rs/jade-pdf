@@ -19,13 +19,10 @@ impl Names {
     }
 }
 
-impl IntoIterator for Names {
-    type Item = (u32, u16, String);
-    type IntoIter = std::vec::IntoIter<Self::Item>;
-
-    /// object番号順で世代と名前をコピーせず移し、staleなfallback参照を除外する。
-    fn into_iter(self) -> Self::IntoIter {
-        self.entries.into_iter()
+impl AsRef<[(u32, u16, String)]> for Names {
+    /// fallbackで照合する番号・世代と名前を、object番号順に借用する。
+    fn as_ref(&self) -> &[(u32, u16, String)] {
+        &self.entries
     }
 }
 

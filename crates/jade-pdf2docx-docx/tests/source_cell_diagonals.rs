@@ -7,12 +7,21 @@ mod fixture;
 
 /// 正式な二行二列の表の右上セルだけへ黒い対角線を引く。
 fn source() -> Vec<u8> {
-    let content = "0 G .5 w 72 590 m 272 590 l S 72 620 m 272 620 l S 72 650 m 272 650 l S 72 590 m 72 650 l S 172 590 m 172 650 l S 272 590 m 272 650 l S 172 650 m 272 620 l S BT /F 10 Tf 82 633 Td (Alpha) Tj ET BT /F 10 Tf 82 603 Td (Beta) Tj ET BT /F 10 Tf 182 603 Td (Control) Tj ET";
+    source_with_diagonal_style("", "")
+}
+
+/// 対角線を引く直前の状態と、参照するExtGStateを指定できる表を作る。
+fn source_with_diagonal_style(style: &str, resources: &str) -> Vec<u8> {
+    let content = format!(
+        "0 G .5 w 72 590 m 272 590 l S 72 620 m 272 620 l S 72 650 m 272 650 l S 72 590 m 72 650 l S 172 590 m 172 650 l S 272 590 m 272 650 l S q {style} 172 650 m 272 620 l S Q BT /F 10 Tf 82 633 Td (Alpha) Tj ET BT /F 10 Tf 82 603 Td (Beta) Tj ET BT /F 10 Tf 182 603 Td (Control) Tj ET"
+    );
     fixture::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>".into(),
-        fixture::stream(content),
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F 5 0 R >> {resources} >> /Contents 4 0 R >>"
+        ),
+        fixture::stream(&content),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
     ])
 }
@@ -66,6 +75,19 @@ fn xml(bytes: Vec<u8>) -> String {
         .read_to_string(&mut s)
         .unwrap();
     s
+}
+
+/// 辞書のline capと幅を使う対角線も、直接指定と同じWord罫線になる。
+#[test]
+fn resource_line_cap_and_width_keep_the_editable_cell_diagonal() {
+    let direct = source_with_diagonal_style("2 J 1.5 w", "");
+    let resource =
+        source_with_diagonal_style("/Stroke gs", "/ExtGState << /Stroke << /LC 2 /LW 1.5 >> >>");
+    let direct = xml(convert_minimum_pdf_bytes_to_docx_bytes("direct-cell.pdf", &direct).unwrap());
+    let resource =
+        xml(convert_minimum_pdf_bytes_to_docx_bytes("resource-cell.pdf", &resource).unwrap());
+    assert!(direct.contains("<w:tl2br w:val=\"single\" w:sz=\"12\""));
+    assert_eq!(resource, direct);
 }
 
 /// 原本の右上から左下を、端点の記述順を逆にしても同じWord罫線へ渡す。

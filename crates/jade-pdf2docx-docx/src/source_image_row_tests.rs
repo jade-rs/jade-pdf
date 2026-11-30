@@ -103,7 +103,8 @@ fn unrepresentable_page_offsets_keep_existing_flow() {
         image.bounds.x0 = 170_000. + index as f32 * 100.;
         image.bounds.x1 = image.bounds.x0 + 48.;
     }
-    assert!(crate::source_image_rows::select(&parsed, 0, &[], false).is_empty());
+    let source = crate::source_image_rows::Source::new(&parsed);
+    assert!(crate::source_image_rows::select(&source, 0, &[], false).is_empty());
 }
 
 /// 回転page・切断された矩形・不一致の表示寸法・本文重なりをcanvasと推測しない。
@@ -150,4 +151,85 @@ fn unresolved_inline_image_keeps_isolated_images_in_flow() {
     let (xml, _) = package_source(parsed);
     assert_eq!(xml.matches("<wp:anchor ").count(), 2);
     assert_eq!(xml.matches("<wp:inline ").count(), 2);
+}
+
+/// 本文二行と同じ高さに、指定の左端を持つ一画像を置く。
+fn single_image_at(x: f32) -> ParsedDocument {
+    let mut parsed = image_row();
+    parsed.image_elements.truncate(1);
+    parsed.image_elements[0].bounds = ParsedBounds {
+        x0: x,
+        y0: 662.,
+        x1: x + 48.,
+        y1: 710.,
+    };
+    parsed
+}
+
+/// 見出しの横にある一画像を本文flowへ積まず、原本のページ座標へ置く。
+#[test]
+fn single_image_beside_multiple_lines_uses_a_page_anchor() {
+    let (xml, _) = package_source(single_image_at(380.));
+    assert_eq!(xml.matches("<wp:anchor ").count(), 1);
+    assert_eq!(xml.matches("<wp:inline ").count(), 0);
+    assert!(
+        xml.contains("<wp:positionH relativeFrom=\"page\"><wp:posOffset>4826000</wp:posOffset>")
+    );
+    assert!(
+        xml.contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1041400</wp:posOffset>")
+    );
+    assert!(xml.contains("PAGEA LEFT 1") && xml.contains("PAGEA LEFT 2"));
+}
+
+/// 原本の文字領域に重なる一画像は、配置順を変えずに本文中へ置く。
+#[test]
+fn single_image_overlapping_source_text_keeps_inline_flow() {
+    let (xml, _) = package_source(single_image_at(100.));
+    assert_eq!(xml.matches("<wp:anchor ").count(), 0);
+    assert_eq!(xml.matches("<wp:inline ").count(), 1);
+}
+
+/// 実罫線表の内側に、画像を置いても本文や罫線と重ならない空きを作る。
+fn image_in_enclosing_table(x: f32, y: f32) -> (String, usize) {
+    let mut parsed = crate::source_grid_selection_tests::source();
+    let mut image = source(2, &[0]).image_elements.pop().unwrap();
+    image.bounds = ParsedBounds {
+        x0: x,
+        x1: x + 12.,
+        y0: y,
+        y1: y + 12.,
+    };
+    image.width_px = 16;
+    image.height_px = 16;
+    parsed.image_elements.push(image);
+    let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    assert_eq!(tables.len(), 1);
+    package_source_with_tables(parsed, &tables)
+}
+
+/// 枠に含まれる画像を表の後へ送らず、表の外側から元のページ原点に固定する。
+#[test]
+fn image_in_verified_table_whitespace_uses_a_page_anchor_before_the_table() {
+    let (xml, images) = image_in_enclosing_table(130., 12.);
+    assert_eq!(images, 1);
+    assert_eq!(xml.matches("<wp:inline ").count(), 0);
+    let anchor = xml.find("<wp:anchor ").expect("page image anchor");
+    assert!(anchor < xml.find("<w:tbl>").expect("editable table"));
+    assert!(
+        xml.contains("<wp:positionH relativeFrom=\"page\"><wp:posOffset>1651000</wp:posOffset>")
+    );
+    assert!(
+        xml.contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1219200</wp:posOffset>")
+    );
+    assert!(xml.contains("AAA"));
+}
+
+/// 文字や表の区切り罫線を隠す配置は、新しいページanchorへ移さない。
+#[test]
+fn image_overlapping_table_ink_stays_inline() {
+    for (x, y) in [(95., 12.), (130., 35.)] {
+        let (xml, _) = image_in_enclosing_table(x, y);
+        assert_eq!(xml.matches("<wp:anchor ").count(), 0);
+        assert_eq!(xml.matches("<wp:inline ").count(), 1);
+    }
 }
