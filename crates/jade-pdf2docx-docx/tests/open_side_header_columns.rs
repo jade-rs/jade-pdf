@@ -59,7 +59,7 @@ fn source_with_gap(dx: u8, dy: u8, scale: u8, gap: Option<(u16, u16)>) -> Vec<u8
 fn a_same_band_interruption_keeps_the_source_column() {
     let parsed = parse_pdf_bytes(
         "owned-open-side-interrupted-column.pdf",
-        &source_with_gap(0, 0, 1, Some((60, 70))),
+        &source_with_gap(0, 0, 1, Some((35, 45))),
     )
     .unwrap();
     let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
@@ -82,7 +82,7 @@ fn a_same_band_interruption_keeps_the_source_column() {
 fn an_interruption_across_a_source_row_boundary_is_not_a_column_proof() {
     let parsed = parse_pdf_bytes(
         "owned-open-side-unanchored-column.pdf",
-        &source_with_gap(0, 0, 1, Some((125, 135))),
+        &source_with_gap(0, 0, 1, Some((145, 155))),
     )
     .unwrap();
     let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
