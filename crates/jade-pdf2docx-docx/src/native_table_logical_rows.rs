@@ -289,9 +289,10 @@ fn has_item_columns(cells: &[&Cell], minimum: usize) -> bool {
             .iter()
             .filter(|line| native_numeric_alignment::numeric_token(&line.text))
             .count();
-        labels |= numbers == 0;
-        values |= numbers == cell.lines.len()
+        let value_column = numbers == cell.lines.len()
             || (cell.lines.len() > minimum && has_month_day_values(&cell.lines[1..]));
+        labels |= numbers == 0 && !value_column;
+        values |= value_column;
     }
     labels && values
 }
