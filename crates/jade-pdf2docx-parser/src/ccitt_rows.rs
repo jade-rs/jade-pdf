@@ -2,8 +2,8 @@
 use super::{DecodeBudget, Parameters, bits::InputBits};
 
 /// 終端・宣言行数・正常な入力末尾を区別し、各行の追加前に資源予算を検査する。
-pub(super) fn decode(
-    rgb: &mut Vec<u8>,
+pub(super) fn decode<const CHANNELS: usize>(
+    samples: &mut Vec<u8>,
     data: &[u8],
     parameters: Parameters,
     budget: Option<&DecodeBudget>,
@@ -14,7 +14,7 @@ pub(super) fn decode(
     let mut rows = 0u32;
     let mut damaged = 0u32;
     let mut previous_damaged = false;
-    let row_bytes = usize::from(parameters.columns).checked_mul(3)?;
+    let row_bytes = usize::from(parameters.columns).checked_mul(CHANNELS)?;
     loop {
         if !parameters.end_of_block && parameters.rows > 0 && rows == parameters.rows {
             return Some(damaged);
@@ -40,17 +40,17 @@ pub(super) fn decode(
         if let Some(budget) = budget {
             budget.check_image_pixels(u32::from(parameters.columns), rows)?;
         }
-        let required = rgb.len().checked_add(row_bytes)?;
-        if required > rgb.capacity() {
+        let required = samples.len().checked_add(row_bytes)?;
+        if required > samples.capacity() {
             // 再確保では新容量全体を累積予算へ加算し、古い配列も確保後まで保持する。
-            let capacity = rgb.capacity().checked_mul(2)?.max(required);
+            let capacity = samples.capacity().checked_mul(2)?.max(required);
             let mut grown = budget?.image_vector(capacity)?;
-            grown.extend_from_slice(rgb);
-            *rgb = grown;
+            grown.extend_from_slice(samples);
+            *samples = grown;
         }
-        let start = rgb.len();
+        let start = samples.len();
         let mut row_start = bits.clone();
-        let decoded = row(rgb, &mut bits, &parameters).is_some();
+        let decoded = row(samples, &mut bits, &parameters).is_some();
         let at_row_limit =
             !parameters.end_of_block && parameters.rows > 0 && rows == parameters.rows;
         if decoded
@@ -69,11 +69,11 @@ pub(super) fn decode(
         row_start.find_eol(parameters.byte_aligned, budget)?;
         bits = row_start;
         // 部分的に復号したrunを捨て、直前の正常行または白行で置き換える。
-        rgb.truncate(start);
+        samples.truncate(start);
         if start >= row_bytes && !previous_damaged {
-            rgb.extend_from_within(start - row_bytes..start);
+            samples.extend_from_within(start - row_bytes..start);
         } else {
-            rgb.resize(required, if parameters.black_is_one { 0 } else { 255 });
+            samples.resize(required, if parameters.black_is_one { 0 } else { 255 });
         }
         damaged = damaged.checked_add(1)?;
         previous_damaged = true;
