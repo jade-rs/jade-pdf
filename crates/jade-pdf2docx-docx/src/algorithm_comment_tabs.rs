@@ -27,6 +27,15 @@ fn numbered_step(text: &str) -> bool {
         && !text.contains(COMMENT_MARKER)
 }
 
+/// 数式を含む手順の横に注記があることを原本断片で確認する。
+pub(super) fn has_step_and_comment(row: &[&ParsedTextElement]) -> bool {
+    row.first()
+        .is_some_and(|step| numbered_step(step.text.trim_start()))
+        && row
+            .iter()
+            .any(|text| text.text.trim_start().starts_with(COMMENT_MARKER))
+}
+
 /// 物理的に一行と確認した注記の候補。
 struct Candidate {
     /// 注記段落の出力順。
