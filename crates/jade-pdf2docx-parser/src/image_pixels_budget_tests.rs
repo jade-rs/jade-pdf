@@ -26,28 +26,25 @@ fn png_cost(rgb: &[u8]) -> u64 {
         .len() as u64
 }
 
-/// GrayのRGB展開はPNG出力と別に画素容量を必要とする。
+/// 不透明なGrayは符号化中と完成PNGだけを画像容量として予約する。
 #[test]
-fn gray_pixels_require_storage_before_png_encoding() {
-    let target = budget(png_cost(&[17; 6]));
-    assert!(
-        decode_image_stream_as_png(
+fn gray_png_uses_only_compressed_and_final_storage() {
+    let pixels = [17; 2];
+    let expected = encode_gray8_png(&budget(1024), 2, 1, &pixels).unwrap();
+    let cost = 64 + expected.len() as u64;
+    for capacity in [cost - 1, cost] {
+        let target = budget(capacity);
+        let actual = decode_image_stream_as_png(
             &target,
             b"",
             b"<< /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /FlateDecode >>",
-            &compressed(&[17; 2]),
+            &compressed(&pixels),
             2,
-            1
-        )
-        .is_none()
-    );
-    assert!(matches!(
-        target.check(),
-        Err(ParseError::ResourceLimit {
-            resource: "image storage bytes",
-            ..
-        })
-    ));
+            1,
+        );
+        assert_eq!(actual.as_ref(), (capacity == cost).then_some(&expected));
+        assert_eq!(target.check().is_ok(), capacity == cost);
+    }
 }
 
 /// Indexed展開もpaletteとRGB出力の容量を予約する。
@@ -354,22 +351,23 @@ fn binary_strings_reserve_decoded_length_and_preserve_pdf_semantics() {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(64))]
-    /// RGB借用・Gray展開・Indexed展開を、独立した画素容量とPNG内容のモデルで比較する。
+    /// RGB借用・Gray保持・Indexed展開を、画素容量とPNG内容のモデルで比較する。
     #[test]
     fn color_conversion_storage_preserves_pixels_and_matches_model(
         width in 1usize..9, value in any::<u8>(), count in 1u64..5,
     ) {
         let rgb = vec![value; width * 3];
-        let png = encode_rgb8_png(&budget(1024), width as u32, 1, &rgb).unwrap();
-        let png_cost = 64 + png.len() as u64;
+        let gray = vec![value; width];
+        let rgb_png = encode_rgb8_png(&budget(1024), width as u32, 1, &rgb).unwrap();
+        let gray_png = encode_gray8_png(&budget(1024), width as u32, 1, &gray).unwrap();
         for mode in 0..3 {
-            let (color_space, input, pixels_cost) = match mode {
-                0 => ("/DeviceRGB".to_string(), rgb.clone(), 0),
-                1 => ("/DeviceGray".to_string(), vec![value; width], (width * 3) as u64),
-                _ => (format!("[/Indexed /DeviceRGB 0 <{value:02x}{value:02x}{value:02x}>]"), vec![0; width], 3 + (width * 3) as u64),
+            let (color_space, input, pixels_cost, png) = match mode {
+                0 => ("/DeviceRGB".to_string(), rgb.clone(), 0, &rgb_png),
+                1 => ("/DeviceGray".to_string(), gray.clone(), 0, &gray_png),
+                _ => (format!("[/Indexed /DeviceRGB 0 <{value:02x}{value:02x}{value:02x}>]"), vec![0; width], 3 + (width * 3) as u64, &rgb_png),
             };
             let dict = format!("<< /BitsPerComponent 8 /ColorSpace {color_space} /Filter /FlateDecode >>");
-            let cost = pixels_cost + png_cost;
+            let cost = pixels_cost + 64 + png.len() as u64;
             for capacity in [count * cost - 1, count * cost] {
                 let target = budget(capacity);
                 for pass in 1..=count {

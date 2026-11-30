@@ -80,6 +80,31 @@ fn gray_inverse_resolves_direct_and_indirect_values() {
     }
 }
 
+/// 不透明なGray画像は、色変換したsampleを一成分のPNGとして保持する。
+#[test]
+fn opaque_gray_png_uses_one_channel_with_decoded_samples() {
+    let samples = [0, 85];
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&samples).unwrap();
+    let compressed = encoder.finish().unwrap();
+    for (attributes, bytes) in [
+        ("", samples.as_slice()),
+        ("/Filter /FlateDecode", &compressed),
+    ] {
+        let budget = DecodeBudget::new(&ParseLimits::default());
+        let dictionary = format!(
+            "<< /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Decode [1 0] {attributes} >>"
+        );
+        let png =
+            decode_image_stream_as_png(&budget, b"", dictionary.as_bytes(), bytes, 2, 1).unwrap();
+        assert_eq!(png[25], 0, "{attributes}");
+        assert_eq!(
+            decode_filter0_png_to_rgba(&budget, &png).unwrap().rgba,
+            [255, 255, 255, 255, 170, 170, 170, 255]
+        );
+    }
+}
+
 /// RGBの各pairを独立して写像し、色空間の範囲外だけをclipする。
 #[test]
 fn rgb_decode_maps_each_component() {

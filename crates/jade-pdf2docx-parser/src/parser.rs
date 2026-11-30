@@ -1895,7 +1895,7 @@ struct PngRgbaImage {
     rgba: Vec<u8>,
 }
 
-/// 自前 PNG encoder が出した filter 0 の RGB/RGBA PNG を RGBA8 に戻す。
+/// 自前 PNG encoder が出した filter 0 の Gray/RGB/RGBA PNG を RGBA8 に戻す。
 fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Option<PngRgbaImage> {
     if png.len() < 33 || &png[0..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
@@ -1903,7 +1903,7 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
     let mut cursor = 8usize;
     let mut width = 0u32;
     let mut height = 0u32;
-    let mut color_type = 0u8;
+    let mut color_type = None;
     let mut idat = Vec::new();
     while cursor.checked_add(8)? <= png.len() {
         let length = u32::from_be_bytes(png[cursor..cursor + 4].try_into().ok()?) as usize;
@@ -1923,7 +1923,7 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
                 if png[data_start + 8] != 8 {
                     return None;
                 }
-                color_type = png[data_start + 9];
+                color_type = Some(png[data_start + 9]);
             }
             b"IDAT" => image_png::append(decode_budget, &mut idat, &png[data_start..data_end])?,
             b"IEND" => break,
@@ -1931,7 +1931,8 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
         }
         cursor = data_end + 4;
     }
-    let channels = match color_type {
+    let channels = match color_type? {
+        0 => 1usize,
         2 => 3usize,
         6 => 4usize,
         _ => return None,
@@ -1950,9 +1951,16 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
         if scanlines[start] != 0 {
             return None;
         }
-        for pixel in scanlines[start + 1..start + 1 + row_len].chunks_exact(channels) {
-            rgba.extend_from_slice(&pixel[0..3]);
-            rgba.push(if channels == 4 { pixel[3] } else { 255 });
+        let samples = &scanlines[start + 1..start + 1 + row_len];
+        if channels == 1 {
+            for &gray in samples {
+                rgba.extend_from_slice(&[gray, gray, gray, 255]);
+            }
+        } else {
+            for pixel in samples.chunks_exact(channels) {
+                rgba.extend_from_slice(&pixel[0..3]);
+                rgba.push(if channels == 4 { pixel[3] } else { 255 });
+            }
         }
     }
     Some(PngRgbaImage {
@@ -2315,6 +2323,9 @@ fn decode_single_filter_image(
             decode_budget,
             decoded.get_mut(..pixel_count.checked_mul(components)?)?,
         )?;
+    }
+    if source_mask.is_none() && crate::metadata::is_name(&color_space, b"DeviceGray") {
+        return encode_gray8_png(decode_budget, width, height, decoded.get(..pixel_count)?);
     }
     let rgb = if crate::metadata::array_values(&color_space, 4).is_some() {
         let palette =
@@ -2763,6 +2774,16 @@ fn read_palette_object_bytes(
         decode_budget,
         &object_body_for_number(decode_budget, pdf_bytes, object_number)?,
     )
+}
+
+/// Gray8 の画素列を予算内で一成分の PNG バイト列へ符号化する。
+fn encode_gray8_png(
+    decode_budget: &DecodeBudget,
+    width: u32,
+    height: u32,
+    gray: &[u8],
+) -> Option<Vec<u8>> {
+    image_png::encode(decode_budget, width, height, gray, 1, 0)
 }
 
 /// RGB8 の画素列を予算内で PNG バイト列へ符号化する。
