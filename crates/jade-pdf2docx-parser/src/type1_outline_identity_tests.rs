@@ -84,7 +84,7 @@ fn with_input(f: impl FnOnce(&[u8], &mut Plan, &cff::Font<'_>, &opentype::Info<'
     f(&program, &mut plan, &font, &info);
 }
 
-/// 最大63byteのPostScript名へ全256bitを保ち、同じ入力は同じ実fontになる。
+/// Wordで利用できる31文字の名をCFFとname tableへ一貫して出力する。
 #[test]
 fn complete_identity_renames_cff_and_name_tables_deterministically() {
     with_input(|program, plan, font, info| {
@@ -95,7 +95,7 @@ fn complete_identity_renames_cff_and_name_tables_deterministically() {
         assert_eq!(first.family, second.family);
         assert_eq!(first.bytes, second.bytes);
         assert!(first.family.starts_with("JadeT1-"));
-        assert_eq!(first.family.len(), 59);
+        assert_eq!(first.family.len(), 31);
         assert!(
             first.family[7..]
                 .bytes()
@@ -330,14 +330,14 @@ fn changed_output_metadata_never_reuses_the_previous_family() {
 fn identity_storage_is_exact_and_stopped_generation_is_atomic() {
     with_input(|program, plan, font, info| {
         let source = Source { program, plan };
-        for limit in [59, 58] {
+        for limit in [31, 30] {
             let budget = DecodeBudget::new(&ParseLimits {
                 max_total_embedded_font_bytes: limit,
                 ..Default::default()
             });
             assert_eq!(
                 derive(&budget, &source, font, info, &[]).is_some(),
-                limit == 59
+                limit == 31
             );
         }
         let stopped = DecodeBudget::new(&ParseLimits {
