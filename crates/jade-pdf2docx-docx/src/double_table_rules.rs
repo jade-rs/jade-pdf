@@ -41,8 +41,8 @@ impl DoubleRules {
         table_text: &native_table_text::TableTextSource<'_>,
         graphics: &mut Vec<ParsedGraphicElement>,
     ) -> Self {
-        // 少なくとも反復する三組と、閉じた外枠の交差線二本が必要。
-        if graphics.len() < 8 {
+        // 両端の二重枠、内側の境界一つ、外枠を閉じる交差線二本が必要。
+        if graphics.len() < 7 {
             return Self::default();
         }
         let axes =
@@ -92,7 +92,7 @@ fn axis(bounds: ParsedBounds, vertical: bool) -> Option<(f32, [f32; 2])> {
     }
 }
 
-/// 整数grid上の閉じた表で、すべての平行境界が二本ずつ反復していることを確かめる。
+/// 整数gridの閉じた表で両端の二重罫線を確認し、内側の二重罫線も同じ太さと間隔かを確かめる。
 fn detect(
     parsed: &ParsedDocument,
     page: usize,
@@ -107,20 +107,33 @@ fn detect(
     if !(1. ..=3.).contains(&distance) || span != second_span {
         return None;
     }
-    // 同じ区間を持つ平行線は固定座標の順に並んでいる。
-    let mut outer = [first, second];
+    // 同じ区間を持つ平行線は固定座標の順に並んでいる。離れた単線は別の境界として残す。
+    let mut pair_starts = vec![0usize];
     let mut count = 2;
-    while let Some((a, a_span)) = parallel.next() {
-        let (b, b_span) = parallel.next()?;
-        if span != a_span || span != b_span || a - outer[1] <= 3. || !(1. ..=3.).contains(&(b - a))
-        {
+    let mut previous = second;
+    let mut outer = [first, second];
+    for (fixed, ends) in parallel {
+        if ends != span || fixed <= previous {
             return None;
         }
-        outer = [a, b];
-        count += 2;
+        if fixed - previous <= 3. {
+            if pair_starts.last().is_some_and(|start| start + 2 == count) {
+                return None;
+            }
+            pair_starts.push(count - 1);
+            outer = [previous, fixed];
+        }
+        previous = fixed;
+        count += 1;
     }
-    if count < 6 {
+    // 二重罫線は少なくとも両外枠にあり、その間に独立した境界が必要。
+    if count < 5 || pair_starts.last().is_none_or(|start| start + 2 != count) {
         return None;
+    }
+    // 単線が混じる表では、内側の狭い帯が独立した行かどうかは確定できない。
+    if pair_starts.len() * 2 != count {
+        pair_starts.truncate(1);
+        pair_starts.push(count - 2);
     }
     let mut crosses = graphics.iter().filter_map(|g| axis(g.bounds, !vertical));
     let (cross_start, joins) = crosses.next()?;
@@ -147,15 +160,10 @@ fn detect(
         let Some((fixed, ends)) = axis(normalized_bounds(graphic.bounds), vertical) else {
             continue;
         };
-        let width = graphic.stroke_width;
-        if !fixed.is_finite()
-            || ends.map(f32::round) != span
-            || !(0.25..=1.5).contains(&width)
-            || graphic.dashed
-        {
+        if !fixed.is_finite() || ends.map(f32::round) != span {
             return None;
         }
-        raw.push((fixed, width));
+        raw.push((fixed, graphic.stroke_width, graphic.dashed));
     }
     if raw.len() != count {
         return None;
@@ -164,14 +172,18 @@ fn detect(
     let width = raw[0].1;
     let rail_distance = raw[1].0 - raw[0].0;
     let gap = rail_distance - width;
-    if gap < width * 0.5 || gap > width * 2. {
+    if !(0.25..=1.5).contains(&width) || !(width * 0.5..=width * 2.).contains(&gap) {
         return None;
     }
-    let mut pairs = Vec::with_capacity(count / 2);
-    for (index, rails) in raw.chunks_exact(2).enumerate() {
-        let [(a, wa), (b, wb)] = [rails[0], rails[1]];
+    let mut pairs = Vec::with_capacity(pair_starts.len());
+    for start in pair_starts {
+        let (a, wa, a_dashed) = raw[start];
+        let (b, wb, b_dashed) = raw[start + 1];
         let band = [a, b];
-        if (wa - width).abs() > 0.01
+        if a_dashed
+            || b_dashed
+            || ![wa, wb].iter().all(|w| (0.25..=1.5).contains(w))
+            || (wa - width).abs() > 0.01
             || (wb - width).abs() > 0.01
             || (b - a - rail_distance).abs() > 0.01
         {
@@ -179,10 +191,10 @@ fn detect(
         }
         let a = a.round() as i32;
         let b = b.round() as i32;
-        let keep_second = if index == 0 {
+        let keep_second = if start == 0 {
             joins[0] as i32 == b
         } else {
-            index + 1 == count / 2 && joins[1] as i32 == b
+            start + 2 == count && joins[1] as i32 == b
         };
         let (keep, remove) = if keep_second { (b, a) } else { (a, b) };
         pairs.push(Pair { keep, remove, band });
