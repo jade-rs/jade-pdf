@@ -1,7 +1,11 @@
 //! 左右の縦枠を持たない表でも、横罫線と部分縦罫線の列所有を保持する。
-use jade_pdf2docx_docx::infer_ocr_tables_from_pdf_graphics;
+use jade_pdf2docx_docx::{
+    convert_minimum_pdf_bytes_to_docx_bytes, infer_ocr_tables_from_pdf_graphics,
+};
 use jade_pdf2docx_parser::parse_pdf_bytes;
 use proptest::prelude::*;
+use quick_xml::{Reader, events::Event};
+use std::io::{Cursor, Read};
 #[allow(dead_code)]
 #[path = "../../jade-pdf2docx-parser/tests/support/page_attribute_pdf.rs"]
 mod fixture;
@@ -117,16 +121,86 @@ fn open_sides_keep_all_thirteen_source_columns() {
     );
 }
 
+/// 公開byte変換のWordセル罫線を読み、表の範囲と描かれた辺を区別する。
+fn word_cell_sides() -> Vec<(String, String)> {
+    let docx =
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-open-side-borders.pdf", &source(0, 0, 1))
+            .unwrap();
+    let mut zip = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut xml = String::new();
+    zip.by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let mut reader = Reader::from_str(&xml);
+    let mut inside = false;
+    let mut sides = (String::new(), String::new());
+    let mut cells = Vec::new();
+    loop {
+        match reader.read_event().unwrap() {
+            Event::Start(tag) if tag.name().as_ref() == b"w:tc" => {
+                inside = true;
+                sides = (String::new(), String::new());
+            }
+            Event::Empty(tag)
+                if inside
+                    && [b"w:left".as_slice(), b"w:right".as_slice()]
+                        .contains(&tag.name().as_ref()) =>
+            {
+                let value = tag
+                    .attributes()
+                    .map(Result::unwrap)
+                    .find(|a| a.key.as_ref() == b"w:val")
+                    .unwrap();
+                let value = String::from_utf8(value.value.into_owned()).unwrap();
+                if tag.name().as_ref() == b"w:left" {
+                    sides.0 = value;
+                } else {
+                    sides.1 = value;
+                }
+            }
+            Event::End(tag) if tag.name().as_ref() == b"w:tc" => {
+                inside = false;
+                cells.push(sides.clone());
+            }
+            Event::Eof => return cells,
+            _ => {}
+        }
+    }
+}
+
+/// 復元した左右端や本文内の短い見出し線を、実在しないWordの縦罫線として描かない。
+#[test]
+fn open_side_geometry_does_not_invent_outer_or_body_borders() {
+    let cells = word_cell_sides();
+    assert_eq!(cells.len(), 39);
+    for row in cells.chunks_exact(13) {
+        assert_eq!(row[0].0, "nil");
+        assert_eq!(row[12].1, "nil");
+    }
+    assert_eq!(cells[28], ("nil".into(), "nil".into()));
+    assert_eq!(cells[27], ("single".into(), "nil".into()));
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 平行移動と拡大でも、罫線のない外辺を含む十三列と全数値を保つ。
     #[test]
-    fn open_side_columns_survive_transforms(dx in 0_u8..=20, dy in 0_u8..=20, scale in 1_u8..=2) {
-        let parsed = parse_pdf_bytes("owned-open-side-transform.pdf", &source(dx, dy, scale)).unwrap();
+    fn open_side_columns_survive_transforms(dx in 0_u8..=20, dy in 0_u8..=20, scale in 1_u8..=2, interrupted in any::<bool>()) {
+        let gap = interrupted.then_some((35, 45));
+        let parsed = parse_pdf_bytes("owned-open-side-transform.pdf", &source_with_gap(dx, dy, scale, gap)).unwrap();
         let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
         prop_assert_eq!(tables.len(), 1);
         prop_assert_eq!(tables[0].col_count(), Some(13));
         prop_assert_eq!(tables[0].row_count(), 3);
         prop_assert_eq!(tables[0].rows.iter().flatten().flat_map(|text| text.split_whitespace()).count(), 42);
+    }
+
+    /// 移動・拡大しても、横線をまたぐ中断を原本の列の証拠として採用しない。
+    #[test]
+    fn cross_row_interruptions_remain_unproven_under_transforms(dx in 0_u8..=20, dy in 0_u8..=20, scale in 1_u8..=2) {
+        let parsed = parse_pdf_bytes("owned-open-side-cross-row-transform.pdf", &source_with_gap(dx, dy, scale, Some((145, 155)))).unwrap();
+        let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
+        prop_assert!(!tables.iter().any(|table| table.col_count() == Some(13) && table.row_count() == 3));
     }
 }
