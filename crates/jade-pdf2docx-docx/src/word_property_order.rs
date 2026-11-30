@@ -183,7 +183,6 @@ pub(super) fn apply(
 ) -> Result<(), ConvertError> {
     rewrite_with_sections(&mut package.document, visit_section)?;
     for part in [
-        &mut package.styles,
         &mut package.settings,
         &mut package.numberings,
         &mut package.footnotes,
@@ -362,7 +361,7 @@ impl<F: FnMut(&[u8]) -> Result<(), ConvertError>> Rewriter<'_, F> {
 }
 
 /// 本文の用紙寸法を使わない部品でも同じ書式順を適用する。
-fn rewrite(part: &mut Vec<u8>) -> Result<(), ConvertError> {
+pub(super) fn rewrite(part: &mut Vec<u8>) -> Result<(), ConvertError> {
     rewrite_with_sections(part, |_| Ok(()))
 }
 

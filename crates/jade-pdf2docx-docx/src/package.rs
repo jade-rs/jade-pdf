@@ -20,8 +20,8 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::normal_weight_package::apply(&mut package)?;
     crate::ruby_package::apply(&mut package)?;
     crate::source_chart_package::apply(&mut package.document, chart_drawings)?;
-    preserve_source_script_spacing(&mut package.styles)?;
     crate::word_page_fit::fit(&mut package)?;
+    preserve_source_script_spacing(&mut package.styles)?;
     Ok(package)
 }
 
@@ -36,7 +36,7 @@ fn preserve_source_script_spacing(styles: &mut Vec<u8>) -> Result<(), ConvertErr
         .ok_or_else(|| ConvertError::Pack("missing generated paragraph defaults".into()))?
         + DEFAULT_PROPERTIES.len();
     styles.splice(at..at, DISABLE_SPACING.iter().copied());
-    Ok(())
+    crate::word_property_order::rewrite(styles)
 }
 
 /// Docx オブジェクトをPDF埋め込みfontとともにバイト列へ保存する。
