@@ -8,11 +8,11 @@ fn confirmed_clipped_footer_keeps_its_source_line_height() {
     let (parsed, pages) = source(1, 5, 1, 8., 10.687);
     let plan = extract(&parsed, &pages);
     let layout = SectionProperty::default();
-    for page in 0..5 {
+    for (page, original) in pages.iter().enumerate().take(5) {
         let chrome = plan.page(page);
         let selected = chrome.footer.as_ref().unwrap();
         assert_eq!(selected.edge_distance_twips, 213);
-        assert_eq!(selected.line, pages[page].lines[1]);
+        assert_eq!(selected.line, original.lines[1]);
         let footer = repeated_footer(chrome, &layout).unwrap();
         let xml = String::from_utf8(footer.build()).unwrap();
         assert!(
