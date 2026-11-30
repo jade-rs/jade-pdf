@@ -9,7 +9,9 @@ fn source(bbox: &str, matrix: &str, call: &str) -> Vec<u8> {
         "/Resources << /Font",
         &format!("/Resources << /XObject << /Fm {number} 0 R >> /Font"),
     );
-    objects[7] = page_attribute_pdf::stream("1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <65E5> <0002> <672C> endbfchar");
+    objects[7] = page_attribute_pdf::stream(
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <65E5> <0002> <672C> endbfchar",
+    );
     objects[3] = page_attribute_pdf::stream(&format!(
         "44.5 100 1 40 re f {call} BT /F1 10 Tf 20 120 Td [<0001> -3000 <0002>] TJ ET BT /F2 10 Tf 20 80 Td <0002> Tj ET"
     ));
@@ -23,7 +25,11 @@ fn source(bbox: &str, matrix: &str, call: &str) -> Vec<u8> {
 fn later_disjoint_form_bbox_preserves_ruled_tj_cell_fragments() {
     let pdf = source("0 0 10 10", "1 0 0 1 0 0", "/Fm Do");
     let parsed = crate::parse_pdf_bytes("owned-disjoint-form-rule.pdf", &pdf).unwrap();
-    let header = parsed.text_elements.iter().filter(|t| t.bounds.y0 > 100.).collect::<Vec<_>>();
+    let header = parsed
+        .text_elements
+        .iter()
+        .filter(|t| t.bounds.y0 > 100.)
+        .collect::<Vec<_>>();
     assert_eq!(header.len(), 2);
     assert_eq!(header[0].text, "日");
     assert_eq!(header[1].text, "本");

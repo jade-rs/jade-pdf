@@ -375,6 +375,16 @@ fn scan<'a>(
                 bounds = None;
                 rectangle = None;
             }
+            (b"Do", [Operand::Name(name)]) => {
+                let covered = form_bounds::resolve(
+                    budget,
+                    resolver,
+                    page_resources,
+                    name,
+                    state.matrix,
+                );
+                occlude(output, page, covered);
+            }
             (b"Do" | b"sh", _) => occlude(output, page, None),
             // Optional Contentの可視性は未確認なので、このページの対角線を推測しない。
             (b"BDC", [Operand::Name(name), _])
@@ -494,3 +504,6 @@ mod filled_rules;
 
 #[path = "source_rule_text.rs"]
 mod rule_text;
+
+#[path = "source_form_occlusion_bounds.rs"]
+mod form_bounds;
