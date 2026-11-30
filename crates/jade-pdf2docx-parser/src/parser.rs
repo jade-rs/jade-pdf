@@ -1154,7 +1154,7 @@ fn extract_graphics_and_diagonals_with_resources(
         let (page, stream, end) = if has_page_contents {
             let Some(group) = stroked_rectangles::joined(decode_budget, &streams, stream_index)
             else {
-                return (Vec::new(), Vec::new());
+                return (Vec::new(), Vec::new(), Default::default());
             };
             group
         } else {
