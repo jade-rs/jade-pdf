@@ -66,7 +66,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
     /// 未確認のCID幅を大小に変えても、書字方向の証拠や未知の字幅対応を変えない。
     #[test]
-    fn unijis_mode_is_independent_of_unmapped_CID_widths(default in 0u32..4000,declared in 0u32..4000) {
+    fn unijis_mode_is_independent_of_unmapped_cid_widths(default in 0u32..4000,declared in 0u32..4000) {
         let dictionary=format!("<< /Subtype /Type0 /Encoding /UniJIS-UTF16-H /DescendantFonts [<< /Subtype /CIDFontType2 /DW {default} /W [49 [{declared}]] >>] >>");
         let metrics=read(dictionary.as_bytes(),&Objects::default());
         prop_assert!(metrics.is_horizontal());

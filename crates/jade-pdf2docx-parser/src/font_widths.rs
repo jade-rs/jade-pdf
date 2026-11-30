@@ -9,6 +9,9 @@ use crate::{
 #[path = "standard_bold_widths.rs"]
 mod standard_bold_widths;
 
+#[path = "named_cmap_writing_mode.rs"]
+mod named_cmap_writing_mode;
+
 #[cfg(test)]
 #[path = "font_name_allocation_tests.rs"]
 mod name_allocation_tests;
@@ -57,6 +60,8 @@ pub(crate) struct Metrics {
     type3: bool,
     /// 対応済み水平 composite Font の CID 幅。
     cid: Option<crate::cid_widths::Metrics>,
+    /// 字幅対応とは独立に、標準CMapのWMode=0を確認したか。
+    named_horizontal: bool,
 }
 
 /// glyph 矩形全体の範囲と、末尾の間隔を含む局所 advance。
@@ -152,9 +157,9 @@ impl Metrics {
         Some((bytes, width * size / 1000., code == 32))
     }
 
-    /// simple fontまたは検査済み水平CID経路だけを水平書字と確認する。
+    /// simple font・検査済み水平CIDまたは一意な標準CMap宣言から水平書字を確認する。
     pub(crate) fn is_horizontal(&self) -> bool {
-        self.simple || self.type3 || self.cid.is_some()
+        self.simple || self.type3 || self.cid.is_some() || self.named_horizontal
     }
 
     /// CharProcによるglyph描画を使うFontかを返す。
@@ -185,6 +190,8 @@ impl Metrics {
             budget,
         );
         if subtype.is_some_and(|v| metadata::is_name(v, b"Type0")) {
+            metrics.named_horizontal =
+                named_cmap_writing_mode::unijis_horizontal(&mut resolver, dictionary, budget);
             metrics.cid = crate::cid_widths::Metrics::read_with_source(
                 &mut resolver,
                 dictionary,
