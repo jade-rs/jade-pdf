@@ -8,8 +8,8 @@ use crate::{
     decode::DecodeBudget,
     form_clip::Clip,
     metadata_workspace::try_push,
-    paired_chart_grids,
     resource_resolver::ResourceResolver,
+    source_chart_grid_plan,
     syntax::{Lexer, Token},
     text_draws::Operand,
 };
@@ -540,7 +540,7 @@ fn scan(
 }
 
 /// 軸の罫線だけが並ぶページに新しい図形を足さないため、実データの痕跡を確認する。
-fn has_chart_marks(paths: &[SourceChartPath]) -> bool {
+fn has_chart_marks<'a>(paths: impl IntoIterator<Item = &'a SourceChartPath>) -> bool {
     let mut fills = 0;
     for path in paths {
         // 塗りを使って作った横罫（細い矩形）はデータの棒ではない。
@@ -606,7 +606,8 @@ pub(super) fn collect(
         }
         let lo = graphics.partition_point(|g| g.page < page);
         let hi = graphics.partition_point(|g| g.page <= page);
-        let grids = paired_chart_grids(&graphics[lo..hi], viewport.page.width);
+        let plan = source_chart_grid_plan(&graphics[lo..hi], viewport.page.width, true);
+        let grids = plan.grids;
         if grids.is_empty() {
             continue;
         }
@@ -644,7 +645,17 @@ pub(super) fn collect(
             rgb,
             &mut output,
         )?;
-        if !has_chart_marks(&output[start..]) {
+        let paths = &output[start..];
+        let has_data = if plan.independent_scale_frame.is_some() {
+            grids.iter().all(|grid| {
+                has_chart_marks(paths.iter().filter(|p| {
+                    p.bounds.x0 >= grid.left - 0.005 && p.bounds.x1 <= grid.right + 0.005
+                }))
+            })
+        } else {
+            has_chart_marks(paths)
+        };
+        if !has_data {
             output.truncate(start);
         }
     }

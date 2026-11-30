@@ -2190,7 +2190,13 @@ fn text_lines_with_source_layout<'a>(
             texts.sort_by(text_order);
             let page_width = page_width_for_layout(parsed, page, &texts);
             let chart_layout = (recover_ruby && !has_tables && !has_images)
-                .then(|| source_chart_labels::detect(&graphics, page_width))
+                .then(|| {
+                    let has_chart_vectors = character_spacing
+                        .chart_vectors()
+                        .binary_search_by_key(&page, |path| path.page)
+                        .is_ok();
+                    source_chart_labels::detect(&graphics, page_width, has_chart_vectors)
+                })
                 .flatten()
                 .filter(|_| {
                     parsed
