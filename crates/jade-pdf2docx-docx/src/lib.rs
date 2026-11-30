@@ -83,6 +83,7 @@ mod verified_source_grid_heights;
 mod isolated_source_grid_origin;
 #[cfg(test)]
 mod isolated_source_grid_origin_tests;
+mod source_body_baseline;
 #[cfg(test)]
 mod source_body_baseline_tests;
 mod source_cell_baseline;
@@ -1065,6 +1066,16 @@ fn build_structured_docx_with_image_payloads(
                 page_chrome.page(page.page),
             )
         });
+    if recognized.is_empty() && region_lines.is_empty() && ocr_table.is_none() {
+        let _ = source_body_baseline::apply(
+            &mut docx,
+            parsed,
+            &pages,
+            positioned_tables,
+            &page_chrome,
+            &text_columns_by_page,
+        );
+    }
     Ok(PreparedDocx::new(
         docx,
         document_text_columns
