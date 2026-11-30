@@ -5685,6 +5685,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                 text: table_text,
                 rules: table_rules,
                 graphics: page_graphics,
+                original_graphics: &parsed.graphics,
                 xs: &xs,
                 ys: &ys,
                 texts: &cell_source_texts,

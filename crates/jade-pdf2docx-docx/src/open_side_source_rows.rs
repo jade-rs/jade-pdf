@@ -9,6 +9,8 @@ pub(super) struct Source<'a, 'p> {
     pub(super) rules: &'a body_table_rules::TableRules<'p>,
     /// 対象の連結成分内の原本罫線。
     pub(super) graphics: &'a [ParsedGraphicElement],
+    /// 整数グリッドへ投影する前の罫線。各行の原本ページを照合して使う。
+    pub(super) original_graphics: &'a [ParsedGraphicElement],
     /// 文字から推定していない列位置。
     pub(super) xs: &'a [i32],
     /// 元の物理行の位置。
@@ -157,8 +159,12 @@ fn split(
         }
     }
     let notes = if source.single_spine {
-        let columns =
-            single_spine_row_notes::Columns::from_rules(source.xs, source.ys, source.graphics);
+        let columns = single_spine_row_notes::Columns::from_rules(
+            source.xs,
+            source.ys,
+            source.original_graphics,
+            lines.first()?.first()?.page,
+        );
         single_spine_row_lines::recover(&mut lines, source.xs, columns.as_ref())?
     } else {
         single_spine_row_notes::Verified::default()

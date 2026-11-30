@@ -8,11 +8,12 @@ pub(super) struct Columns {
 }
 
 impl Columns {
-    /// 二つ以上の共通横線と全内部縦線を照合し、文字から列端を推定しない。
+    /// 同じ原本ページの共通横線と全内部縦線を照合し、文字から列端を推定しない。
     pub(super) fn from_rules(
         xs: &[i32],
         ys: &[i32],
         graphics: &[ParsedGraphicElement],
+        page: usize,
     ) -> Option<Self> {
         if !(4..=65).contains(&xs.len())
             || !(3..=257).contains(&ys.len())
@@ -24,7 +25,7 @@ impl Columns {
         }
         let mut edges = vec![Vec::new(); xs.len()];
         let mut levels = BTreeSet::new();
-        for graphic in graphics.iter().filter(|g| finite(g)) {
+        for graphic in graphics.iter().filter(|g| g.page == page && finite(g)) {
             let b = graphic.bounds;
             if b.y0 == b.y1
                 && projects_to(b.x0, xs[0])
@@ -40,7 +41,7 @@ impl Columns {
             return None;
         }
         for index in 1..xs.len() - 1 {
-            for graphic in graphics.iter().filter(|g| finite(g)) {
+            for graphic in graphics.iter().filter(|g| g.page == page && finite(g)) {
                 let b = graphic.bounds;
                 if b.x0 == b.x1
                     && projects_to(b.x0, xs[index])
