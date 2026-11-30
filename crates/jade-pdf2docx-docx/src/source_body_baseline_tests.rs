@@ -261,7 +261,8 @@ proptest! {
         }
         let before=parsed.clone();let (xml,_)=output(&parsed);
         let top=((1000.-(120.*f64::from(scale)+f64::from(dy))-9.6*f64::from(scale))*20.).round() as i32;
-        prop_assert!(xml.contains(&format!("<w:pgMar w:top=\"{top}\"")));
+        let expected_margin=format!("<w:pgMar w:top=\"{top}\"");
+        prop_assert!(xml.contains(&expected_margin));
         prop_assert_eq!(xml.matches("w:lineRule=\"atLeast\"").count(),4);
         prop_assert_eq!(xml.matches(&format!("w:before=\"{}\"",560*scale)).count(),2);
         prop_assert_eq!(xml.matches('日').count(),8);prop_assert_eq!(parsed,before);
