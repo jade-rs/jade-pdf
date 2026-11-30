@@ -1040,6 +1040,10 @@ fn extract_graphics_and_diagonals_with_resources(
     Vec<crate::ParsedSourceDiagonal>,
     source_chart_vectors::Collection,
 ) {
+    let dash_definition = std::cell::OnceCell::new();
+    let rule_objects = std::cell::OnceCell::new();
+    let rule_resources = std::cell::OnceCell::new();
+    let mut rule_resolver = None;
     let mut segments = Vec::new();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
@@ -1081,6 +1085,43 @@ fn extract_graphics_and_diagonals_with_resources(
             stream,
             &mut segments,
             &mut confirmed_white,
+            || *dash_definition.get_or_init(|| graphics_draws::may_define_dash(resource_source)),
+            |page, name| {
+                let objects = rule_objects
+                    .get_or_init(|| crate::object_index::build(decode_budget, resource_source))
+                    .as_ref()?;
+                let resolver = rule_resolver.get_or_insert_with(|| {
+                    crate::resource_resolver::ResourceResolver::new(objects, decode_budget)
+                });
+                let resources = rule_resources
+                    .get_or_init(|| {
+                        decode_budget
+                            .page_resources_from_objects(objects)
+                            .or_else(|| {
+                                let dictionaries = decode_budget.page_dictionaries(resource_source);
+                                let mut pages =
+                                    decode_budget.metadata_vector(dictionaries.len())?;
+                                for dictionary in dictionaries {
+                                    pages.push(
+                                        stroked_rectangles::resources::inherited(
+                                            decode_budget,
+                                            resolver,
+                                            dictionary,
+                                        )
+                                        .flatten(),
+                                    );
+                                }
+                                Some(pages)
+                            })
+                    })
+                    .as_ref()?;
+                graphics_draws::resolve_dash(
+                    decode_budget,
+                    resolver,
+                    resources.get(page).copied().flatten(),
+                    name,
+                )
+            },
         )
         .is_none()
         {

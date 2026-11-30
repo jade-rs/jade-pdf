@@ -467,14 +467,21 @@ impl DecodeBudget {
 
     /// Resource の位置を合成本文へ対応させ、ページ順の配列を累積予約する。
     pub(crate) fn page_resources<'a>(&self, source: &'a [u8]) -> Option<Vec<Option<&'a [u8]>>> {
+        self.pages.borrow().as_ref()?;
+        self.page_resources_from_objects(&crate::object_index::build(self, source)?)
+    }
+
+    /// 既存の object 索引を再利用して有効なページResourceを借用する。
+    pub(crate) fn page_resources_from_objects<'a>(
+        &self,
+        objects: &crate::object_index::Objects<'a>,
+    ) -> Option<Vec<Option<&'a [u8]>>> {
         let pages = self.pages.borrow();
         let pages = pages.as_ref()?;
-        let objects = crate::object_index::build(self, source)?;
         let mut resources = self.metadata_vector(pages.len())?;
         resources.extend(pages.iter().map(|page| {
-            page.resources.and_then(|location| {
-                crate::page_attributes::resource_dictionary(&objects, location)
-            })
+            page.resources
+                .and_then(|location| crate::page_attributes::resource_dictionary(objects, location))
         }));
         Some(resources)
     }
