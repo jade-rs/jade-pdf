@@ -8,7 +8,7 @@ pub(super) fn columns(
     vertical: &[ParsedBounds],
     horizontal: &[ParsedBounds],
 ) -> Option<Vec<i32>> {
-    if seed.len() < 2 || ys.len() < 3 || ys.windows(2).any(|p| p[0] >= p[1]) {
+    if seed.is_empty() || ys.len() < 3 || ys.windows(2).any(|p| p[0] >= p[1]) {
         return None;
     }
     let bottom = *ys.first()? as f32;

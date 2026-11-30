@@ -5385,9 +5385,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
     ys.dedup();
     let unruled_labels =
         partially_ruled_amount_table::matches_frame(&xs, &ys, &vertical, &horizontal);
+    // 本文の区切りが一本でも、見出しの実線で確定できる列を文字クラスタで置き換えない。
+    let single_spine_columns = (xs.len() == 1)
+        .then(|| open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal))
+        .flatten();
     if horizontal_only {
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
-    } else if xs.len() < 2
+    } else if single_spine_columns.is_none()
+        && xs.len() < 2
         && let Some(augmented_xs) =
             synthesize_xs_from_text_columns_and_graphics(parsed, page, &page_graphics)
     {
@@ -5404,7 +5409,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
         ys = augmented_ys;
     }
     xs = graphic_table_outer_edges::augment(&xs, &ys, &vertical, &horizontal);
-    let open_side_columns = open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal);
+    let open_side_columns = single_spine_columns
+        .or_else(|| open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal));
     let has_open_side_columns = open_side_columns.is_some();
     if let Some(columns) = open_side_columns {
         xs = columns;
