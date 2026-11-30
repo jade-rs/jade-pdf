@@ -1,0 +1,201 @@
+{
+  "time_utc": "2026-11-29T20:06:34.353320+00:00",
+  "tree": "11066a2eff8e5ab5ba8480b808bbeb2e683a68d3",
+  "Rust_files": 896,
+  "full_default": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/serial-default-full-v1-Contents-state/receipt.json",
+    "sha256": "ca9cb6dd24754d7b555e034432b0d2045d5518046a6608d9a89d3fb6f119aa1e",
+    "bytes": 461499
+  },
+  "full_default_counts": [
+    3015,
+    0,
+    42
+  ],
+  "required_checks": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/five-local-checks-v1-Contents-state/receipt.json",
+    "sha256": "4875b3abf352b640996a641c2733b058017194912fa03781c7ed8a81924f55b5",
+    "bytes": 6565
+  },
+  "source_archive": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/before-graphics-Contents-state-Green-source-gate-v2-delimited-fixture/receipt.json",
+    "sha256": "e1fec7e1c27b1123350c1969e7b07341e53402f40d8d25529bb101138ec7614a",
+    "bytes": 115709
+  },
+  "source_archive_tar_sha256": "6ed9138b76de144a08d6e78a84d707ab058c563828ed504ec149c5d479922536",
+  "runtime": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/sequential-runtime-v1-Contents-state/receipt.json",
+    "sha256": "dcf9498bda2096f1d1372880b6e8102394f72d85ceff1a3672d34c7d6a06db7d",
+    "bytes": 8194
+  },
+  "known772_inventory": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/known772-change-inventory-v1/receipt.json",
+    "sha256": "3443b0718f5c91d601412fbdbb3aeae38514e6284688a044b8c9b62ff5bb8b7d",
+    "bytes": 58356
+  },
+  "known772_success": 666,
+  "known772_expected_rejections": 106,
+  "known772_changed_outcomes": 12,
+  "known772_unchanged": 760,
+  "known_Q3_changed6": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/known-Q3-changed-products-source-and-render-review-v1/receipt.json",
+    "sha256": "31d2405500e720a2237878c7dbc4e76eb429b01d34e8ad91b896c514017a6c65",
+    "bytes": 9749
+  },
+  "known_JMA_replay": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/known-JMA-Contents-state-native-and-two-browsers-v1/receipt.json",
+    "sha256": "d43acd070560d39c8c77c3a227e8408e83e130cbe601ea4673833aace70f400f",
+    "bytes": 12664
+  },
+  "known784_total_success": 673,
+  "known784_total_rejections": 111,
+  "W3C_known12": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/W3C-known-two-sources-six-each-v1-Contents-state/receipt.json",
+    "sha256": "649bd211b4e002e11ab72fed5ca554b3674fcbcd5c2ea5d67079b075a69632d3",
+    "bytes": 24800
+  },
+  "changed_unique_DOCX_including_Q3_and_JMA": 9,
+  "old_and_current_unique_DOCX_rendered": 18,
+  "all112_rendered_pages_reviewed_directly_or_exact_bytes_inherited": true,
+  "main_and_JMA_visual_review": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/all96-rendered-pages-source-and-visual-review-v1/receipt.json",
+    "sha256": "7fb0d6f95a45dcd1fb6d7f745e79c02fc07f1a451382362cf76c11f064eea6e1",
+    "bytes": 113736
+  },
+  "rendered_original_glyph_proofs": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/current-Contents-state-rendered-source-glyph-proof-v1/receipt.json",
+    "sha256": "89049a0bab232f8092ae8976351b120dc4c0f21285a1f6cbb4dee921fa513988",
+    "bytes": 810555
+  },
+  "fresh_NAOJ44_and_JMA121_audits": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/frozen-NAOJ44-and-JMA121-known-source-audits-v1/receipt.json",
+    "sha256": "33a34bb4c0076acd1188dd04e8c3e75f6cd6e2b1c530217d0f98db45a251cfa3",
+    "bytes": 252672
+  },
+  "NAOJ_same_original44_parent_score": {
+    "PASS": 23,
+    "FAIL": 21
+  },
+  "NAOJ_same_original44_current_score": {
+    "PASS": 39,
+    "FAIL": 5
+  },
+  "NAOJ_coarse_semantic_pairs_NOT_individual_source_cell_geometry": true,
+  "JMA_original121_current": {
+    "PASS": 48,
+    "FAIL": 66,
+    "HELD": 7
+  },
+  "CPI_original107_and_Q3_original161_scores_NOT_promoted": true,
+  "JMA_native_IR_original_rule_comparison": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/known-JMA-Contents-state-geometry-comparison-v1/receipt.json",
+    "sha256": "c3d382f1a7997e303437f5e618468f31825b6c7bf748f76f398fbe291bdb08dc",
+    "bytes": 30499
+  },
+  "verified_manifests": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main131/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main131-qualification/local772-manifest-as-of-201f92f-v1.json",
+      "sha256": "14bc8de5cedc819b6bead6417e1968cb96393eeccceb1f7fcf9306d0ecc4b65d",
+      "bytes": 1751961,
+      "entries_rehashed": 4885
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/local772-manifest-as-of-5064e87-v1.json",
+      "sha256": "046fb19824ff6479d763c8a7879366e1c26d98663e2dbcc357efa8068ad61b42",
+      "bytes": 969492,
+      "entries_rehashed": 2640
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/local772-manifest-as-of-8f23d9e-v2.json",
+      "sha256": "0481b066d970d1c1425c1cb3a78daa6a5afcb107f52de076c0590830fedba5e5",
+      "bytes": 1846001,
+      "entries_rehashed": 5036
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main134/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main134-qualification/local772-manifest-as-of-b26f21d-v2.json",
+      "sha256": "a8461c68dd338353546835b4e61a3b7501313affa38e05c4c28bb1e2cc675dcd",
+      "bytes": 1878980,
+      "entries_rehashed": 5213
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap-main134/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-main134-qualification/local772-manifest-as-of-3707529-v2.json",
+      "sha256": "7f57779ccec77d2a2aff71de4d90e1ca711f9125a4bf93bbc2df681a7ea5cf15",
+      "bytes": 1069845,
+      "entries_rehashed": 2845
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/local772-manifest-as-of-707b294-v1.json",
+      "sha256": "4fcb3ab62910dc3059f2c2576bf43d268893a36475d50ef63a6948aa5abd2f0b",
+      "bytes": 4753489,
+      "entries_rehashed": 13271
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main135/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main135-qualification/local772-manifest-as-of-0cb8175-v1.json",
+      "sha256": "c31abb7e0ac2c80e547bd9d57ab26565c62626f92b9daa80cd0e1976b53cb31d",
+      "bytes": 1123303,
+      "entries_rehashed": 3047
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap-main135/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-main135-qualification/local772-manifest-as-of-9f48194-v1.json",
+      "sha256": "ab3d52a9a588182293f6c13c7ec0f8210f7a5c59a86bc1dab6f1485ad7a8c01c",
+      "bytes": 1125088,
+      "entries_rehashed": 3021
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases-main135/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-main135-qualification/local772-manifest-as-of-d17693a-v1.json",
+      "sha256": "3fda8c88fadce4cc4bf51f63b22897d599ee51eddbf2b10b7648edc89271731d",
+      "bytes": 1363893,
+      "entries_rehashed": 3583
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases-main135/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-main135-qualification/new-JMA-Tokai-weather-202610-before-any-product-v1/first-original121-manifest-v1.json",
+      "sha256": "a2ad2cf4c24371391f0d8983448c36db849b1a5a4c1b0fd9761c795a46c9547b",
+      "bytes": 37376,
+      "entries_rehashed": 92
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/local772-manifest-as-of-5abd577-v1.json",
+      "sha256": "19156783c91f6ee73fdcd42f95e44d0d93f5f59b5df546848e27048925b81391",
+      "bytes": 2195857,
+      "entries_rehashed": 5989
+    }
+  ],
+  "unique_inherited_files_rehashed": 46548,
+  "genuine_Red": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/graphics-Contents-state-Red-v1-receipt.json",
+    "sha256": "c425e7e27c6cd08176c0695b3d20b3b890cd45cb8b54aa10247750a2a93f2c60",
+    "bytes": 230657
+  },
+  "Green": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/graphics-Contents-state-Green-v2-delimited-fixture-receipt.json",
+    "sha256": "81ae5f3947d74474365240f7a72b595a1cb6dea31634d836cfc9b31744b3ed33",
+    "bytes": 230633
+  },
+  "failed_first_Green_1_old_undelimited_owned_fixture_retained": true,
+  "local_component_validation_complete": true,
+  "manifest": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/local784-manifest-as-of-836004c-v1.json",
+    "sha256": "f4afa09410674405aed834aa1a111e38f026040cd391a2e96fc539b058c8feb4",
+    "bytes": 1596671
+  },
+  "manifest_files": 4369,
+  "no_new_tracked_PDF_font_dependency_or_public_API": true,
+  "remote_exact_head16_and_latest_main16_still_required": true,
+  "remaining_failures": [
+    "Compound filled subpaths still lose25 original JMA atomic rules",
+    "JMA overview/chart/range tables, emphasis, origins and3-to-4 pages",
+    "NAOJ phase marks, merged headers, dimensions, extra variation selector and numeric wrapping",
+    "CPI missing119 original characters, graphs and12-to-16 pages",
+    "Q3 missing graph bars/axes and2-to-4 pages",
+    "Existing Kanpo52 and owned0.05pt gates remain unmet"
+  ],
+  "Microsoft_Word_verified": false,
+  "whole_document_accepted": false,
+  "production_ready": false,
+  "validated_Rust_source_head": "836004cb9659eaba7c31c1a4f18ad973ee8232ab",
+  "local_seal": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-filled-rule-tables/jade-pdf/corpus/wasm-runtime/source-filled-rule-tables-qualification/final-local-evidence-as-of-836004c-v1/receipt.json",
+    "sha256": "d98081bc293eb2ce5170584e883fa602ed33415c5a72be5ab5ef118bd356fe0b"
+  },
+  "publication_scope": "Stacked on PR140. Documentation-only commit must bind all896 Rust files to the qualified source; exact remote-head16 and latest-main16 gates still required."
+}

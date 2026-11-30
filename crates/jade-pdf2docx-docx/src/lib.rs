@@ -83,6 +83,7 @@ mod source_tagged_header_tests;
 mod source_typography_tests;
 mod split_body_row_tabs;
 mod table_opening;
+mod table_page_frame;
 mod tagged_table_headers;
 mod text_grid_cell_styles;
 #[cfg(test)]
@@ -180,6 +181,9 @@ pub const DEFAULT_AUTO_OCR_MIN_TEXT_CHARS_PER_PAGE: usize = 8;
 const TABLE_RULE_JOIN_TOLERANCE_PT: i32 = 3;
 /// 緩い罫線成分へ結合する隙間の上限（pt）。
 const GRAPHIC_COMPONENT_JOIN_TOLERANCE_PT: f32 = 2.0;
+
+/// 子表の範囲と区別できるために必要な親表の面積倍率。
+const MIN_NESTED_PARENT_AREA_RATIO: f32 = 1.2;
 
 /// 1 列でも本文幅の罫線ボックスとして表扱いする最小幅。
 const WIDE_SINGLE_COLUMN_TABLE_MIN_WIDTH_PT: f32 = 180.0;
@@ -2326,7 +2330,7 @@ fn text_lines_with_source_layout<'a>(
                     }
                 } else if !tables
                     .iter()
-                    .any(|table| text_element_is_in_table(parsed, text, table))
+                    .any(|table| text_element_is_in_table(text, table))
                 {
                     texts.push(text);
                 }
@@ -2527,12 +2531,8 @@ fn page_width_for_layout(
         })
 }
 
-/// 同じ表示座標系で、文字の中心が推定表の矩形内にあるか判定する。
-fn text_element_is_in_table(
-    _parsed: &ParsedDocument,
-    text: &ParsedTextElement,
-    table: &PositionedTable,
-) -> bool {
+/// 同じ表示座標系で、推定表が本文から引き取る文字か判定する。
+fn text_element_is_in_table(text: &ParsedTextElement, table: &PositionedTable) -> bool {
     #[cfg(test)]
     page_body_layout_tests::record_table_visit();
     if text.page != table.page {
@@ -2540,10 +2540,25 @@ fn text_element_is_in_table(
     }
     let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
     let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
-    center_x >= table.bounds.x0 - 1.0
+    let inside = center_x >= table.bounds.x0 - 1.0
         && center_x <= table.bounds.x1 + 1.0
         && center_y >= table.bounds.y0 - 1.0
-        && center_y <= table.bounds.y1 + 1.0
+        && center_y <= table.bounds.y1 + 1.0;
+    // 子表だけを包む空の外枠は、実際に出力する子表の範囲だけを引き取る。
+    if inside
+        && !table.nested_tables.is_empty()
+        && let [row] = table.table.rows.as_slice()
+        && let [label] = row.as_slice()
+        && label.trim().is_empty()
+        && table.source_cell_runs.is_empty()
+        && table.native_cells.iter().flatten().all(Option::is_none)
+    {
+        return table
+            .nested_tables
+            .iter()
+            .any(|child| text_element_is_in_table(text, child));
+    }
+    inside
 }
 
 /// 指定 page の高さを返す。
@@ -4914,7 +4929,9 @@ fn infer_positioned_tables_for_page(
                 return vec![best_text_table];
             }
         }
-        return attach_nested_positioned_tables(graphic_tables);
+        let mut tables = attach_nested_positioned_tables(graphic_tables);
+        table_page_frame::resolve_overlapping_frame(table_text, page, &mut tables);
+        return tables;
     }
     let ordinary = if dense_body_columns {
         None
@@ -4997,7 +5014,7 @@ fn table_bounds_contain_nested_candidate(parent: ParsedBounds, child: ParsedBoun
     let child = normalized_bounds(child);
     let parent_area = table_bounds_area(parent);
     let child_area = table_bounds_area(child);
-    if child_area <= 0.0 || parent_area <= child_area * 1.2 {
+    if child_area <= 0.0 || parent_area <= child_area * MIN_NESTED_PARENT_AREA_RATIO {
         return false;
     }
     let center_x = (child.x0 + child.x1) / 2.0;

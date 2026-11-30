@@ -45,7 +45,7 @@ impl Plan {
 pub fn docx_quality_report(parsed: &ParsedDocument) -> QualityReport {
     let mut report = parsed.quality.clone();
     for page in &parsed.pages {
-        if crate::parsed_page_size_twips(page).is_some_and(|(w, h)| w.max(h) > MAX_TWIPS) {
+        if is_oversized(page) {
             let issue = QualityIssue::PageResizedForWord {
                 page: page.page_number,
             };
@@ -55,6 +55,11 @@ pub fn docx_quality_report(parsed: &ParsedDocument) -> QualityReport {
         }
     }
     report
+}
+
+/// 原本ページがWordの1ページに原寸で収まらないか調べる。
+pub(super) fn is_oversized(page: &crate::ParsedPage) -> bool {
+    crate::parsed_page_size_twips(page).is_some_and(|(w, h)| w.max(h) > MAX_TWIPS)
 }
 
 /// 変換前にWord診断を記録し、strictではレイアウトやOCRを開始せず拒否する。

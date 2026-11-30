@@ -132,9 +132,6 @@ fn split(
     if occupied.len() < 2 {
         return None;
     }
-    if plain_grid && !has_item_columns(&occupied) {
-        return None;
-    }
     let first = occupied[0];
     let count = occupied.iter().map(|cell| cell.lines.len()).max()?;
     let minimum = occupied.iter().map(|cell| cell.lines.len()).min()?;
@@ -149,6 +146,9 @@ fn split(
                         >= structured_line_max_font_size(&cell.lines[1]) * 0.8)
         })
     {
+        return None;
+    }
+    if plain_grid && !has_item_columns(&occupied, minimum) {
         return None;
     }
     let mut edges = vec![first.top];
@@ -273,7 +273,7 @@ fn split(
 }
 
 /// 通常の閉じたセルでは、名称列、数値列、セル内に収まる文字位置を照合する。
-fn has_item_columns(cells: &[&Cell]) -> bool {
+fn has_item_columns(cells: &[&Cell], minimum: usize) -> bool {
     let mut labels = false;
     let mut values = false;
     for cell in cells {
@@ -289,14 +289,81 @@ fn has_item_columns(cells: &[&Cell]) -> bool {
             .iter()
             .filter(|line| native_numeric_alignment::numeric_token(&line.text))
             .count();
-        labels |= numbers == 0;
-        values |= numbers == cell.lines.len();
+        let value_column = numbers == cell.lines.len()
+            || (cell.lines.len() > minimum && has_month_day_values(&cell.lines[1..]));
+        labels |= numbers == 0 && !value_column;
+        values |= value_column;
     }
     labels && values
+}
+
+/// 小さい単位行に続く列の月・日を確認する。独立した二組の数字が実在する場合に限る。
+fn has_month_day_values(lines: &[StructuredTextLine]) -> bool {
+    let mut has_separated_date = false;
+    for line in lines {
+        let mut groups = line.text.split_ascii_whitespace();
+        match (groups.next(), groups.next(), groups.next()) {
+            (Some(month), Some(day), None)
+                if valid_date_component(month, 12) && valid_date_component(day, 31) =>
+            {
+                has_separated_date = true;
+            }
+            (Some(compact), None, None)
+                if (2..=4).contains(&compact.len())
+                    && compact.bytes().all(|b| b.is_ascii_digit())
+                    && (1..compact.len()).any(|i| {
+                        let (month, day) = compact.split_at(i);
+                        valid_date_component(month, 12) && valid_date_component(day, 31)
+                    }) => {}
+            _ => return false,
+        }
+    }
+    has_separated_date
+}
+
+/// ASCIIの一桁か二桁だけを、月・日の範囲と照合する。
+fn valid_date_component(text: &str, limit: u8) -> bool {
+    text.len() <= 2
+        && text.bytes().all(|b| b.is_ascii_digit())
+        && text
+            .parse::<u8>()
+            .is_ok_and(|value| (1..=limit).contains(&value))
 }
 
 /// 単位行を持たない列を先頭の空セルで揃え、本文の各行を一度だけ参照する。
 fn line_at(cell: &Cell, index: usize, count: usize) -> Option<&StructuredTextLine> {
     cell.lines
         .get(index.checked_sub(count.checked_sub(cell.lines.len())?)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 月日が別々に読まれた行と、一緒に読まれた行を同じ列の証拠として使う。
+    #[test]
+    fn month_day_columns_require_all_valid_values_and_one_separated_date() {
+        for (values, expected) in [
+            (["11", "1 12", "1123"], true),
+            (["11", "53", "1123"], false),
+            (["11", "13 12", "1123"], false),
+            (["11", "1 32", "1123"], false),
+            (["11", "1 12 2", "1123"], false),
+            (["11", "1 12", "1300"], false),
+            (["11", "1 12", "元日"], false),
+        ] {
+            let lines = values.map(|text| StructuredTextLine {
+                top_y: 0.,
+                left_x: 0.,
+                right_x: 1.,
+                alignment: ParagraphAlignment::Left,
+                runs: Vec::new(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+                split_from_row: false,
+                text: text.into(),
+            });
+            assert_eq!(has_month_day_values(&lines), expected, "{values:?}");
+        }
+    }
 }

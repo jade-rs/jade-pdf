@@ -192,7 +192,16 @@ pub(crate) fn parse_pdf_with_source_spacing(
                 decode_budget.check()?;
                 (preview, elements)
             } else {
-                let mut preview = page_text.all();
+                // 矩形文字取得は回転前のページ座標を使う。表示幅と高さで照合すると、
+                // 直角回転した長方形ページで本文が欠けて文字indexによる重複回復を妨げる。
+                let mut preview = if matches!(rotation, 90 | 270) {
+                    page.boundaries().bounding().map_or_else(
+                        |_| page_text.all(),
+                        |boundary| page_text.inside_rect(boundary.bounds),
+                    )
+                } else {
+                    page_text.all()
+                };
                 crate::pdfium_printed_hyphens::page(
                     decode_budget,
                     path,

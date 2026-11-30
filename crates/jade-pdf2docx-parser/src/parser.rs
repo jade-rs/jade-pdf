@@ -34,6 +34,10 @@ use crate::{
 #[path = "graphics_budget_tests.rs"]
 mod graphics_budget_tests;
 
+#[cfg(test)]
+#[path = "graphics_contents_state_tests.rs"]
+mod graphics_contents_state_tests;
+
 #[path = "graphics_draws.rs"]
 mod graphics_draws;
 #[path = "graphics_merge.rs"]
@@ -1123,6 +1127,7 @@ fn extract_graphics_and_diagonals_with_resources(
     let mut rule_resolver = None;
     let mut segments = Vec::new();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
+    let has_page_contents = !streams.is_empty();
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
             return (Vec::new(), Vec::new(), Default::default());
@@ -1142,15 +1147,29 @@ fn extract_graphics_and_diagonals_with_resources(
     let mut proof_page = None;
     let mut proof = None;
     let mut offset = 0_usize;
-    for (page, stream) in &streams {
-        if proof_page != Some(*page) {
-            proof_page = Some(*page);
+    let mut stream_index = 0;
+    while stream_index < streams.len() {
+        // Contents配列は一つの本文。既存の共有予算付き結合でbyte境界と描画状態を保つ。
+        // 正式な本文を得られない全stream fallbackは、従来どおり個別に走査する。
+        let (page, stream, end) = if has_page_contents {
+            let Some(group) = stroked_rectangles::joined(decode_budget, &streams, stream_index)
+            else {
+                return (Vec::new(), Vec::new(), Default::default());
+            };
+            group
+        } else {
+            let (page, stream) = &streams[stream_index];
+            (*page, Cow::Borrowed(stream.as_slice()), stream_index + 1)
+        };
+        stream_index = end;
+        if proof_page != Some(page) {
+            proof_page = Some(page);
             proof = None;
             offset = 0;
         }
         let mut confirmed_white = |position| {
             let positions = proof.get_or_insert_with(|| {
-                white_fill_rules::positions(decode_budget, resource_source, *page, &streams)
+                white_fill_rules::positions(decode_budget, resource_source, page, &streams)
             });
             positions
                 .as_ref()
@@ -1158,8 +1177,8 @@ fn extract_graphics_and_diagonals_with_resources(
         };
         if graphics_draws::append_filtered(
             decode_budget,
-            *page,
-            stream,
+            page,
+            &stream,
             &mut segments,
             &mut confirmed_white,
             || {
@@ -4946,8 +4965,9 @@ endstream endobj
 
     #[test]
     fn extract_graphics_from_pdf_bytes_reads_contents_array_in_order() {
+        // streamは連続byte列なので、Sと次の数値を別tokenにする空白も本文へ含める。
         let pdf = pdf_with_contents_array_and_decoy_streams(
-            &[b"0 10 m 100 10 l S", b"20 0 m 20 100 l S"],
+            &[b"0 10 m 100 10 l S\n", b"20 0 m 20 100 l S"],
             b"40 0 m 40 100 l S",
         );
 

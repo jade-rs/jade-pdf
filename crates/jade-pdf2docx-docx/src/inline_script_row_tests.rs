@@ -90,6 +90,57 @@ fn local_script_uses_its_own_column_font_scale() {
     );
 }
 
+/// 全幅の添字と同じ高さへ描かれたゼロ幅アクセントを、原本字形へ戻す。
+#[test]
+fn raised_combining_mark_keeps_its_math_row() {
+    let mut parsed = column_source(false);
+    parsed.text_elements.clear();
+    for (text, left, right, y, size) in [
+        ("12:", 79., 92., 700., 10.),
+        ("NTT", 144., 168.35, 700., 12.),
+        ("−1", 168.35, 179.3, 704.35, 8.4),
+        ("(𝐀", 180., 195., 700., 12.),
+        ("\u{302}", 193., 193., 702.9, 12.),
+        (")", 200., 203., 700., 12.),
+    ] {
+        parsed.text_elements.push(ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+            page: 0,
+            text: text.into(),
+            font_name: Some("OwnedMath".into()),
+            font_size: size,
+            fill_color: None,
+            baseline_y: Some(y),
+            bounds: ParsedBounds {
+                x0: left,
+                x1: right,
+                y0: y - size * 0.2,
+                y1: y + size * 0.8,
+            },
+        });
+    }
+    let read = |parsed: &ParsedDocument| {
+        let page = &text_lines_by_page_from_pdf_text_elements(parsed, &[])[0];
+        page.lines
+            .iter()
+            .find(|line| line.text.contains("NTT"))
+            .unwrap()
+            .text
+            .clone()
+    };
+    let formula = read(&parsed);
+    assert!(
+        formula.contains("−1") && formula.contains('\u{302}'),
+        "{formula:?}"
+    );
+
+    parsed.text_elements[3].font_name = Some("AnotherFace".into());
+    let formula = read(&parsed);
+    assert!(!formula.contains('\u{302}'), "{formula:?}");
+}
+
 use proptest::prelude::*;
 
 proptest! {
