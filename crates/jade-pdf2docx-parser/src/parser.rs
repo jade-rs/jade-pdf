@@ -1192,7 +1192,9 @@ fn extract_text_elements_with_paint_resources(
     let font_names = parse_font_resource_base_fonts(decode_budget, bytes);
     let font_encodings = parse_font_resource_encodings(decode_budget, bytes);
     let font_cmaps = parse_font_resource_tounicode_cmaps(decode_budget, bytes);
-    let page_font_resources = parse_page_font_resources(decode_budget, bytes);
+    let mut type3_rule_pages = Vec::new();
+    let page_font_resources =
+        parse_page_font_resources_with_type3(decode_budget, bytes, &mut type3_rule_pages);
     let cmap = parse_tounicode_cmap(decode_budget, bytes);
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
@@ -1238,8 +1240,10 @@ fn extract_text_elements_with_paint_resources(
             .unwrap_or(&font_cmaps);
         pending.offset = elements.len();
         let page_chart_grids = source_chart_vectors::label_grids_for_page(&chart_grids, page);
-        let type3_fonts = page_resources
-            .and_then(|fonts| fonts.rule_fonts.as_ref())
+        let type3_fonts = type3_rule_pages
+            .binary_search_by_key(&page, |(page, _)| *page)
+            .ok()
+            .map(|index| &type3_rule_pages[index].1)
             .filter(|_| {
                 type3_rules::safe_page_commands(stream)
                     && type3_rules::unambiguous_fonts(decode_budget, resource_source, page)
@@ -1323,8 +1327,18 @@ fn extract_text_elements_with_paint_resources(
     }
 }
 
-/// 各ページの Font 情報を返し、ページ順の結果配列を確保前に予約する。
+/// 通常のFont資源だけを確認する既存のテスト向け入口。
+#[cfg(test)]
 fn parse_page_font_resources(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<PageFontResources> {
+    parse_page_font_resources_with_type3(decode_budget, bytes, &mut Vec::new())
+}
+
+/// ページ順にFont資源を組み、Type3のあるページだけの描画対応を別に積む。
+fn parse_page_font_resources_with_type3(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    type3_rule_pages: &mut Vec<(usize, type3_rules::Fonts)>,
+) -> Vec<PageFontResources> {
     let parser_source = parser_source_with_compressed_objects(decode_budget, bytes);
     let dictionaries = decode_budget.page_dictionaries(&parser_source);
     let Some(mut resources) = decode_budget.metadata_vector(dictionaries.len()) else {
@@ -1359,7 +1373,8 @@ fn parse_page_font_resources(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<
                 .unwrap_or_default(),
             None => inherited_page_font_resource_definitions(decode_budget, &objects, page_object),
         };
-        let page_resources = font_resources_from_definitions(
+        let mut type3_fonts = None;
+        let page_resources = font_local::build_with_type3(
             decode_budget,
             bytes,
             definitions,
@@ -1368,7 +1383,14 @@ fn parse_page_font_resources(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<
             &cmaps,
             &stream_offsets,
             &mut metrics_cache,
+            Some(&mut type3_fonts),
         );
+        if let Some(fonts) = type3_fonts
+            && crate::metadata_workspace::try_push(decode_budget, type3_rule_pages, (page, fonts))
+                .is_none()
+        {
+            return Vec::new();
+        }
         resources.push(page_resources);
     }
     if decode_budget.is_stopped() {

@@ -7,8 +7,6 @@ use super::{
 /// 1ページで有効なfont resource情報。
 #[derive(Debug, Default)]
 pub(super) struct Resources {
-    /// 実際のCharProcから矩形を確認した、同じページの罫線用Type3 font。
-    pub(super) rule_fonts: Option<super::type3_rules::Fonts>,
     /// 同名の別Fontを混同しない、resource固有の生成font選択。
     pub(super) outlines:
         crate::metadata_map::Map<String, std::sync::Arc<super::type1_fonts::Routes>>,
@@ -34,6 +32,32 @@ pub(super) fn build(
     cmaps: &super::font_cmaps::Index,
     stream_offsets: &StreamOffsets,
     metrics_cache: &mut crate::font_metrics_cache::Cache<'_, '_>,
+) -> Resources {
+    build_with_type3(
+        decode_budget,
+        bytes,
+        definitions,
+        base_fonts,
+        encodings,
+        cmaps,
+        stream_offsets,
+        metrics_cache,
+        None,
+    )
+}
+
+/// ページ本文の場合だけ、実際のType3手続きを別の疎なmapへ積む。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn build_with_type3(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    definitions: Vec<PageFontResourceDefinition<'_>>,
+    base_fonts: &font_names::Names,
+    encodings: &font_names::Names,
+    cmaps: &super::font_cmaps::Index,
+    stream_offsets: &StreamOffsets,
+    metrics_cache: &mut crate::font_metrics_cache::Cache<'_, '_>,
+    mut type3_rules: Option<&mut Option<super::type3_rules::Fonts>>,
 ) -> Resources {
     let objects = metrics_cache.objects();
     let mut page_resources = Resources::default();
@@ -74,6 +98,7 @@ pub(super) fn build(
             };
             if let Some(metrics) = metrics {
                 if metrics.is_type3()
+                    && let Some(rule_fonts) = type3_rules.as_deref_mut()
                     && let Some(object) = definition.object_number
                     && let Some(font) = super::type3_rules::font(
                         decode_budget,
@@ -85,9 +110,7 @@ pub(super) fn build(
                         ),
                     )
                 {
-                    let fonts = page_resources
-                        .rule_fonts
-                        .get_or_insert_with(Default::default);
+                    let fonts = rule_fonts.get_or_insert_with(Default::default);
                     crate::metadata_map::save(decode_budget, fonts, name, font);
                 }
                 crate::metadata_map::save(

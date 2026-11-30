@@ -74,7 +74,8 @@ pub(crate) fn parse_pdf_with_source_spacing(
         crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;
         return Ok((parsed, spacing));
     }
-    let needs_type3 = !spacing.type3_rules.is_empty()
+    let needs_rule_ownership = !spacing.type3_rules.is_empty();
+    let needs_type3 = needs_rule_ownership
         || !decode_budget.is_pdf20()
             && parsed.quality.issues.iter().any(|issue| {
                 matches!(
@@ -88,15 +89,23 @@ pub(crate) fn parse_pdf_with_source_spacing(
     // 共有済みの構造metadataを使い、PDF nameのescapeを正規化コピーなしで確認する。
     let needs_weights = !decode_budget.is_pdf20()
         && crate::pdfium_subset_weight::has_stream_name(decode_budget, bytes);
-    let mut tags = if needs_weights {
-        let result =
-            crate::pdfium_font_tags::Tagged::prepare_weights(decode_budget, bytes, needs_type3);
+    let mut tags = if needs_weights || needs_type3 {
+        let result = crate::pdfium_font_tags::Tagged::prepare(
+            decode_budget,
+            bytes,
+            needs_weights,
+            needs_type3,
+            needs_rule_ownership,
+        );
         decode_budget.check()?;
-        result.ok_or_else(|| pdfium_error(path, "subset font tagging failed"))?
-    } else if needs_type3 {
-        let result = crate::pdfium_font_tags::Tagged::prepare(decode_budget, bytes);
-        decode_budget.check()?;
-        result.ok_or_else(|| pdfium_error(path, "Type3 font tagging failed"))?
+        result.ok_or_else(|| {
+            let message = if needs_weights {
+                "subset font tagging failed"
+            } else {
+                "Type3 font tagging failed"
+            };
+            pdfium_error(path, message)
+        })?
     } else {
         crate::pdfium_font_tags::Tagged::default()
     };
@@ -104,7 +113,13 @@ pub(crate) fn parse_pdf_with_source_spacing(
     let pdfium = library::bind(path)?;
     if tags.has_weights() && !tags.confirm_embedded(decode_budget, &pdfium, limits.max_pages)? {
         tags = if needs_type3 {
-            let result = crate::pdfium_font_tags::Tagged::prepare(decode_budget, bytes);
+            let result = crate::pdfium_font_tags::Tagged::prepare(
+                decode_budget,
+                bytes,
+                false,
+                true,
+                needs_rule_ownership,
+            );
             decode_budget.check()?;
             result.ok_or_else(|| pdfium_error(path, "Type3 font tagging failed"))?
         } else {
