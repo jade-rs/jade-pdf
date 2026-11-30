@@ -73,6 +73,9 @@
     "fresh_parent31c_render_pages": 8,
     "fresh_parent31c_changed_page_viewed": 6,
     "fresh_parent31c_other7_PNGs_exact_old_reviewed_images": true,
+    "parent31c_header_inline_tabs": 1,
+    "parent31c_header_tab_position_definitions": 1,
+    "tab_definition_and_inline_elements_NOT_counted_as_two_inline_tabs": true,
     "GSUB_GPOS_header_tab_alignment_NOT_qualified": true
   },
   "known_JMA": {
