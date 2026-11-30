@@ -188,13 +188,12 @@ fn occupied_end(
             {
                 return None;
             }
-            // Courierの等幅を除き、欧文の代替字幅を一字一emで見積もる。
-            glyphs
-                * if style.font_name.as_deref() == Some("Courier") {
-                    0.6
-                } else {
-                    1.0
-                }
+            // 実際にWordへ出す代替familyを判定し、Courier Newには丸めを含む等幅上限を使う。
+            let courier = style
+                .font_name
+                .as_deref()
+                .is_some_and(|name| docx_font_name_from_pdf_font_name(name) == "Courier New");
+            glyphs * if courier { 0.601 } else { 1.0 }
         };
         end += advance * em + glyphs * f64::from(style.source_spacing.unwrap_or(0).max(0));
     }
