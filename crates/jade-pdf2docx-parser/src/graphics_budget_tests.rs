@@ -107,6 +107,26 @@ fn graphics_preserve_verified_dash_gaps_and_restore_state() {
     assert!(!merged[0].dashed);
 }
 
+/// 潜在的なdashの形式だけを探し、文書の移動先では罫線用Resourceを確保しない。
+#[test]
+fn graphics_distinguishes_dash_metadata_from_destination_arrays() {
+    for input in [
+        b"<< /D[[2 2] 0] >>".as_slice(),
+        b"<< /#44 6 0 R >>",
+        b"<< /D % /in a comment\n [6 0 R 7 0 R] >>",
+        b"<< /D[ % /another comment\n [3] 2] >>",
+    ] {
+        assert!(graphics_draws::may_define_dash(input), "{input:?}");
+    }
+    for input in [
+        b"/DeviceGray /Decode [[0 1] 2]".as_slice(),
+        b"<< /S /GoTo /D [67 0 R /FitH 27] >>",
+        b"<< /D (name) >>",
+    ] {
+        assert!(!graphics_draws::may_define_dash(input), "{input:?}");
+    }
+}
+
 /// 区間端がi32上限へ丸められても隣接判定はoverflowしない。
 #[test]
 fn graphics_merge_handles_extreme_endpoints() {
