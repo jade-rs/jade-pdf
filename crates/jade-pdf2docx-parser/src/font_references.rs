@@ -6,7 +6,7 @@ pub(crate) fn named(bytes: &[u8]) -> impl Iterator<Item = (&[u8], u32, u16)> {
     let mut lexer = Lexer { bytes, cursor: 0 };
     let mut depth = 0usize;
     let mut dictionary_start = None;
-    let mut stream_length = None;
+    let mut stream_dictionary = None;
     std::iter::from_fn(move || {
         while let Some((token, span)) = lexer.next_spanned() {
             match token {
@@ -32,17 +32,19 @@ pub(crate) fn named(bytes: &[u8]) -> impl Iterator<Item = (&[u8], u32, u16)> {
                 Token::Close(_) => {
                     depth = depth.saturating_sub(1);
                     if depth == 0 {
-                        stream_length = dictionary_start.take().and_then(|start| {
-                            crate::metadata::value(&bytes[start..span.end], b"Length")
-                                .and_then(|value| integer(value.trim_ascii()))
-                        });
+                        stream_dictionary = dictionary_start.take().map(|start| start..span.end);
                     }
                 }
                 Token::Word(b"stream") if depth == 0 => {
-                    lexer.skip_stream(stream_length.take());
+                    // streamを持たない辞書はLengthを探すために再走査しない。
+                    let length = stream_dictionary
+                        .take()
+                        .and_then(|range| crate::metadata::value(&bytes[range], b"Length"))
+                        .and_then(|value| integer(value.trim_ascii()));
+                    lexer.skip_stream(length);
                 }
                 Token::Word(b"endobj") if depth == 0 => {
-                    stream_length = None;
+                    stream_dictionary = None;
                 }
                 _ => {}
             }
