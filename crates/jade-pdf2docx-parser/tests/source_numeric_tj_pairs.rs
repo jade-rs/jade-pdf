@@ -7,6 +7,15 @@ use proptest::prelude::*;
 
 /// 保存済みPDFや描画fontを追加せず、明示幅の有無と表示原点を制御する所有入力。
 fn source(content: &str, measured: bool, crop: bool) -> Vec<u8> {
+    source_with_attributes(
+        content,
+        measured,
+        if crop { "/CropBox [10 20 500 700]" } else { "" },
+    )
+}
+
+/// 回転や部分切り抜きも正式なpage辞書として組み立て、xrefの位置を保つ。
+fn source_with_attributes(content: &str, measured: bool, attributes: &str) -> Vec<u8> {
     let font = if measured {
         format!(
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths [{}] >>",
@@ -16,12 +25,11 @@ fn source(content: &str, measured: bool, crop: bool) -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /OwnedUnknown /Encoding /WinAnsiEncoding >>"
             .into()
     };
-    let crop = if crop { "/CropBox [10 20 500 700]" } else { "" };
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {crop} /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] {attributes} /Resources << /Font << /F 5 0 R >> >> /Contents 4 0 R >>"
         ),
         format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -136,17 +144,92 @@ fn duplicate_and_modified_owners_are_rejected() {
     let (parsed, proof) = word(draw, true, false);
     let owner = &parsed.text_elements[0];
     assert!(proof.numeric_tj_pair(owner).is_some());
-    for i in 0..5 {
+    for i in 0..8 {
         let mut altered = owner.clone();
         match i {
             0 => altered.text.push('0'),
             1 => altered.bounds.x0 += 0.01,
             2 => altered.baseline_y = Some(599.),
             3 => altered.font_name = Some("Other".into()),
-            _ => altered.page += 1,
+            4 => altered.page += 1,
+            5 => altered.font_size += 0.1,
+            6 => altered.fill_color = Some("FF0000".into()),
+            _ => altered.font_weight = Some(700),
         }
         assert!(proof.numeric_tj_pair(&altered).is_none());
     }
+}
+
+/// 別show命令・不可視描画・回転・切り抜きから、二operandの完全な位置を推定しない。
+#[test]
+fn separate_shows_hidden_rotated_and_clipped_text_have_no_pair_proof() {
+    let draw = "BT /F 8 Tf 20 600 Td [(12) -800 (34)] TJ ET";
+    for (content, attributes) in [
+        ("BT /F 8 Tf 20 600 Td (12) Tj (34) Tj ET".into(), ""),
+        (
+            "BT /F 8 Tf 3 Tr 20 600 Td [(12) -800 (34)] TJ ET".into(),
+            "",
+        ),
+        (format!("q 0 1 -1 0 612 0 cm {draw} Q"), ""),
+        (draw.into(), "/Rotate 90"),
+        (draw.into(), "/Rotate 180"),
+        (draw.into(), "/CropBox [25 20 500 700]"),
+        (format!("q 25 590 100 30 re W n {draw} Q"), ""),
+    ] {
+        let bytes = source_with_attributes(&content, true, attributes);
+        let (parsed, proof) = parse_pdf_bytes_for_word_with_spacing(
+            "owned-unproven-numeric-pair.pdf",
+            &bytes,
+            &ParseOptions::default(),
+        )
+        .unwrap();
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .all(|t| proof.numeric_tj_pair(t).is_none()),
+            "{content}: {attributes}"
+        );
+    }
+}
+
+/// 補助断片も同じ累積確保上限に従い、容量不足を根拠の省略として成功させない。
+#[test]
+fn numeric_pair_storage_obeys_the_shared_metadata_budget() {
+    let bytes = source("BT /F 8 Tf 20 600 Td [(12) -800 (34)] TJ ET", true, false);
+    let parse = |limit| {
+        parse_pdf_bytes_for_word_with_spacing(
+            "owned-numeric-pair-budget.pdf",
+            &bytes,
+            &ParseOptions {
+                limits: jade_pdf2docx_parser::ParseLimits {
+                    max_total_metadata_workspace_bytes: limit,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        )
+    };
+    let mut low = 0;
+    let mut high = jade_pdf2docx_parser::ParseLimits::default().max_total_metadata_workspace_bytes;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if parse(middle).is_ok() {
+            high = middle;
+        } else {
+            low = middle + 1;
+        }
+    }
+    assert!(low > 0);
+    assert!(matches!(
+        parse(low - 1),
+        Err(jade_pdf2docx_parser::ParseError::ResourceLimit {
+            resource: "metadata workspace bytes",
+            ..
+        })
+    ));
+    let (parsed, proof) = parse(low).unwrap();
+    assert!(proof.numeric_tj_pair(&parsed.text_elements[0]).is_some());
 }
 
 proptest! {
