@@ -1,11 +1,12 @@
 //! 水平に分割した原本行を、実段組のない本文で編集可能な行へ戻す。
 use super::*;
+use docx_rs::TabValueType;
 
 /// 後続断片のrun番号と原本の横位置を持つタブ。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Stops {
-    /// (run番号, section原点からの位置) の並び。
-    positions: Vec<(usize, usize)>,
+    /// (run番号, section原点からの位置, 揃え方) の並び。
+    positions: Vec<(usize, usize, TabValueType)>,
     /// 最後の断片の占有右端。
     right: f64,
     /// 折り返しが必要な場合も同じ欄へそろえる、末尾のタブ座標。
@@ -23,12 +24,8 @@ impl Stops {
         let mut stops = self.positions.into_iter().peekable();
         let mut paragraph = Paragraph::new();
         for (index, run) in line.runs.iter().enumerate() {
-            if let Some((_, position)) = stops.next_if(|(run, _)| *run == index) {
-                paragraph = source_cell_tab_stops::add_tab(
-                    paragraph,
-                    position,
-                    docx_rs::TabValueType::Left,
-                );
+            if let Some((_, position, align)) = stops.next_if(|(run, _, _)| *run == index) {
+                paragraph = source_cell_tab_stops::add_tab(paragraph, position, align);
             }
             paragraph = paragraph.add_run(docx_run_from_structured_run(run));
         }
@@ -82,11 +79,19 @@ pub(super) fn combine(
     ) else {
         return blocks.len();
     };
+    let mut right_tabs = algorithm_comment_tabs::positions(blocks, origin, width)
+        .into_iter()
+        .peekable();
     let mut widths = body_tab_font_width::Widths::new(fonts);
     let mut count = 0;
     for index in 0..blocks.len() {
         if count > 0 {
             let (before, rest) = blocks.split_at_mut(index);
+            if let Some((_, position)) = right_tabs.next_if(|(row, _)| *row == index)
+                && merge_right_tab(&mut before[count - 1], &mut rest[0], position)
+            {
+                continue;
+            }
             if merge(
                 &mut before[count - 1],
                 &mut rest[0],
@@ -170,17 +175,52 @@ fn merge(
         right: right_end,
         continuation,
     });
-    stops.positions.push((left.runs.len(), position as usize));
+    stops
+        .positions
+        .push((left.runs.len(), position as usize, TabValueType::Left));
     stops.right = right_end;
     stops.continuation = continuation;
     left.tab_baseline = Some(baseline);
+    append_line(left, right, top_y);
+    true
+}
+
+/// 右注記を行末に置き、さらに別の欄が後ろへ連結されないようにする。
+fn merge_right_tab(
+    left: &mut StructuredBlock,
+    right: &mut StructuredBlock,
+    position: usize,
+) -> bool {
+    let (
+        StructuredBlock::Paragraph {
+            line: left,
+            top_y,
+            tabs: tabs @ None,
+            ..
+        },
+        StructuredBlock::Paragraph { line: right, .. },
+    ) = (left, right)
+    else {
+        return false;
+    };
+    *tabs = Some(Stops {
+        positions: vec![(left.runs.len(), position, TabValueType::Right)],
+        right: f64::from(right.right_x) * 20.,
+        continuation: None,
+    });
+    left.tab_baseline = None;
+    append_line(left, right, top_y);
+    true
+}
+
+/// 断片のテキストと書式を元の順番で連結し、両方を覆う位置を残す。
+fn append_line(left: &mut StructuredTextLine, right: &mut StructuredTextLine, top_y: &mut f32) {
     left.runs.append(&mut right.runs);
     left.text.push_str(&right.text);
     left.right_x = right.right_x;
     left.top_y = left.top_y.max(right.top_y);
     left.alignment = ParagraphAlignment::Left;
     *top_y = left.top_y;
-    true
 }
 
 /// 確定済みの書式から行の占有幅を保守的に見積もり、収まりを確認する。

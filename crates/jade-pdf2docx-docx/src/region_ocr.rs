@@ -183,6 +183,7 @@ pub(super) fn structured_line(
             style: StructuredTextStyle::default(),
         }],
         tab_baseline: None,
+        algorithm_marker_baseline: None,
         split_from_row: false,
         text,
     }

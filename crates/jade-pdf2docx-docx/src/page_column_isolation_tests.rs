@@ -376,6 +376,63 @@ fn fractional_baseline_offsets_keep_split_form_fields_in_one_row() {
     assert!(xml.contains("Field 1") && xml.contains("Field 2"));
 }
 
+/// 本文中に、同じ右端へそろえた疑似コードの注記を置く。
+fn algorithm_comments(comment_baselines: &[f32]) -> ParsedDocument {
+    let mut parsed = staggered_tab_row(&[695.]);
+    let sample = parsed.text_elements.pop().unwrap();
+    let mut add = |text: String, x0, x1, y, baseline| {
+        let mut item = sample.clone();
+        item.text = text;
+        item.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: y,
+            y1: y + 11.,
+        };
+        item.baseline_y = Some(baseline);
+        parsed.text_elements.push(item);
+    };
+    add(
+        "Algorithm 1  Calculate a result for the supplied inputs".into(),
+        48.,
+        550.,
+        720.,
+        720.,
+    );
+    for (index, &offset) in comment_baselines.iter().enumerate() {
+        let y = 690. - index as f32 * 40.;
+        add(format!("{}: Calculate v", index + 1), 48., 146., y, y);
+        add(
+            format!("▷ Note {}", index + 1),
+            418. - index as f32 * 20.,
+            550.,
+            y,
+            y + offset,
+        );
+        add(
+            "Continue the calculation using the previously inspected inputs".into(),
+            66.,
+            534.,
+            y - 20.,
+            y - 20.,
+        );
+    }
+    parsed
+}
+
+/// 同じ基線で右端がそろう複数の注記を、本文と同じ編集可能な行に保つ。
+#[test]
+fn repeated_algorithm_comments_use_right_tabs() {
+    let (xml, _) = package_source(algorithm_comments(&[0., 0., 0., 0.8]));
+    assert_eq!(xml.matches("<w:tab w:val=\"right\"").count(), 3);
+    for number in 1..=4 {
+        assert!(xml.contains(&format!("{number}: Calculate v")));
+        assert!(xml.contains(&format!("▷ Note {number}")));
+    }
+    let (xml, _) = package_source(algorithm_comments(&[0., 0., 0.8]));
+    assert!(!xml.contains("<w:tab w:val=\"right\""));
+}
+
 /// WordでCourier Newを選ぶ原本の別名も、確認済み等幅をタブ配置に使う。
 #[test]
 fn courier_alias_tab_fields_use_the_emitted_word_family_width() {

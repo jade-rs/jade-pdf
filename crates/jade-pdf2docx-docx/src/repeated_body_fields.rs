@@ -186,6 +186,7 @@ mod tests {
                     },
                 }],
                 tab_baseline: split_body_row_tabs::baseline(&[&source]),
+                algorithm_marker_baseline: None,
                 split_from_row: true,
                 text: "source".into(),
             },

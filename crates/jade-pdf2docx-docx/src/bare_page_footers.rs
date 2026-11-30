@@ -239,6 +239,7 @@ mod tests {
                         style: Default::default(),
                     }],
                     tab_baseline: None,
+                    algorithm_marker_baseline: None,
                     split_from_row: false,
                     text: text.clone(),
                 }],

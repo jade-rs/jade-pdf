@@ -293,6 +293,7 @@ mod tests {
             text: runs.iter().map(|run| run.text.as_str()).collect(),
             runs,
             tab_baseline: None,
+            algorithm_marker_baseline: None,
             split_from_row: false,
         };
         (texts, line)
