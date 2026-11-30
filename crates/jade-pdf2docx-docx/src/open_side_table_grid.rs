@@ -271,6 +271,39 @@ mod tests {
         assert_eq!(columns(&[50], &[0, 70, 85, 100], &short, &h), None);
     }
 
+    /// 張り出しの上限は実在する最後の列の半幅で、直後の値を丸めて受理しない。
+    #[test]
+    fn single_spine_bottom_cover_uses_the_measured_half_column_boundary() {
+        let (mut v, mut h) = rules();
+        v[2].y0 = 70.;
+        v[2].y1 = 85.;
+        h[0].x1 = 225.;
+        assert_eq!(
+            columns(&[50], &[0, 70, 85, 100], &v, &h),
+            Some(vec![0, 50, 100, 150, 200])
+        );
+        h[0].x1 = 225.1;
+        assert_eq!(columns(&[50], &[0, 70, 85, 100], &v, &h), None);
+    }
+
+    /// 異なる二つの見出し範囲が同じ下端で覆える場合、いずれかを恣意的に選ばない。
+    #[test]
+    fn conflicting_header_envelopes_are_not_bottom_cover_evidence() {
+        let (mut v, mut h) = rules();
+        v[2].y0 = 70.;
+        v[2].y1 = 85.;
+        h[0].x1 = 220.;
+        for y in [70., 100.] {
+            h.push(ParsedBounds {
+                x0: 0.,
+                y0: y,
+                x1: 210.,
+                y1: y,
+            });
+        }
+        assert_eq!(columns(&[50], &[0, 70, 85, 100], &v, &h), None);
+    }
+
     /// 横線の端点だけでは内部の列境界を発明しない。
     #[test]
     fn horizontal_rules_without_internal_verticals_are_not_proof() {
