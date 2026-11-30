@@ -306,3 +306,35 @@ fn occupied_band_between_repeated_close_rules_stays_editable() {
     assert!(xml.contains(">Narrow</w:t>"));
     assert!(!xml.contains("w:val=\"double\""));
 }
+
+/// 外側だけが二重の表は、内側の単線と同じ二行の表として保つ。
+#[test]
+fn double_outer_rules_and_single_inner_rule_keep_two_rows() {
+    let xml = document_xml(&double_rule_pdf(false, &[180, 260], &[], ""));
+    assert_eq!(xml.matches("<w:tr>").count(), 2);
+    assert_eq!(xml.matches("<w:tc>").count(), 4);
+    assert_eq!(xml.matches("w:val=\"double\" w:sz=\"4\"").count(), 4);
+    assert!(xml.find(">Gamma</w:t>").unwrap() < xml.find(">Beta</w:t>").unwrap());
+}
+
+/// 二重の外枠と一重の内側二辺を持つ表は、両方向とも二行二列に戻す。
+#[test]
+fn mixed_rules_on_both_axes_keep_two_by_two_cells() {
+    let xml = document_xml(&double_rule_pdf(false, &[180, 260], &[60, 300], ""));
+    assert_eq!(xml.matches("<w:tr>").count(), 2);
+    assert_eq!(xml.matches("<w:tc>").count(), 4);
+    assert_eq!(xml.matches("w:val=\"double\" w:sz=\"4\"").count(), 8);
+}
+
+/// 単線が混じる表では、外枠を二重にしても内側の狭い空行を残す。
+#[test]
+fn mixed_outer_rules_keep_an_uncertain_narrow_interior_row() {
+    let xml = document_xml(&double_rule_pdf(
+        false,
+        &[180, 220, 260],
+        &[],
+        "\n60 235 240 .5 re f",
+    ));
+    assert_eq!(xml.matches("<w:tr>").count(), 4);
+    assert_eq!(xml.matches("w:val=\"double\" w:sz=\"4\"").count(), 4);
+}
