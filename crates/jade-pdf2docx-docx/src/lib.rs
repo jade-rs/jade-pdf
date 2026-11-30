@@ -65,6 +65,7 @@ mod positioned_type1;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
+mod single_spine_row_anchors;
 mod single_spine_row_lines;
 mod source_font_weight;
 mod source_grid_selection;

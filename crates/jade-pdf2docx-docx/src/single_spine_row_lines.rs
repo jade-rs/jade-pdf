@@ -26,39 +26,9 @@ fn marker(text: &str) -> bool {
     (1..=2).contains(&number.len()) && number.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// 名称列を根拠にせず、別々の二つ以上の数値列が一致する実測基線を返す。
-fn numeric_baseline(row: &[&ParsedTextElement], xs: &[i32], size: f32) -> Option<f32> {
-    let mut numbers = Vec::new();
-    for e in row.iter().filter(|e| {
-        (e.font_size - size).abs() <= 0.05 && source_numeric_table_pairs::decimal(&e.text)
-    }) {
-        let col = source_numeric_table_pairs::column(e, xs)?;
-        if col != 0 {
-            numbers.push((e.baseline_y?, col));
-        }
-    }
-    numbers.sort_by(|a, b| b.0.total_cmp(&a.0));
-    let mut groups: Vec<(f32, BTreeSet<usize>)> = Vec::new();
-    for (y, col) in numbers {
-        if let Some((baseline, columns)) = groups.last_mut()
-            && (*baseline - y).abs() <= 0.05
-        {
-            columns.insert(col);
-        } else {
-            groups.push((y, BTreeSet::from([col])));
-        }
-    }
-    let mut anchors = groups.iter().filter(|(_, columns)| columns.len() >= 2);
-    let baseline = anchors.next()?.0;
-    anchors.next().is_none().then_some(baseline)
-}
-
 /// 名称または名称と最初の数値列だけの部分行を、一意な独立数値行へ結ぶ。
 fn recover_labels(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32], size: f32) -> Option<()> {
-    let anchors = rows
-        .iter()
-        .map(|row| numeric_baseline(row, xs, size))
-        .collect::<Vec<_>>();
+    let anchors = single_spine_row_anchors::baselines(rows, xs, size);
     let mut moves = Vec::new();
     let mut numeric_targets = BTreeSet::new();
     for (source, row) in rows.iter().enumerate() {
@@ -140,15 +110,6 @@ fn prefix_value(
         })
 }
 
-/// 微小にずれた名称より、確認済み数値列の実測基線を優先する。
-fn row_baseline(row: &[&ParsedTextElement], xs: &[i32], size: f32) -> Option<f32> {
-    numeric_baseline(row, xs, size).or_else(|| {
-        row.iter()
-            .max_by(|a, b| a.font_size.total_cmp(&b.font_size))?
-            .baseline_y
-    })
-}
-
 /// 同じ原本列に一意な通常数値がある小注記だけを復元し、曖昧な帯は従来出力へ戻す。
 pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Option<()> {
     if rows.is_empty() || rows.len() > 512 || rows.iter().any(Vec::is_empty) {
@@ -165,14 +126,17 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
     rows.sort_by(|a, b| native_baseline::line_y(b[0]).total_cmp(&native_baseline::line_y(a[0])));
     inline_script_rows::recover(rows, None);
     rows.retain(|row| !row.is_empty());
-    for row in rows.iter() {
+    let anchors = single_spine_row_anchors::baselines(rows, xs, size);
+    let mut baselines = Vec::with_capacity(rows.len());
+    for (row, anchor) in rows.iter().zip(anchors) {
         let main = row
             .iter()
             .max_by(|a, b| a.font_size.total_cmp(&b.font_size))?;
         if main.font_size < size * 0.95 {
             return None;
         }
-        let baseline = row_baseline(row, xs, size)?;
+        let baseline = anchor.or(main.baseline_y)?;
+        baselines.push(baseline);
         for note in row
             .iter()
             .filter(|e| e.baseline_y.is_some_and(|y| (y - baseline).abs() > 0.05))
@@ -182,7 +146,7 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
             if (col == 0 || left_prefix)
                 && (note.font_size - size).abs() <= 0.05
                 && (note.baseline_y? - baseline).abs() <= 0.25
-                && numeric_baseline(row, xs, size).is_some()
+                && anchor.is_some()
             {
                 continue;
             }
@@ -210,10 +174,11 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
             }
         }
     }
-    rows.sort_by(|a, b| {
-        row_baseline(b, xs, size)
-            .unwrap()
-            .total_cmp(&row_baseline(a, xs, size).unwrap())
-    });
+    let mut ordered = std::mem::take(rows)
+        .into_iter()
+        .zip(baselines)
+        .collect::<Vec<_>>();
+    ordered.sort_by(|a, b| b.1.total_cmp(&a.1));
+    *rows = ordered.into_iter().map(|(row, _)| row).collect();
     Some(())
 }
