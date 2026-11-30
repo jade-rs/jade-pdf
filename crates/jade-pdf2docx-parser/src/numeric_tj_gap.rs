@@ -2,16 +2,26 @@
 
 /// 正方向へ一em以上離れた二つの数値だけを、同一TJ内の自動結合から外す。
 pub(crate) fn separates(left: &str, right: &str, gap: f32, size: f32) -> bool {
+    separates_numeric_atoms(decimal(left), right, gap, size)
+}
+
+/// 蓄積文字列の推測ではなく、結合前の全operandが十進数だった根拠を同じ間隔へ適用する。
+pub(crate) fn separates_numeric_atoms(
+    left_atoms_are_decimal: bool,
+    right: &str,
+    gap: f32,
+    size: f32,
+) -> bool {
     gap.is_finite()
         && size.is_finite()
         && size > 0.
         && gap >= size
-        && decimal(left)
+        && left_atoms_are_decimal
         && decimal(right)
 }
 
 /// 短い十進数・符号・三桁区切りだけを認め、散文やCJKのtrackingを列と推測しない。
-fn decimal(value: &str) -> bool {
+pub(crate) fn decimal(value: &str) -> bool {
     let value = value.trim();
     if value.is_empty() || value.len() > 32 {
         return false;
