@@ -188,3 +188,17 @@ fn signed_type3_rectangles_keep_the_same_editable_table() {
         document_xml(&grid_pdf(false))
     );
 }
+
+/// 辞書とTfが別のescapeで同じ名前を使っても、実際の選択を検出する。
+#[test]
+fn escaped_type3_selections_still_recover_rules() {
+    let mut objects = grid_objects(true, "");
+    objects[2] = objects[2].replace("/Rule 6 0 R", "/Ru#6Ce 6 0 R");
+    let (_, content) = objects[3].split_once("\nstream\n").unwrap();
+    let (content, _) = content.rsplit_once("\nendstream").unwrap();
+    objects[3] = fixture::stream(&content.replace("/Rule 10 Tf", "/Rul#65 10 Tf"));
+    assert_eq!(
+        document_xml(&fixture::pdf(&objects)),
+        document_xml(&grid_pdf(false))
+    );
+}
