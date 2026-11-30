@@ -440,7 +440,7 @@ fn convert_pdf_file_with_check(
     };
 
     let positioned_tables = if request.ocr_table.is_none() {
-        infer_positioned_tables_from_pdf_graphics(&parsed)
+        infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing))
     } else {
         Vec::new()
     };
@@ -550,7 +550,8 @@ fn convert_pdf_bytes_with_check(
     let source_content_removed = visible_source_content::retain(&mut parsed);
     word_page_fit::assess(&mut parsed, options.strict)?;
     check(Stage::Parsed)?;
-    let positioned_tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    let positioned_tables =
+        infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
     let mut request = MinimumPdfToDocxBytesRequest {
         source_pdf_path: source_name,
@@ -4618,6 +4619,14 @@ fn table_border_size_for_pdf_rule(stroke_width: f32) -> usize {
 
 /// PDF から抽出した要素を位置付き `OcrTable` 群へ変換する。
 fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<PositionedTable> {
+    infer_positioned_tables_from_pdf_graphics_with_spacing(parsed, None)
+}
+
+/// 元のType3字形の二重罫線も使い、位置付きの編集可能な表を推定する。
+fn infer_positioned_tables_from_pdf_graphics_with_spacing(
+    parsed: &ParsedDocument,
+    spacing: Option<&SourceCharacterSpacing>,
+) -> Vec<PositionedTable> {
     let table_text = native_table_text::TableTextSource::new(parsed);
     let pages = parsed
         .graphics
@@ -4630,7 +4639,12 @@ fn infer_positioned_tables_from_pdf_graphics(parsed: &ParsedDocument) -> Vec<Pos
         .map(|page| {
             (
                 page,
-                infer_positioned_tables_from_pdf_graphics_page(parsed, page, &table_text),
+                infer_positioned_tables_from_pdf_graphics_page(
+                    parsed,
+                    page,
+                    &table_text,
+                    spacing.map_or(&[], |source| source.type3_double_rules(page)),
+                ),
             )
         })
         .collect::<Vec<_>>();
@@ -4854,6 +4868,7 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     parsed: &ParsedDocument,
     page: usize,
     table_text: &native_table_text::TableTextSource<'_>,
+    type3_pairs: &[[ParsedGraphicElement; 2]],
 ) -> Vec<PositionedTable> {
     let mut page_graphics = table_rule_topology::page(parsed, page);
     if let Some(table) =
@@ -4861,8 +4876,13 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     {
         return vec![table];
     }
-    let double_rules =
-        double_table_rules::DoubleRules::collapse(parsed, page, table_text, &mut page_graphics);
+    let double_rules = double_table_rules::DoubleRules::collapse(
+        parsed,
+        page,
+        table_text,
+        &mut page_graphics,
+        type3_pairs,
+    );
     let strict_components = split_graphics_into_components_with_tolerance(&page_graphics, 0.0);
     let mut table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
     table_rules.doubles = double_rules;

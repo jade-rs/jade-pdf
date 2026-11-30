@@ -797,6 +797,23 @@ fn normalize_elements_to_page_viewports(
         normalize_bounds_for_page(graphic.page, &mut graphic.bounds, viewports)
     });
     let mut spacing = crate::SourceCharacterSpacing::default();
+    for rails in pending.type3_rules.windows(2) {
+        if !rails[0].double_start {
+            continue;
+        }
+        let mut pair = [rails[0].graphic.clone(), rails[1].graphic.clone()];
+        if pair
+            .iter_mut()
+            .all(|rail| normalize_bounds_for_page(rail.page, &mut rail.bounds, viewports))
+            && crate::metadata_workspace::try_push(budget, &mut spacing.type3_double_rules, pair)
+                .is_none()
+        {
+            break;
+        }
+    }
+    spacing
+        .type3_double_rules
+        .sort_unstable_by_key(|pair| pair[0].page);
     #[cfg(not(target_arch = "wasm32"))]
     {
         spacing.type3_rules = pending.type3_rules;

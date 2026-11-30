@@ -40,13 +40,16 @@ impl DoubleRules {
         page: usize,
         table_text: &native_table_text::TableTextSource<'_>,
         graphics: &mut Vec<ParsedGraphicElement>,
+        type3_pairs: &[[ParsedGraphicElement; 2]],
     ) -> Self {
         // 両端の二重枠、内側の境界一つ、外枠を閉じる交差線二本が必要。
-        if graphics.len() < 7 {
+        if graphics.len() < 7 && type3_pairs.is_empty() {
             return Self::default();
         }
-        let axes =
-            [false, true].map(|vertical| detect(parsed, page, graphics, vertical, table_text));
+        let axes = [false, true].map(|vertical| {
+            detect(parsed, page, graphics, vertical, table_text)
+                .or_else(|| detect_type3_pair(page, graphics, vertical, table_text, type3_pairs))
+        });
         if axes.iter().any(Option::is_some) {
             graphics.retain(|graphic| {
                 [false, true].into_iter().all(|vertical| {
@@ -135,23 +138,8 @@ fn detect(
         pair_starts.truncate(1);
         pair_starts.push(count - 2);
     }
-    let mut crosses = graphics.iter().filter_map(|g| axis(g.bounds, !vertical));
-    let (cross_start, joins) = crosses.next()?;
-    let mut cross_end = cross_start;
-    for (fixed, ends) in crosses {
-        if ends != joins {
-            return None;
-        }
-        cross_end = fixed;
-    }
-    // 交差線は両端を閉じ、同じ罫線上で終端する。二重の交差線の外側は最大3pt離れる。
-    if cross_start > span[0]
-        || cross_start < span[0] - 3.
-        || cross_end < span[1]
-        || cross_end > span[1] + 3.
-        || ![first, second].contains(&joins[0])
-        || !outer.contains(&joins[1])
-    {
+    let joins = perpendicular_joins(graphics, vertical, span)?;
+    if ![first, second].contains(&joins[0]) || !outer.contains(&joins[1]) {
         return None;
     }
 
@@ -199,8 +187,114 @@ fn detect(
         let (keep, remove) = if keep_second { (b, a) } else { (a, b) };
         pairs.push(Pair { keep, remove, band });
     }
-    // 原本文字がある狭いセルの可能性を除く。候補帯は固定座標順に走査する。
-    if table_text.nonempty_texts(page).any(|text| {
+    if has_text_between(page, vertical, span, &pairs, table_text) {
+        return None;
+    }
+    Some(AxisRules {
+        span: span.map(|v| v as i32),
+        pairs,
+        size: NonZeroU8::new(table_border_size_for_pdf_rule(width) as u8)?,
+    })
+}
+
+/// 表の外側を閉じる直交線の、共通する二つの終端を確かめる。
+fn perpendicular_joins(
+    graphics: &[ParsedGraphicElement],
+    vertical: bool,
+    span: [f32; 2],
+) -> Option<[f32; 2]> {
+    let mut crosses = graphics.iter().filter_map(|g| axis(g.bounds, !vertical));
+    let (cross_start, joins) = crosses.next()?;
+    let mut cross_end = cross_start;
+    for (fixed, ends) in crosses {
+        if ends != joins {
+            return None;
+        }
+        cross_end = fixed;
+    }
+    // 二重の直交線が元の区間より外側にあっても、3pt以内のものだけを許す。
+    ((span[0] - 3. ..=span[0]).contains(&cross_start)
+        && (span[1]..=span[1] + 3.).contains(&cross_end))
+    .then_some(joins)
+}
+
+/// 一つの字形の二本なら、反復していない表中央の罫線でも同じ境界を描いたことを確認する。
+fn detect_type3_pair(
+    page: usize,
+    graphics: &[ParsedGraphicElement],
+    vertical: bool,
+    table_text: &native_table_text::TableTextSource<'_>,
+    type3_pairs: &[[ParsedGraphicElement; 2]],
+) -> Option<AxisRules> {
+    let mut candidates = type3_pairs.iter().filter_map(|[first, second]| {
+        let (a, first_span) = axis(normalized_bounds(first.bounds), vertical)?;
+        let (b, second_span) = axis(normalized_bounds(second.bounds), vertical)?;
+        let width = first.stroke_width;
+        let gap = (a - b).abs() - width;
+        let span = first_span.map(f32::round);
+        (span == second_span.map(f32::round)
+            && (0.25..=1.5).contains(&width)
+            && (width - second.stroke_width).abs() <= 0.01
+            && (width * 0.5..=width * 2.).contains(&gap))
+        .then_some(([a.min(b), a.max(b)], span, width))
+    });
+    let (band, span, width) = candidates.next()?;
+    let [first, second] = band.map(f32::round);
+    if candidates.next().is_some() || !(1. ..=3.).contains(&(second - first)) {
+        return None;
+    }
+
+    let mut parallel = graphics.iter().filter_map(|g| axis(g.bounds, vertical));
+    let (low, extent) = parallel.next()?;
+    if extent != span || low >= first {
+        return None;
+    }
+    let mut high = low;
+    let mut rail_count = 0;
+    for (fixed, extent) in parallel {
+        if extent != span || (first < fixed && fixed < second) {
+            return None;
+        }
+        rail_count += usize::from(fixed == first || fixed == second);
+        high = fixed;
+    }
+    if rail_count != 2
+        || high <= second
+        || perpendicular_joins(graphics, vertical, span)? != [low, high]
+    {
+        return None;
+    }
+
+    let pair = Pair {
+        keep: first as i32,
+        remove: second as i32,
+        band,
+    };
+    if has_text_between(
+        page,
+        vertical,
+        span,
+        std::slice::from_ref(&pair),
+        table_text,
+    ) {
+        return None;
+    }
+    Some(AxisRules {
+        span: span.map(|v| v as i32),
+        pairs: vec![pair],
+        size: NonZeroU8::new(table_border_size_for_pdf_rule(width) as u8)?,
+    })
+}
+
+/// 原本文字のある狭いセルを保持するため、候補帯と文字範囲の重なりを確認する。
+fn has_text_between(
+    page: usize,
+    vertical: bool,
+    span: [f32; 2],
+    pairs: &[Pair],
+    table_text: &native_table_text::TableTextSource<'_>,
+) -> bool {
+    table_text.nonempty_texts(page).any(|text| {
         let b = normalized_bounds(text.bounds);
         let (lo, hi, start, end) = if vertical {
             (b.x0, b.x1, b.y0, b.y1)
@@ -212,12 +306,5 @@ fn detect(
         }
         let next = pairs.partition_point(|pair| pair.band[1] <= lo);
         pairs.get(next).is_some_and(|pair| pair.band[0] < hi)
-    }) {
-        return None;
-    }
-    Some(AxisRules {
-        span: span.map(|v| v as i32),
-        pairs,
-        size: NonZeroU8::new(table_border_size_for_pdf_rule(width) as u8)?,
     })
 }

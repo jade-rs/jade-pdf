@@ -338,3 +338,37 @@ fn mixed_outer_rules_keep_an_uncertain_narrow_interior_row() {
     assert_eq!(xml.matches("<w:tr>").count(), 4);
     assert_eq!(xml.matches("w:val=\"double\" w:sz=\"4\"").count(), 4);
 }
+
+/// 一つのType3字形だけで中央に二重罫線を描くPDFを組み立てる。
+fn single_type3_rule_pdf(extra: &str) -> Vec<u8> {
+    let mut objects = grid_objects(false, extra);
+    let (_, content) = objects[3].split_once("\nstream\n").unwrap();
+    let (content, _) = content.rsplit_once("\nendstream").unwrap();
+    objects[3] = fixture::stream(&content.replace(
+        "60 220 240 .5 re f",
+        "BT /Rule 10 Tf 1 0 0 1 60 220 Tm (A) Tj ET",
+    ));
+    objects[6] = fixture::stream("24000 0 0 0 24000 150 d1 0 0 24000 50 re 0 100 24000 50 re f");
+    fixture::pdf(&objects)
+}
+
+/// 単独のType3字形が描く二重罫線は、実在する狭い空行と区別する。
+#[test]
+fn single_paired_type3_glyph_is_one_interior_table_boundary() {
+    let xml = document_xml(&single_type3_rule_pdf(""));
+    assert_eq!(xml.matches("<w:tr>").count(), 2);
+    assert_eq!(xml.matches("<w:tc>").count(), 4);
+    assert_eq!(xml.matches("w:val=\"double\" w:sz=\"4\"").count(), 4);
+    assert!(!xml.contains(">A</w:t>"));
+}
+
+/// 同じ字形の二本でも、間に文字がある場合はセルを結合しない。
+#[test]
+fn single_paired_type3_glyph_keeps_an_occupied_narrow_row() {
+    let xml = document_xml(&single_type3_rule_pdf(
+        "\nBT /Text .4 Tf 1 0 0 1 72 220.5 Tm (Narrow) Tj ET",
+    ));
+    assert_eq!(xml.matches("<w:tr>").count(), 3);
+    assert!(xml.contains(">Narrow</w:t>"));
+    assert!(!xml.contains("w:val=\"double\""));
+}
