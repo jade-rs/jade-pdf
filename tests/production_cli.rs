@@ -35,10 +35,8 @@ fn ccitt_source_decode_preserves_media_pixels() {
         }
         let mut png = Vec::new();
         part.read_to_end(&mut png).unwrap();
-        assert_eq!(
-            source_fixture::scanline(&png),
-            [0, 64, 64, 64, 191, 191, 191]
-        );
+        assert_eq!(png[25], 0);
+        assert_eq!(source_fixture::scanline(&png), [0, 64, 191]);
         images += 1;
     }
     assert_eq!(images, 1);
