@@ -61,6 +61,32 @@ fn black_stroked_rectangle_preserves_all_four_source_edges() {
     assert!(parsed.graphics.iter().all(|line| line.stroke_width == 0.25));
 }
 
+/// ページResourceの幅を指定しても、直接のwと同じ枠を描いてq/Qで復元する。
+#[test]
+fn inherited_resource_line_width_matches_direct_rectangle_strokes() {
+    let strokes = "20 30 40 10 re S Q 80 30 40 10 re S";
+    let direct = source(&[&format!("q 1.5 w {strokes}")], "<< >>");
+    let resource = source(
+        &[&format!("q /Wide gs {strokes}")],
+        "<< /ExtGState << /Wide << /L#57 1.5 >> >> >>",
+    );
+    let direct = parse_pdf_bytes("direct-frame-width.pdf", &direct).unwrap();
+    let resource = parse_pdf_bytes("resource-frame-width.pdf", &resource).unwrap();
+    assert_eq!(direct.graphics.len(), 8);
+    assert_eq!(resource.graphics, direct.graphics);
+}
+
+/// 線幅の不正値・重複、および透明な描画からはWordの枠線を作らない。
+#[test]
+fn malformed_or_transparent_width_states_do_not_produce_rectangle_rules() {
+    for entries in ["/LW -1", "/LW true", "/LW 1 /L#57 2", "/LW 1.5 /CA 0"] {
+        let resources = format!("<< /ExtGState << /Wide << {entries} >> >> >>");
+        let pdf = source(&["/Wide gs 20 30 40 10 re S"], &resources);
+        let parsed = parse_pdf_bytes("unknown-frame-width.pdf", &pdf).unwrap();
+        assert!(parsed.graphics.is_empty(), "{entries}");
+    }
+}
+
 /// m/lで組んだ枠は、明示・暗黙の閉鎖とstrokeの組合せを四辺へ戻す。
 #[test]
 fn stroked_line_paths_preserve_the_closing_edge() {

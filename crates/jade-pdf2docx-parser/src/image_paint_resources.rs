@@ -58,21 +58,7 @@ pub(crate) fn state_dictionary<'a>(
     name: &[u8],
 ) -> Option<&'a [u8]> {
     let (states, _) = resolver.resolve(metadata::value(resources?, b"ExtGState")?)?;
-    if !metadata::dictionary_entries_complete(states) {
-        return None;
-    }
-    let mut selected = None;
-    for (key, value) in metadata::entries(states)? {
-        if budget.is_stopped() {
-            return None;
-        }
-        if crate::metadata_names::same_resource_name(key, name) && selected.replace(value).is_some()
-        {
-            return None;
-        }
-    }
-    let (state, _) = resolver.resolve(selected?)?;
-    metadata::dictionary_entries_complete(state).then_some(state)
+    resolver.graphics_state(budget, resources?, states, name)
 }
 
 /// ページ内の名前だけを照合し、未解決・欠落・停止をno-opと見なさない。

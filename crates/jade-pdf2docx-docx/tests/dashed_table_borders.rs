@@ -134,3 +134,27 @@ fn transformed_frame_matches_explicit_vertical_and_horizontal_widths() {
     assert!(expected.contains("<w:top w:val=\"single\" w:sz=\"18\""));
     assert_eq!(convert(transformed), expected);
 }
+
+/// Resource幅で描いた長方形からも、直接指定した表と同じセル・罫線を生成する。
+#[test]
+fn rectangle_resource_width_preserves_the_editable_word_table() {
+    let resources = "/ExtGState << /Wide << /L#57 1.5 >> >>";
+    let strokes_and_text = "72.25 590.25 200 60 re S Q .5 w
+        171.75 590.25 m 171.75 650.25 l S 72.25 620.75 m 272.25 620.75 l S
+        BT /F1 10 Tf 82 633 Td (Alpha) Tj ET BT /F1 10 Tf 82 603 Td (Beta) Tj ET
+        BT /F1 10 Tf 182 603 Td (Control) Tj ET";
+    let convert = |stroke| {
+        let source = support::pdf_builders::pdf_with_page_resources(
+            &format!("q {stroke} {strokes_and_text}"),
+            true,
+            612,
+            792,
+            resources,
+        );
+        document_from_pdf(&source)
+    };
+    let expected = convert("1.5 w");
+    assert_eq!(expected.matches("<w:tc>").count(), 4);
+    assert!(expected.contains("<w:left w:val=\"single\" w:sz=\"12\""));
+    assert_eq!(convert("/Wide gs"), expected);
+}

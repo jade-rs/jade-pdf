@@ -268,6 +268,11 @@ fn scan<'a>(
             }
             _ => {}
         }
+        if let (b"gs", [Operand::Name(name)]) = (word, &args[..count])
+            && let Some(width) = resources::resolved_width(resolver, page_resources, name)
+        {
+            state.width = width;
+        }
         count = 0;
     }
     Some(())
