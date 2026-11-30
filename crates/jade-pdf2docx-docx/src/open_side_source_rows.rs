@@ -1,4 +1,4 @@
-//! 開いた罫線表の小さい幅広単位見出しと、基線が一致する数値本文を別のWord行へ戻す。
+//! 開いた罫線表の幅広単位見出し・疎な数値本文・小注記を、元のWord行へ戻す。
 use super::*;
 
 /// 同じ表候補の罫線・通常本文・確認済み列。保存するPDFや公開IRは増やさない。
@@ -15,6 +15,8 @@ pub(super) struct Source<'a, 'p> {
     pub(super) ys: &'a [i32],
     /// 数値対を含め、直接所有を確認した未加工のセル断片。
     pub(super) texts: &'a [Vec<Vec<ParsedTextElement>>],
+    /// 本文まで通る一本の縦線と見出し実線で、文字推定より先に列を確定した候補。
+    pub(super) single_spine: bool,
 }
 
 /// 一つの物理行から復元したモデルと、同じ座標へ対応するnativeセル。
@@ -27,7 +29,7 @@ struct Split {
     heights: Vec<f32>,
 }
 
-/// 幅広の小さい見出しが原因で通常の同期行分割ができない場合だけ復元する。
+/// 幅広見出し、または本文縦線一本の証拠がある表で、通常分割できない原本行を復元する。
 pub(super) fn refine(table: PositionedTable, source: &Source<'_, '_>) -> PositionedTable {
     if table.source_rule_grid.is_some()
         || !table.nested_tables.is_empty()
@@ -91,7 +93,7 @@ fn split(
         || row.iter().any(|c| {
             c.grid_span != 1
                 || c.vertical_merge.is_some()
-                || c.underlined
+                || c.underlined && !source.single_spine
                 || c.borders
                     .is_none_or(|b| b.diagonal_tl2br.is_some() || b.diagonal_tr2bl.is_some())
         })
@@ -154,6 +156,9 @@ fn split(
             lines.push(vec![element]);
         }
     }
+    if source.single_spine {
+        single_spine_row_lines::recover(&mut lines, source.xs)?;
+    }
     if lines.len() < 3 || lines.len() > 256 {
         return None;
     }
@@ -200,6 +205,9 @@ fn split(
     let mut models = Vec::new();
     let mut texts = Vec::new();
     let mut saw_wide_heading = false;
+    let underlines = source
+        .single_spine
+        .then(|| source.rules.for_underlines(source.graphics));
     for (ri, line) in lines.iter().enumerate() {
         let mut line_texts = vec![Vec::new(); cols];
         let mut groups = (0..cols).map(|i| (i, i + 1)).collect::<Vec<_>>();
@@ -264,6 +272,12 @@ fn split(
             let mut cell = row[left].clone();
             cell.text = text;
             cell.grid_span = right - left;
+            if let Some(rules) = &underlines {
+                cell.underlined = line_texts[left..right]
+                    .iter()
+                    .flatten()
+                    .any(|e| parsed_text_has_underline(e, rules));
+            }
             let mut borders = cell.borders?;
             borders.top &= ri == 0;
             borders.bottom &= ri + 1 == lines.len();
@@ -286,7 +300,7 @@ fn split(
         models.push(output);
         texts.push(line_texts);
     }
-    if !saw_wide_heading {
+    if !saw_wide_heading && !source.single_spine {
         return None;
     }
     let model = DocxTableModel { rows: models };

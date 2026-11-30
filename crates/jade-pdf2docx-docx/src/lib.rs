@@ -65,6 +65,7 @@ mod positioned_type1;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
+mod single_spine_row_lines;
 mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
@@ -5390,6 +5391,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let single_spine_columns = (xs.len() == 1)
         .then(|| open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal))
         .flatten();
+    let has_single_spine_columns = single_spine_columns.is_some();
     if horizontal_only {
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
     } else if single_spine_columns.is_none()
@@ -5684,6 +5686,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                 xs: &xs,
                 ys: &ys,
                 texts: &cell_source_texts,
+                single_spine: has_single_spine_columns,
             },
         );
     }
