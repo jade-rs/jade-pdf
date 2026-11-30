@@ -22,7 +22,8 @@ pub(in crate::parser) fn resolve<'a>(
         let index = keys
             .iter()
             .position(|name| crate::metadata_names::resource_name_order(key, name).is_eq())
-            .or_else(|| crate::syntax::name_is(key, b"LW").then_some(keys.len()))?;
+            .or_else(|| crate::syntax::name_is(key, b"LW").then_some(keys.len()))
+            .or_else(|| crate::syntax::name_is(key, b"LC").then_some(keys.len() + 1))?;
         if seen & (1 << index) != 0 {
             return None;
         }
@@ -30,6 +31,7 @@ pub(in crate::parser) fn resolve<'a>(
         let (value, _) = resolver.resolve(value)?;
         let valid = match index {
             index if index == keys.len() => line_width(value).is_some(),
+            index if index == keys.len() + 1 => line_cap(value).is_some(),
             0 => metadata::is_name(value, b"ExtGState"),
             1 => {
                 opacity = Some(crate::parser::image_draws::resources::alpha(
@@ -126,6 +128,15 @@ fn line_width(value: &[u8]) -> Option<f32> {
     crate::page_attributes::number_value(value).filter(|width| *width >= 0.)
 }
 
+/// 線端形状はPDFの整数指定0（butt）、1（round）、2（square）のいずれかに限る。
+fn line_cap(value: &[u8]) -> Option<u8> {
+    let word = crate::parser::image_draws::resources::keyword(value)?;
+    match std::str::from_utf8(word).ok()?.parse::<i8>().ok()? {
+        cap @ 0..=2 => Some(cap as u8),
+        _ => None,
+    }
+}
+
 /// 不透明度の確認で解決した辞書から明示線幅を取得する。
 pub(in crate::parser) fn resolved_width<'a>(
     resolver: &mut ResourceResolver<'_, 'a>,
@@ -135,4 +146,23 @@ pub(in crate::parser) fn resolved_width<'a>(
     let state = resolver.cached_graphics_state(resources?, name)?;
     let (value, _) = resolver.resolve(metadata::value(state, b"LW")?)?;
     line_width(value)
+}
+
+/// 不透明度の確認で解決した辞書から対角線の幅と線端を一度に取得する。
+pub(in crate::parser) fn resolved_diagonal_style<'a>(
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<(Option<f32>, Option<u8>)> {
+    let state = resolver.cached_graphics_state(resources?, name)?;
+    let mut width = None;
+    let mut cap = None;
+    for (key, value) in metadata::entries(state)? {
+        if crate::syntax::name_is(key, b"LW") {
+            width = line_width(resolver.resolve(value)?.0);
+        } else if crate::syntax::name_is(key, b"LC") {
+            cap = line_cap(resolver.resolve(value)?.0);
+        }
+    }
+    Some((width, cap))
 }

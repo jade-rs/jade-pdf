@@ -76,6 +76,20 @@ fn inherited_resource_line_width_matches_direct_rectangle_strokes() {
     assert_eq!(resource.graphics, direct.graphics);
 }
 
+/// reで閉じた枠では、line capの設定方法にかかわらず同じ四辺と線幅を得る。
+#[test]
+fn resource_line_cap_keeps_closed_rectangle_strokes() {
+    let direct = source(&["2 J 1.5 w 20 30 40 10 re S"], "<< >>");
+    let resource = source(
+        &["/Stroke gs 20 30 40 10 re S"],
+        "<< /ExtGState << /Stroke << /LC 2 /LW 1.5 >> >> >>",
+    );
+    let direct = parse_pdf_bytes("direct-frame-cap.pdf", &direct).unwrap();
+    let resource = parse_pdf_bytes("resource-frame-cap.pdf", &resource).unwrap();
+    assert_eq!(direct.graphics.len(), 4);
+    assert_eq!(resource.graphics, direct.graphics);
+}
+
 /// 線幅の不正値・重複、および透明な描画からはWordの枠線を作らない。
 #[test]
 fn malformed_or_transparent_width_states_do_not_produce_rectangle_rules() {
