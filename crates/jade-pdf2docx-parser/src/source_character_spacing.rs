@@ -2,12 +2,14 @@
 use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_draws::State};
 use std::{cmp::Ordering, ops::Range};
 
-/// Wordへ渡す、正規化後の文字にひも付く原本の字間とフォーム欄の横位置。
+/// Wordへ渡す、正規化後の原本の字間・フォーム欄・描画の根拠。
 #[derive(Default)]
 pub struct SourceCharacterSpacing {
     /// 元ページで罫線として保持したType3 glyphのnative照合根拠。
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) type3_rules: Vec<crate::parser::type3_rules::Recovered>,
+    /// 一つのType3字形から復元した二重罫線。表示座標でページ順に並ぶ。
+    pub(crate) type3_double_rules: Vec<[crate::ParsedGraphicElement; 2]>,
     /// 座標・本文・font順の確認済み要素。該当がなければ確保しない。
     entries: Vec<Entry>,
     /// 原本で表示位置と整列を確認したフォーム欄。
@@ -95,6 +97,17 @@ impl SourceCharacterSpacing {
             )?;
         }
         Some(())
+    }
+
+    /// 指定ページで同じType3字形が描いた二本の罫線を返す。
+    pub fn type3_double_rules(&self, page: usize) -> &[[crate::ParsedGraphicElement; 2]] {
+        let first = self
+            .type3_double_rules
+            .partition_point(|pair| pair[0].page < page);
+        let last = self
+            .type3_double_rules
+            .partition_point(|pair| pair[0].page <= page);
+        &self.type3_double_rules[first..last]
     }
 
     /// Wordへ出力できるグラフの可視ベクターを描画順で返す。

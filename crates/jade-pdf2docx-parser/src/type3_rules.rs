@@ -19,6 +19,8 @@ pub(super) use font_data::{Font, read as font};
 pub(crate) struct Recovered {
     /// Word表検出に渡す軸方向の細線。
     pub(crate) graphic: ParsedGraphicElement,
+    /// 同じ字形から直後に続くもう一本の平行罫線がある。
+    pub(crate) double_start: bool,
     /// PdfiumのFont識別と一致すべき間接object。
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) font: u32,
@@ -83,7 +85,7 @@ impl Font {
                     (y + h).max(first_y + first_h) - bottom,
                 )
             });
-            for [x, y, w, h] in std::iter::once(rule.rect).chain(rule.second) {
+            for (index, [x, y, w, h]) in std::iter::once(rule.rect).chain(rule.second).enumerate() {
                 if !glyph.contains_local_rect([x, y, x + w, y + h]) {
                     return None;
                 }
@@ -111,6 +113,7 @@ impl Font {
                             stroke_width,
                             dashed: false,
                         },
+                        double_start: index == 0 && rule.second.is_some(),
                         #[cfg(not(target_arch = "wasm32"))]
                         font: self.object,
                         #[cfg(not(target_arch = "wasm32"))]
