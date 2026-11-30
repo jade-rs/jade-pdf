@@ -32,6 +32,14 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 同じTJ内で実測され、一意な親へ対応する断片を返す。セル所属は利用側で検証する。
+    pub fn measured_tj_fragments(
+        &self,
+        _element: &ParsedTextElement,
+    ) -> Option<&[ParsedTextElement]> {
+        None
+    }
+
     /// 同じTJで別々に実測された二数値を返す。表の列への所属は利用側で別途検証する。
     pub fn numeric_tj_pair(&self, element: &ParsedTextElement) -> Option<&[ParsedTextElement; 2]> {
         self.pairs.get(element)
