@@ -10,4 +10,4 @@
 
 「食料品」から「その他」までの原本の相対原点差37.080002ptに対し、旧出力21pt、新出力37.05ptとなった。相対差の誤差は16.080002ptから0.030002ptへ減ったが、原本goldに新しい合格項目を足したとは扱わない。新しい「その他」の絶対X誤差は7.71～8.19pt、baseline誤差は25.591044ptあり、元の0.5ptを満たさない。原本5ページから出力8ページへの増加、罫線・結合見出し・列・グラフ・実際の太字paintも未解決である。全328項目を再採点せず、最初の原本・出力・gold・点数・許容差・失敗は保持する。Microsoft Word表示、文書全体とproduction readinessは未検証・未達のままである。
 
-実装コード・外部font・外部PDFを参照元からコピーしていない。所有fontのテストはメモリ内で生成し、原本font・追加出力・検証ログ・固定実行体はignoredの検証領域に置く。対応するhashと残る検査は`corpus/validation-unaffected-layout-font-tabs.json`に記録する。
+参照したkanpo-parser/kanpo-docxの実装コードはコピーせず、外部font・外部PDFをtrackedのfixtureへ追加していない。所有fontのテストはメモリ内で生成し、原本font・追加出力・検証ログ・固定実行体はignoredの検証領域に置く。対応するhashと残る検査は`corpus/validation-unaffected-layout-font-tabs.json`に記録する。
