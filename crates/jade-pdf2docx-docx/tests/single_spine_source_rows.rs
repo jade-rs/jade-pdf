@@ -43,6 +43,18 @@ fn source_with_prefix(
     ambiguous: bool,
     prefix_delta: Option<f32>,
 ) -> Vec<u8> {
+    source_with_sparse_label(transform, flags, label_delta, ambiguous, prefix_delta, None)
+}
+
+/// 独立した名称・一数値・微小にずれた訳語を、別々の原本命令として描く。
+fn source_with_sparse_label(
+    transform: (u8, u8, u8),
+    flags: (bool, bool, bool, bool),
+    label_delta: Option<f32>,
+    ambiguous: bool,
+    prefix_delta: Option<f32>,
+    sparse_label: Option<(f32, f32)>,
+) -> Vec<u8> {
     let (dx, dy, scale) = transform;
     let (sparse, note, underline, spine) = flags;
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
@@ -59,8 +71,17 @@ fn source_with_prefix(
         }
     }
     if sparse {
-        content
-            .push_str("BT /F 8 Tf 12 115 Td [(Z) -750 (99)] TJ ET BT /F 8 Tf 12 40 Td (C) Tj ET ");
+        if let Some((delta, shift)) = sparse_label {
+            content.push_str(&format!(
+                "BT /F 8 Tf 12 115 Td (Z) Tj ET BT /F 8 Tf {} 115 Td (99) Tj ET BT /F 8 Tf 16 {} Td (m) Tj ET ",
+                22. + shift, 115. + delta,
+            ));
+            content.push_str("BT /F 8 Tf 12 40 Td (C) Tj ET ");
+        } else {
+            content.push_str(
+                "BT /F 8 Tf 12 115 Td [(Z) -750 (99)] TJ ET BT /F 8 Tf 12 40 Td (C) Tj ET ",
+            );
+        }
     }
     for (y, values) in [
         (100, ["Y", "12", "34", "56"]),
@@ -414,6 +435,51 @@ fn distant_or_ambiguous_numeric_prefix_does_not_prove_a_row() {
     }
 }
 
+/// 一数値だけの疎な行でも、複数の独立行と左右端がそろう場合だけ名称を戻す。
+#[test]
+fn sparse_label_offset_uses_independent_edge_witnesses() {
+    for scale in [1, 2] {
+        let result = inspect(&source_with_sparse_label(
+            (0, 0, scale),
+            (true, false, false, true),
+            None,
+            false,
+            None,
+            Some((0.125, 0.)),
+        ));
+        assert_eq!(result.rows.len(), 7);
+        assert_eq!(
+            result
+                .rows
+                .iter()
+                .filter(|r| {
+                    r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>()
+                        == ["Zm", "99", "", ""]
+                })
+                .count(),
+            1
+        );
+    }
+}
+
+/// 同じ列内にあるだけの不整列数値や遠い訳語を、疎な名称行へ結び付けない。
+#[test]
+fn misaligned_or_distant_sparse_labels_do_not_prove_a_row() {
+    for (delta, shift) in [(0.125, 2.), (0.4, 0.)] {
+        let result = inspect(&source_with_sparse_label(
+            (0, 0, 1),
+            (true, false, false, true),
+            None,
+            false,
+            None,
+            Some((delta, shift)),
+        ));
+        assert!(!result.rows.iter().any(|r| {
+            r.cells.iter().map(|c| c.text.as_str()).collect::<Vec<_>>() == ["Zm", "99", "", ""]
+        }));
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 移動・拡大しても、空欄を含む行と元の注記の所属を保つ。
@@ -429,6 +495,14 @@ proptest! {
         let result=inspect(&source_with_prefix((dx,dy,scale),(true,false,false,true),Some(0.125),false,Some(delta)));
         prop_assert_eq!(result.rows.len(),7);
         prop_assert!(result.rows.iter().any(|r|r.cells.iter().map(|c|c.text.as_str()).collect::<Vec<_>>()==["Ym","12","34","56"]));
+    }
+
+    /// 移動・拡大しても、独立した左右端の証拠がある疎な行の空欄を埋めない。
+    #[test]
+    fn sparse_offset_label_survives_transforms(dx in 0u8..=20,dy in 0u8..=20,scale in 1u8..=2){
+        let result=inspect(&source_with_sparse_label((dx,dy,scale),(true,false,false,true),None,false,None,Some((0.125,0.))));
+        prop_assert_eq!(result.rows.len(),7);
+        prop_assert!(result.rows.iter().any(|r|r.cells.iter().map(|c|c.text.as_str()).collect::<Vec<_>>()==["Zm","99","",""]));
     }
 
     /// 原本座標の移動と二倍までの拡大で、名称の微小な基線差を行数へ変えない。
