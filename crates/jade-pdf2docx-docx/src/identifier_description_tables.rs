@@ -109,7 +109,6 @@ pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Option<PositionedTa
     let table = PositionedTable {
         page,
         bounds,
-        allow_top_origin_text_y: false,
         stroke_width: 0.0,
         font_name: None,
         font_embedded: false,
@@ -287,7 +286,7 @@ mod tests {
         let table = infer(&parsed, 0)
             .expect("the unrelated lower note must not reject the verified code table");
         assert_eq!(table.table.row_count(), 6);
-        assert!(!text_element_is_in_table(&parsed, &note, &table));
+        assert!(!text_element_is_in_table(&note, &table));
     }
 
     /// 説明の語間が独立したSDK要素でも、変数の描画断片と区別して空白を保持する。

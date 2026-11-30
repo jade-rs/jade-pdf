@@ -158,7 +158,6 @@ pub(super) fn infer(
             x1: right,
             y1: top,
         },
-        allow_top_origin_text_y: false,
         stroke_width: 0.,
         font_name: None,
         font_embedded: false,

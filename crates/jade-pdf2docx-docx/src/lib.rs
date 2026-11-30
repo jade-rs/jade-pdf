@@ -2161,7 +2161,7 @@ fn text_lines_with_source_layout<'a>(
                     }
                 } else if !tables
                     .iter()
-                    .any(|table| text_element_is_in_table(parsed, text, table))
+                    .any(|table| text_element_is_in_table(text, table))
                 {
                     texts.push(text);
                 }
@@ -2363,11 +2363,7 @@ fn page_width_for_layout(
 }
 
 /// text element が推定表の矩形内にあるか判定する。
-fn text_element_is_in_table(
-    parsed: &ParsedDocument,
-    text: &ParsedTextElement,
-    table: &PositionedTable,
-) -> bool {
+fn text_element_is_in_table(text: &ParsedTextElement, table: &PositionedTable) -> bool {
     #[cfg(test)]
     page_body_layout_tests::record_table_visit();
     if text.page != table.page {
@@ -2375,17 +2371,6 @@ fn text_element_is_in_table(
     }
     let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
     let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
-    if text_center_is_in_table_bounds(center_x, center_y, table) {
-        return true;
-    }
-    table.allow_top_origin_text_y
-        && page_height(parsed, text.page)
-            .map(|height| text_center_is_in_table_bounds(center_x, height - center_y, table))
-            .unwrap_or(false)
-}
-
-/// text center が推定表の矩形内に入るか判定する。
-fn text_center_is_in_table_bounds(center_x: f32, center_y: f32, table: &PositionedTable) -> bool {
     center_x >= table.bounds.x0 - 1.0
         && center_x <= table.bounds.x1 + 1.0
         && center_y >= table.bounds.y0 - 1.0
@@ -3605,8 +3590,6 @@ struct PositionedTable {
     page: usize,
     /// 表推定・本文挿入順の互換矩形。精密なWord寸法はsource_rule_gridを使う。
     bounds: ParsedBounds,
-    /// gridへの原本本文割当で使ったY反転の判断を、本文の除外にもそのまま使う。
-    allow_top_origin_text_y: bool,
     /// 表罫線のおおまかな線幅。
     stroke_width: f32,
     /// 表セルで共通する解決可能な PDF BaseFont 名。
@@ -5182,7 +5165,6 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
     PositionedTable {
         page: table.page,
         bounds: table.bounds,
-        allow_top_origin_text_y: table.allow_top_origin_text_y,
         stroke_width: table.stroke_width,
         font_name: None,
         font_embedded: false,
@@ -5554,9 +5536,6 @@ fn infer_positioned_table_from_graphics_with_table_text(
         text_augmented_columns = augmented_xs != xs;
         xs = augmented_xs;
     }
-    let allow_top_origin_text_y = !horizontal_only
-        && grid_accepts_top_origin_text_y(parsed, page, &ys)
-        && !text_directly_intersects_grid(table_text, page, &xs, &ys);
     if xs.len() < 2
         || ys.len() < 2
         || (!unruled_labels
@@ -5587,27 +5566,19 @@ fn infer_positioned_table_from_graphics_with_table_text(
         let Some(col) = column_index_for_x(center_x, &xs) else {
             continue;
         };
-        let Some((row, _)) =
-            row_index_for_text_y(parsed, page, center_y, &ys, allow_top_origin_text_y)
-        else {
+        let Some(row) = row_index_for_y(center_y, &ys) else {
             continue;
         };
-        let directly_owned = row_index_for_y(center_y, &ys) == Some(row);
         let source_texts = &mut cell_source_texts[row][col];
-        if directly_owned
-            && source_texts.last().is_some_and(|previous| {
-                table_monospace_spacing::between(previous, text)
-                    == Some(table_monospace_spacing::Spacing::Adjacent)
-            })
-        {
+        if source_texts.last().is_some_and(|previous| {
+            table_monospace_spacing::between(previous, text)
+                == Some(table_monospace_spacing::Spacing::Adjacent)
+        }) {
             cells[row][col].push_str(&text.text);
         } else {
             append_cell_fragment(&mut cells[row][col], text.text.trim());
         }
-        // 上原点の互換補正が必要な本文は原本座標の復元に混ぜず、従来出力へ戻す。
-        if directly_owned {
-            source_texts.push(text.clone());
-        }
+        source_texts.push(text.clone());
         cell_underlines[row][col] |= parsed_text_has_underline(text, &underline_graphics);
         let bounds = normalized_bounds(text.bounds);
         cell_text_bounds[row][col] = Some(match cell_text_bounds[row][col] {
@@ -5664,17 +5635,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
             )
         })
         .flatten();
-    let plain_source_grid = !horizontal_only
-        && !text_augmented_columns
-        && modeled_grid.is_none()
-        && !allow_top_origin_text_y;
+    let plain_source_grid = !horizontal_only && !text_augmented_columns && modeled_grid.is_none();
     let docx_table = modeled_grid.filter(|model| model_preserves_grid_cell_texts(model, &cells));
     let table = if let Some(model) = docx_table.as_ref() {
         OcrTable::with_spans(cells, ocr_spans_from_docx_table_model(model, rows, cols))
     } else {
         OcrTable::new(cells)
     };
-    let physical_grid = (!horizontal_only && !text_augmented_columns && !allow_top_origin_text_y)
+    let physical_grid = (!horizontal_only && !text_augmented_columns)
         .then(|| fractional_table_rules::physical_grid(&parsed.graphics, &xs, &ys, Some(page)))
         .flatten();
     let source_row_heights_twips = physical_grid
@@ -5724,7 +5692,6 @@ fn infer_positioned_table_from_graphics_with_table_text(
             x1: *xs.last().expect("xs is not empty") as f32,
             y1: *ys.last().expect("ys is not empty") as f32,
         },
-        allow_top_origin_text_y,
         stroke_width: table_rule_stroke_width(&page_graphics, &xs, &ys),
         font_name,
         font_embedded,
@@ -5769,51 +5736,6 @@ fn infer_positioned_table_from_graphics_with_table_text(
     (!horizontal_only
         || (positioned.docx_table.is_some() && text_grid_ownership::preserves(parsed, &positioned)))
     .then_some(positioned)
-}
-
-/// text bbox が grid 座標へ直接入るか判定する。
-fn text_directly_intersects_grid(
-    table_text: &native_table_text::TableTextSource<'_>,
-    page: usize,
-    xs: &[i32],
-    ys: &[i32],
-) -> bool {
-    table_text.nonempty_texts(page).any(|text| {
-        let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
-        let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
-        column_index_for_x(center_x, xs).is_some() && row_index_for_y(center_y, ys).is_some()
-    })
-}
-
-/// text y 座標から表セルの行 index を返す。
-fn row_index_for_text_y(
-    parsed: &ParsedDocument,
-    page: usize,
-    center_y: f32,
-    ys: &[i32],
-    allow_top_origin_text_y: bool,
-) -> Option<(usize, f32)> {
-    row_index_for_y(center_y, ys)
-        .map(|row| (row, center_y))
-        .or_else(|| {
-            if !allow_top_origin_text_y {
-                return None;
-            }
-            page_height(parsed, page).and_then(|height| {
-                let grid_y = height - center_y;
-                row_index_for_y(grid_y, ys).map(|row| (row, grid_y))
-            })
-        })
-}
-
-/// 表罫線 grid が top-origin text y の補正対象か判定する。
-fn grid_accepts_top_origin_text_y(parsed: &ParsedDocument, page: usize, ys: &[i32]) -> bool {
-    let Some(height) = page_height(parsed, page) else {
-        return false;
-    };
-    ys.first()
-        .map(|min_y| *min_y as f32 > height * 0.5)
-        .unwrap_or(false)
 }
 
 /// PDF の列境界を DOCX cell width（twips）へ変換する。
@@ -6515,7 +6437,6 @@ fn positioned_table_from_text_grid(
     let table = PositionedTable {
         page,
         bounds,
-        allow_top_origin_text_y: false,
         stroke_width: 0.0,
         font_name: None,
         font_embedded: false,
@@ -6774,7 +6695,7 @@ fn has_span_grid_lines(graphics: &[ParsedGraphicElement], xs: &[i32], ys: &[i32]
     has_top && has_bottom && vertical_count == xs.len() && partial_horizontal_count + 2 == ys.len()
 }
 
-/// top-origin text 補正時だけ許容する結合セル向けの部分罫線判定。
+/// 各列に部分的な縦罫線がある結合セルの格子を判定する。
 fn has_relaxed_span_grid_lines(graphics: &[ParsedGraphicElement], xs: &[i32], ys: &[i32]) -> bool {
     let min_x = *xs.first().expect("xs must not be empty");
     let max_x = *xs.last().expect("xs must not be empty");

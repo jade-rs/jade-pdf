@@ -51,6 +51,23 @@ fn push<T>(budget: &DecodeBudget, values: &mut Vec<T>, value: T) -> Option<()> {
     Some(())
 }
 
+/// 現在のサブパスを始点に戻し、軸に平行な閉鎖辺を保持する。
+fn close_subpath(
+    budget: &DecodeBudget,
+    segments: &mut Vec<ParsedBounds>,
+    point: &mut Option<(f32, f32)>,
+    start: Option<(f32, f32)>,
+) -> Option<()> {
+    if let (Some((x0, y0)), Some((x1, y1))) = (*point, start) {
+        let closing = ParsedBounds { x0, y0, x1, y1 };
+        if (x0, y0) != (x1, y1) && is_axis_aligned(closing) {
+            push(budget, segments, closing)?;
+        }
+        *point = start;
+    }
+    Some(())
+}
+
 /// 有限座標だけを結果へ保存し、全slotを確保前に予約する。
 fn emit(
     budget: &DecodeBudget,
@@ -267,6 +284,7 @@ pub(super) fn append_filtered(
     let mut state = State::default();
     let mut saved = Vec::new();
     let mut point = None;
+    let mut start = None;
     let mut segments = Vec::new();
     let mut rectangles = Vec::new();
     // 曲線を直線近似しない。途中の線分だけから罫線を推測することも避ける。
@@ -347,15 +365,25 @@ pub(super) fn append_filtered(
                 } else {
                     point = None;
                 }
+                if word == b"m" {
+                    start = point;
+                }
             }
             b"re" if count >= 4 => {
                 let a = &args[count - 4..];
                 let b = transform_rect_bounds(state.matrix, a[0], a[1], a[2], a[3]);
                 let rect = [b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0];
-                if rect.iter().all(|v| v.is_finite()) {
+                let origin = transform_point(state.matrix, a[0], a[1]);
+                point = (origin.0.is_finite()
+                    && origin.1.is_finite()
+                    && rect.iter().all(|v| v.is_finite()))
+                .then_some(origin);
+                start = point;
+                if point.is_some() {
                     push(budget, &mut rectangles, rect)?;
                 }
             }
+            b"h" if !curved => close_subpath(budget, &mut segments, &mut point, start)?,
             b"c" | b"v" | b"y" => {
                 curved = true;
                 point = None;
@@ -405,9 +433,12 @@ pub(super) fn append_filtered(
                 }
             }
             b"gs" => state.dashed = false,
-            b"S" => {
-                for segment in segments.drain(..) {
-                    if !curved && is_axis_aligned(segment) {
+            b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
+                if !curved {
+                    if matches!(word, b"s" | b"b" | b"b*") {
+                        close_subpath(budget, &mut segments, &mut point, start)?;
+                    }
+                    for segment in segments.drain(..).filter(|&v| is_axis_aligned(v)) {
                         emit(
                             budget,
                             output,
@@ -417,9 +448,12 @@ pub(super) fn append_filtered(
                             state.dashed,
                         )?;
                     }
+                } else {
+                    segments.clear();
                 }
                 rectangles.clear();
                 point = None;
+                start = None;
                 curved = false;
             }
             b"f" | b"f*" => {
@@ -443,12 +477,14 @@ pub(super) fn append_filtered(
                 }
                 segments.clear();
                 point = None;
+                start = None;
                 curved = false;
             }
-            b"n" | b"s" | b"F" | b"B" | b"B*" | b"b" | b"b*" => {
+            b"n" | b"F" => {
                 segments.clear();
                 rectangles.clear();
                 point = None;
+                start = None;
                 curved = false;
             }
             // 未対応のinline画像のbinary本文を命令として解釈しない。

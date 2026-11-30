@@ -15,8 +15,20 @@ fn table(middle_state: &str, overlay: &str, resources: &str) -> String {
         BT /F1 10 Tf 1 0 0 1 25 116 Tm (Alpha) Tj ET
         BT /F1 10 Tf 1 0 0 1 105 116 Tm (Beta) Tj ET"
     );
-    let source =
-        support::pdf_builders::pdf_with_page_resources(&content, true, 200, 200, resources);
+    let xml = document(&content, resources);
+    assert!(xml.contains("<w:tbl>"), "{xml}");
+    assert!(xml.contains("<w:top w:val=\"single\""), "{xml}");
+    xml
+}
+
+/// 指定した描画命令から、書換えを加えずWord本文を得る。
+fn document(content: &str, resources: &str) -> String {
+    let source = support::pdf_builders::pdf_with_page_resources(content, true, 200, 200, resources);
+    document_from_pdf(&source)
+}
+
+/// 完成したPDFを通常のAPIへ渡してWord本文を読む。
+fn document_from_pdf(source: &str) -> String {
     let bytes = convert_minimum_pdf_bytes_to_docx_bytes("dashed.pdf", source.as_bytes())
         .expect("表を変換できる");
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
@@ -25,8 +37,6 @@ fn table(middle_state: &str, overlay: &str, resources: &str) -> String {
         .unwrap()
         .read_to_string(&mut xml)
         .unwrap();
-    assert!(xml.contains("<w:tbl>"), "{xml}");
-    assert!(xml.contains("<w:top w:val=\"single\""), "{xml}");
     xml
 }
 
@@ -65,4 +75,36 @@ fn resource_width_matches_the_equivalent_content_operator() {
         assert!(expected.contains(&format!("<w:bottom w:val=\"{style}\" w:sz=\"12\"")));
         assert_eq!(table("/Wide gs", "", &resources), expected);
     }
+}
+
+/// 閉じる演算子で描いた外枠にも、辺を明記した罫線と同じ表構造と線幅を付ける。
+#[test]
+fn closed_path_matches_the_editable_table_with_an_explicit_edge() {
+    let frame = "1 g 1.5 w 20 100 m 180 100 l 180 160 l 20 160 l";
+    let inner = "0.5 w 100 100 m 100 160 l S 20 130 m 180 130 l S
+        0 g BT /F1 10 Tf 25 146 Td (Head) Tj ET BT /F1 10 Tf 105 146 Td (Value) Tj ET
+        BT /F1 10 Tf 25 116 Td (Alpha) Tj ET BT /F1 10 Tf 105 116 Td (Beta) Tj ET";
+    let expected = document(&format!("{frame} 20 100 l S {inner}"), "");
+    assert_eq!(expected.matches("<w:tc>").count(), 4);
+    assert!(expected.contains("<w:left w:val=\"single\" w:sz=\"12\""));
+    for paint in ["h S", "s", "h B", "h B*", "b", "b*"] {
+        assert_eq!(
+            document(&format!("{frame} {paint} {inner}"), ""),
+            expected,
+            "{paint}"
+        );
+    }
+}
+
+/// 空の枠に、ページ中央の反対側にある別セルの本文を割り当てない。
+#[test]
+fn empty_box_does_not_duplicate_text_from_the_opposite_side_of_the_page() {
+    let content = "0.75 w 20 20 460 460 re S 20 250 m 480 250 l S
+        70 20 m 70 480 l S 100 350 330 35 re S
+        BT /F1 10 Tf 25 370 Td (First) Tj ET BT /F1 10 Tf 75 295 Td (Top) Tj ET
+        BT /F1 10 Tf 25 125 Td (Second) Tj ET BT /F1 10 Tf 110 125 Td (MirrorOnly) Tj ET";
+    let source = support::pdf_builders::pdf_with_page_resources(content, true, 500, 500, "");
+    let xml = document_from_pdf(&source);
+    assert!(xml.contains("<w:tbl>"));
+    assert_eq!(xml.matches(">MirrorOnly</w:t>").count(), 1);
 }
