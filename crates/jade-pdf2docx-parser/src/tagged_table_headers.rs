@@ -11,6 +11,8 @@ struct PendingRow {
     page: usize,
     /// TH順に確定したID。
     mcids: Vec<u32>,
+    /// 見出し行を確定する前に罫線だけであることを確かめる、TR直下の本文ID。
+    border_mcids: Vec<u32>,
     /// 複製量を予約してから保存する文字断片。
     cells: Vec<Vec<ParsedTextElement>>,
     /// セル内の対応量が上限を越えた候補は部分的に公開しない。
@@ -41,6 +43,7 @@ impl Headers {
             pending.push(PendingRow {
                 page: row.page,
                 mcids: row.mcids,
+                border_mcids: row.border_mcids,
                 cells,
                 valid: true,
             });
@@ -59,6 +62,14 @@ impl Headers {
             return None;
         }
         let intervals = marked::read(budget, content)?;
+        for row in self.rows.iter_mut().filter(|row| row.page == page) {
+            row.valid &= row.border_mcids.iter().all(|id| {
+                intervals
+                    .iter()
+                    .find(|span| span.mcid == *id)
+                    .is_some_and(|span| marked::filled_rule(budget, &content[span.start..span.end]))
+            });
+        }
         Some(PageText {
             page,
             rows: &mut self.rows,

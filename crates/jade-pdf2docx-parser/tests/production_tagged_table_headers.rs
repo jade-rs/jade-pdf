@@ -58,6 +58,44 @@ fn page_content_reference_dictionary_has_the_same_header_text() {
     assert_eq!(p.source_table_header_rows[0].cells[0][0].text, "Hleft");
 }
 
+/// TRに付いた罫線描画だけを除外し、同じ位置に別本文があれば採用しない。
+#[test]
+fn filled_rule_marked_content_preserves_header_cells() {
+    for (drawing, expected) in [
+        (Some("40 159.5 200 0.5 re f* 39.5 159.5 0.5 0.5 re f*"), 1),
+        (Some("BT /F1 12 Tf 50 145 Td (row level text) Tj ET"), 0),
+        (Some("40 100 200 50 re f*"), 0),
+        (None, 0),
+    ] {
+        let parsed = parse(|objects| {
+            objects[7] = objects[7].replace("[11 0 R 12 0 R]", "[11 0 R 12 0 R 6]");
+            objects[16] = objects[16].replace("16 0 R]]", "16 0 R 8 0 R]]");
+            if let Some(drawing) = drawing {
+                let content = objects[4]
+                    .split_once("stream\n")
+                    .unwrap()
+                    .1
+                    .strip_suffix("endstream")
+                    .unwrap();
+                let content = format!("{content}/P << /MCID 6 >> BDC {drawing} EMC\n");
+                objects[4] = format!(
+                    "<< /Length {} >>\nstream\n{content}endstream",
+                    content.len()
+                );
+            }
+        });
+        assert_eq!(
+            parsed.source_table_header_rows.len(),
+            expected,
+            "{drawing:?}"
+        );
+        if expected == 1 {
+            assert_eq!(parsed.source_table_header_rows[0].cells.len(), 2);
+            assert_eq!(parsed.source_table_header_rows[0].cells[0][0].text, "Hleft");
+        }
+    }
+}
+
 /// 同番号の別stream・重複役割・誤った親・循環を、通常本文を失わず拒否する。
 #[test]
 fn ambiguous_or_cyclic_structure_never_creates_header_metadata() {

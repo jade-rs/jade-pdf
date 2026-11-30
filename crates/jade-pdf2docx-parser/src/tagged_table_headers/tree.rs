@@ -7,6 +7,8 @@ pub(super) struct Row {
     pub(super) page: usize,
     /// 結合なしのTH順の、一セル一つのMCID。
     pub(super) mcids: Vec<u32>,
+    /// TR直下にある、罫線との照合が必要なセル以外の本文ID。
+    pub(super) border_mcids: Vec<u32>,
 }
 
 /// キー重複を許さず、省略と不正を区別して最外属性を読む。
@@ -150,8 +152,13 @@ fn header(
         return None;
     }
     let mut mcids = budget.metadata_vector(cells.len())?;
+    let mut border_mcids = Vec::new();
     let mut selected_page = None;
     for raw in cells {
+        if let Some(id) = integer(raw) {
+            metadata_workspace::try_push(budget, &mut border_mcids, id)?;
+            continue;
+        }
         let reference = metadata::reference_with_generation(raw)?;
         let node = dictionary(objects, reference)?;
         if !value(node, b"S")?.is_some_and(|v| metadata::is_name(v, b"TH")) {
@@ -164,9 +171,14 @@ fn header(
         selected_page = Some(page);
         mcids.push(id);
     }
+    let page = selected_page?;
+    if mcids.len() < 2 || !border_mcids.is_empty() && inherited != Some(page) {
+        return None;
+    }
     Some(Row {
-        page: selected_page?,
+        page,
         mcids,
+        border_mcids,
     })
 }
 
