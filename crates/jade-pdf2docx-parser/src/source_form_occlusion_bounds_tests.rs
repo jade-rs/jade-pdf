@@ -52,6 +52,19 @@ fn pointwise_f32_rounding_is_not_excluded_by_the_f64_hull() {
     assert!(result.x1 >= 16.0, "{result:?}");
 }
 
+/// f64では相殺できても、f32の途中の積がoverflowするFormを有限のclipと証明しない。
+#[test]
+fn intermediate_f32_overflow_does_not_claim_known_form_bounds() {
+    assert!(
+        bounds(
+            "<< /Subtype /Form /BBox [100000000000000000000 100000000000000000000 100000010000000000000 100000010000000000000] /Matrix [200000000000000000000 0 -200000000000000000000 1 0 0] >>",
+            "<< /XObject << /Fm 1 0 R >> >>",
+            [1., 0., 0., 1., 0., 0.]
+        )
+        .is_none()
+    );
+}
+
 /// rendererの非融合f32積和を、f64で計算する実装とは別の参照経路で求める。
 fn point32(point: [f32; 2], matrix: [f32; 6]) -> [f32; 2] {
     [
