@@ -144,6 +144,36 @@ fn package_source_with_tables(
     (xml, images)
 }
 
+/// 同じ文書の罫線を、各ページの左余白を調べるたびに全件読み直さない。
+#[test]
+fn structured_page_origins_share_one_source_rule_walk() {
+    let mut parsed = source(5, &[]);
+    parsed.text_elements.retain(|text| text.bounds.x0 < 100.);
+    parsed.graphics = (0..parsed.page_count)
+        .rev()
+        .map(|page| {
+            let left = 8. + 8. * page as f32;
+            ParsedGraphicElement {
+                page,
+                bounds: ParsedBounds {
+                    x0: left,
+                    x1: left + 15.,
+                    y0: 300.,
+                    y1: 300.,
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            }
+        })
+        .collect();
+    let rules = parsed.graphics.len();
+    table_rule_topology::SOURCE_RULE_VISITS.with(|visits| visits.set(0));
+    let (xml, _) = package_source(parsed);
+    assert!(xml.contains("PAGEA LEFT 1") && xml.contains("PAGEE LEFT 2"));
+    assert_eq!(xml.matches("<w:br w:type=\"page\"").count(), 4);
+    table_rule_topology::SOURCE_RULE_VISITS.with(|visits| assert_eq!(visits.get(), rules));
+}
+
 /// 用紙下端に本文があるときも、改ページ専用段落には最小の行高を使う。
 #[test]
 fn page_break_marker_uses_minimal_height_between_source_pages() {
