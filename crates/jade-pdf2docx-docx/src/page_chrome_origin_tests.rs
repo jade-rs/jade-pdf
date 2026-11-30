@@ -1,6 +1,9 @@
 //! Wordの本文余白を加味した実座標で、両端の見出しの基準位置を検証する。
 use super::*;
 
+#[path = "page_chrome_line_pitch_tests.rs"]
+mod line_pitch;
+
 /// 本文より左の行・中央行・右寄せ行を上下両方へ反復させる。
 fn source_with_chrome(left: f32, right: f32) -> ParsedDocument {
     let mut parsed = source(2, &[]);
