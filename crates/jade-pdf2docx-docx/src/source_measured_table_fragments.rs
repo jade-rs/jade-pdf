@@ -7,11 +7,13 @@ struct Group {
     col: usize,
     /// 同じ列に属する元の文字。literal内部は分割しない。
     text: String,
+    /// 名称の所属を別行と比較する実測左端。
+    left: f32,
     /// 数値の配置を別行と比較する実測右端。
     right: f32,
 }
 
-/// 三列以上へ分かれ、少なくとも二つの数値列を別の二行が同時に裏付ける場合だけ認める。
+/// 数値列の右端と、名称対では名称の左端も、別の二行が同時に裏付ける場合だけ認める。
 pub(super) fn cells(
     parsed: &ParsedDocument,
     spacing: &SourceCharacterSpacing,
@@ -53,17 +55,27 @@ fn check(
         return None;
     }
     let groups = partition(fragments, xs, ys)?;
-    let numeric = groups
+    let mut anchors = groups
         .iter()
         .filter(|g| source_numeric_table_pairs::decimal(&g.text))
         .collect::<Vec<_>>();
-    if groups.len() < 3 || numeric.len() < 2 {
+    let label_pair = groups.len() == 2
+        && anchors.len() == 1
+        && groups[0].col == 0
+        && groups[1].col == 1
+        && !source_numeric_table_pairs::decimal(&groups[0].text);
+    let numeric_pair =
+        groups.len() == 2 && anchors.len() == 2 && groups[1].col == groups[0].col + 1;
+    if !label_pair && (anchors.len() < 2 || groups.len() < 3 && !numeric_pair) {
         return None;
+    }
+    if label_pair {
+        anchors.insert(0, &groups[0]);
     }
     let first = fragments.first()?;
     let baseline = first.baseline_y?;
     let row = row_index_for_y(baseline, ys)?;
-    let mut witnesses = vec![Vec::new(); numeric.len()];
+    let mut witnesses = vec![Vec::new(); anchors.len()];
     for owner in &parsed.text_elements {
         let Some(y) = owner.baseline_y.filter(|y| y.is_finite()) else {
             continue;
@@ -81,26 +93,32 @@ fn check(
         {
             parts
         } else {
-            if !source_numeric_table_pairs::decimal(&owner.text) {
-                continue;
-            }
             let Some(ordinary) = source_numeric_table_pairs::column(owner, xs) else {
                 continue;
             };
+            if owner.text.trim().is_empty()
+                || ordinary != 0 && !source_numeric_table_pairs::decimal(&owner.text)
+            {
+                continue;
+            }
             vec![Group {
                 col: ordinary,
                 text: owner.text.clone(),
+                left: owner.bounds.x0,
                 right: owner.bounds.x1,
             }]
         };
-        for group in candidate
-            .iter()
-            .filter(|g| source_numeric_table_pairs::decimal(&g.text))
-        {
-            if let Some(index) = numeric
-                .iter()
-                .position(|g| g.col == group.col && (g.right - group.right).abs() <= 0.5)
-            {
+        for group in &candidate {
+            if let Some(index) = anchors.iter().position(|g| {
+                g.col == group.col
+                    && if source_numeric_table_pairs::decimal(&g.text) {
+                        source_numeric_table_pairs::decimal(&group.text)
+                            && (g.right - group.right).abs() <= 0.5
+                    } else {
+                        !source_numeric_table_pairs::decimal(&group.text)
+                            && (g.left - group.left).abs() <= 0.5
+                    }
+            }) {
                 witnesses[index].push(y);
             }
         }
@@ -169,6 +187,7 @@ fn partition(parts: &[ParsedTextElement], xs: &[i32], ys: &[i32]) -> Option<Vec<
         groups.push(Group {
             col,
             text: part.text.trim().to_owned(),
+            left: part.bounds.x0,
             right: part.bounds.x1,
         });
     }
