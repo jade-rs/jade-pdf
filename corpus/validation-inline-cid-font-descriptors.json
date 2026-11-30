@@ -1,0 +1,206 @@
+{
+  "tree": "bb6472b9fe406c663ba57e65cd92ea9480570f8c",
+  "Rust_files": 895,
+  "CID_tests": 53,
+  "CID_property_tests": 16,
+  "property_cases_each": 32,
+  "full_default": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/serial-default-full-v2-standalone-integrity/receipt.json",
+    "sha256": "46f6bfc76722e96fa6b9cffea93270c4dc7bd191519e69cd59e53266722cf26b",
+    "bytes": 463019
+  },
+  "full_default_counts": [
+    3010,
+    0,
+    42
+  ],
+  "required_checks": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/five-local-checks-v2-standalone-integrity/receipt.json",
+    "sha256": "83703aac8656dff49161ebe6aad0782c1cb5abe7609c0fccc9b89b7397279f6b",
+    "bytes": 4015
+  },
+  "source_archive": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/before-inline-CID-FD-standalone-integrity-Green-source-gate-v1/receipt.json",
+    "sha256": "2ec9b6e0a6e2696c136e44e6401f0fd35dbb2bd9ee5a388113704bb476d25a61",
+    "bytes": 115559
+  },
+  "source_archive_tar_sha256": "7c50e2a714b56eeaa47d25be4766940ab0a2a7bfa8496b970cece8b71ee35ad9",
+  "runtime": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/sequential-runtime-v2-standalone-integrity/receipt.json",
+    "sha256": "eb585a0c5df2b1d8b1814e930696206af8c9580d3f0b29c9b896f0744ae43db7",
+    "bytes": 8324
+  },
+  "native": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/qualified-native252-v2-standalone-integrity/receipt.json",
+    "sha256": "4321f114eebad30228798fd7aa9a8d6b18c1f9a111446887ec59f3f602cbb67f",
+    "bytes": 857156
+  },
+  "browsers": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/qualified-browser130-v2-standalone-integrity-chromium/receipt.json",
+      "sha256": "598c8d47180ae10698b8bafaa11be276d3dd0f5f2f2405b3774ffc7edca4aabe",
+      "bytes": 635500
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/qualified-browser130-v2-standalone-integrity-webkit/receipt.json",
+      "sha256": "e2ee00c30eafae3b0c8d9fbc619fcead0f27acf0b8c84535884018bc3d4dac42",
+      "bytes": 634218
+    }
+  ],
+  "known772_success": 666,
+  "known772_expected_rejections": 106,
+  "all778_byte_identity_to_d176": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/source5abd-all778-byte-identity-to-d176-v2/receipt.json",
+    "sha256": "23c4e2fdcfca2b212619ccefd4cbcc445b2cb133f874f7caf1d91891a8988c83",
+    "bytes": 538845
+  },
+  "all772_RAW_errors_and260_inspections_and6_Q3_exact": true,
+  "W3C_known12": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/W3C-known-two-sources-six-each-v2-standalone-integrity/receipt.json",
+    "sha256": "2ee3b16100c6ded2fc869c0dda843d6b4aedd5aec72e5169f2e707df1e6ecfa2",
+    "bytes": 25300
+  },
+  "new_JMA_original121_first_score": {
+    "PASS": 45,
+    "FAIL": 69,
+    "HELD": 7
+  },
+  "known_JMA_current121_score": {
+    "PASS": 48,
+    "FAIL": 66,
+    "HELD": 7
+  },
+  "JMA_final_source_replay": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/known-JMA-native-and-two-browsers-replay-v2-final-source5abd/receipt.json",
+    "sha256": "b3c2d98fabd710dd0231859d6735d80417e628481634c98ec1d9c85cd9765973",
+    "bytes": 12802
+  },
+  "JMA_rendered_source_glyph_proof": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/known-source705-JMA-rendered-source-glyph-proof-v1/receipt.json",
+    "sha256": "f3704f20e4cb2378edb499395032fb76b6a552dd367b293707398bd5000f3819",
+    "bytes": 171439
+  },
+  "verified_rendered_nonwhite_code_occurrences": 3852,
+  "original_programs_preserved": 2,
+  "first_JMA_seal": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases-main135/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-main135-qualification/new-JMA-Tokai-weather-202610-before-any-product-v1/first-original121-seal-v1/receipt.json",
+    "sha256": "25495f7fe4d8c64d885604ea8f43aea4dd20112378324c11fb565d5f37d51190",
+    "bytes": 651
+  },
+  "verified_manifests": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main131/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main131-qualification/local772-manifest-as-of-201f92f-v1.json",
+      "sha256": "14bc8de5cedc819b6bead6417e1968cb96393eeccceb1f7fcf9306d0ecc4b65d",
+      "bytes": 1751961,
+      "entries_rehashed": 4885
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/local772-manifest-as-of-5064e87-v1.json",
+      "sha256": "046fb19824ff6479d763c8a7879366e1c26d98663e2dbcc357efa8068ad61b42",
+      "bytes": 969492,
+      "entries_rehashed": 2640
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/local772-manifest-as-of-8f23d9e-v2.json",
+      "sha256": "0481b066d970d1c1425c1cb3a78daa6a5afcb107f52de076c0590830fedba5e5",
+      "bytes": 1846001,
+      "entries_rehashed": 5036
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main134/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main134-qualification/local772-manifest-as-of-b26f21d-v2.json",
+      "sha256": "a8461c68dd338353546835b4e61a3b7501313affa38e05c4c28bb1e2cc675dcd",
+      "bytes": 1878980,
+      "entries_rehashed": 5213
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap-main134/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-main134-qualification/local772-manifest-as-of-3707529-v2.json",
+      "sha256": "7f57779ccec77d2a2aff71de4d90e1ca711f9125a4bf93bbc2df681a7ea5cf15",
+      "bytes": 1069845,
+      "entries_rehashed": 2845
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-qualification/local772-manifest-as-of-707b294-v1.json",
+      "sha256": "4fcb3ab62910dc3059f2c2576bf43d268893a36475d50ef63a6948aa5abd2f0b",
+      "bytes": 4753489,
+      "entries_rehashed": 13271
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main135/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main135-qualification/local772-manifest-as-of-0cb8175-v1.json",
+      "sha256": "c31abb7e0ac2c80e547bd9d57ab26565c62626f92b9daa80cd0e1976b53cb31d",
+      "bytes": 1123303,
+      "entries_rehashed": 3047
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap-main135/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-main135-qualification/local772-manifest-as-of-9f48194-v1.json",
+      "sha256": "ab3d52a9a588182293f6c13c7ec0f8210f7a5c59a86bc1dab6f1485ad7a8c01c",
+      "bytes": 1125088,
+      "entries_rehashed": 3021
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases-main135/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-main135-qualification/local772-manifest-as-of-d17693a-v1.json",
+      "sha256": "3fda8c88fadce4cc4bf51f63b22897d599ee51eddbf2b10b7648edc89271731d",
+      "bytes": 1363893,
+      "entries_rehashed": 3583
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-shared-cid-aliases-main135/jade-pdf/corpus/wasm-runtime/source-shared-cid-aliases-main135-qualification/new-JMA-Tokai-weather-202610-before-any-product-v1/first-original121-manifest-v1.json",
+      "sha256": "a2ad2cf4c24371391f0d8983448c36db849b1a5a4c1b0fd9761c795a46c9547b",
+      "bytes": 37376,
+      "entries_rehashed": 92
+    }
+  ],
+  "unique_inherited_files_rehashed": 40559,
+  "standalone_integrity_Red": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/inline-CID-FD-standalone-integrity-Red-v2-correct-checksum-receipt.json",
+    "sha256": "4b1eca9210d0045520f7ee38d9f436df84199e7074cafdb805c0a51711626fc6",
+    "bytes": 230371
+  },
+  "CID_Green": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/inline-CID-FD-all-CID-standalone-integrity-Green-v1-receipt.json",
+    "sha256": "f88e62a1d56bd88c2e04e8baa954980e14f9a1a49d5fccf12760ed4d1824d976",
+    "bytes": 230371
+  },
+  "failed_attempts_retained": [
+    "text-revalidation-v1 zero-test filter",
+    "hardening-v1 overbroad standalone-font assertion",
+    "source705 original121 audit-v1 footer selector",
+    "standalone-integrity-Red-v1 unaligned checksum fixture"
+  ],
+  "manifest": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/local772-manifest-as-of-5abd577-v1.json",
+    "sha256": "19156783c91f6ee73fdcd42f95e44d0d93f5f59b5df546848e27048925b81391",
+    "bytes": 2195857
+  },
+  "manifest_files": 5989,
+  "local_component_validation_complete": true,
+  "remote_exact_head16_and_latest_main16_still_required": true,
+  "Microsoft_Word_verified": false,
+  "whole_document_accepted": false,
+  "production_ready": false,
+  "time_utc": "2026-11-29T19:05:18.329049+00:00",
+  "validated_source_head": "5abd577e562d0e09af73869bbf7265923229d299",
+  "parent_PR": 138,
+  "parent_published_documentation_head": "e1b82fcbce96c1c6550b0b4c183217a240bb4c73",
+  "parent_validated_Rust_source": "d17693af416bb19d85d7e8d7fcc79d8b088e3cea",
+  "local_seal": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-inline-cid-font-descriptors/jade-pdf/corpus/wasm-runtime/inline-cid-font-descriptors-qualification/final-local-evidence-as-of-5abd577-v1/receipt.json",
+    "sha256": "dc5637d027a08f025f24c6ea588e4f96f96f53a70b67c11095cfc003d0822fd9",
+    "bytes": 10196
+  },
+  "source": "https://www.data.jma.go.jp/nagoya/shosai/news/tenkou/10_tennkou.pdf",
+  "rights": "https://www.jma.go.jp/jma/kishou/info/coment.html",
+  "original_PDF_sha256": "4fc8d6e5371617dd23a84889d944cba85087eb8bfd3e17b7f801dea17c955e97",
+  "JMA_outcomes": {
+    "native_default_DOCX": 1,
+    "native_strict_refusal": 1,
+    "encrypted_browser_refusals": 4,
+    "refusals_NOT_fidelity_passes": true
+  },
+  "known_source_NOT_unseen": true,
+  "reference": {
+    "repository": "bokuweb/lawrenceanum",
+    "commit": "8322ad7895d8e15f7002c80e3f67c993edce99fd",
+    "code_copied": false
+  },
+  "no_dependencies_public_API_CLI_tracked_PDF_or_font_added": true
+}

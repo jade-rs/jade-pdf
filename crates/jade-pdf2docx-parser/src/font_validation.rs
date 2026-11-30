@@ -7,6 +7,7 @@ pub(crate) use subset_usage::text_is_complete as subset_unicode_cmap_covers_actu
 #[path = "font_unicode_usage.rs"]
 mod unicode_usage;
 pub(crate) use unicode_usage::covers as complete_unicode_cmap_covers_actual_text;
+pub(crate) use unicode_usage::matches_identity as complete_unicode_cmap_matches_cids;
 
 /// Unicode BMP cmap の描画対象文字に実際の TrueType outline がある subset だけを採用する。
 /// 未対応の cmap・outline 形式は外部フォントへの fallback に任せる。

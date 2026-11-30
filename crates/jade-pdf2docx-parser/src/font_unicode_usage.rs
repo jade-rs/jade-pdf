@@ -2,6 +2,82 @@
 use super::{dword, table, word};
 use crate::{ParsedTextElement, decode::DecodeBudget};
 
+/// 完成したWindows BMP cmapとすべてのUnicode代替表で、元のCIDと同じgidを確認する。
+pub(crate) fn matches_identity(
+    budget: &DecodeBudget,
+    bytes: &[u8],
+    mapping: &crate::text::ToUnicodeCMap,
+) -> bool {
+    identity_checked(budget, bytes, mapping) == Some(())
+}
+
+/// 既存の完成BMP検査を保ち、矛盾するplatform0・format12を先勝ちで隠さない。
+fn identity_checked(
+    budget: &DecodeBudget,
+    bytes: &[u8],
+    mapping: &crate::text::ToUnicodeCMap,
+) -> Option<()> {
+    if !super::subset_unicode_cmap_is_complete(bytes) {
+        return None;
+    }
+    let cmap = table(bytes, b"cmap")?;
+    let records = usize::from(word(cmap, 2)?);
+    if !(1..=32).contains(&records) {
+        return None;
+    }
+    let mut bmp = None;
+    for index in 0..records {
+        let at = 4 + index * 8;
+        let sub = cmap.get(dword(cmap, at + 4)?..)?;
+        if word(cmap, at)? == 3 && word(cmap, at + 2)? == 1 && word(sub, 0)? == 4 {
+            let sub = sub.get(..usize::from(word(sub, 2)?))?;
+            if bmp.is_some_and(|previous| previous != sub) {
+                return None;
+            }
+            bmp = Some(sub);
+        }
+    }
+    let bmp = bmp?;
+    for index in 0..records {
+        if budget.is_stopped() {
+            return None;
+        }
+        let at = 4 + index * 8;
+        let platform = word(cmap, at)?;
+        let encoding = word(cmap, at + 2)?;
+        if platform != 0 && !(platform == 3 && matches!(encoding, 1 | 10)) {
+            continue;
+        }
+        let sub = cmap.get(dword(cmap, at + 4)?..)?;
+        match word(sub, 0)? {
+            4 => {
+                if sub.get(..usize::from(word(sub, 2)?))? != bmp {
+                    return None;
+                }
+            }
+            12 => {
+                validate_groups(sub.get(..dword(sub, 4)?)?)?;
+            }
+            14 if platform == 0 && encoding == 5 => continue,
+            _ => return None,
+        }
+        for (id, unicode) in mapping.bmp_scalar_iter() {
+            if budget.is_stopped() {
+                return None;
+            }
+            let actual = if word(sub, 0)? == 4 {
+                glyph4(sub, unicode)?
+            } else {
+                glyph12(sub, u32::from(unicode))?
+            };
+            if actual != u32::from(id) {
+                return None;
+            }
+        }
+    }
+    (!budget.is_stopped()).then_some(())
+}
+
 /// 全font宣言の検証後、当該fontで実際に使うUnicodeの輪郭を借用lookupする。
 pub(crate) fn covers(
     budget: &DecodeBudget,

@@ -6,6 +6,7 @@ mod symbolic_mac;
 pub(crate) use symbolic_mac::repair as repair_symbolic_mac_unicode_cmap;
 #[path = "font_repair_identity_cid.rs"]
 mod identity_cid;
+pub(crate) use identity_cid::existing_program_is_verified as existing_identity_cid_program_is_verified;
 pub(crate) use identity_cid::repair as repair_identity_cid_unicode_cmap;
 pub(crate) use identity_cid::repair_shared as repair_shared_identity_cid_aliases;
 

@@ -24,7 +24,21 @@ pub(super) struct Font<'a> {
 impl<'a> Font<'a> {
     /// tableごとのchecksumと境界を検証し、Unicodeを持たない静的TrueTypeだけを借用する。
     pub(super) fn read(bytes: &'a [u8]) -> Option<Self> {
-        if bytes.get(..4)? != [0, 1, 0, 0] || sfnt_table(bytes, b"cmap").is_some() {
+        Self::read_mode(bytes, false)
+    }
+
+    /// 完成cmapを一切変更しない再利用では、元のlayout・bitmap補助tableも保持する。
+    pub(super) fn read_existing(bytes: &'a [u8]) -> Option<Self> {
+        // 修復しないprogramは、元のchecksumAdjustmentもstandaloneのままでなければならない。
+        if sfnt_checksum(bytes) != 0xb1b0afba {
+            return None;
+        }
+        Self::read_mode(bytes, true)
+    }
+
+    /// 修復するfontと、完成済みprogramを借用する場合の許容tableを分けて検査する。
+    fn read_mode(bytes: &'a [u8], existing: bool) -> Option<Self> {
+        if bytes.get(..4)? != [0, 1, 0, 0] || sfnt_table(bytes, b"cmap").is_some() != existing {
             return None;
         }
         let count = usize::from(word(bytes, 4)?);
@@ -37,13 +51,18 @@ impl<'a> Font<'a> {
             let tag = bytes.get(at..at + 4)?;
             if previous.is_some_and(|previous| previous >= tag)
                 || [
-                    b"GSUB", b"GPOS", b"GDEF", b"kern", b"kerx", b"morx", b"mort", b"feat",
                     b"fvar", b"gvar", b"HVAR", b"MVAR", b"VVAR", b"avar", b"cvar", b"DSIG",
-                    b"CFF ", b"CFF2", b"COLR", b"CPAL", b"CBDT", b"CBLC", b"EBDT", b"EBLC",
-                    b"sbix", b"SVG ",
+                    b"CFF ", b"CFF2", b"COLR", b"CPAL", b"CBDT", b"CBLC", b"sbix", b"SVG ",
                 ]
                 .iter()
                 .any(|bad| tag == *bad)
+                || !existing
+                    && [
+                        b"GSUB", b"GPOS", b"GDEF", b"kern", b"kerx", b"morx", b"mort", b"feat",
+                        b"EBDT", b"EBLC",
+                    ]
+                    .iter()
+                    .any(|bad| tag == *bad)
             {
                 return None;
             }
@@ -51,9 +70,8 @@ impl<'a> Font<'a> {
             let start = dword(bytes, at + 8)? as usize;
             let end = start.checked_add(dword(bytes, at + 12)? as usize)?;
             let table = bytes.get(start..end)?;
-            // 原本subsetのtable間paddingが省略されていても、元payloadの境界とchecksumを検査し、
-            // standalone fontに必要な四byte整列は、出力を再構築するときに確定する。
-            if start < 12 + count * 16 {
+            // 修復経路ではpacked tableを再整列するが、変更しないprogramは元から整列が必要。
+            if start < 12 + count * 16 || existing && start % 4 != 0 {
                 return None;
             }
             let sum = if tag == b"head" {
@@ -73,8 +91,8 @@ impl<'a> Font<'a> {
                 }
             }
         }
-        // PDFでcmapを省略した後に古い全体調整値が残っていても、全tableの元checksumを検査する。
-        // Unicode cmap追加後のhead checksumAdjustmentは、出力directoryとともに再計算する。
+        // cmap修復経路だけは古い全体調整値を許し、再構築時にdirectoryとともに再計算する。
+        // 完成programの無変更再利用は、read_existingで元の全体checksumも確認する。
         let head = sfnt_table(bytes, b"head")?;
         let maxp = sfnt_table(bytes, b"maxp")?;
         let hhea = sfnt_table(bytes, b"hhea")?;
