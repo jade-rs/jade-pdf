@@ -193,6 +193,7 @@ mod tests {
             alignment: ParagraphAlignment::Left,
             text: runs.iter().map(|run| run.text.as_str()).collect(),
             runs,
+            tab_baseline: None,
             split_from_row: false,
         };
         (texts, line)

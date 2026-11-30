@@ -71,6 +71,7 @@ mod source_grid_selection_tests;
 mod source_table_pagination_tests;
 #[cfg(test)]
 mod source_typography_tests;
+mod split_body_row_tabs;
 mod table_opening;
 mod text_grid_cell_styles;
 #[cfg(test)]
@@ -1094,6 +1095,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             top_y: line.top_y,
             flow_index,
             line: line.clone(),
+            tabs: None,
         })
         .collect::<Vec<_>>();
     for table in positioned_tables
@@ -1126,17 +1128,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         });
     }
     blocks.sort_by(compare_structured_blocks);
-    let adjacent_tables = adjacent_source_tables::select(
-        &mut blocks,
-        parsed
-            .pages
-            .iter()
-            .find(|source| source.page_number == page.page),
-        text_column_layout.is_some(),
-        || table_rule_topology::page(parsed, page.page),
-    );
-    let block_count = blocks.len();
-    if block_count == 0 {
+    if blocks.is_empty() {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
     }
     let leading_section_end = text_column_layout
@@ -1162,6 +1154,23 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .iter()
         .find(|parsed_page| parsed_page.page_number == page.page)
         .map(|parsed_page| parsed_page_display_size_points(parsed_page).0);
+    if text_column_layout.is_none()
+        && let Some(width) = page_width
+    {
+        let count =
+            split_body_row_tabs::combine(&mut blocks, origin_x, width, &parsed.embedded_fonts);
+        blocks.truncate(count);
+    }
+    let adjacent_tables = adjacent_source_tables::select(
+        &mut blocks,
+        parsed
+            .pages
+            .iter()
+            .find(|source| source.page_number == page.page),
+        text_column_layout.is_some(),
+        || table_rule_topology::page(parsed, page.page),
+    );
+    let block_count = blocks.len();
     let gap_after_block = blocks
         .iter()
         .enumerate()
@@ -1198,6 +1207,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             StructuredBlock::Paragraph {
                 flow_index,
                 mut line,
+                tabs,
                 ..
             } => {
                 let column_layout =
@@ -1220,27 +1230,29 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 if column_layout.is_some() {
                     line.alignment = ParagraphAlignment::Left;
                 }
-                let source_tabs = column_layout
-                    .filter(|layout| layout.column_rule_x.is_some())
-                    .zip(column_origin_twips)
-                    .and_then(|(layout, origin)| {
-                        source_column_tabs::paragraph(
-                            &line,
-                            origin,
-                            layout.frame.right_edge_twips(column_index)?,
-                        )
-                    })
-                    .or_else(|| {
-                        if column_layout.is_some() {
-                            return None;
-                        }
-                        body_fragment_tabs::paragraph(
-                            &line,
-                            f64::from(pdf_points_to_indent_twips(origin_x)?),
-                            pdf_points_to_twips(page_width?)? as f64,
-                            &parsed.embedded_fonts,
-                        )
-                    });
+                let source_tabs = tabs.map(|tabs| tabs.paragraph(&line)).or_else(|| {
+                    column_layout
+                        .filter(|layout| layout.column_rule_x.is_some())
+                        .zip(column_origin_twips)
+                        .and_then(|(layout, origin)| {
+                            source_column_tabs::paragraph(
+                                &line,
+                                origin,
+                                layout.frame.right_edge_twips(column_index)?,
+                            )
+                        })
+                        .or_else(|| {
+                            if column_layout.is_some() {
+                                return None;
+                            }
+                            body_fragment_tabs::paragraph(
+                                &line,
+                                f64::from(pdf_points_to_indent_twips(origin_x)?),
+                                pdf_points_to_twips(page_width?)? as f64,
+                                &parsed.embedded_fonts,
+                            )
+                        })
+                });
                 let mut paragraph = position_structured_paragraph(
                     source_tabs.unwrap_or_else(|| structured_line_runs(&line)),
                     &line,
@@ -2316,6 +2328,11 @@ fn structured_text_line_with_guides(
         right_x,
         alignment: infer_paragraph_alignment(left_x, right_x, page_width),
         runs,
+        tab_baseline: if segment.split_from_row {
+            split_body_row_tabs::baseline(&segment.texts)
+        } else {
+            None
+        },
         split_from_row: segment.split_from_row,
         text,
     })
@@ -3126,6 +3143,8 @@ struct StructuredTextLine {
     alignment: ParagraphAlignment,
     /// PDF text element ごとの DOCX run。
     runs: Vec<StructuredTextRun>,
+    /// 分割した断片の全てで確認できた原本baseline。
+    tab_baseline: Option<f32>,
     /// 水平ギャップでのrow分割、または確認済みの段組み本文区間に由来するか。
     split_from_row: bool,
     /// 行テキスト。
@@ -3347,6 +3366,8 @@ enum StructuredBlock {
         flow_index: usize,
         /// 段落行。
         line: StructuredTextLine,
+        /// 同じ原本行の後続断片を配置するタブ位置。
+        tabs: Option<split_body_row_tabs::Stops>,
     },
     /// 表。
     Table {
