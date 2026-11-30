@@ -77,6 +77,66 @@ fn reordered_spans_keep_source_only_with_matching_geometry() {
     }
 }
 
+/// 原本とSDKが同じ位置を指す手順行では、異なる描画順やアクセントの幅を保つ。
+#[test]
+fn numbered_formula_row_keeps_source_span_ownership() {
+    let at = |text, left, right, baseline| {
+        let mut span = element(text, 0);
+        span.bounds.x0 = left;
+        span.bounds.x1 = right;
+        span.baseline_y = Some(baseline);
+        span
+    };
+    let prefix = at("15:", 30., 42., 50.);
+    let next = at("16:", 30., 42., 36.);
+    let accent = at("\u{0303}", 70., 70., 50.);
+    let base = at("𝑐", 63., 68., 50.);
+    let arrow = at("←", 72., 81., 50.);
+    let marker = at("▷", 180., 190., 50.);
+    let comment = at("note", 194., 215., 50.);
+    let source = vec![
+        prefix.clone(),
+        accent.clone(),
+        marker.clone(),
+        comment.clone(),
+        base.clone(),
+        arrow.clone(),
+        next.clone(),
+        at("remainder", 50., 115., 36.),
+    ];
+    let mut sdk_accent = accent;
+    sdk_accent.bounds.x0 = 65.;
+    let mut native = vec![
+        prefix,
+        base,
+        sdk_accent,
+        arrow,
+        marker,
+        comment,
+        next,
+        at("remain", 50., 90., 36.),
+        at("der", 90., 115., 36.),
+    ];
+    let actual = reconcile(
+        &DecodeBudget::default(),
+        &source,
+        &native,
+        &Default::default(),
+    );
+    assert_eq!(actual.as_deref(), Some(source.as_slice()));
+
+    native[5].bounds.x0 += 15.;
+    native[5].bounds.x1 += 15.;
+    let mismatched = reconcile(
+        &DecodeBudget::default(),
+        &source,
+        &native,
+        &Default::default(),
+    )
+    .unwrap();
+    assert_eq!(mismatched[1].text, "𝑐");
+}
+
 /// SDKがselectorを省いても、同順のbase文字に対応するsourceのIVSを落とさない。
 #[test]
 fn agreeing_base_unicode_keeps_source_variation_sequence() {
