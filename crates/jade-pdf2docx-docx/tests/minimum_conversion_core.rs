@@ -1551,8 +1551,12 @@ fn byte_conversion_keeps_full_width_heading_before_two_column_body() {
         document_xml.contains(r#"<w:cols w:space="425" w:num="1" />"#),
         "heading section must remain single-column: {document_xml}"
     );
+    let body_section = document_xml.rsplit_once("<w:sectPr>").unwrap().1;
+    let (properties, _) = body_section.split_once("</w:sectPr>").unwrap();
+    let continuous = properties.find(r#"<w:type w:val="continuous" />"#);
+    let columns = properties.find(r#"<w:cols w:space="425" w:num="2" />"#);
     assert!(
-        document_xml.contains(r#"<w:cols w:space="425" w:num="2" /><w:type w:val="continuous" />"#),
+        matches!((continuous, columns), (Some(a), Some(b)) if a < b),
         "body section must switch continuously into two real DOCX columns: {document_xml}"
     );
     assert_eq!(
@@ -2019,9 +2023,8 @@ fn byte_conversion_preserves_pdf_alignment_and_table_width_in_docx_properties() 
         "positioned PDF table widths must not be changed by DOCX autofit: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(
-            r#"<w:tblGrid><w:gridCol w:w="2000" w:type="dxa" /><w:gridCol w:w="2000" w:type="dxa" /></w:tblGrid>"#
-        ),
+        doc_xml
+            .contains(r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#),
         "two 100pt PDF columns must become an explicit 2000twip DOCX table grid: {doc_xml}"
     );
     assert!(

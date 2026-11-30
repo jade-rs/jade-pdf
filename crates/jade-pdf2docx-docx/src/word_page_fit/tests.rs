@@ -62,7 +62,10 @@ fn fitted_run_width_scales_with_the_page() {
 #[test]
 fn section_boundary_preserves_paragraph_ownership_and_order() {
     let input=br#"<w:document><w:body><w:p><w:pPr><w:sectPr><w:pgSz w:w="40000" w:h="20000"/></w:sectPr></w:pPr><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>first</w:t></w:r></w:p><w:p><w:r><w:rPr><w:sz w:val="40"/></w:rPr><w:t>second</w:t></w:r></w:p><w:sectPr><w:pgSz w:w="20000" w:h="10000"/></w:sectPr></w:body></w:document>"#;
-    let out = String::from_utf8(xml::scale(input, &plans(input).unwrap(), true).unwrap()).unwrap();
+    let mut package = docx_rs::Docx::new().build();
+    package.document = input.to_vec();
+    let plans = ordered_plans(&mut package).unwrap();
+    let out = String::from_utf8(xml::scale(&package.document, &plans, true).unwrap()).unwrap();
     assert_eq!(out.matches(r#"<w:sz w:val="32"/>"#).count(), 1);
     assert_eq!(out.matches(r#"<w:sz w:val="40"/>"#).count(), 1);
     assert!(out.find("first").unwrap() < out.find("second").unwrap());

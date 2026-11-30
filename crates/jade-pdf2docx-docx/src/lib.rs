@@ -135,6 +135,7 @@ mod region_ocr;
 mod ruby_package;
 mod whole_page_ocr;
 mod word_page_fit;
+mod word_property_order;
 pub use page_ocr::{
     convert_minimum_pdf_to_docx_with_bounded_page_ocr,
     convert_minimum_pdf_to_docx_with_bounded_page_ocr_content,

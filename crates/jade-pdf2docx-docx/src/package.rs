@@ -36,7 +36,7 @@ fn preserve_source_script_spacing(styles: &mut Vec<u8>) -> Result<(), ConvertErr
         .ok_or_else(|| ConvertError::Pack("missing generated paragraph defaults".into()))?
         + DEFAULT_PROPERTIES.len();
     styles.splice(at..at, DISABLE_SPACING.iter().copied());
-    Ok(())
+    crate::word_property_order::rewrite(styles)
 }
 
 /// Docx オブジェクトをPDF埋め込みfontとともにバイト列へ保存する。

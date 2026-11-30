@@ -70,58 +70,66 @@ pub(super) fn assess(parsed: &mut ParsedDocument, strict: bool) -> Result<(), Co
     Ok(())
 }
 
-/// 自前builderのOOXMLだけを変換する。画像・font payloadや解析IRは複製・変更しない。
+/// 書式を整える走査で用紙寸法も読み、必要なら画像とfontを複製せずに縮小する。
 pub(super) fn fit(package: &mut XMLDocx) -> Result<(), ConvertError> {
-    let mut plans = plans(&package.document)?;
+    let mut plans = ordered_plans(package)?;
     if !plans.iter().any(|plan| plan.longest > MAX_TWIPS) {
         return Ok(());
     }
     parts::fit_references(package, &mut plans)?;
     package.document = xml::scale(&package.document, &plans, true)?;
-    Ok(())
+    // 縮小処理が補った文字サイズと参照にも定義順を適用する。
+    crate::word_property_order::apply(package, |_| Ok(()))
 }
 
-/// section終端に記載されたページ寸法と、前sectionから継承する参照を先に集める。
-fn plans(document: &[u8]) -> Result<Vec<Plan>, ConvertError> {
-    let mut reader = Reader::from_reader(document);
-    let mut result = Vec::new();
-    let mut active = BTreeMap::new();
-    let mut current: Option<Plan> = None;
+/// 先行する節の参照を引き継ぎ、本文の各節を原順で計画する。
+fn ordered_plans(package: &mut XMLDocx) -> Result<Vec<Plan>, ConvertError> {
+    let mut plans = Vec::<Plan>::new();
+    crate::word_property_order::apply(package, |section| {
+        let mut plan = Plan {
+            references: plans
+                .last()
+                .map(|previous| previous.references.clone())
+                .unwrap_or_default(),
+            ..Plan::default()
+        };
+        read_section(section, &mut plan)?;
+        plans.push(plan);
+        Ok(())
+    })?;
+    Ok(plans)
+}
+
+/// 確認済みの節書式だけを読み、寸法と明示のヘッダー・フッターを抽出する。
+fn read_section(section: &[u8], plan: &mut Plan) -> Result<(), ConvertError> {
+    let mut reader = Reader::from_reader(section);
+    // 呼び出し側で開閉を確認したw:sectPrの子だけを調べる。
+    reader.read_event().map_err(error)?;
     loop {
         match reader.read_event().map_err(error)? {
-            Event::Start(ref e) if e.name().as_ref() == b"w:sectPr" => {
-                current = Some(Plan {
-                    references: active.clone(),
-                    ..Plan::default()
-                });
+            Event::Empty(ref e) if e.name().as_ref() == b"w:pgSz" => {
+                plan.longest = attr(e, b"w:w")?
+                    .parse::<u32>()
+                    .map_err(error)?
+                    .max(attr(e, b"w:h")?.parse::<u32>().map_err(error)?);
             }
-            Event::Empty(ref e) if current.is_some() => {
-                let plan = current.as_mut().unwrap();
-                match e.name().as_ref() {
-                    b"w:pgSz" => {
-                        plan.longest = attr(e, b"w:w")?
-                            .parse::<u32>()
-                            .map_err(error)?
-                            .max(attr(e, b"w:h")?.parse::<u32>().map_err(error)?);
-                    }
-                    b"w:headerReference" | b"w:footerReference" => {
-                        let tag = String::from_utf8(e.name().as_ref().to_vec()).map_err(error)?;
-                        plan.references
-                            .insert((tag, attr(e, b"w:type")?), attr(e, b"r:id")?);
-                    }
-                    _ => {}
-                }
+            Event::Empty(ref e)
+                if matches!(
+                    e.name().as_ref(),
+                    b"w:headerReference" | b"w:footerReference"
+                ) =>
+            {
+                let tag = String::from_utf8(e.name().as_ref().to_vec()).map_err(error)?;
+                plan.references
+                    .insert((tag, attr(e, b"w:type")?), attr(e, b"r:id")?);
             }
-            Event::End(ref e) if e.name().as_ref() == b"w:sectPr" => {
-                let plan = current.take().ok_or_else(|| error("unpaired section"))?;
-                active = plan.references.clone();
-                result.push(plan);
+            Event::Start(ref e) => {
+                reader.read_to_end(e.name()).map_err(error)?;
             }
-            Event::Eof => break,
+            Event::End(_) | Event::Eof => return Ok(()),
             _ => {}
         }
     }
-    Ok(result)
 }
 
 /// 制御されたOOXMLの必須属性をUTF-8で取得する。
