@@ -124,3 +124,133 @@ fn finite(graphic: &ParsedGraphicElement) -> bool {
         .into_iter()
         .all(f32::is_finite)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    /// 原本の小数端点を持つ横線二本・本文線一本・見出し線一本を作る。
+    fn rules(
+        edge: f32,
+        dx: f32,
+        dy: f32,
+        scale: f32,
+    ) -> (Vec<i32>, Vec<i32>, Vec<ParsedGraphicElement>) {
+        let source_xs = [51.24, 103.56, edge, 215.7];
+        let xs = source_xs.map(|x| (x * scale + dx).round() as i32).to_vec();
+        let ys = [0., 70., 100.]
+            .map(|y| (y * scale + dy).round() as i32)
+            .to_vec();
+        let graphic = |x0, y0, x1, y1| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x0 * scale + dx,
+                y0: y0 * scale + dy,
+                x1: x1 * scale + dx,
+                y1: y1 * scale + dy,
+            },
+            stroke_width: 0.5 * scale,
+            dashed: false,
+        };
+        let graphics = vec![
+            graphic(51.24, 70., 215.7, 70.),
+            graphic(51.24, 100., 215.7, 100.),
+            graphic(103.56, 0., 103.56, 100.),
+            graphic(edge, 70., edge, 100.),
+        ];
+        (xs, ys, graphics)
+    }
+
+    /// 内容だけでなく、有限な実測矩形を持つ小注記を作る。
+    fn note(right: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            source_background: None,
+            baseline_y: Some(60.),
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 164.28,
+                y0: 60.,
+                x1: right,
+                y1: 64.74,
+            },
+            font_size: 4.74,
+            font_weight: None,
+            fill_stroke_width: None,
+            font_name: None,
+            fill_color: None,
+            text: "10)".into(),
+        }
+    }
+
+    /// 整数の端より外でも実線内なら所有し、実線を越える矩形には余裕幅を加えない。
+    #[test]
+    fn fractional_column_ownership_uses_the_actual_rule_without_padding() {
+        let (xs, ys, graphics) = rules(171.48, 0., 0., 1.);
+        let columns = Columns::from_rules(&xs, &ys, &graphics, 0).unwrap();
+        assert_eq!(columns.column(&note(171.39)), Some(1));
+        assert_eq!(columns.column(&note(171.49)), None);
+        let mut invalid = note(171.39);
+        invalid.bounds.x1 = f32::NAN;
+        assert_eq!(columns.column(&invalid), None);
+    }
+
+    /// 同じ高さの二重描画、内部線の欠落、別ページの線だけでは列端を証明しない。
+    #[test]
+    fn source_columns_require_independent_levels_all_edges_and_the_same_page() {
+        let (xs, ys, graphics) = rules(171.48, 0., 0., 1.);
+        assert!(Columns::from_rules(&xs, &ys, &graphics, 1).is_none());
+        let mut duplicate = graphics.clone();
+        duplicate[1] = duplicate[0].clone();
+        assert!(Columns::from_rules(&xs, &ys, &duplicate, 0).is_none());
+        assert!(Columns::from_rules(&xs, &ys, &graphics[..3], 0).is_none());
+    }
+
+    /// 同じ整数へ潰れる異なる実線がある場合、両方の内側だけを使う。
+    #[test]
+    fn collapsed_source_edges_use_their_conservative_intersection() {
+        let (xs, ys, mut graphics) = rules(171.48, 0., 0., 1.);
+        let mut extra = graphics[3].clone();
+        extra.bounds.x0 = 171.12;
+        extra.bounds.x1 = 171.12;
+        graphics.push(extra);
+        let columns = Columns::from_rules(&xs, &ys, &graphics, 0).unwrap();
+        assert_eq!(columns.column(&note(171.39)), None);
+        assert_eq!(columns.column(&note(171.1)), Some(1));
+    }
+
+    /// 同じ文字列・座標でも別描画を取り違えず、確認した元の参照だけを返す。
+    #[test]
+    fn verified_notes_keep_source_identity_through_nested_references() {
+        let original = note(171.39);
+        let copied = original.clone();
+        let references = [&original];
+        let mut verified = Verified::default();
+        for note in &references {
+            verified.push(note, 1);
+        }
+        assert_eq!(verified.column(&original), Some(1));
+        assert_eq!(verified.column(&copied), None);
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+        /// 移動・拡大・小数端点が変わっても、実線内の注記だけを同じ列へ対応させる。
+        #[test]
+        fn unrounded_note_ownership_survives_source_transforms(fraction in 10u8..=49, dx in 0u8..=20, dy in 0u8..=20, scale in 1u8..=2) {
+            let edge = 171. + f32::from(fraction) / 100.;
+            let (dx, dy, scale) = (f32::from(dx), f32::from(dy), f32::from(scale));
+            let (xs, ys, graphics) = rules(edge, dx, dy, scale);
+            let columns = Columns::from_rules(&xs, &ys, &graphics, 0).unwrap();
+            let mut inside = note(edge - 0.01);
+            inside.bounds.x0 = inside.bounds.x0 * scale + dx;
+            inside.bounds.x1 = inside.bounds.x1 * scale + dx;
+            inside.bounds.y0 = inside.bounds.y0 * scale + dy;
+            inside.bounds.y1 = inside.bounds.y1 * scale + dy;
+            inside.font_size *= scale;
+            prop_assert_eq!(columns.column(&inside), Some(1));
+            inside.bounds.x1 = (edge + 0.01) * scale + dx;
+            prop_assert_eq!(columns.column(&inside), None);
+        }
+    }
+}
