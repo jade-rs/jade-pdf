@@ -239,8 +239,8 @@ fn length_attribute(
                 | b"w:bottomFromText"
         )
         .then_some(false),
-        b"wp:extent" | b"a:ext" => matches!(key, b"cx" | b"cy").then_some(true),
-        b"a:off" | b"wp:simplePos" => matches!(key, b"x" | b"y").then_some(false),
+        b"wp:extent" | b"a:ext" | b"a:chExt" => matches!(key, b"cx" | b"cy").then_some(true),
+        b"a:off" | b"a:chOff" | b"wp:simplePos" => matches!(key, b"x" | b"y").then_some(false),
         b"wp:effectExtent" => matches!(key, b"l" | b"t" | b"r" | b"b").then_some(false),
         b"wp:anchor" | b"wp:inline" => {
             matches!(key, b"distT" | b"distB" | b"distL" | b"distR").then_some(false)

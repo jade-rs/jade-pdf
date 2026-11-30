@@ -121,14 +121,26 @@ fn safe_prefix(content: &[u8]) -> &[u8] {
     content
 }
 
-/// 有効ページの Font 描画を診断し、呼ばれた Form を局所辞書と合成 CTM 付きで通知する。
-pub(crate) fn visit(
+/// 純粋なForm診断テストでは、罫線に復元した字形の根拠を指定しない。
+#[cfg(test)]
+fn visit(
     budget: &DecodeBudget,
     bytes: &[u8],
     report: &mut QualityReport,
     visitor: impl FnMut(usize, &[u8], &[u8], [f32; 6], &Clip, crate::form_text_state::Inherited<'_>),
 ) {
-    visit_inner(budget, bytes, report, visitor, None);
+    visit_with_type3_rules(budget, bytes, report, &Default::default(), visitor);
+}
+
+/// 有効ページの Font 描画を診断し、呼ばれた Form を局所辞書と合成 CTM 付きで通知する。
+pub(crate) fn visit_with_type3_rules(
+    budget: &DecodeBudget,
+    bytes: &[u8],
+    report: &mut QualityReport,
+    type3_shows: &parser::type3_rules::Shows,
+    visitor: impl FnMut(usize, &[u8], &[u8], [f32; 6], &Clip, crate::form_text_state::Inherited<'_>),
+) {
+    visit_inner(budget, bytes, report, type3_shows, visitor, None);
 }
 
 /// Form内で実行された画像だけを、局所参照・継承状態・最終clip付きで通知する。
@@ -142,6 +154,7 @@ pub(crate) fn visit_images(
         budget,
         bytes,
         report,
+        &parser::type3_rules::Shows::default(),
         |_, _, _, _, _, _| {},
         Some(&mut images),
     );
@@ -156,6 +169,7 @@ fn visit_inner(
     budget: &DecodeBudget,
     bytes: &[u8],
     report: &mut QualityReport,
+    type3_shows: &parser::type3_rules::Shows,
     mut visitor: impl FnMut(usize, &[u8], &[u8], [f32; 6], &Clip, crate::form_text_state::Inherited<'_>),
     mut images: Option<&mut Images<'_>>,
 ) {
@@ -237,6 +251,9 @@ fn visit_inner(
                     selection.reason == crate::UnsupportedFontReason::Type3,
                     budget.is_pdf20(),
                 )
+                && (frame.number.is_some()
+                    || selection.reason != crate::UnsupportedFontReason::Type3
+                    || !type3_shows.contains(page, span.start, selection.object_number))
                 && seen_fonts.record(budget, report, page, selection).is_none()
             {
                 return;

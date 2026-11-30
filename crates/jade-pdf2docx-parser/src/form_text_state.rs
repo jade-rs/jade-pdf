@@ -77,7 +77,7 @@ impl Operands {
             _ if self.depth != 0 => return false,
             Token::Name(_) => Value::Name(span.start + 1..span.end),
             Token::Word(word) => {
-                if let Some(number) = crate::page_attributes::number_value(word) {
+                if let Some(number) = crate::syntax::number_word(word) {
                     Value::Number(number)
                 } else {
                     let args = std::array::from_fn::<_, 6, _>(|index| match &self.values[index] {

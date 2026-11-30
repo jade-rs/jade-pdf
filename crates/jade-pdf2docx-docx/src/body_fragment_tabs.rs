@@ -3,6 +3,16 @@ use super::*;
 #[path = "unaffected_layout_font.rs"]
 mod unaffected_layout_font;
 
+/// 和文断片の合成空白を、元の字間を復元するために保持する。
+pub(super) fn has_source_fragment_spacing(run: &StructuredTextRun) -> bool {
+    run.style.synthetic_separator
+        && run
+            .text
+            .strip_prefix(' ')
+            .and_then(|text| text.chars().next())
+            .is_some_and(is_fullwidth_cjk)
+}
+
 /// 原本の字幅と次のタブまでの余裕を確認した左揃えの本文行を組む。
 pub(super) fn paragraph(
     line: &StructuredTextLine,
@@ -13,7 +23,7 @@ pub(super) fn paragraph(
     if line.alignment != ParagraphAlignment::Left || line.runs.len() < 2 {
         return None;
     }
-    if !line.runs.iter().any(|run| run.style.synthetic_separator) {
+    if !line.runs.iter().any(has_source_fragment_spacing) {
         return None;
     }
     let baseline = line.runs.first()?.style.source_bounds?.y0;

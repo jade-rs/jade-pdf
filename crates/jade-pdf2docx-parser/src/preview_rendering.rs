@@ -15,7 +15,7 @@ pub(super) struct State {
 impl State {
     /// 数値または演算子を処理し、保存容量・深度不足を通知する。
     pub(super) fn word(&mut self, budget: &DecodeBudget, word: &[u8]) -> Option<()> {
-        if let Some(value) = crate::page_attributes::number_value(word) {
+        if let Some(value) = crate::syntax::number_word(word) {
             self.operands.push(value);
             return Some(());
         }

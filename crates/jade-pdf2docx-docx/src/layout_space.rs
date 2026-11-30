@@ -4,6 +4,9 @@ mod selection;
 pub(super) use selection::read as selected_family;
 mod writer;
 
+/// 生成XMLで内部space fontを識別する、ASCIIのfamily名接頭辞。
+const FAMILY_PREFIX: &str = "JadeLayoutSpace-";
+
 /// source familyと衝突しない、文書内だけで使う空白font名を選ぶ。
 pub(super) fn family(fonts: &[ParsedEmbeddedFont], texts: &[ParsedTextElement]) -> String {
     let used = fonts
@@ -13,15 +16,15 @@ pub(super) fn family(fonts: &[ParsedEmbeddedFont], texts: &[ParsedTextElement]) 
         .filter_map(|name| {
             let normalized = crate::docx_font_name_from_pdf_font_name(name);
             let name = normalized.as_str();
-            let prefix = name.get(..16)?;
-            (name.len() < 63 && prefix.eq_ignore_ascii_case("JadeLayoutSpace-")).then_some(())?;
-            name.get(16..)?.parse::<usize>().ok()
+            let prefix = name.get(..FAMILY_PREFIX.len())?;
+            (name.len() < 63 && prefix.eq_ignore_ascii_case(FAMILY_PREFIX)).then_some(())?;
+            name.get(FAMILY_PREFIX.len()..)?.parse::<usize>().ok()
         })
         .collect::<std::collections::BTreeSet<_>>();
     let index = (0..=used.len())
         .find(|i| !used.contains(i))
         .expect("n occupied indices cannot cover n+1 candidates");
-    format!("JadeLayoutSpace-{index}")
+    format!("{FAMILY_PREFIX}{index}")
 }
 
 /// U+0020だけを持つ固定幅の所有TrueType fontを生成する。

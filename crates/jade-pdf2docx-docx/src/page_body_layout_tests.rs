@@ -75,3 +75,40 @@ fn body_layout_only_visits_tables_on_the_current_page() {
     }
     assert_eq!(checked, PAGES * (template.text_elements.len() + 1));
 }
+
+/// 子表だけを出力する空の外枠内でも、子表の外にある本文は残す。
+#[test]
+fn an_empty_table_frame_only_claims_its_nested_table_text() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 260.;
+    let [child]: [PositionedTable; 1] = infer_positioned_tables_from_pdf_graphics(&parsed)
+        .try_into()
+        .unwrap_or_else(|_| panic!("expected a single fixture table"));
+    let mut frame = child.clone();
+    frame.bounds = ParsedBounds {
+        x0: 0.,
+        y0: 0.,
+        x1: 250.,
+        y1: 120.,
+    };
+    frame.table = OcrTable::new(vec![vec![String::new()]]);
+    frame.native_cells.clear();
+    frame.source_cell_runs.clear();
+    frame.nested_tables = vec![child];
+    parsed.text_elements.push(ParsedTextElement {
+        text: "Map label".into(),
+        bounds: ParsedBounds {
+            x0: 182.,
+            x1: 230.,
+            y0: 103.,
+            y1: 113.,
+        },
+        baseline_y: Some(103.),
+        ..parsed.text_elements[0].clone()
+    });
+
+    let pages = text_lines_by_page_from_pdf_text_elements(&parsed, &[frame]);
+    let lines = &pages[0].lines;
+    assert_eq!(lines.len(), 1);
+    assert_eq!(lines[0].text, "Map label");
+}
