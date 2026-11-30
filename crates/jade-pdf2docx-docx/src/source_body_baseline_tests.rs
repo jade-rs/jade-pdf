@@ -119,3 +119,15 @@ fn distinct_page_origins_keep_the_existing_shared_section() {
     let (xml, _) = output(&parsed);
     assert!(!xml.contains("w:lineRule=\"atLeast\""));
 }
+
+/// 元の文字背後のpaintがある文書では、行boxの変更で背景範囲を変えない。
+#[test]
+fn source_text_background_keeps_the_existing_line_box() {
+    let mut parsed = source();
+    parsed.text_elements[0].source_background = Some(jade_pdf2docx_parser::ParsedTextBackground {
+        bounds: parsed.text_elements[0].bounds,
+        rgb: [240, 240, 0],
+    });
+    let (xml, _) = output(&parsed);
+    assert!(!xml.contains("w:lineRule=\"atLeast\""));
+}
