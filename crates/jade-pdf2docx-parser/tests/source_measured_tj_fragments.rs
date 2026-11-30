@@ -73,6 +73,30 @@ fn mixed_label_and_three_numbers_keep_measured_source_fragments() {
     assert!(proof.numeric_tj_pair(owner).is_none());
 }
 
+/// ラベルがあるため通常IRに残る広いTJ間隔も、拡大した文字行列と元operandで実測する。
+#[test]
+fn mixed_label_keeps_wide_tj_gaps_under_a_scaled_text_matrix() {
+    let content = "BT /F 1 Tf 10 0 0 10 20 600 Tm [(Y) -2500 (120) -1800 (-5)] TJ ET";
+    let (parsed, proof) = word(content, true, "");
+    let ordinary = parse_pdf_bytes("owned-wide-mixed-TJ.pdf", &source(content, true, "")).unwrap();
+    assert_eq!(parsed.text_elements, ordinary.text_elements);
+    assert_eq!(parsed.text_elements.len(), 1);
+    let parts = proof
+        .measured_tj_fragments(&parsed.text_elements[0])
+        .expect("wide measured mixed TJ fragments");
+    assert_eq!(
+        parts.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(),
+        ["Y", "120", "-5"]
+    );
+    assert!((parts[1].bounds.x0 - 50.).abs() < 0.001);
+    assert!((parts[2].bounds.x0 - 83.).abs() < 0.001);
+    assert!(
+        parts
+            .iter()
+            .all(|p| p.font_size == 10. && p.baseline_y == Some(600.))
+    );
+}
+
 /// literal内の空白や推定幅を断片にせず、別命令・非表示・回転・切り抜きも拒否する。
 #[test]
 fn literal_unmeasured_separate_hidden_rotated_and_clipped_inputs_have_no_fragments() {
@@ -86,6 +110,16 @@ fn literal_unmeasured_separate_hidden_rotated_and_clipped_inputs_have_no_fragmen
         (draw.into(), false, ""),
         (
             "BT /F 10 Tf 20 600 Td (2024Y) Tj (120) Tj ET".into(),
+            true,
+            "",
+        ),
+        (
+            "BT /F 10 Tf 20 600 Td (Z) Tj [(2024Y) -600 (120) -800 (-5)] TJ ET".into(),
+            true,
+            "",
+        ),
+        (
+            "BT /F 10 Tf 20 600 Td [(2024Y) 100 (120) -800 (-5)] TJ ET".into(),
             true,
             "",
         ),
@@ -220,7 +254,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 原点・字の大きさ・間隔を変えても、同じ原本の三断片を実測位置へ戻す。
     #[test]
-    fn fragment_coordinates_follow_source_translation_and_size(x in 20u16..150,y in 100u16..600,size in 6u16..24,gap in 250u16..950) {
+    fn fragment_coordinates_follow_source_translation_and_size(x in 20u16..150,y in 100u16..600,size in 6u16..24,gap in 250u16..3500) {
         let content=format!("BT /F {size} Tf {x} {y} Td [(Y) -{gap} (12) -{gap} (34)] TJ ET");
         let (parsed,proof)=word(&content,true,"");
         prop_assert_eq!(parsed.text_elements.len(),1);
