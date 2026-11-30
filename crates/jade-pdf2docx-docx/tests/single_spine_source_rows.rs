@@ -343,10 +343,10 @@ fn source_note_inside_unrounded_rule_keeps_its_numeric_owner() {
     assert_eq!(result.notes[0].2, Some(6));
 }
 
-/// 実際の列境界を越える注記は、近い数値があっても確定した本文行へ戻さない。
+/// 疎な帯で実際の列境界を越える注記は、近い数値があっても確定した本文行へ戻さない。
 #[test]
-fn source_note_crossing_the_actual_rule_does_not_prove_row_ownership() {
-    let result = inspect(&source_with_fractional_note(84.6));
+fn source_note_sparse_band_crossing_the_actual_rule_does_not_prove_row_ownership() {
+    let result = inspect(&source_with_fractional_note_and_sparse_rows(84.6, true));
     assert!(!result.rows.iter().any(|row| {
         row.cells
             .iter()
