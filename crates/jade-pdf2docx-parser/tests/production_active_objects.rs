@@ -718,7 +718,9 @@ fn compressed_color_space_obeys_replacement_and_owner_deletion() {
         )
         .unwrap();
         if number == 5 {
-            assert_eq!(pixels(&parsed.image_elements[0].png_bytes), [0, 17, 17, 17]);
+            let png = &parsed.image_elements[0].png_bytes;
+            assert_eq!(png[25], 0);
+            assert_eq!(pixels(png), [0, 17]);
             assert_eq!(
                 parsed.quality.issues,
                 [jade_pdf2docx_parser::QualityIssue::OcrRequired { page: 0 }]

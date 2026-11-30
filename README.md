@@ -43,6 +43,8 @@ Repeated boundary text keeps its per-page header/footer style and source anchor 
 
 Editable horizontal Japanese paragraphs preserve explicit PDF character spacing when the original full-width glyph advances and text can be verified. See [Word source spacing](docs/development.md#word出力用の原本字間).
 
+Independent solid horizontal rules between editable body paragraphs can retain their PDF page position, color, and width in single-page Word conversions. See [source body rules](docs/development.md#word出力用の本文罫線).
+
 Strict mode rejects detected quality loss instead of publishing the output. OCR is opt-in and requires the `ocr-onnx` feature, external model files, and `pdftoppm`; see the [OCR setup guide](docs/ocr_runtime.md).
 
 Source line segments record confirmed PDF stroke patterns in `ParsedGraphicElement.dashed`. Conversion emits an editable Word dashed border for a ruled table cell edge covered by a dashed stroke without a solid overlap. Initialize the field to `false` for hand-built graphics without a verified pattern.
@@ -165,6 +167,8 @@ PDF comparison keeps nonpainting source text while reporting its SDK record coun
 
 PDF comparison returns an ordered page-text view in `PageDiff.text_diff`, alongside the original line text, segments, and geometry. This separates line wrapping from text edits while retaining form and visual changes. Check the comparison-completeness diagnostics; old JSON without this field represents an uncomputed text view. See the [comparison guide](docs/pdf_diff.md) for source ranges, normalization, and alignment limits.
 
+Word conversion recovers visible single-line text values from page-owned widgets in PDFs that request appearance regeneration and have an empty AcroForm field tree. The recovery uses the field value, rectangle, alignment, and a supported standard-font appearance. Aligned fields can retain their original column positions with editable Word tab stops. Reports with independently positioned chart panels can keep their labels and form rows on the source page. Adjacent plots with different main scales are recovered when the PDF confirms a shared lower scale, a common report frame, and data in both plots. Confirmed plot strokes, fills, and bars are editable DrawingML shapes behind the labels. See the [visible content guide](docs/default_page_visible_content.md).
+
 ## License
 
 Project code is licensed under [PolyForm Noncommercial 1.0.0](LICENSE). Commercial use requires a separate license from the author; see the full terms in `LICENSE`.
@@ -181,7 +185,7 @@ For embedded Type1 FontFile fonts without an explicit PDF BaseEncoding, the byte
 
 If a nonstandard Type1 font has no usable built-in font program and no per-code Unicode mapping, its painted codes are unverified; strict conversion rejects them. Optional null or unresolved Encoding values use the built-in default, as required by PDF null-object semantics. The existing non-embedded Standard 14 font path is preserved.
 
-Supported static Type1 drawing programs can now be converted to embedded OpenType/CFF faces by the pure Rust parser, including the bytes/WASM conversion path. Original code widths and verified Unicode mappings select each face; source rights and notices are retained. Native reconciliation preserves those selections on matching pages. DOCX uses intrinsic bold/italic attributes and respects the no-subsetting flag. This is partial Type1 support, and does not establish page-layout or Microsoft Word fidelity. See the [Type1 support and qualification guide](docs/type1_fonts.md).
+Supported static Type1 drawing programs can now be converted to embedded OpenType/CFF faces by the pure Rust parser, including the bytes/WASM conversion path. Original code widths and verified Unicode mappings select each face; source rights and notices are retained. Native reconciliation preserves those selections on matching pages. Generated Type1 aliases contain 31 ASCII characters for Word compatibility. `ParsedTextElement::font_name` and `ParsedEmbeddedFont::font_name` report the matching shorter alias. DOCX uses intrinsic bold/italic attributes and respects the no-subsetting flag. This is partial Type1 support, and does not establish page-layout or Microsoft Word fidelity. See the [Type1 support and qualification guide](docs/type1_fonts.md).
 
 Generated CFF real numbers preserve all significant digits using an integer significand and adjusted exponent. This restores previously invisible CMTT code and option text in the tested LibreOffice rendering of GNU Hello without changing glyph programs, Unicode mappings, metrics, or font permissions. See the [CFF rendering qualification](corpus/validation-cff-real-rendering.json) for its measured scope and remaining failures.
 

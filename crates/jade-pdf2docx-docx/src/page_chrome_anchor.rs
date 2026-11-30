@@ -59,6 +59,8 @@ mod tests {
             right_x,
             alignment,
             runs: Vec::new(),
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
             split_from_row: false,
             text: "owned chrome".into(),
         }

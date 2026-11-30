@@ -1,6 +1,6 @@
 //! PNG保存・符号化の予算付き配列と借用chunk処理。
 use crate::decode::DecodeBudget;
-use flate2::{Compression, write::ZlibEncoder};
+use flate2::{Compression, Crc, write::ZlibEncoder};
 use std::io::{self, Write};
 
 /// PNGを予約容量内で複製する。
@@ -100,7 +100,7 @@ fn encode_with_buffer(
             budget,
             bytes: compressed,
         },
-        Compression::default(),
+        Compression::new(5),
     );
     for row in pixels[..row_len * height as usize].chunks_exact(row_len) {
         encoder.write_all(&[0]).ok()?;
@@ -126,13 +126,8 @@ fn chunk(png: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     png.extend_from_slice(&(data.len() as u32).to_be_bytes());
     png.extend_from_slice(kind);
     png.extend_from_slice(data);
-    let mut crc = u32::MAX;
-    for byte in kind.iter().chain(data) {
-        crc ^= u32::from(*byte);
-        for _ in 0..8 {
-            let mask = 0u32.wrapping_sub(crc & 1);
-            crc = (crc >> 1) ^ (0xedb8_8320 & mask);
-        }
-    }
-    png.extend_from_slice(&(!crc).to_be_bytes());
+    let mut crc = Crc::new();
+    crc.update(kind);
+    crc.update(data);
+    png.extend_from_slice(&crc.sum().to_be_bytes());
 }

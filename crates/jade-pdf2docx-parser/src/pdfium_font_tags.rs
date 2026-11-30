@@ -30,6 +30,8 @@ struct Mode {
     weights: bool,
     /// 実際に使用されたType3の既存判定が必要な場合だけ識別する。
     type3: bool,
+    /// 罫線から除外するために元Font番号が必要な場合だけ真。
+    rule_ownership: bool,
 }
 
 /// 文字APIがSubtypeを公開しないType3を、解析ごとの識別名で判定する。
@@ -39,6 +41,10 @@ pub(crate) struct Tagged {
     pub(crate) bytes: Vec<u8>,
     /// name末尾のindexで検索する、元のFont名と識別名。
     tags: Vec<Tag>,
+    /// 照合が必要なType3 tagだけに付ける元のobject番号。
+    rule_objects: Vec<(usize, u32)>,
+    /// Type3の可視性にPDF 1.xの例外を使う場合だけ真。
+    type3_pdf1_visibility: bool,
     /// 全weight候補が実際に使われ、SDKが埋め込みを確認した場合だけ真にする。
     weights_confirmed: bool,
 }
@@ -81,10 +87,22 @@ impl Tagged {
         self.tag_index(name).map(|index| &self.tags[index])
     }
 
-    /// native文字のFontが元PDFでType3だったかを返す。
-    pub(crate) fn is_type3(&self, name: &str) -> bool {
-        self.tag(name)
-            .is_some_and(|tag| matches!(tag.kind, Kind::Type3))
+    /// PDF 1.xのType3だけ、通常文字と異なる可視性規則を使う。
+    pub(crate) fn type3_uses_pdf1_visibility(&self, name: &str) -> bool {
+        self.type3_pdf1_visibility
+            && self
+                .tag(name)
+                .is_some_and(|tag| matches!(tag.kind, Kind::Type3))
+    }
+
+    /// Type3の間接Fontについてだけ、元の間接object番号を返す。
+    pub(crate) fn type3_object(&self, name: &str) -> Option<u32> {
+        let tag = self.tag_index(name)?;
+        let found = self
+            .rule_objects
+            .binary_search_by_key(&tag, |(index, _)| *index)
+            .ok()?;
+        Some(self.rule_objects[found].1)
     }
 
     /// Type3を含む場合だけ、従来の文字index抽出を強制する。
@@ -124,33 +142,33 @@ impl Tagged {
         }
     }
 
-    /// 元の検査済みstream境界と圧縮object cacheから、privateな入力を作る。
-    /// 本文・編集位置・xref配列を全て共有metadata容量で制限する。
-    pub(crate) fn prepare(budget: &DecodeBudget, bytes: &[u8]) -> Option<Self> {
-        Self::prepare_mode(
-            budget,
-            bytes,
-            Mode {
-                weights: false,
-                type3: true,
-            },
-        )
-    }
-
-    /// 既存Type3と、別途SDK確認する保守的なsubset Type1C候補を識別する。
-    pub(crate) fn prepare_weights(
+    /// 元の検査済みstream境界と圧縮object cacheから、必要なFontだけを識別する。
+    pub(crate) fn prepare(
         budget: &DecodeBudget,
         bytes: &[u8],
+        weights: bool,
         type3: bool,
+        rule_ownership: bool,
     ) -> Option<Self> {
         Self::prepare_mode(
             budget,
             bytes,
             Mode {
-                weights: true,
+                weights,
                 type3,
+                rule_ownership,
             },
         )
+    }
+
+    /// subset weightを検査する既存テストのための入口。
+    #[cfg(test)]
+    pub(crate) fn prepare_weights(
+        budget: &DecodeBudget,
+        bytes: &[u8],
+        type3: bool,
+    ) -> Option<Self> {
+        Self::prepare(budget, bytes, true, type3, false)
     }
 
     /// 呼出し側の用途だけを追加し、元streamを保つ既存の再配置を共有する。
@@ -162,7 +180,10 @@ impl Tagged {
         let mut resolver = ResourceResolver::new(&objects, budget);
         let random = RandomState::new();
         let seed = [random.hash_one(0u8), random.hash_one(1u8)];
-        let mut result = Self::default();
+        let mut result = Self {
+            type3_pdf1_visibility: !budget.is_pdf20(),
+            ..Self::default()
+        };
         let mut raw = Vec::new();
         for object in metadata::objects(bytes, Some(&index)) {
             if !index.selects(&object) || objects.get(&object.number).is_none() {
@@ -179,10 +200,10 @@ impl Tagged {
             }
             let edits = edits(
                 budget,
-                object.body,
+                (object.number, object.body),
                 &mut resolver,
                 seed,
-                &mut result.tags,
+                &mut result,
                 mode,
                 (bytes, &index),
             )?;
@@ -200,10 +221,10 @@ impl Tagged {
         for (number, body) in compressed.iter() {
             let edits = edits(
                 budget,
-                body,
+                (*number, body),
                 &mut resolver,
                 seed,
-                &mut result.tags,
+                &mut result,
                 mode,
                 (bytes, &index),
             )?;
@@ -302,10 +323,10 @@ fn marker(seed: [u64; 2], index: usize) -> [u8; MARKER_LEN] {
 /// 最外辞書と入れ子の直接Fontだけを走査し、streamのbinary本文は読まない。
 fn edits<'a>(
     budget: &DecodeBudget,
-    body: &'a [u8],
+    (number, body): (u32, &'a [u8]),
     resolver: &mut ResourceResolver<'_, 'a>,
     seed: [u64; 2],
-    tags: &mut Vec<Tag>,
+    result: &mut Tagged,
     mode: Mode,
     original: (&'a [u8], &crate::stream_index::StreamIndex),
 ) -> Option<Vec<(Range<usize>, usize)>> {
@@ -352,7 +373,7 @@ fn edits<'a>(
                         start..start + value.len()
                     },
                 );
-                let tag = tags.len();
+                let tag = result.tags.len();
                 let (original, kind) = if let Some(candidate) = candidate {
                     let mut name = budget.metadata_vector(candidate.native_name.len())?;
                     name.extend_from_slice(candidate.native_name.as_bytes());
@@ -373,13 +394,16 @@ fn edits<'a>(
                 }
                 metadata_workspace::try_push(
                     budget,
-                    tags,
+                    &mut result.tags,
                     Tag {
                         marker: marker(seed, tag),
                         original,
                         kind,
                     },
                 )?;
+                if type3 && mode.rule_ownership && starts.is_empty() {
+                    metadata_workspace::try_push(budget, &mut result.rule_objects, (tag, number))?;
+                }
                 metadata_workspace::try_push(budget, &mut edits, (range, tag))?;
             }
             _ => {}

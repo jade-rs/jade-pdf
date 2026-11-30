@@ -224,7 +224,7 @@ impl SampleDecode {
     }
 
     /// 既存RGB codecで安全に保持できるDevice色のidentityかを返す。
-    fn is_device_identity(&self) -> bool {
+    pub(super) fn is_device_identity(&self) -> bool {
         self.high.is_none()
             && self.pairs[..self.components]
                 .iter()
