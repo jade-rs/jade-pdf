@@ -156,6 +156,8 @@ struct Cell {
     bottom: bool,
     /// 明示的なrunの下線。
     underlined: bool,
+    /// 出力された文字列と、明示されたhalf-point字高。
+    runs: Vec<(String, Option<u32>)>,
 }
 
 /// 保存PDFやfontを追加せず、公開変換の実際のOOXMLだけを検査する。
@@ -212,6 +214,7 @@ fn inspect(bytes: &[u8]) -> Observation {
                 }
             }
             Event::End(t) if t.name().as_ref() == b"w:r" => {
+                cell.runs.push((run.0.clone(), run.1));
                 if run.0.trim() == "1)" {
                     result.notes.push(run.clone());
                 }
@@ -415,6 +418,35 @@ fn offset_numeric_prefix_preserves_its_source_note() {
         assert_eq!(result.notes.len(), 1);
         assert_eq!(result.notes[0].1, Some(10 * u32::from(scale)));
         assert_eq!(result.notes[0].2, Some(8 * i32::from(scale)));
+    }
+}
+
+/// 名称断片を基線順に回収しても、セル内では原本の横順と明示字高を失わない。
+#[test]
+fn recovered_prefix_label_retains_explicit_source_run_sizes() {
+    for scale in [1, 2] {
+        let result = inspect(&source_with_prefix(
+            (0, 0, scale),
+            (true, true, false, true),
+            Some(0.125),
+            false,
+            Some(-0.0625),
+        ));
+        let cell = result
+            .rows
+            .iter()
+            .flat_map(|r| &r.cells)
+            .find(|c| c.text == "Ym")
+            .unwrap();
+        assert_eq!(
+            cell.runs.iter().map(|r| r.0.as_str()).collect::<String>(),
+            "Ym"
+        );
+        assert!(
+            cell.runs.iter().all(|r| r.1 == Some(16 * u32::from(scale))),
+            "scale={scale}, runs={:?}",
+            cell.runs
+        );
     }
 }
 
