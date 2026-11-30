@@ -240,16 +240,7 @@ fn char_proc(payload: &[u8]) -> Option<Rule> {
         return None;
     }
     let bbox = (metrics.0 == b"d1").then(|| [operands[2], operands[3], operands[4], operands[5]]);
-    let mut rect = [0.; 4];
-    if operation(&mut lexer, &mut rect) != Some((b"re", 4))
-        || !matches!(
-            operation(&mut lexer, &mut []),
-            Some((b"f" | b"f*" | b"F", 0))
-        )
-        || lexer.next().is_some()
-    {
-        return None;
-    }
+    let rect = painted_rectangle(&mut lexer)?;
     let [x, y, w, h] = rect;
     let x1 = x + w;
     let y1 = y + h;
@@ -260,6 +251,54 @@ fn char_proc(payload: &[u8]) -> Option<Rule> {
         && y1.is_finite()
         && bbox.is_none_or(|b| b[0] <= x && b[1] <= y && x1 <= b[2] && y1 <= b[3]))
     .then_some(Rule { advance, rect })
+}
+
+/// reまたは四隅を順に結んだpathを読み、一度だけ矩形を塗ることを確認する。
+fn painted_rectangle(lexer: &mut Lexer<'_>) -> Option<[f32; 4]> {
+    let mut values = [0.; 4];
+    let (rect, paint) = match operation(lexer, &mut values)? {
+        (b"re", 4) => {
+            let [x, y, w, h] = values;
+            let rect = [x.min(x + w), y.min(y + h), w.abs(), h.abs()];
+            (rect, operation(lexer, &mut [])?)
+        }
+        (b"m", 2) => rectangle_path(lexer, [values[0], values[1]])?,
+        _ => return None,
+    };
+    (matches!(paint, (b"f" | b"F" | b"f*", 0)) && lexer.next().is_none()).then_some(rect)
+}
+
+/// 順序と対辺を照合し、明示・暗黙どちらの閉じ方でも同じ軸平行矩形だけを返す。
+fn rectangle_path<'a>(
+    lexer: &mut Lexer<'a>,
+    start: [f32; 2],
+) -> Option<([f32; 4], (&'a [u8], usize))> {
+    let mut points = [start; 4];
+    for point in &mut points[1..] {
+        if operation(lexer, point) != Some((b"l", 2)) {
+            return None;
+        }
+    }
+    let [a, b, c, d] = points;
+    let other_corners = [[a[0], c[1]], [c[0], a[1]]];
+    if a[0] == c[0] || a[1] == c[1] || ([b, d] != other_corners && [d, b] != other_corners) {
+        return None;
+    }
+    let mut tail = [0.; 2];
+    let mut paint = operation(lexer, &mut tail)?;
+    if paint == (b"l", 2) && tail == start {
+        paint = operation(lexer, &mut [])?;
+    }
+    if paint == (b"h", 0) {
+        paint = operation(lexer, &mut [])?;
+    }
+    let rect = [
+        a[0].min(c[0]),
+        a[1].min(c[1]),
+        (a[0] - c[0]).abs(),
+        (a[1] - c[1]).abs(),
+    ];
+    Some((rect, paint))
 }
 
 impl Font {

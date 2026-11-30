@@ -211,21 +211,45 @@ impl Shows {
     }
 }
 
-/// 現段階で合成や置換を追えない描画がないページに限って、glyph罫線を復元する。
-pub(super) fn safe_page_commands(content: &[u8]) -> bool {
+/// Type3が実際に選択された本文だけ、罫線用の資源と塗りを追加検証する。
+pub(super) fn uses_rules_on_supported_page(
+    budget: &DecodeBudget,
+    content: &[u8],
+    fonts: &Fonts,
+) -> bool {
     let mut lexer = Lexer {
         bytes: content,
         cursor: 0,
     };
+    let mut selected = false;
+    let mut name = None;
     while let Some(token) = lexer.next() {
-        if matches!(
-            token,
-            Token::Word(b"cs" | b"sc" | b"scn" | b"Do" | b"BI" | b"sh" | b"BDC")
-        ) {
+        if budget.is_stopped() {
             return false;
         }
+        match token {
+            Token::Word(b"cs" | b"sc" | b"scn" | b"Do" | b"BI" | b"sh" | b"BDC") => {
+                return false;
+            }
+            Token::Name(raw) if !selected => name = Some(raw),
+            Token::Word(b"Tf") if !selected => {
+                if let Some(raw) = name.take() {
+                    selected = if raw.is_ascii() && !raw.contains(&b'#') {
+                        std::str::from_utf8(raw)
+                            .ok()
+                            .is_some_and(|name| fonts.get(name).is_some())
+                    } else {
+                        crate::metadata_names::resource_name(budget, raw)
+                            .is_some_and(|name| fonts.get(name.as_str()).is_some())
+                    };
+                }
+            }
+            Token::Word(word)
+                if !selected && name.is_some() && crate::syntax::number_word(word).is_some() => {}
+            _ => name = None,
+        }
     }
-    true
+    selected
 }
 
 /// 所属ページのFont辞書で、escapeを含む同名の参照が一つに定まるか確認する。

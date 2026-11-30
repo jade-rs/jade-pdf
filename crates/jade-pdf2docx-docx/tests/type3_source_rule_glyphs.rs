@@ -142,3 +142,63 @@ fn duplicate_decoded_font_names_cannot_supply_type3_rules() {
     let doc = document_xml(&fixture::pdf(&objects));
     assert_eq!(doc.matches("<w:tbl>").count(), 0);
 }
+
+/// 塗りで明示的または暗黙に閉じる四辺から、reと同じ矩形罫線を復元する。
+#[test]
+fn orthogonal_type3_subpaths_keep_the_same_editable_table() {
+    let direct = document_xml(&grid_pdf(false));
+    for close in ["h", "0 0 l", ""] {
+        let mut objects = grid_objects(true, "");
+        objects[6] = fixture::stream(&format!(
+            "24000 0 0 0 24000 50 d1 0 0 m 24000 0 l 24000 50 l 0 50 l {close} f"
+        ));
+        objects[7] = fixture::stream(&format!(
+            "100 0 0 0 50 8000 d1 0 0 m 0 8000 l 50 8000 l 50 0 l {close} f"
+        ));
+        assert_eq!(document_xml(&fixture::pdf(&objects)), direct, "{close}");
+    }
+}
+
+/// 四隅が同じでも対角に交差するpathを矩形へ補完しない。
+#[test]
+fn self_intersecting_type3_paths_are_still_reported() {
+    let mut objects = grid_objects(true, "");
+    objects[6] = fixture::stream("24000 0 0 0 24000 50 d1 0 0 m 24000 50 l 0 50 l 24000 0 l h f");
+    let options = ParseOptions {
+        strict: true,
+        ..Default::default()
+    };
+    let error = convert_minimum_pdf_bytes_to_docx_bytes_with_options(
+        "owned-type3-self-intersection.pdf",
+        &fixture::pdf(&objects),
+        &options,
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("unsupported_font"), "{error}");
+}
+
+/// 負の幅・高さで描いたreも同じ外接矩形に正規化する。
+#[test]
+fn signed_type3_rectangles_keep_the_same_editable_table() {
+    let mut objects = grid_objects(true, "");
+    objects[6] = fixture::stream("24000 0 0 0 24000 50 d1 24000 0 -24000 50 re f");
+    objects[7] = fixture::stream("100 0 0 0 50 8000 d1 0 8000 50 -8000 re f");
+    assert_eq!(
+        document_xml(&fixture::pdf(&objects)),
+        document_xml(&grid_pdf(false))
+    );
+}
+
+/// 辞書とTfが別のescapeで同じ名前を使っても、実際の選択を検出する。
+#[test]
+fn escaped_type3_selections_still_recover_rules() {
+    let mut objects = grid_objects(true, "");
+    objects[2] = objects[2].replace("/Rule 6 0 R", "/Ru#6Ce 6 0 R");
+    let (_, content) = objects[3].split_once("\nstream\n").unwrap();
+    let (content, _) = content.rsplit_once("\nendstream").unwrap();
+    objects[3] = fixture::stream(&content.replace("/Rule 10 Tf", "/Rul#65 10 Tf"));
+    assert_eq!(
+        document_xml(&fixture::pdf(&objects)),
+        document_xml(&grid_pdf(false))
+    );
+}

@@ -1244,8 +1244,8 @@ fn extract_text_elements_with_paint_resources(
             .binary_search_by_key(&page, |(page, _)| *page)
             .ok()
             .map(|index| &type3_rule_pages[index].1)
-            .filter(|_| {
-                type3_rules::safe_page_commands(stream)
+            .filter(|fonts| {
+                type3_rules::uses_rules_on_supported_page(decode_budget, stream, fonts)
                     && type3_rules::unambiguous_fonts(decode_budget, resource_source, page)
                     && page_background_group::supported(decode_budget, resource_source, page)
                     && white_fill_rules::normal_text_paint(
