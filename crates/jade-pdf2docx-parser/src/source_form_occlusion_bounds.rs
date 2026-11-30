@@ -7,6 +7,9 @@ use crate::{
     syntax::{Lexer, Token},
 };
 
+#[path = "source_form_occlusion_math.rs"]
+mod math;
+
 /// 一意なFormと有限なBBox/Matrixだけを解決し、未知なら従来の全面遮蔽へ戻す。
 pub(super) fn resolve<'a>(
     budget: &DecodeBudget,
@@ -64,56 +67,7 @@ pub(super) fn resolve<'a>(
         Some(value) => numbers::<6>(budget, resolver, value)?,
         None => [1., 0., 0., 1., 0., 0.],
     };
-    let matrix = crate::parser::concat_matrix(parent, local);
-    if !matrix.iter().all(|v| v.is_finite()) {
-        return None;
-    }
-    let original_corners = [
-        [bbox[0], bbox[1]],
-        [bbox[2], bbox[1]],
-        [bbox[2], bbox[3]],
-        [bbox[0], bbox[3]],
-    ];
-    // 既存IRのf32合成と二段のf64変換を共に覆い、平行移動の相殺で範囲を縮めない。
-    let mut corners = [[0.; 2]; 8];
-    for (index, p) in original_corners.into_iter().enumerate() {
-        let p = p.map(f64::from);
-        corners[index * 2] = crate::content_clip::transform(p, matrix);
-        let local_point = crate::content_clip::transform(p, local);
-        corners[index * 2 + 1] = crate::content_clip::transform(local_point, parent);
-    }
-    if corners
-        .iter()
-        .flatten()
-        .any(|v| !v.is_finite() || v.abs() > f64::from(f32::MAX))
-    {
-        return None;
-    }
-    // f32への丸めでclip外接矩形を縮めず、端へ接するstrokeも保守的に遮蔽する。
-    let low = |axis| {
-        (corners
-            .iter()
-            .map(|p| p[axis])
-            .fold(f64::INFINITY, f64::min) as f32)
-            .next_down()
-    };
-    let high = |axis| {
-        (corners
-            .iter()
-            .map(|p| p[axis])
-            .fold(f64::NEG_INFINITY, f64::max) as f32)
-            .next_up()
-    };
-    let bounds = ParsedBounds {
-        x0: low(0),
-        y0: low(1),
-        x1: high(0),
-        y1: high(1),
-    };
-    [bounds.x0, bounds.y0, bounds.x1, bounds.y1]
-        .iter()
-        .all(|v| v.is_finite())
-        .then_some(bounds)
+    math::bounds(parent, local, bbox)
 }
 
 /// 重複key・破損・過大な辞書では、既知値を選び直してFormの範囲を縮めない。
