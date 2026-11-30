@@ -201,6 +201,44 @@ fn fewer_than_three_confirmed_hyphen_labels_do_not_move() {
     }
 }
 
+/// 表示するrun本文が行の所有文字と異なるとき、別の番号をfooterへ出力しない。
+#[test]
+fn mismatched_visible_run_text_blocks_the_whole_prefix() {
+    let (parsed, mut pages) = source(1, 5, 1, 8., 10.6871);
+    pages[2].lines[1].runs[0].text = "-99-".into();
+    let plan = extract(&parsed, &pages);
+    assert!((0..6).all(|p| plan.page(p).footer.is_none()));
+    assert_eq!(remove(pages.clone(), &plan), pages);
+}
+
+/// 最後のラベルが構造化行に現れなくても、原本に存在すれば無番号の末尾とみなさない。
+#[test]
+fn missing_structured_tail_label_does_not_truncate_the_source_sequence() {
+    let (parsed, mut pages) = source(1, 5, 1, 8., 10.6871);
+    pages[4].lines.remove(1);
+    let plan = extract(&parsed, &pages);
+    assert!((0..6).all(|p| plan.page(p).footer.is_none()));
+    assert_eq!(remove(pages.clone(), &plan), pages);
+}
+
+/// 罫線と別に保存する対角線が重なる場合も、文字だけをfooterへ移して描画順を変えない。
+#[test]
+fn source_diagonal_paint_blocks_partial_footer_promotion() {
+    let (mut parsed, pages) = source(1, 5, 1, 8., 10.6871);
+    let bounds = parsed.text_elements[2].bounds;
+    parsed
+        .source_diagonals
+        .push(jade_pdf2docx_parser::ParsedSourceDiagonal {
+            page: 2,
+            start: [bounds.x0, bounds.y0],
+            end: [bounds.x1, bounds.y1],
+            stroke_width: 1.,
+        });
+    let plan = extract(&parsed, &pages);
+    assert!((0..6).all(|p| plan.page(p).footer.is_none()));
+    assert_eq!(remove(pages.clone(), &plan), pages);
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 桁数・size・明示基線・末尾ページ数が変わっても、一度ずつ移動し最後に継承を解除する。
