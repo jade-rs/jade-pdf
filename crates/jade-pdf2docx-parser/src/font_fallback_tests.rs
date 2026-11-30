@@ -66,16 +66,59 @@ fn exact_capacity_counts_utf8_aliases_and_values() {
     target.check().unwrap();
 }
 
-/// 同名resourceは既存のobject番号順の後出しを維持する。
+/// 同名resourceは値の入力順が前後しても、後出しの値を維持する。
 #[test]
 fn duplicate_alias_uses_later_object_value() {
-    let target = budget(4 * std::mem::size_of::<Option<(String, String)>>() + 4);
+    for order in [[(1, "A"), (2, "B")], [(2, "B"), (1, "A")]] {
+        let target = budget(4 * std::mem::size_of::<Option<(String, String)>>() + 4);
+        let values = order.map(|(number, value)| (number, 0, value.to_owned()));
+        let result = build(&target, "/F 1 0 R /F 2 0 R", values);
+        assert_eq!(result.get("F").map(String::as_str), Some(order[1].1));
+        target.check().unwrap();
+    }
+}
+
+/// 複数Fontが同じ本文と別名を使っても、字句解析は一度で済む。
+#[test]
+fn scans_source_once_for_multiple_font_objects() {
+    crate::font_references::NAMED_SCANS.with(|scans| scans.set(0));
     let result = build(
-        &target,
-        "/F 1 0 R /F 2 0 R",
-        [(1, 0, "A".to_owned()), (2, 0, "B".to_owned())],
+        &DecodeBudget::default(),
+        "/Shared 3 1 R /Third 3 1 R /Shared 2 0 R /Other 27 0 R /Stale 3 0 R",
+        [(2, 0, "Second".to_owned()), (3, 1, "Third".to_owned())],
     );
-    assert_eq!(result.get("F").map(String::as_str), Some("B"));
+    assert_eq!(result.get("Shared").map(String::as_str), Some("Third"));
+    assert_eq!(result.get("Third").map(String::as_str), Some("Third"));
+    assert_eq!(result.len(), 2);
+    crate::font_references::NAMED_SCANS.with(|scans| assert_eq!(scans.get(), 1));
+}
+
+/// 構造や注釈の参照が多くてもFont参照の一時索引を使える。
+#[test]
+fn many_unrelated_references_still_scan_once() {
+    let mut source = "/P 99 0 R ".repeat(super::MAX_INDEXED_REFERENCES + 1);
+    source.push_str("/F 2 0 R /G 1 0 R");
+    crate::font_references::NAMED_SCANS.with(|scans| scans.set(0));
+    let values = [(1, 0, "A".to_owned()), (2, 0, "B".to_owned())];
+    let result = build(&DecodeBudget::default(), &source, values);
+    assert_eq!(result["F"], "B");
+    assert_eq!(result["G"], "A");
+    crate::font_references::NAMED_SCANS.with(|scans| assert_eq!(scans.get(), 1));
+}
+
+/// 索引容量を越えた後にも末尾の参照と別名の上書きを従来の予算で保つ。
+#[test]
+fn oversized_reference_index_uses_complete_source() {
+    let mut source = "/F 1 0 R ".repeat(super::MAX_INDEXED_REFERENCES);
+    source.push_str("/F 2 0 R /F 1 0 R");
+    let bytes = 4 * std::mem::size_of::<Option<(String, String)>>()
+        + 2 * (super::MAX_INDEXED_REFERENCES + 2);
+    let values = [(1, 0, "A".to_owned()), (2, 0, "B".to_owned())];
+    let target = budget(bytes - 1);
+    assert!(build(&target, &source, values.clone()).is_empty());
+    assert_limit(&target);
+    let target = budget(bytes);
+    assert_eq!(build(&target, &source, values)["F"], "B");
     target.check().unwrap();
 }
 
@@ -111,16 +154,21 @@ fn cmap_aliases_share_payload_without_tounicode_recharge() {
     assert_limit(&target);
 }
 
-/// エラーを消費した後も停止したfallbackは入力iteratorを開始しない。
+/// エラーを消費した後も停止したfallbackは入力値を参照しない。
 #[test]
 fn stopped_fallback_does_not_start_values_after_consumed_error() {
+    /// 読めば停止後に入力へ触れたことが分かる値。
+    struct Unreadable;
+    impl AsRef<[(u32, u16, String)]> for Unreadable {
+        /// 停止済みfallbackではここに到達しない。
+        fn as_ref(&self) -> &[(u32, u16, String)] {
+            panic!("read values after stopping");
+        }
+    }
     let target = budget(0);
     assert!(target.charge_metadata_workspace_bytes(1).is_none());
     assert_limit(&target);
-    let values = std::iter::from_fn(|| -> Option<(u32, u16, String)> {
-        panic!("stopped iterator");
-    });
-    assert!(build(&target, "/F 1 0 R", values).is_empty());
+    assert!(build(&target, "/F 1 0 R", Unreadable).is_empty());
 }
 
 /// object番号/世代の全桁境界を完全tokenとして扱う。

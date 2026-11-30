@@ -22,12 +22,10 @@ impl Index {
         self.entries.is_empty()
     }
 }
-impl IntoIterator for Index {
-    type Item = (u32, u16, ToUnicodeCMap);
-    type IntoIter = std::vec::IntoIter<Self::Item>;
-    /// fallbackを番号順へ走査し、世代と共有CMapを移す。
-    fn into_iter(self) -> Self::IntoIter {
-        self.entries.into_iter()
+impl AsRef<[(u32, u16, ToUnicodeCMap)]> for Index {
+    /// fallbackで照合する番号・世代と共有CMapを、object番号順に借用する。
+    fn as_ref(&self) -> &[(u32, u16, ToUnicodeCMap)] {
+        &self.entries
     }
 }
 
