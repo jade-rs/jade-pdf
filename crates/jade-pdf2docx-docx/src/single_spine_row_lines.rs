@@ -112,6 +112,34 @@ fn recover_labels(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32], size: f32
     Some(())
 }
 
+/// 名称と同じ基線にある最初の数値を、注記と区別して一つだけ確認する。
+fn prefix_value(
+    text: &ParsedTextElement,
+    row: &[&ParsedTextElement],
+    xs: &[i32],
+    size: f32,
+) -> bool {
+    source_numeric_table_pairs::column(text, xs) == Some(1)
+        && (text.font_size - size).abs() <= 0.05
+        && source_numeric_table_pairs::decimal(&text.text)
+        && row
+            .iter()
+            .filter(|e| {
+                source_numeric_table_pairs::column(e, xs) == Some(1)
+                    && (e.font_size - size).abs() <= 0.05
+                    && source_numeric_table_pairs::decimal(&e.text)
+            })
+            .count()
+            == 1
+        && row.iter().any(|e| {
+            source_numeric_table_pairs::column(e, xs) == Some(0)
+                && (e.font_size - size).abs() <= 0.05
+                && e.baseline_y
+                    .zip(text.baseline_y)
+                    .is_some_and(|(y, base)| (y - base).abs() <= 0.05)
+        })
+}
+
 /// 微小にずれた名称より、確認済み数値列の実測基線を優先する。
 fn row_baseline(row: &[&ParsedTextElement], xs: &[i32], size: f32) -> Option<f32> {
     numeric_baseline(row, xs, size).or_else(|| {
@@ -150,23 +178,7 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
             .filter(|e| e.baseline_y.is_some_and(|y| (y - baseline).abs() > 0.05))
         {
             let col = source_numeric_table_pairs::column(note, xs)?;
-            let left_prefix = col == 1
-                && source_numeric_table_pairs::decimal(&note.text)
-                && row
-                    .iter()
-                    .filter(|e| {
-                        source_numeric_table_pairs::column(e, xs) == Some(1)
-                            && (e.font_size - size).abs() <= 0.05
-                            && source_numeric_table_pairs::decimal(&e.text)
-                    })
-                    .count()
-                    == 1
-                && row.iter().any(|e| {
-                    source_numeric_table_pairs::column(e, xs) == Some(0)
-                        && (e.font_size - size).abs() <= 0.05
-                        && e.baseline_y
-                            .is_some_and(|y| (y - note.baseline_y.unwrap()).abs() <= 0.05)
-                });
+            let left_prefix = prefix_value(note, row, xs, size);
             if (col == 0 || left_prefix)
                 && (note.font_size - size).abs() <= 0.05
                 && (note.baseline_y? - baseline).abs() <= 0.25
@@ -183,7 +195,10 @@ pub(super) fn recover(rows: &mut Vec<Vec<&ParsedTextElement>>, xs: &[i32]) -> Op
                 .filter(|e| {
                     source_numeric_table_pairs::decimal(&e.text)
                         && e.font_size >= size * 0.95
-                        && e.baseline_y.is_some_and(|y| (y - baseline).abs() <= 0.05)
+                        && e.baseline_y.is_some_and(|y| {
+                            (y - baseline).abs() <= 0.05
+                                || (y - baseline).abs() <= 0.25 && prefix_value(e, row, xs, size)
+                        })
                         && source_numeric_table_pairs::column(e, xs) == Some(col)
                         && note.bounds.x0 >= e.bounds.x1 - 0.01
                         && note.bounds.x0 - e.bounds.x1 <= size * 0.5
