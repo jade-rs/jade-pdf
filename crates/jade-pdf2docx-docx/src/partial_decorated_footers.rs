@@ -64,6 +64,13 @@ fn recover(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> Option<Vec<
                 .map(|n| (line, n))
         });
         let Some((line, number)) = matches.next() else {
+            if parsed.text_elements.iter().any(|text| {
+                text.page == page.page
+                    && number(&text.text).is_some()
+                    && (!text.bounds.y1.is_finite() || text.bounds.y1 <= height * 0.06)
+            }) {
+                return None;
+            }
             suffix = true;
             continue;
         };
@@ -128,6 +135,7 @@ fn in_footer_area(line: &StructuredTextLine, width: f32, height: f32) -> bool {
         && em > 0.
         && em <= 32.
         && line.runs.len() == 1
+        && line.runs[0].text == line.text
         && line.alignment == ParagraphAlignment::Center
         && line.top_y > em
         && line.top_y <= height * 0.06
@@ -137,7 +145,7 @@ fn in_footer_area(line: &StructuredTextLine, width: f32, height: f32) -> bool {
         && ((line.left_x + line.right_x) / 2. - width / 2.).abs() <= em
 }
 
-/// 元の一文字spanへの一意な所属と正立基線を確認し、別の塗りや同じ高さの本文を横切らない。
+/// 元の単一spanへの一意な所属と正立基線を確認し、別の塗りや同じ高さの本文を横切らない。
 fn confirmed_baseline(
     parsed: &ParsedDocument,
     page: usize,
@@ -188,14 +196,52 @@ fn confirmed_baseline(
                     .filter(|i| i.page == page)
                     .map(|i| i.bounds),
             )
-            .any(|b| {
-                b.x0 <= source.bounds.x1
-                    && b.x1 >= source.bounds.x0
-                    && b.y0 <= source.bounds.y1
-                    && b.y1 >= source.bounds.y0
-            })
+            .any(|b| overlaps(b, source.bounds))
+        || parsed
+            .source_diagonals
+            .iter()
+            .any(|diagonal| diagonal.page == page && diagonal_overlaps(diagonal, source.bounds))
     {
         return None;
     }
     Some(baseline)
+}
+
+/// 非有限のpaint範囲を安全な空白と扱わず、向きをそろえた外接範囲の交差を確認する。
+fn overlaps(paint: ParsedBounds, text: ParsedBounds) -> bool {
+    if [paint.x0, paint.y0, paint.x1, paint.y1]
+        .iter()
+        .any(|v| !v.is_finite())
+    {
+        return true;
+    }
+    let paint = normalized_bounds(paint);
+    paint.x0 <= text.x1 && paint.x1 >= text.x0 && paint.y0 <= text.y1 && paint.y1 >= text.y0
+}
+
+/// 確認済み対角線の端点と実線幅の余裕も、文字だけを移す前の遮蔽判定へ含める。
+fn diagonal_overlaps(
+    diagonal: &jade_pdf2docx_parser::ParsedSourceDiagonal,
+    text: ParsedBounds,
+) -> bool {
+    if diagonal
+        .start
+        .iter()
+        .chain(&diagonal.end)
+        .any(|v| !v.is_finite())
+        || !diagonal.stroke_width.is_finite()
+        || diagonal.stroke_width <= 0.
+    {
+        return true;
+    }
+    let padding = diagonal.stroke_width + 0.001;
+    overlaps(
+        ParsedBounds {
+            x0: diagonal.start[0].min(diagonal.end[0]) - padding,
+            y0: diagonal.start[1].min(diagonal.end[1]) - padding,
+            x1: diagonal.start[0].max(diagonal.end[0]) + padding,
+            y1: diagonal.start[1].max(diagonal.end[1]) + padding,
+        },
+        text,
+    )
 }
