@@ -7,7 +7,7 @@ pub(super) fn preserves(parsed: &ParsedDocument, table: &PositionedTable) -> boo
     let source = parsed
         .text_elements
         .iter()
-        .filter(|text| text_element_is_in_table(parsed, text, table))
+        .filter(|text| text_element_is_in_table(text, table))
         .map(|text| text.text.as_str());
     let output = table.table.rows.iter().flatten().map(String::as_str);
     characters(source) == characters(output)
@@ -21,8 +21,8 @@ pub(super) fn covers_text_of(
 ) -> bool {
     parsed.text_elements.iter().all(|text| {
         text.text.trim().is_empty()
-            || !text_element_is_in_table(parsed, text, original)
-            || text_element_is_in_table(parsed, text, replacement)
+            || !text_element_is_in_table(text, original)
+            || text_element_is_in_table(text, replacement)
     })
 }
 
