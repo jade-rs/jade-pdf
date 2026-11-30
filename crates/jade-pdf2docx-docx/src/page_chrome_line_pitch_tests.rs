@@ -1,6 +1,5 @@
 //! 小さい原本footerがWordの既定行高で本文の末尾を押し出さない回帰。
 use super::*;
-use proptest::prelude::*;
 
 /// 同じ実測em矩形と既知baselineを持つfooterだけ、指定した原本字高へ変える。
 fn source_with_footer_size(size: f32) -> ParsedDocument {
