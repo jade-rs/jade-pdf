@@ -71,6 +71,7 @@ pub(super) fn apply(
         .map(|l| l.left_x)
         .reduce(f32::min)?;
     let mut faces = BTreeMap::new();
+    let mut checked_glyphs = BTreeSet::new();
     let mut ratio: Option<(i16, u16)> = None;
     let mut lines = Vec::new();
     let mut scalars = 0usize;
@@ -96,6 +97,7 @@ pub(super) fn apply(
         let mut previous = None;
         for line in &page.lines {
             if lines.len() >= 2048
+                || line.alignment != ParagraphAlignment::Left
                 || line.split_from_row
                 || line.runs.is_empty()
                 || !line.top_y.is_finite()
@@ -115,6 +117,8 @@ pub(super) fn apply(
             {
                 return None;
             }
+            let mut advance = 0.;
+            let mut previous_end = line.left_x;
             for run in &line.runs {
                 let style = &run.style;
                 let bounds = style.source_bounds?;
@@ -126,6 +130,12 @@ pub(super) fn apply(
                     || style.placement.is_some()
                     || style.source_stretch.is_some()
                     || style.fill_stroke_width.is_some()
+                    || [bounds.x0, bounds.x1, bounds.y0, bounds.y1]
+                        .iter()
+                        .any(|v| !v.is_finite())
+                    || bounds.x0 + 0.001 < previous_end
+                    || bounds.x1 <= bounds.x0
+                    || bounds.x1 > source.width
                     || bounds.y0 != y
                     || (bounds.y1 - y - size).abs() > 0.001
                 {
@@ -144,6 +154,7 @@ pub(super) fn apply(
                     faces.insert(name, face);
                 }
                 let face = faces.get(name)?;
+                let mut run_advance = 0.;
                 for scalar in run.text.chars() {
                     scalars = scalars.checked_add(1)?;
                     if scalars > 65_536 {
@@ -153,13 +164,30 @@ pub(super) fn apply(
                     if glyph.0 == 0 {
                         return None;
                     }
-                    if !scalar.is_whitespace() {
+                    run_advance += f64::from(size) * f64::from(face.glyph_hor_advance(glyph)?)
+                        / f64::from(face.units_per_em());
+                    if !scalar.is_whitespace() && checked_glyphs.insert((name, glyph.0)) {
+                        if checked_glyphs.len() > 512 {
+                            return None;
+                        }
                         let bbox = face.glyph_bounding_box(glyph)?;
                         if bbox.y_max > face.ascender() || bbox.y_min < face.descender() {
                             return None;
                         }
                     }
                 }
+                let count = run.text.chars().count();
+                if count == 0 {
+                    return None;
+                }
+                let spacing = f64::from(style.source_spacing.unwrap_or(0)) / 20.;
+                advance += f64::from((bounds.x0 - previous_end).max(0.))
+                    + (run_advance + spacing * (count - 1) as f64 + spacing.max(0.)).max(0.);
+                previous_end = bounds.x1;
+            }
+            // 元の断片間の隙間と末尾の正の字間も含め、右端に余裕を持つ一行だけを使う。
+            if f64::from(line.left_x) + advance > f64::from(source.width) - 0.5 {
+                return None;
             }
             let before = if let Some(previous) = previous {
                 pdf_vertical_blank_gap_twips(Some(previous), line)?
