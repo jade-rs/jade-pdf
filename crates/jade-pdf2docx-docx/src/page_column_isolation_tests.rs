@@ -136,6 +136,28 @@ fn package_source(mut parsed: ParsedDocument) -> (String, usize) {
     (xml, images)
 }
 
+/// 用紙下端に本文があるときも、改ページ専用段落には最小の行高を使う。
+#[test]
+fn page_break_marker_uses_minimal_height_between_source_pages() {
+    let mut parsed = source(2, &[]);
+    parsed.text_elements.retain(|text| text.bounds.x0 < 100.);
+    let last_on_first = &mut parsed.text_elements[1];
+    last_on_first.bounds.y0 = 16.;
+    last_on_first.bounds.y1 = 27.;
+    last_on_first.baseline_y = Some(16.);
+    let (xml, _) = package_source(parsed);
+    let markers = xml
+        .split("</w:p>")
+        .filter(|paragraph| paragraph.contains("<w:br w:type=\"page\""))
+        .collect::<Vec<_>>();
+    let [marker] = markers.as_slice() else {
+        panic!("one marker is expected between two source pages");
+    };
+    assert!(marker.contains("w:line=\"1\""));
+    assert!(marker.contains("w:lineRule=\"exact\""));
+    assert!(xml.contains("PAGEA LEFT 2") && xml.contains("PAGEB LEFT 1"));
+}
+
 proptest! {
     /// ページ数と画像ページの組合せが変わっても、画像のない各ページの段組を保つ。
     #[test]
