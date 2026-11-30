@@ -38,6 +38,7 @@ mod source_cell_diagonals;
 mod source_cell_rule_widths;
 mod source_cell_tab_stops;
 mod source_chart_labels;
+mod source_chart_package;
 mod source_widget_tabs;
 mod vertical_prose;
 mod visible_source_content;
@@ -909,6 +910,14 @@ fn build_structured_docx_with_image_payloads(
             .iter()
             .any(|table| !table.source_cell_runs.is_empty())
             || page_table_bottom::needs_sections(parsed, positioned_tables, &pages));
+    let chart_drawings = source_chart_package::plan(parsed, character_spacing, |number| {
+        !recognized.contains_key(&number)
+            && !region_lines.contains_key(&number)
+            && !vertical_pages.contains_key(&number)
+            && pages
+                .binary_search_by_key(&number, |page| page.page)
+                .is_ok_and(|index| !pages[index].lines.is_empty())
+    });
     if can_restore_multi_page_text_columns
         || needs_source_table_page_origins
         || !vertical_pages.is_empty()
@@ -921,7 +930,9 @@ fn build_structured_docx_with_image_payloads(
             &text_columns_by_page,
             &vertical_pages,
             image_payloads,
-        );
+            &chart_drawings,
+        )
+        .map(|docx| docx.with_chart_drawings(chart_drawings));
     }
 
     let has_mixed_page_sizes =
@@ -999,6 +1010,7 @@ fn build_structured_docx_with_image_payloads(
                     None,
                     StructuredPageSectionRefs::default(),
                     image_payloads,
+                    chart_drawings.contains_key(&page.page),
                 )?
             };
             let layout = structured_docx_with_page_layout(
@@ -1034,6 +1046,7 @@ fn build_structured_docx_with_image_payloads(
                         page_end: None,
                     },
                     image_payloads,
+                    chart_drawings.contains_key(&page.page),
                 )?
             };
         }
@@ -1045,7 +1058,10 @@ fn build_structured_docx_with_image_payloads(
         docx = docx.add_table(docx_table_from_ocr_table(table));
     }
     Ok(PreparedDocx::new(
-        docx,
+        prepared_docx::PreparedBody {
+            docx,
+            chart_drawings,
+        },
         document_text_columns
             .into_iter()
             .map(|layout| layout.frame)
@@ -1090,6 +1106,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     text_column_layout: Option<&DetectedTextColumnLayout>,
     section_refs: StructuredPageSectionRefs<'_>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
+    mut anchor_chart: bool,
 ) -> Result<C, ConvertError> {
     let mut anchored_images = source_image_rows::select(
         parsed,
@@ -1247,9 +1264,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     })
                 {
                     if block_index == 0 {
-                        container = container.add_structured_paragraph(page_end::empty_page(None));
+                        let mut first = page_end::empty_page(None);
+                        if std::mem::take(&mut anchor_chart) {
+                            first = source_chart_package::mark(first, page.page);
+                        }
+                        container = container.add_structured_paragraph(first);
                     }
-                    for paragraph in paragraphs {
+                    for mut paragraph in paragraphs {
+                        if std::mem::take(&mut anchor_chart) {
+                            paragraph = source_chart_package::mark(paragraph, page.page);
+                        }
                         container = container.add_structured_paragraph(paragraph);
                     }
                     if block_index + 1 == block_count && section_refs.page_end.is_some() {
@@ -1384,6 +1408,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     section_refs.page_end,
                     block_index + 1 == block_count,
                 );
+                if std::mem::take(&mut anchor_chart) {
+                    paragraph = source_chart_package::mark(paragraph, page.page);
+                }
                 container = container.add_structured_paragraph(paragraph);
                 previous_line = Some(line);
                 previous_nonparagraph_bottom_y = None;
@@ -1479,6 +1506,7 @@ fn build_docx_with_page_sections(
     text_columns_by_page: &[Option<DetectedTextColumnLayout>],
     vertical_pages: &BTreeMap<usize, vertical_prose::Page<'_>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
+    chart_drawings: &source_chart_package::Drawings,
 ) -> Result<PreparedDocx, ConvertError> {
     let last_page = pages
         .last()
@@ -1546,6 +1574,7 @@ fn build_docx_with_page_sections(
                 page_end: (!is_last_page).then_some(&sections.final_section),
             },
             image_payloads,
+            chart_drawings.contains_key(&page.page),
         )?;
     }
     Ok(PreparedDocx::new(

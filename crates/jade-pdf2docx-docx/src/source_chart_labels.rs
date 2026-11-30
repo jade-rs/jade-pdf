@@ -1,83 +1,17 @@
 //! 並走するグラフの目盛りやラベルを、本文の行高を消費せず原本座標へ配置する。
 use super::*;
 
-/// 左右端が異なる多数の線を含む図では、グリッドの組合せ探索を抑える。
-const MAX_GRID_SPANS: usize = 128;
-
-/// 同じ左右端に描かれた水平のグリッド線。
-struct Grid {
-    /// グリッドの左端。
-    left: f32,
-    /// グリッドの右端。
-    right: f32,
-    /// 下から上へのグリッド線の高さ。
-    levels: Vec<f32>,
-}
-
 /// グラフのグリッドと仕切り罫線から確認した配置領域。
 pub(super) struct Layout {
     /// 隣接するグラフ。
-    grids: Vec<Grid>,
+    grids: Vec<jade_pdf2docx_parser::SourceChartGrid>,
     /// 上下の罫線と縦の仕切りで囲まれる見出し・項目の範囲。
     bands: Vec<ParsedBounds>,
 }
 
 /// 隣接する二つのグリッドを原本に確認したページで、本文と独立したラベルを選ぶ。
 pub(super) fn detect(graphics: &[ParsedGraphicElement], width: f32) -> Option<Layout> {
-    if graphics.len() < 8 {
-        return None;
-    }
-    let mut groups = BTreeMap::<(u32, u32), Grid>::new();
-    for graphic in graphics {
-        let ParsedBounds { x0, x1, y0, y1 } = graphic.bounds;
-        let span = x1 - x0;
-        if y0 != y1
-            || !y0.is_finite()
-            || !x0.is_finite()
-            || x0 < 0.
-            || x1 > width
-            || !(64. ..=width / 3.).contains(&span)
-            || !(0.1..=2.).contains(&graphic.stroke_width)
-        {
-            continue;
-        }
-        groups
-            .entry((x0.to_bits(), x1.to_bits()))
-            .or_insert_with(|| Grid {
-                left: x0,
-                right: x1,
-                levels: Vec::new(),
-            })
-            .levels
-            .push(y0);
-        if groups.len() > MAX_GRID_SPANS {
-            return None;
-        }
-    }
-    let mut groups = groups.into_values().collect::<Vec<_>>();
-    groups.retain_mut(|grid| {
-        grid.levels.sort_unstable_by(f32::total_cmp);
-        grid.levels.dedup();
-        grid.levels.len() >= 4
-    });
-    let mut paired = vec![false; groups.len()];
-    for (i, left) in groups.iter().enumerate() {
-        let first = groups.partition_point(|right| right.left < left.right + 4.);
-        for (j, right) in groups.iter().enumerate().skip(first) {
-            if right.left > left.right + 60. {
-                break;
-            }
-            if matched_levels(&left.levels, &right.levels) {
-                paired[i] = true;
-                paired[j] = true;
-            }
-        }
-    }
-    let grids: Vec<_> = groups
-        .into_iter()
-        .zip(paired)
-        .filter_map(|(grid, paired)| paired.then_some(grid))
-        .collect();
+    let grids = jade_pdf2docx_parser::paired_chart_grids(graphics, width);
     let first = grids.first()?;
     let last = grids.last()?;
     let mut boundaries = graphics
@@ -159,27 +93,15 @@ impl Layout {
             y0: baseline,
             ..bounds
         };
-        (valid && (enclosed || self.grids.iter().any(|grid| grid.contains(anchor))))
-            .then_some(anchor)
+        (valid
+            && (enclosed
+                || self.grids.iter().any(|grid| {
+                    grid.left - 0.25 <= anchor.x0
+                        && anchor.x1 <= grid.right + 27.
+                        && grid.bounds_near_level(anchor, 12., 8.)
+                })))
+        .then_some(anchor)
     }
-}
-
-/// 高さの近い線が両方に複数あり、一行の下線同士の偶然の一致ではないことを確かめる。
-fn matched_levels(left: &[f32], right: &[f32]) -> bool {
-    let mut matches = 0;
-    let mut right = right.iter().copied().peekable();
-    for &y in left {
-        while right.peek().is_some_and(|other| *other < y - 3.) {
-            right.next();
-        }
-        if right.next_if(|other| *other <= y + 3.).is_some() {
-            matches += 1;
-            if matches == 4 {
-                return true;
-            }
-        }
-    }
-    false
 }
 
 /// 一行を全部配置できる場合に、近接する書式の断片を同じフレームへまとめる。
@@ -318,16 +240,4 @@ pub(super) fn frame(
             .wrap("none")
             .line_spacing(native_line_pitch::spacing_twips(pitch, 0, 0)?),
     )
-}
-
-impl Grid {
-    /// グリッドの横範囲・目盛りの余白に収まり、近くに水平線があるラベルだけ扱う。
-    fn contains(&self, bounds: ParsedBounds) -> bool {
-        if bounds.x0 < self.left - 0.25 || bounds.x1 > self.right + 27. {
-            return false;
-        }
-        // 上端の目盛りの一段上にある短いグラフ見出しも、本文から独立している。
-        let index = self.levels.partition_point(|&y| y < bounds.y0 - 12.);
-        self.levels.get(index).is_some_and(|&y| y <= bounds.y0 + 8.)
-    }
 }

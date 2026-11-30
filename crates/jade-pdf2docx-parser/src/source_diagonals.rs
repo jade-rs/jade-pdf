@@ -332,7 +332,7 @@ pub(super) fn append(
 }
 
 #[path = "source_diagonal_geometry.rs"]
-mod geometry;
+pub(super) mod geometry;
 pub(super) use geometry::in_viewports;
 use geometry::{emit, grow, occlude, point, width};
 

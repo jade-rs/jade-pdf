@@ -9,6 +9,7 @@ mod font_usage;
 /// bytesとファイルで同じXML処理を通し、位置指定をfont幅補正の後・ページ縮小の前に確定する。
 fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertError> {
     let PreparedDocx {
+        chart_drawings,
         docx,
         column_frames,
     } = prepared;
@@ -18,6 +19,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::inline_baseline::apply(&mut package)?;
     crate::normal_weight_package::apply(&mut package)?;
     crate::ruby_package::apply(&mut package)?;
+    crate::source_chart_package::apply(&mut package.document, chart_drawings)?;
     crate::word_page_fit::fit(&mut package)?;
     preserve_source_script_spacing(&mut package.styles)?;
     Ok(package)
