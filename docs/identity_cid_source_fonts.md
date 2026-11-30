@@ -29,3 +29,5 @@ CPIのnativeとbrowserを含む旧・新4出力、労働力調査の旧・新2�
 native252、Chromium260、WebKit260の全772結果を`5064e87`と再比較した。成功・拒否だけでなく、すべてのDOCX bytesまたはerror、両browserの全inspectionが一致した。したがって上記6書体の元programの証明、官報の表示確認、CPI・労働力調査の70ページと27個の個別確認済みPNGの対応を引き継ぐ。既知のW3C表2資料も各6経路で元のDOCX bytesと一致した。新たな原本評価点や未知資料の精度として数えない。
 
 依存・公開API・CLI、tracked PDF/fontは追加していない。ローカルの限定した検証を完了しても、GitHub CIとMicrosoft Wordでの表示確認は別途必要であり、production_readyはfalseである。
+
+以後の共有FontDescriptor・CID子の検証と、実罫線をまたぐTJの分離は[共有CID書体の追加検証](shared_cid_source_aliases.md)に分けて記録する。上記の過去の出力・初回点数・未達を新しい結果で置き換えない。

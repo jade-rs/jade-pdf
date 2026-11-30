@@ -40,6 +40,8 @@ mod graphics_draws;
 mod graphics_merge;
 #[path = "page_background_group.rs"]
 mod page_background_group;
+#[path = "ruled_tj_gap.rs"]
+mod ruled_tj_gap;
 #[path = "source_diagonals.rs"]
 mod source_diagonals;
 pub use source_chart_vectors::{SourceChartCommand, SourceChartPath, SourceChartStroke};
@@ -520,6 +522,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &bytes,
         &tree_source,
         &mut headers,
+        &graphics,
         &mut pending,
     );
     let mut source_table_header_rows = headers.finish(decode_budget);
@@ -1236,6 +1239,7 @@ fn extract_text_elements_from_pdf_bytes(
         bytes,
         bytes,
         &mut Default::default(),
+        &[],
         &mut Default::default(),
     )
 }
@@ -1246,6 +1250,7 @@ fn extract_text_elements_with_paint_resources(
     bytes: &[u8],
     resource_source: &[u8],
     headers: &mut crate::tagged_table_headers::Headers,
+    source_rules: &[ParsedGraphicElement],
     pending: &mut crate::source_character_spacing::Pending,
 ) -> Vec<ParsedTextElement> {
     let mut type3_rule_pages = Vec::new();
@@ -1307,6 +1312,7 @@ fn extract_text_elements_with_paint_resources(
             .map(|resources| &resources.cmaps as &dyn crate::metadata_map::Lookup<ToUnicodeCMap>)
             .unwrap_or(&font_cmaps);
         let mut header_text = headers.page(decode_budget, page, stream);
+        let rule_proof = ruled_tj_gap::Rules::new(source_rules, resource_source, page, stream);
         pending.offset = elements.len();
         let page_chart_grids = source_chart_vectors::label_grids_for_page(&chart_grids, page);
         let type3_fonts = type3_rule_pages
@@ -1368,6 +1374,7 @@ fn extract_text_elements_with_paint_resources(
                 _ => Default::default(),
             },
             header_text.as_mut(),
+            Some(&rule_proof),
         );
         if texts.iter().any(|t| t.source_background.is_some())
             && !page_background_group::supported(decode_budget, resource_source, page)
@@ -1565,6 +1572,7 @@ fn extract_form_text_elements(
                             .clipped(clips.get(prefix.len()))
                     })
                 },
+                None,
                 None,
             );
             if crate::text_result_storage::append(budget, &mut elements, texts).is_none() {
@@ -3030,6 +3038,7 @@ fn extract_text_elements_from_content_stream(
     type3_fonts: Option<type3_rules::Page<'_>>,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
     header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
+    source_rules: Option<&ruled_tj_gap::Rules<'_>>,
 ) -> Vec<ParsedTextElement> {
     let matrices = crate::form_content::text_matrices(budget, content, [1., 0., 0., 1., 0., 0.]);
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
@@ -3064,6 +3073,7 @@ fn extract_text_elements_from_content_stream(
             })
         },
         header_text,
+        source_rules,
     )
 }
 
@@ -3088,6 +3098,7 @@ fn extract_text_elements_with_matrices<'clip>(
     overprint_frame: Option<[f32; 4]>,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
     mut header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
+    source_rules: Option<&ruled_tj_gap::Rules<'_>>,
 ) -> Vec<ParsedTextElement> {
     let backgrounds = inherited_fonts
         .is_none()
@@ -3348,7 +3359,7 @@ fn extract_text_elements_with_matrices<'clip>(
         let is_footer = footer_range
             .as_ref()
             .is_some_and(|range| range.contains(&sequence));
-        let separate_numeric_position = measured
+        let separate_source_position = measured
             && last_measured
             && source_baseline.is_some()
             && page_matrix.is_some_and(|current| {
@@ -3362,7 +3373,16 @@ fn extract_text_elements_with_matrices<'clip>(
                                     &text,
                                     gap,
                                     state.size,
-                                )
+                                ) || (state.size.is_finite()
+                                    && state.size > 0.
+                                    && gap >= state.size
+                                    && source_baseline.zip(bounds).is_some_and(
+                                        |(baseline, bounds)| {
+                                            source_rules.is_some_and(|rules| {
+                                                rules.separates(budget, previous, bounds, baseline)
+                                            })
+                                        },
+                                    ))
                             })
                         })
                 })
@@ -3370,7 +3390,7 @@ fn extract_text_elements_with_matrices<'clip>(
         let merge = !positioned
             && !last_positioned
             && last_footer == is_footer
-            && !separate_numeric_position
+            && !separate_source_position
             && (last_sequence == Some(sequence) || adjacent)
             && elements.last().is_some_and(|previous| {
                 previous.font_size == font_size
@@ -3762,10 +3782,15 @@ fn extract_embedded_truetype_fonts(
         return Default::default();
     };
     let stream_offsets = stream_object_offsets(decode_budget, bytes);
+    let cmap_by_font_object =
+        font_object_tounicode_cmaps(decode_budget, bytes, &source, &stream_offsets);
     let descriptor_mappings =
-        font_descriptor_tounicode_mappings(decode_budget, bytes, &source, &stream_offsets);
+        font_descriptor_cmaps::build(decode_budget, source.as_bytes(), |number| {
+            cmap_by_font_object.get(&number)
+        });
     let mut legacy_objects = None;
-    embedded_fonts::build_with_fallback(
+    let mut shared_objects = None;
+    embedded_fonts::build_with_source_aliases(
         decode_budget,
         source.as_bytes(),
         |number| embedded_font_payload(decode_budget, bytes, number, &stream_offsets),
@@ -3797,10 +3822,26 @@ fn extract_embedded_truetype_fonts(
                 payload,
             )
         },
+        |descriptor, program| {
+            if shared_objects.is_none() {
+                shared_objects = Some(crate::object_index::build(
+                    decode_budget,
+                    source.as_bytes(),
+                )?);
+            }
+            crate::font_repair::repair_shared_identity_cid_aliases(
+                decode_budget,
+                shared_objects.as_ref()?,
+                descriptor,
+                program,
+                |number| cmap_by_font_object.get(&number),
+            )
+        },
     )
 }
 
 /// Font objectのDescriptor参照と個別ToUnicode CMapを対応付ける。
+#[cfg(test)]
 fn font_descriptor_tounicode_mappings(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
@@ -3862,7 +3903,7 @@ fn sfnt_font_signature_is_supported(bytes: &[u8]) -> bool {
 
 /// sfntの埋め込み可否を表す。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SfntEmbeddingPermission {
+pub(crate) enum SfntEmbeddingPermission {
     /// installableまたはeditable embeddingが明示されている。
     Allowed,
     /// restricted、bitmap-only、または不正なtable構造である。
@@ -3872,7 +3913,7 @@ enum SfntEmbeddingPermission {
 }
 
 /// OS/2 fsTypeからDOCXへの埋め込み可否を判定する。
-fn sfnt_embedding_permission(bytes: &[u8]) -> SfntEmbeddingPermission {
+pub(crate) fn sfnt_embedding_permission(bytes: &[u8]) -> SfntEmbeddingPermission {
     let Some(num_tables) = read_be_u16(bytes, 4).map(usize::from) else {
         return SfntEmbeddingPermission::Prohibited;
     };

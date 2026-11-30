@@ -2361,7 +2361,7 @@ fn text_lines_with_source_layout<'a>(
             // 水平行は、このページ内で合成する分数要素への参照も保持する。
             let mut texts = texts;
             let guides = if recover_ruby {
-                inline_ruby::recover(&page_texts, &mut texts)
+                inline_ruby::recover(&page_texts, &mut texts, &parsed.embedded_fonts)
             } else {
                 inline_ruby::Guides::new()
             };

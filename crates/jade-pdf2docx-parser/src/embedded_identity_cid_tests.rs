@@ -3,6 +3,9 @@ use super::{DecodeBudget, ParseLimits, embedded_fonts, font_descriptor_cmaps};
 use crate::text;
 use proptest::prelude::*;
 
+#[path = "embedded_shared_cid_alias_tests.rs"]
+mod shared_aliases;
+
 #[path = "../../jade-pdf2docx-docx/src/layout_space/writer.rs"]
 mod owned_writer;
 #[allow(dead_code)]

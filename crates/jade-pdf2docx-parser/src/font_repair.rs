@@ -7,6 +7,7 @@ pub(crate) use symbolic_mac::repair as repair_symbolic_mac_unicode_cmap;
 #[path = "font_repair_identity_cid.rs"]
 mod identity_cid;
 pub(crate) use identity_cid::repair as repair_identity_cid_unicode_cmap;
+pub(crate) use identity_cid::repair_shared as repair_shared_identity_cid_aliases;
 
 /// 同じ Unicode へ複数 source が対応する場合の先勝ち順序を保持する。
 #[derive(Clone, Copy)]

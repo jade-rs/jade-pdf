@@ -8,10 +8,43 @@ pub(in crate::parser) fn resolve<'a>(
     resources: Option<&'a [u8]>,
     name: &[u8],
 ) -> Option<Option<f64>> {
+    resolve_state(budget, resolver, resources, name, false, false)
+}
+
+/// 原本縦罫線の検証では、既定のBG2/UCR2と有限なSMも効果を推測せず解決する。
+pub(in crate::parser) fn resolve_with_defaults<'a>(
+    budget: &DecodeBudget,
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<Option<f64>> {
+    resolve_state(budget, resolver, resources, name, true, false)
+}
+
+/// 細い塗り矩形では、stroke用CAを流用せずfill用caだけを独立に解決する。
+pub(in crate::parser) fn resolve_fill_with_defaults<'a>(
+    budget: &DecodeBudget,
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<Option<f64>> {
+    resolve_state(budget, resolver, resources, name, true, true)
+}
+
+/// 既存罫線の受理範囲を保ち、呼出し元が許可した既定値だけを追加する。
+fn resolve_state<'a>(
+    budget: &DecodeBudget,
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+    defaults: bool,
+    fill: bool,
+) -> Option<Option<f64>> {
     let (states, _) = resolver.resolve(metadata::value(resources?, b"ExtGState")?)?;
     let state = resolver.graphics_state(budget, resources?, states, name)?;
     let keys = [
-        "Type", "CA", "ca", "BM", "SMask", "AIS", "OP", "op", "OPM", "SA", "TK",
+        "Type", "CA", "ca", "BM", "SMask", "AIS", "OP", "op", "OPM", "SA", "TK", "BG2", "UCR2",
+        "SM",
     ];
     let mut seen = 0_u16;
     let mut opacity = None;
@@ -34,15 +67,23 @@ pub(in crate::parser) fn resolve<'a>(
             index if index == keys.len() + 1 => line_cap(value).is_some(),
             0 => metadata::is_name(value, b"ExtGState"),
             1 => {
-                opacity = Some(crate::parser::image_draws::resources::alpha(
+                let value = crate::parser::image_draws::resources::alpha(
                     crate::parser::image_draws::resources::keyword(value)?,
-                )?);
+                )?;
+                if !fill {
+                    opacity = Some(value);
+                }
                 true
             }
-            2 => crate::parser::image_draws::resources::alpha(
-                crate::parser::image_draws::resources::keyword(value)?,
-            )
-            .is_some(),
+            2 => {
+                let value = crate::parser::image_draws::resources::alpha(
+                    crate::parser::image_draws::resources::keyword(value)?,
+                )?;
+                if fill {
+                    opacity = Some(value);
+                }
+                true
+            }
             3 => metadata::is_name(value, b"Normal"),
             4 => metadata::is_name(value, b"None"),
             5 | 6 | 7 | 9 | 10 => matches!(
@@ -53,6 +94,10 @@ pub(in crate::parser) fn resolve<'a>(
                 crate::parser::image_draws::resources::keyword(value)?,
                 b"0" | b"1"
             ),
+            11 | 12 if defaults => metadata::is_name(value, b"Default"),
+            13 if defaults => crate::parser::image_draws::resources::keyword(value)
+                .and_then(crate::page_attributes::number_value)
+                .is_some_and(|v| v.is_finite() && (0.0..=1.0).contains(&v)),
             _ => false,
         };
         if !valid {

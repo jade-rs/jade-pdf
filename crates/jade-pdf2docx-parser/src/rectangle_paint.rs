@@ -115,6 +115,11 @@ impl Paint {
 
     /// 通常の黒い実線を、色や透明度を推測せずに使えるかを返す。
     pub(in crate::parser) fn supported(self) -> bool {
-        self.black && self.solid && self.opacity == Some(1.)
+        self.opaque_black() && self.solid
+    }
+
+    /// 破線も含め、通常の不透明な黒strokeが元の黒い境界を消さないことを確認する。
+    pub(in crate::parser) fn opaque_black(self) -> bool {
+        self.black && self.opacity == Some(1.)
     }
 }

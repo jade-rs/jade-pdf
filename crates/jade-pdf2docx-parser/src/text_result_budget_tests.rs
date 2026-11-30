@@ -29,6 +29,7 @@ fn extract(
         None,
         |_| Default::default(),
         None,
+        None,
     );
     (target, results)
 }
@@ -158,6 +159,7 @@ fn later_font_code_failure_discards_prior_text_results() {
             &BTreeMap::new(),
             None,
             |_| Default::default(),
+            None,
             None,
         );
         assert!(values.is_empty());
