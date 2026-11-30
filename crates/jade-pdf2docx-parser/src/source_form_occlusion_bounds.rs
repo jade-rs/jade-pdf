@@ -68,13 +68,20 @@ pub(super) fn resolve<'a>(
     if !matrix.iter().all(|v| v.is_finite()) {
         return None;
     }
-    let corners = [
+    let original_corners = [
         [bbox[0], bbox[1]],
         [bbox[2], bbox[1]],
         [bbox[2], bbox[3]],
         [bbox[0], bbox[3]],
-    ]
-    .map(|p| crate::content_clip::transform(p.map(f64::from), matrix));
+    ];
+    // 既存IRのf32合成と二段のf64変換を共に覆い、平行移動の相殺で範囲を縮めない。
+    let mut corners = [[0.; 2]; 8];
+    for (index, p) in original_corners.into_iter().enumerate() {
+        let p = p.map(f64::from);
+        corners[index * 2] = crate::content_clip::transform(p, matrix);
+        let local_point = crate::content_clip::transform(p, local);
+        corners[index * 2 + 1] = crate::content_clip::transform(local_point, parent);
+    }
     if corners
         .iter()
         .flatten()
