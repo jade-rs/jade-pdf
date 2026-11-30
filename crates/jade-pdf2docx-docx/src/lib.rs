@@ -2286,7 +2286,7 @@ fn text_lines_with_source_layout<'a>(
                     }
                 } else if !tables
                     .iter()
-                    .any(|table| text_element_is_in_table(parsed, text, table))
+                    .any(|table| text_element_is_in_table(text, table))
                 {
                     texts.push(text);
                 }
@@ -2487,12 +2487,8 @@ fn page_width_for_layout(
         })
 }
 
-/// 同じ表示座標系で、文字の中心が推定表の矩形内にあるか判定する。
-fn text_element_is_in_table(
-    _parsed: &ParsedDocument,
-    text: &ParsedTextElement,
-    table: &PositionedTable,
-) -> bool {
+/// 同じ表示座標系で、推定表が本文から引き取る文字か判定する。
+fn text_element_is_in_table(text: &ParsedTextElement, table: &PositionedTable) -> bool {
     #[cfg(test)]
     page_body_layout_tests::record_table_visit();
     if text.page != table.page {
@@ -2500,10 +2496,25 @@ fn text_element_is_in_table(
     }
     let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
     let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
-    center_x >= table.bounds.x0 - 1.0
+    let inside = center_x >= table.bounds.x0 - 1.0
         && center_x <= table.bounds.x1 + 1.0
         && center_y >= table.bounds.y0 - 1.0
-        && center_y <= table.bounds.y1 + 1.0
+        && center_y <= table.bounds.y1 + 1.0;
+    // 子表だけを包む空の外枠は、実際に出力する子表の範囲だけを引き取る。
+    if inside
+        && !table.nested_tables.is_empty()
+        && let [row] = table.table.rows.as_slice()
+        && let [label] = row.as_slice()
+        && label.trim().is_empty()
+        && table.source_cell_runs.is_empty()
+        && table.native_cells.iter().flatten().all(Option::is_none)
+    {
+        return table
+            .nested_tables
+            .iter()
+            .any(|child| text_element_is_in_table(text, child));
+    }
+    inside
 }
 
 /// 指定 page の高さを返す。
