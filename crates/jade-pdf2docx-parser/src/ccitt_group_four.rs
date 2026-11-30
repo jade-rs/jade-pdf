@@ -55,11 +55,15 @@ fn append_row<const CHANNELS: usize>(
     let reference = start
         .checked_sub(row_bytes)
         .map(|offset| &previous[offset..]);
-    decode_row::<CHANNELS>(bits, reference, current, width, parameters.black_is_one)
+    if CHANNELS == 1 && reference.is_some_and(mostly_solid_gray) {
+        decode_row::<CHANNELS, true>(bits, reference, current, width, parameters.black_is_one)
+    } else {
+        decode_row::<CHANNELS, false>(bits, reference, current, width, parameters.black_is_one)
+    }
 }
 
 /// Pass/Vertical/Horizontalの各modeを検査し、全幅を埋めた行だけを受け入れる。
-fn decode_row<const CHANNELS: usize>(
+fn decode_row<const CHANNELS: usize, const SKIP_SOLID_BLOCKS: bool>(
     bits: &mut InputBits<'_>,
     reference: Option<&[u8]>,
     current: &mut [u8],
@@ -72,11 +76,12 @@ fn decode_row<const CHANNELS: usize>(
     while position < width {
         match maps::mode::decode(bits)? {
             Mode::Pass => {
-                let b1 = reference_boundary::<CHANNELS>(
+                let b1 = reference_boundary::<CHANNELS, SKIP_SOLID_BLOCKS>(
                     reference, position, first, black, width, inverted,
                 );
-                let b2 =
-                    reference_boundary::<CHANNELS>(reference, b1, false, !black, width, inverted);
+                let b2 = reference_boundary::<CHANNELS, SKIP_SOLID_BLOCKS>(
+                    reference, b1, false, !black, width, inverted,
+                );
                 if b2 <= position {
                     return None;
                 }
@@ -84,7 +89,7 @@ fn decode_row<const CHANNELS: usize>(
                 position = b2;
             }
             Mode::Vertical(delta) => {
-                let b1 = reference_boundary::<CHANNELS>(
+                let b1 = reference_boundary::<CHANNELS, SKIP_SOLID_BLOCKS>(
                     reference, position, first, black, width, inverted,
                 );
                 let a1 =
@@ -115,8 +120,19 @@ fn decode_row<const CHANNELS: usize>(
     Some(())
 }
 
+/// 同色区間が多いGray参照行を選び、色の変化が多い行は従来の探索を使う。
+fn mostly_solid_gray(reference: &[u8]) -> bool {
+    let (blocks, _) = reference.as_chunks::<16>();
+    blocks.len() >= 5
+        && blocks
+            .iter()
+            .filter(|block| **block != [block[0]; 16])
+            .nth(blocks.len() / 4)
+            .is_none()
+}
+
 /// 参照行でa0の右にあり、現在色と反対の色へ変わる最初の境界を返す。
-fn reference_boundary<const CHANNELS: usize>(
+fn reference_boundary<const CHANNELS: usize, const SKIP_SOLID_BLOCKS: bool>(
     reference: Option<&[u8]>,
     a0: usize,
     first: bool,
@@ -128,7 +144,13 @@ fn reference_boundary<const CHANNELS: usize>(
         return width;
     };
     let start = if first { a0 } else { a0.saturating_add(1) };
-    for position in start..width {
+    // 近い境界は従来どおり探し、長いGray区間だけ16画素ずつ飛ばす。
+    let end = if SKIP_SOLID_BLOCKS && width.saturating_sub(start) >= 72 {
+        start + 8
+    } else {
+        width
+    };
+    for position in start..end {
         let after = (reference[position * CHANNELS] == 0) != inverted;
         if after == black {
             continue;
@@ -138,7 +160,37 @@ fn reference_boundary<const CHANNELS: usize>(
             return position;
         }
     }
-    width
+    if end == width {
+        return width;
+    }
+
+    let target = if black == inverted { 0 } else { 255 };
+    let mut position = end;
+    if reference[position - 1] == target {
+        // 探し始める前から続いている対象色は新しい境界ではない。
+        let Some(offset) = first_other_gray(&reference[position..], target) else {
+            return width;
+        };
+        position += offset;
+    }
+    first_other_gray(&reference[position..], 255 - target).map_or(width, |offset| position + offset)
+}
+
+/// 一色だけの16画素をまとめて読み飛ばし、異なる最初の画素を返す。
+fn first_other_gray(bytes: &[u8], gray: u8) -> Option<usize> {
+    let (blocks, tail) = bytes.as_chunks::<16>();
+    let color = [gray; 16];
+    for (index, block) in blocks.iter().enumerate() {
+        if *block != color {
+            return block
+                .iter()
+                .position(|&byte| byte != gray)
+                .map(|offset| index * 16 + offset);
+        }
+    }
+    tail.iter()
+        .position(|&byte| byte != gray)
+        .map(|offset| blocks.len() * 16 + offset)
 }
 
 /// makeupと終端符号を合算し、残り幅を越えるrunを拒否する。
@@ -176,6 +228,66 @@ mod tests {
     use super::*;
     use fax::{BitWriter, Color, VecWriter};
     use proptest::prelude::*;
+
+    /// 独立した色の変化一覧と、長い参照行の探索結果を両極性で比較する。
+    #[test]
+    fn wide_reference_boundaries_match_transitions() {
+        for width in [63, 64, 71, 72, 73, 193] {
+            for stride in [1, 7, 8, 9, 16, 17, width] {
+                for initial_black in [false, true] {
+                    let colors: Vec<_> = (0..width)
+                        .map(|index| (index / stride % 2 == 1) != initial_black)
+                        .collect();
+                    let transitions: Vec<_> = colors
+                        .iter()
+                        .enumerate()
+                        .filter(|&(index, &black)| black != (index > 0 && colors[index - 1]))
+                        .map(|(index, &black)| (index, black))
+                        .collect();
+                    for inverted in [false, true] {
+                        let gray: Vec<_> = colors
+                            .iter()
+                            .map(|&black| if black != inverted { 0 } else { 255 })
+                            .collect();
+                        for a0 in 0..=width {
+                            for (first, black) in
+                                [(true, false), (true, true), (false, false), (false, true)]
+                            {
+                                let expected = transitions
+                                    .iter()
+                                    .find(|&&(index, color)| {
+                                        index >= a0 + usize::from(!first) && color != black
+                                    })
+                                    .map_or(width, |&(index, _)| index);
+                                assert_eq!(
+                                    reference_boundary::<1, true>(
+                                        Some(&gray),
+                                        a0,
+                                        first,
+                                        black,
+                                        width,
+                                        inverted
+                                    ),
+                                    expected
+                                );
+                                assert_eq!(
+                                    reference_boundary::<1, false>(
+                                        Some(&gray),
+                                        a0,
+                                        first,
+                                        black,
+                                        width,
+                                        inverted
+                                    ),
+                                    expected
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     /// 独立した符号列と画素モデルを全行・両極性で比較する。
     fn assert_model(width: u16, rows: &[Vec<bool>], inverted: bool) {
@@ -363,7 +475,7 @@ mod tests {
             let mut bits = InputBits::new(&data).unwrap();
             let mut current = vec![0; width * 3];
             assert_eq!(
-                decode_row::<3>(&mut bits, Some(&reference), &mut current, width, false),
+                decode_row::<3, false>(&mut bits, Some(&reference), &mut current, width, false),
                 None
             );
         }
