@@ -75,6 +75,36 @@ fn footer_without_a_verified_em_box_keeps_natural_line_height() {
     }
 }
 
+/// 同じ字列・書式でも行高の証拠が異なるfooterを、同じsectionへ統合しない。
+#[test]
+fn identical_footer_text_does_not_share_an_unverified_line_height() {
+    let mut parsed = source_with_footer_size(8.);
+    for text in &mut parsed.text_elements {
+        if text.page == 1 && text.text == "RUNNING FOOTER" {
+            text.baseline_y = None;
+        }
+    }
+    let parts = parts(parsed);
+    let sections = parts["word/document.xml"]
+        .split("<w:sectPr")
+        .skip(1)
+        .map(|s| s.split("</w:sectPr>").next().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sections.len(),
+        2,
+        "different verified heights need separate sections"
+    );
+    let known = chrome_part(&parts, sections[0], b"footerReference").unwrap();
+    let unknown = chrome_part(&parts, sections[1], b"footerReference").unwrap();
+    assert!(known.contains("RUNNING FOOTER") && unknown.contains("RUNNING FOOTER"));
+    assert_eq!(
+        attribute(known, b"spacing", b"w:line").as_deref(),
+        Some("160")
+    );
+    assert!(attribute(unknown, b"spacing", b"w:line").is_none());
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(24))]
     /// 原本の字高と上下位置が変わっても、footerの文字・位置を保ち、その行高だけを明示する。
