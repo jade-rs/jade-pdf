@@ -1,8 +1,8 @@
 //! PDF の文字描画命令を順に評価し、文字行列と行原点を分けて保持する。
 use crate::{
     decode::DecodeBudget,
-    page_attributes, parser,
-    syntax::{Lexer, Token},
+    parser,
+    syntax::{Lexer, Token, number_word},
 };
 
 /// text object 間で引き継ぐ文字と塗りの状態。
@@ -208,9 +208,7 @@ pub(crate) fn gap(previous: [f32; 6], width: f32, current: [f32; 6]) -> Option<f
 pub(crate) fn operand<'a>(lexer: &mut Lexer<'a>, token: Token<'a>, start: usize) -> Operand<'a> {
     match token {
         Token::Name(name) => Operand::Name(name),
-        Token::Word(word) => {
-            page_attributes::number_value(word).map_or(Operand::Other, Operand::Number)
-        }
+        Token::Word(word) => number_word(word).map_or(Operand::Other, Operand::Number),
         Token::Other if matches!(lexer.bytes[start], b'(' | b'<') => {
             let raw = &lexer.bytes[start..lexer.cursor];
             if crate::pdf_binary_string::visit_string(raw, |_| Some(())).is_none() {
@@ -327,7 +325,7 @@ pub(crate) fn visit_with_state(
             }
             continue;
         };
-        if let Some(number) = page_attributes::number_value(word) {
+        if let Some(number) = number_word(word) {
             if arg_len < 6 {
                 args[arg_len] = Operand::Number(number);
                 arg_len += 1;
