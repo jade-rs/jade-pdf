@@ -3,6 +3,7 @@ use ttf_parser::{Face, Permissions, Tag};
 
 /// 通常のTrueTypeで、hhea・typo・Winが同じ一emを表すgapなしfaceだけを返す。
 pub(super) fn read(bytes: &[u8]) -> Option<Face<'_>> {
+    super::source_cell_font_metrics::validated_tables(bytes)?;
     let face = Face::parse(bytes, 0).ok()?;
     let raw = face.raw_face();
     for tag in [

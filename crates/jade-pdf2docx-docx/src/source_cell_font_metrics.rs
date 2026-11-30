@@ -40,7 +40,7 @@ pub(super) fn normalize(
     {
         return None;
     }
-    let tables = sfnt::read(&font.bytes)?;
+    let tables = validated_tables(&font.bytes)?;
     let table = |tag: &[u8; 4]| {
         tables
             .iter()
@@ -125,6 +125,11 @@ pub(super) fn normalize(
         descent,
         units,
     })
+}
+
+/// 全tableの境界・重なり・tagの一意性を、行metricsの利用前に共通で確認する。
+pub(super) fn validated_tables(bytes: &[u8]) -> Option<Vec<([u8; 4], &[u8])>> {
+    sfnt::read(bytes)
 }
 
 /// 範囲確認後にbig-endianのunsigned16bit値を読む。
