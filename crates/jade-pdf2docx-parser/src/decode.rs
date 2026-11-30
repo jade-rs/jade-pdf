@@ -17,6 +17,8 @@ pub(crate) struct DecodeBudget {
     pub(crate) capture_widget_text: bool,
     /// Word向け出力で確認済みの原本字間を別に収集するか。
     pub(crate) capture_character_spacing: bool,
+    /// Word向けのbyte出力で、原本の同一文字の反復描画を一つの本文へ戻す。
+    pub(crate) collapse_repeated_text_paint: bool,
     /// 解析中の既存停止点で検査する、clone間で共有した停止要求。
     cancellation: Option<crate::ParseCancellation>,
     /// 実効バージョンがPDF 2.0以降かを抽出・診断へ共有する。
@@ -125,6 +127,7 @@ impl DecodeBudget {
             omit_white_page_images: false,
             capture_widget_text: false,
             capture_character_spacing: false,
+            collapse_repeated_text_paint: false,
             cancellation: None,
             pdf20: Cell::new(false),
             ccitt_repaired_rows: Cell::new(0),
