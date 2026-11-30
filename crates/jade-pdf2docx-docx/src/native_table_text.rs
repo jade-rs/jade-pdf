@@ -24,6 +24,7 @@ pub(super) struct TableTextSource<'a> {
 
 impl<'a> TableTextSource<'a> {
     /// 罫線候補を含む原本の空白を、ページごとに一度だけ索引化する。
+    #[cfg(test)]
     pub(super) fn new(parsed: &'a ParsedDocument) -> Self {
         Self::with_source_spacing(parsed, None)
     }

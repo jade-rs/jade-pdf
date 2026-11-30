@@ -10,6 +10,18 @@ mod fixture;
 
 /// 左右の外枠がない十三列で、最初の二列の先頭二数値だけを一TJへまとめる。
 fn source(dx: u8, dy: u8, scale: u8, witnesses: usize, literal: bool) -> Vec<u8> {
+    source_with_witness_change(dx, dy, scale, witnesses, literal, "none")
+}
+
+/// 列の右端・基線・数値構文・一意性のどれかだけが異なる対照も正式なPDFへ組み立てる。
+fn source_with_witness_change(
+    dx: u8,
+    dy: u8,
+    scale: u8,
+    witnesses: usize,
+    literal: bool,
+    change: &str,
+) -> Vec<u8> {
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
     for y in [20, 130, 170] {
         content.push_str(&format!("10 {y} m 270 {y} l S "));
@@ -36,9 +48,20 @@ fn source(dx: u8, dy: u8, scale: u8, witnesses: usize, literal: bool) -> Vec<u8>
     content.push_str(&format!("BT /F 8 Tf 20 100 Td {array} TJ ET "));
     for (i, y) in [80, 60].into_iter().take(witnesses).enumerate() {
         let (left, right) = if i == 0 { (56, 78) } else { (90, 11) };
-        content.push_str(&format!(
-            "BT /F 8 Tf 20 {y} Td ({left}) Tj ET BT /F 8 Tf 34.4 {y} Td ({right}) Tj ET "
-        ));
+        let right_x = if change == "right-edge" { 36.4 } else { 34.4 };
+        let right_y = if change == "baseline" { y - 3 } else { y };
+        let right = if change == "prose" {
+            "aa".to_string()
+        } else {
+            right.to_string()
+        };
+        let draw = format!(
+            "BT /F 8 Tf 20 {y} Td ({left}) Tj ET BT /F 8 Tf {right_x} {right_y} Td ({right}) Tj ET "
+        );
+        content.push_str(&draw);
+        if change == "overprint" {
+            content.push_str(&draw);
+        }
     }
     for y in [100, 80, 60] {
         for x in (54..270).step_by(20) {
@@ -122,6 +145,24 @@ fn literal_space_and_insufficient_witnesses_do_not_split_a_pair() {
         assert!(
             rows.iter().flatten().any(|s| s.contains("12 34")),
             "{rows:?}"
+        );
+    }
+}
+
+/// 二列が同じ帯の同じ数値配置を一意に裏付けない場合、元の結合本文を保持する。
+#[test]
+fn shifted_staggered_prose_and_overprinted_witnesses_do_not_prove_columns() {
+    for change in ["right-edge", "baseline", "prose", "overprint"] {
+        let rows = rows(&source_with_witness_change(0, 0, 1, 2, false, change));
+        assert!(
+            !rows
+                .iter()
+                .any(|r| r.len() == 13 && r[0] == "12" && r[1] == "34"),
+            "{change}: {rows:?}"
+        );
+        assert!(
+            rows.iter().flatten().any(|s| s.contains("12 34")),
+            "{change}: {rows:?}"
         );
     }
 }
