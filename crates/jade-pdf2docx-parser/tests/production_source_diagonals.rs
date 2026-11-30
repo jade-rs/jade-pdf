@@ -67,6 +67,20 @@ fn directed_diagonals_remain_separate_from_axis_aligned_rules() {
     assert_eq!(p.graphics[0].bounds.y0, p.graphics[0].bounds.y1);
 }
 
+/// 確認済みの実線にResourceの幅を反映し、半透明の対角線は既存のまま除外する。
+#[test]
+fn resource_line_width_matches_direct_diagonal_strokes() {
+    let direct = document(&["2 0 0 2 0 0 cm 1.25 w 60 80 m 80 60 l S"], "<< >>", "");
+    let resources = "<< /ExtGState << /Wide << /LW 1.25 >> /Half << /LW 2 /CA .5 >> >> >>";
+    let resolved = document(
+        &["2 0 0 2 0 0 cm /Wide gs 60 80 m 80 60 l S /Half gs 90 80 m 110 60 l S"],
+        resources,
+        "",
+    );
+    assert_eq!(direct.source_diagonals.len(), 1);
+    assert_eq!(resolved.source_diagonals, direct.source_diagonals);
+}
+
 /// q保存・一様拡縮・逆順の端点と、分割ContentsのSを保持する。
 #[test]
 fn source_state_and_direction_survive_contents_boundaries() {

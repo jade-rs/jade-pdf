@@ -9,23 +9,7 @@ pub(in crate::parser) fn resolve<'a>(
     name: &[u8],
 ) -> Option<Option<f64>> {
     let (states, _) = resolver.resolve(metadata::value(resources?, b"ExtGState")?)?;
-    if !metadata::dictionary_entries_complete(states) {
-        return None;
-    }
-    let mut selected = None;
-    for (key, value) in metadata::entries(states)? {
-        if budget.is_stopped() {
-            return None;
-        }
-        if crate::metadata_names::same_resource_name(key, name) && selected.replace(value).is_some()
-        {
-            return None;
-        }
-    }
-    let (state, _) = resolver.resolve(selected?)?;
-    if !metadata::dictionary_entries_complete(state) {
-        return None;
-    }
+    let state = resolver.graphics_state(budget, resources?, states, name)?;
     let keys = [
         "Type", "CA", "ca", "BM", "SMask", "AIS", "OP", "op", "OPM", "SA", "TK",
     ];
@@ -37,13 +21,15 @@ pub(in crate::parser) fn resolve<'a>(
         }
         let index = keys
             .iter()
-            .position(|name| crate::metadata_names::resource_name_order(key, name).is_eq())?;
+            .position(|name| crate::metadata_names::resource_name_order(key, name).is_eq())
+            .or_else(|| crate::syntax::name_is(key, b"LW").then_some(keys.len()))?;
         if seen & (1 << index) != 0 {
             return None;
         }
         seen |= 1 << index;
         let (value, _) = resolver.resolve(value)?;
         let valid = match index {
+            index if index == keys.len() => line_width(value).is_some(),
             0 => metadata::is_name(value, b"ExtGState"),
             1 => {
                 opacity = Some(crate::parser::image_draws::resources::alpha(
@@ -133,4 +119,20 @@ pub(in crate::parser) fn inherited<'a>(
         }
         node = next;
     }
+}
+
+/// PDFの線幅は非負で、0は出力装置の最小幅を表す。
+fn line_width(value: &[u8]) -> Option<f32> {
+    crate::page_attributes::number_value(value).filter(|width| *width >= 0.)
+}
+
+/// 不透明度の確認で解決した辞書から明示線幅を取得する。
+pub(in crate::parser) fn resolved_width<'a>(
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<f32> {
+    let state = resolver.cached_graphics_state(resources?, name)?;
+    let (value, _) = resolver.resolve(metadata::value(state, b"LW")?)?;
+    line_width(value)
 }
