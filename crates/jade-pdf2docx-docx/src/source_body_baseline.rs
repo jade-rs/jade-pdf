@@ -34,6 +34,10 @@ pub(super) fn apply(
         || !parsed.source_diagonals.is_empty()
         || !parsed.source_table_header_rows.is_empty()
         || !parsed.image_elements.is_empty()
+        || parsed
+            .text_elements
+            .iter()
+            .any(|text| text.source_background.is_some())
         || !parsed.quality.issues.is_empty()
         || columns.len() != pages.len()
         || columns.iter().any(Option::is_some)
