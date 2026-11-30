@@ -9,6 +9,8 @@ pub struct SourceCharacterSpacing {
     entries: Vec<Entry>,
     /// 原本で表示位置と整列を確認したフォーム欄。
     widget_anchors: Vec<WidgetEntry>,
+    /// 原本のグラフ内で確認済みの描画順を保持する。
+    pub(crate) chart_vectors: Vec<crate::SourceChartPath>,
 }
 
 /// PDFのフォーム欄で確認済みの文字の整列。
@@ -72,6 +74,11 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// Wordへ出力できるグラフの可視ベクターを描画順で返す。
+    pub fn chart_vectors(&self) -> &[crate::SourceChartPath] {
+        &self.chart_vectors
+    }
+
     /// フォーム欄の横位置を取得できる候補が存在するか返す。
     pub fn has_widget_anchors(&self) -> bool {
         !self.widget_anchors.is_empty()

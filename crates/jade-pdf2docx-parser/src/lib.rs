@@ -94,6 +94,7 @@ mod registered_cid;
 mod resource_cache;
 mod resource_resolver;
 mod source_character_spacing;
+mod source_chart_grids;
 mod source_widget_text;
 mod stream_index;
 mod structure;
@@ -145,3 +146,6 @@ pub use quality::{
 pub use source_character_spacing::{
     SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
 };
+
+pub use parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
+pub use source_chart_grids::{SourceChartGrid, paired_chart_grids};

@@ -78,7 +78,8 @@ fn paired_grid_labels_use_page_coordinates() {
         }
     }
     for (text, x, y) in [("81100", 8320, 1728), ("92100", 11140, 1768)] {
-        let paragraph = xml.split("</w:p>").find(|p| p.contains(text)).unwrap();
+        let label = format!(">{text}</w:t>");
+        let paragraph = xml.split("</w:p>").find(|p| p.contains(&label)).unwrap();
         for attribute in [
             "w:hAnchor=\"page\"".to_owned(),
             "w:vAnchor=\"page\"".to_owned(),
