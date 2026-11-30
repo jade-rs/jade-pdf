@@ -166,3 +166,7 @@ fn numbers<'a, const N: usize>(
     }
     (count == N).then_some(output)
 }
+
+#[cfg(test)]
+#[path = "source_form_occlusion_bounds_tests.rs"]
+mod tests;
