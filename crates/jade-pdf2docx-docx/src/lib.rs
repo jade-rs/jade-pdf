@@ -6165,34 +6165,38 @@ fn should_merge_across_missing_vertical_boundary(row: &[String], col: usize, spa
 }
 
 /// 指定 row band を縦罫線が分割しているか判定する。
-fn has_vertical_boundary_in_band(
-    graphics: &[ParsedGraphicElement],
+fn has_vertical_boundary_in_band<'a>(
+    graphics: impl IntoIterator<Item = &'a ParsedGraphicElement>,
     x: i32,
     bottom: i32,
     top: i32,
 ) -> bool {
-    graphics.iter().any(|graphic| {
+    graphics.into_iter().any(|graphic| {
+        #[cfg(test)]
+        graphic_table_cells::BOUNDARY_RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
         let b = normalized_bounds(graphic.bounds);
         is_vertical_line(&b)
-            && (b.x0.round() as i32 - x).abs() <= 1
-            && b.y0.round() as i32 <= bottom + TABLE_RULE_JOIN_TOLERANCE_PT
-            && b.y1.round() as i32 >= top - TABLE_RULE_JOIN_TOLERANCE_PT
+            && (b.x0.round() as i32).abs_diff(x) <= 1
+            && b.y0.round() as i32 <= bottom.saturating_add(TABLE_RULE_JOIN_TOLERANCE_PT)
+            && b.y1.round() as i32 >= top.saturating_sub(TABLE_RULE_JOIN_TOLERANCE_PT)
     })
 }
 
 /// 指定 column band を横罫線が分割しているか判定する。
-fn has_horizontal_boundary_in_column_band(
-    graphics: &[ParsedGraphicElement],
+fn has_horizontal_boundary_in_column_band<'a>(
+    graphics: impl IntoIterator<Item = &'a ParsedGraphicElement>,
     y: i32,
     left: i32,
     right: i32,
 ) -> bool {
-    graphics.iter().any(|graphic| {
+    graphics.into_iter().any(|graphic| {
+        #[cfg(test)]
+        graphic_table_cells::BOUNDARY_RULE_VISITS.with(|visits| visits.set(visits.get() + 1));
         let b = normalized_bounds(graphic.bounds);
         is_horizontal_line(&b)
-            && (b.y0.round() as i32 - y).abs() <= 1
-            && b.x0.round() as i32 <= left + TABLE_RULE_JOIN_TOLERANCE_PT
-            && b.x1.round() as i32 >= right - TABLE_RULE_JOIN_TOLERANCE_PT
+            && (b.y0.round() as i32).abs_diff(y) <= 1
+            && b.x0.round() as i32 <= left.saturating_add(TABLE_RULE_JOIN_TOLERANCE_PT)
+            && b.x1.round() as i32 >= right.saturating_sub(TABLE_RULE_JOIN_TOLERANCE_PT)
     })
 }
 
