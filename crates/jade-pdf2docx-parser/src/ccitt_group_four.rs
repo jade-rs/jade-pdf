@@ -1,18 +1,26 @@
-//! Group 4の2D行を予約済みRGBへ復号し、行幅とEOFBを検査する。
+//! Group 4の2D行を予約済み画素配列へ復号し、行幅とEOFBを検査する。
 use super::{Parameters, bits::InputBits};
 use fax::{
     BitReader,
     maps::{self, Mode},
 };
 
-/// 参照行を出力RGBから借用し、終端または宣言行数まで復号する。
-pub(super) fn decode(
-    rgb: &mut Vec<u8>,
+/// 参照行を出力画素から借用し、終端または宣言行数まで復号する。
+pub(super) fn decode<const CHANNELS: usize>(
+    samples: &mut Vec<u8>,
     data: &[u8],
     parameters: Parameters,
     budget: Option<&super::DecodeBudget>,
 ) -> Option<()> {
-    super::row_decoder::decode(rgb, data, parameters, budget, append_row, terminal).map(|_| ())
+    super::row_decoder::decode::<CHANNELS>(
+        samples,
+        data,
+        parameters,
+        budget,
+        append_row::<CHANNELS>,
+        terminal,
+    )
+    .map(|_| ())
 }
 
 /// byte padding任意の24 bit EOFBを検査する。
@@ -30,24 +38,28 @@ fn terminal(bits: &mut InputBits<'_>, parameters: &Parameters) -> Option<()> {
 }
 
 /// 直前の参照行を借用し、追加のtransition配列なしで1行を追加する。
-fn append_row(rgb: &mut Vec<u8>, bits: &mut InputBits<'_>, parameters: &Parameters) -> Option<()> {
+fn append_row<const CHANNELS: usize>(
+    samples: &mut Vec<u8>,
+    bits: &mut InputBits<'_>,
+    parameters: &Parameters,
+) -> Option<()> {
     let width = usize::from(parameters.columns);
-    let row_bytes = width.checked_mul(3)?;
-    let start = rgb.len();
+    let row_bytes = width.checked_mul(CHANNELS)?;
+    let start = samples.len();
     let end = start.checked_add(row_bytes)?;
-    if end > rgb.capacity() {
+    if end > samples.capacity() {
         return None;
     }
-    rgb.resize(end, 0);
-    let (previous, current) = rgb.split_at_mut(start);
+    samples.resize(end, 0);
+    let (previous, current) = samples.split_at_mut(start);
     let reference = start
         .checked_sub(row_bytes)
         .map(|offset| &previous[offset..]);
-    decode_row(bits, reference, current, width, parameters.black_is_one)
+    decode_row::<CHANNELS>(bits, reference, current, width, parameters.black_is_one)
 }
 
 /// Pass/Vertical/Horizontalの各modeを検査し、全幅を埋めた行だけを受け入れる。
-fn decode_row(
+fn decode_row<const CHANNELS: usize>(
     bits: &mut InputBits<'_>,
     reference: Option<&[u8]>,
     current: &mut [u8],
@@ -60,22 +72,27 @@ fn decode_row(
     while position < width {
         match maps::mode::decode(bits)? {
             Mode::Pass => {
-                let b1 = reference_boundary(reference, position, first, black, width, inverted);
-                let b2 = reference_boundary(reference, b1, false, !black, width, inverted);
+                let b1 = reference_boundary::<CHANNELS>(
+                    reference, position, first, black, width, inverted,
+                );
+                let b2 =
+                    reference_boundary::<CHANNELS>(reference, b1, false, !black, width, inverted);
                 if b2 <= position {
                     return None;
                 }
-                fill(current, position, b2, black, inverted);
+                fill::<CHANNELS>(current, position, b2, black, inverted);
                 position = b2;
             }
             Mode::Vertical(delta) => {
-                let b1 = reference_boundary(reference, position, first, black, width, inverted);
+                let b1 = reference_boundary::<CHANNELS>(
+                    reference, position, first, black, width, inverted,
+                );
                 let a1 =
                     usize::try_from(i32::try_from(b1).ok()?.checked_add(i32::from(delta))?).ok()?;
                 if a1 < position || a1 > width {
                     return None;
                 }
-                fill(current, position, a1, black, inverted);
+                fill::<CHANNELS>(current, position, a1, black, inverted);
                 position = a1;
                 black = !black;
             }
@@ -87,8 +104,8 @@ fn decode_row(
                 if a2 <= position {
                     return None;
                 }
-                fill(current, position, a1, black, inverted);
-                fill(current, a1, a2, !black, inverted);
+                fill::<CHANNELS>(current, position, a1, black, inverted);
+                fill::<CHANNELS>(current, a1, a2, !black, inverted);
                 position = a2;
             }
             Mode::EOF | Mode::Extension => return None,
@@ -99,7 +116,7 @@ fn decode_row(
 }
 
 /// 参照行でa0の右にあり、現在色と反対の色へ変わる最初の境界を返す。
-fn reference_boundary(
+fn reference_boundary<const CHANNELS: usize>(
     reference: Option<&[u8]>,
     a0: usize,
     first: bool,
@@ -112,11 +129,11 @@ fn reference_boundary(
     };
     let start = if first { a0 } else { a0.saturating_add(1) };
     for position in start..width {
-        let after = (reference[position * 3] == 0) != inverted;
+        let after = (reference[position * CHANNELS] == 0) != inverted;
         if after == black {
             continue;
         }
-        let before = position > 0 && (reference[(position - 1) * 3] == 0) != inverted;
+        let before = position > 0 && (reference[(position - 1) * CHANNELS] == 0) != inverted;
         if before != after {
             return position;
         }
@@ -144,8 +161,14 @@ fn run(bits: &mut InputBits<'_>, black: bool, remaining: usize) -> Option<usize>
 }
 
 /// 検査済みの行区間へ指定色を保存する。
-fn fill(row: &mut [u8], start: usize, end: usize, black: bool, inverted: bool) {
-    row[start * 3..end * 3].fill(if black != inverted { 0 } else { 255 });
+fn fill<const CHANNELS: usize>(
+    row: &mut [u8],
+    start: usize,
+    end: usize,
+    black: bool,
+    inverted: bool,
+) {
+    row[start * CHANNELS..end * CHANNELS].fill(if black != inverted { 0 } else { 255 });
 }
 
 #[cfg(test)]
@@ -171,30 +194,27 @@ mod tests {
             }
             encoder.finish().unwrap().finish()
         };
-        let expected: Vec<u8> = rows
+        let expected_gray: Vec<u8> = rows
             .iter()
             .flatten()
-            .flat_map(|&black| [if black != inverted { 0 } else { 255 }; 3])
+            .map(|&black| if black != inverted { 0 } else { 255 })
             .collect();
-        let mut rgb = Vec::with_capacity(expected.len());
-        assert_eq!(
-            decode(
-                &mut rgb,
-                &data,
-                Parameters {
-                    columns: width,
-                    rows: rows.len() as u32,
-                    black_is_one: inverted,
-                    end_of_line: false,
-                    byte_aligned: false,
-                    end_of_block: true,
-                    damaged_rows: 0,
-                },
-                None,
-            ),
-            Some(())
-        );
-        assert_eq!(rgb, expected);
+        let expected_rgb: Vec<_> = expected_gray.iter().flat_map(|&gray| [gray; 3]).collect();
+        let parameters = || Parameters {
+            columns: width,
+            rows: rows.len() as u32,
+            black_is_one: inverted,
+            end_of_line: false,
+            byte_aligned: false,
+            end_of_block: true,
+            damaged_rows: 0,
+        };
+        let mut rgb = Vec::with_capacity(expected_rgb.len());
+        let mut gray = Vec::with_capacity(expected_gray.len());
+        assert_eq!(decode::<3>(&mut rgb, &data, parameters(), None), Some(()));
+        assert_eq!(decode::<1>(&mut gray, &data, parameters(), None), Some(()));
+        assert_eq!(rgb, expected_rgb);
+        assert_eq!(gray, expected_gray);
     }
 
     /// i16境界でoverflowする依存encoderを避け、最大幅fixtureをHorizontalだけで作る。
@@ -301,7 +321,7 @@ mod tests {
                 .collect();
             let mut rgb = Vec::with_capacity(expected.len());
             assert_eq!(
-                decode(
+                decode::<3>(
                     &mut rgb,
                     &data,
                     Parameters {
@@ -343,7 +363,7 @@ mod tests {
             let mut bits = InputBits::new(&data).unwrap();
             let mut current = vec![0; width * 3];
             assert_eq!(
-                decode_row(&mut bits, Some(&reference), &mut current, width, false),
+                decode_row::<3>(&mut bits, Some(&reference), &mut current, width, false),
                 None
             );
         }
