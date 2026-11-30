@@ -128,3 +128,58 @@ fn empty_aggregate_reuses_owned_storage() {
     assert_eq!(result.len(), 2);
     assert!(target.check().is_ok());
 }
+
+/// 収集済みの三ページを、一度の最終slot予約で順を保って移せる。
+#[test]
+fn page_chunks_keep_order_under_exact_final_capacity() {
+    let slots = 4 * std::mem::size_of::<Vec<ParsedTextElement>>();
+    let elements = 3 * std::mem::size_of::<ParsedTextElement>();
+    for short in [false, true] {
+        let target = budget((slots + elements - usize::from(short)) as u64);
+        let mut pages = PageChunks::default();
+        let first = element("first");
+        let original = first.text.as_ptr();
+        pages.push(&target, vec![first]).unwrap();
+        pages.push(&target, Vec::new()).unwrap();
+        pages.push(&target, vec![element("second")]).unwrap();
+        pages.push(&target, vec![element("third")]).unwrap();
+        assert_eq!(pages.len(), 3);
+        let result = pages.finish(&target);
+        assert_eq!(result.is_none(), short);
+        assert_eq!(target.check().is_err(), short);
+        if let Some(result) = result {
+            assert_eq!(result[0].text.as_ptr(), original);
+            assert_eq!(
+                result
+                    .iter()
+                    .map(|item| item.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["first", "second", "third"]
+            );
+        }
+    }
+}
+
+/// 二ページまでは、既存slotを使い切ってもページ配列の管理容量を追加しない。
+#[test]
+fn two_page_chunks_require_only_final_element_slots() {
+    let target = budget(2 * std::mem::size_of::<ParsedTextElement>() as u64);
+    let mut pages = PageChunks::default();
+    pages.push(&target, vec![element("first")]).unwrap();
+    pages.push(&target, vec![element("second")]).unwrap();
+    let result = pages.finish(&target).unwrap();
+    assert_eq!(result[0].text, "first");
+    assert_eq!(result[1].text, "second");
+    assert!(target.check().is_ok());
+
+    let target = budget(0);
+    let mut first = Vec::with_capacity(2);
+    first.push(element("first"));
+    let pointer = first.as_ptr();
+    let mut pages = PageChunks::default();
+    pages.push(&target, first).unwrap();
+    pages.push(&target, vec![element("second")]).unwrap();
+    let result = pages.finish(&target).unwrap();
+    assert_eq!(result.as_ptr(), pointer);
+    assert!(target.check().is_ok());
+}
