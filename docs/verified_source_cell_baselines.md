@@ -10,7 +10,7 @@
 
 [OpenTypeのOS/2仕様](https://learn.microsoft.com/en-us/typography/opentype/spec/os2)で区別される縦metricsを、原本hheaのascent/descentへそろえる。hhea/typoのgapを0にし、Winの上下量も同じ値へ置く。元のversion、fsSelection、fsType、weight/styleを保ち、原本version3の予約bitを変更しない。glyf・loca・cmap・hmtx・hint・post等の全table bytesは維持する。未使用glyphも保持するため、no-subsetting条件も維持できる。
 
-生成faceには、内容に基づく一意な参照名と原本の書体名を付ける。例は`JadeLineMetrics-…+Calibri-Bold`。内部のfamily/識別名とOOXML参照を合わせ、copyright・license・styleのname record bytesを保つ。整列したSFNTとchecksum/head adjustmentを再構築し、生成後の全bytesが各元fontの保存量以内にある場合だけ採用する。原本fontや解析結果は変更しない。依存、公開API、CLI、tracked PDF/fontの追加はない。
+生成faceには、内容に基づくWordの31文字以内の一意な参照名（`JadeLM-…`）を付ける。内部のfamily/識別名とOOXML参照を合わせ、copyright・license・styleのname record bytesを保つ。整列したSFNTとchecksum/head adjustmentを再構築し、生成後の全bytesが各元fontの保存量以内にある場合だけ採用する。原本fontや解析結果は変更しない。依存、公開API、CLI、tracked PDF/fontの追加はない。
 
 Word段落は上揃えと自然行高のatLeastを使い、段落記号にも同じfont/size/styleを設定する。段落前余白は「原本セル上辺 − 原本基線 − 出力済み文字サイズ × 原本ascent/em − 実際のWord罫線の半幅」で求める。有限・非負で、自然行boxが下辺まで収まることを確認してから、全セルと生成faceをまとめて切り替える。文字サイズは既存の半pt丸め後の値を保持し、紙・行・列を縮めない。水平配置・文字・色・太字も維持する。
 

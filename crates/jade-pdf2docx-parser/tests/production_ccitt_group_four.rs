@@ -95,7 +95,7 @@ fn assert_white(rows: usize, data: &[u8], parameters: &str) {
     );
     let raw = pixels(png);
     let expected: Vec<u8> = (0..rows)
-        .flat_map(|_| std::iter::once(0).chain([255; 9]))
+        .flat_map(|_| std::iter::once(0).chain([255; 3]))
         .collect();
     assert_eq!(raw, expected);
 }
@@ -209,7 +209,7 @@ proptest! {
         prop_assert_eq!(&parsed.quality.issues, &vec![QualityIssue::OcrRequired { page: 0 }]);
         let png = &parsed.image_elements[0].png_bytes;
         let raw = pixels(png);
-        let expected: Vec<u8> = rows.iter().flat_map(|row| std::iter::once(0).chain(row.iter().flat_map(|&black| [if black != inverted { 0 } else { 255 }; 3]))).collect();
+        let expected: Vec<u8> = rows.iter().flat_map(|row| std::iter::once(0).chain(row.iter().map(|&black| if black != inverted { 0 } else { 255 }))).collect();
         prop_assert_eq!(raw, expected);
     }
 }
@@ -233,8 +233,6 @@ fn group_four_default_parameters_preserve_black_and_white() {
     );
     assert_eq!(
         pixels(&parsed.image_elements[0].png_bytes),
-        [
-            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255, 255, 255, 255, 255, 255
-        ]
+        [0, 0, 0, 0, 0, 255, 255, 255]
     );
 }

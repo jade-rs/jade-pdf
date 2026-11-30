@@ -50,6 +50,17 @@ pub(crate) fn visit(
     )
 }
 
+/// ページで一意に解決できるExtGState辞書を、そのobjectから借用する。
+pub(crate) fn state_dictionary<'a>(
+    budget: &DecodeBudget,
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<&'a [u8]> {
+    let (states, _) = resolver.resolve(metadata::value(resources?, b"ExtGState")?)?;
+    resolver.graphics_state(budget, resources?, states, name)
+}
+
 /// ページ内の名前だけを照合し、未解決・欠落・停止をno-opと見なさない。
 pub(crate) fn resolve_state<'a>(
     budget: &DecodeBudget,
@@ -57,21 +68,7 @@ pub(crate) fn resolve_state<'a>(
     resources: Option<&'a [u8]>,
     name: &[u8],
 ) -> Option<super::paint::Parameters> {
-    let (states, _) = resolver.resolve(metadata::value(resources?, b"ExtGState")?)?;
-    if !metadata::dictionary_entries_complete(states) {
-        return None;
-    }
-    let mut selected = None;
-    for (key, value) in metadata::entries(states)? {
-        if budget.is_stopped() {
-            return None;
-        }
-        if crate::metadata_names::same_resource_name(key, name) && selected.replace(value).is_some()
-        {
-            return None;
-        }
-    }
-    let (state, _) = resolver.resolve(selected?)?;
+    let state = state_dictionary(budget, resolver, resources, name)?;
     let (parameters, check_device_spaces) = parameters(budget, resolver, state)?;
     if check_device_spaces && !unmodified_device_spaces(budget, resolver, resources?)? {
         return None;
@@ -131,9 +128,6 @@ fn parameters<'a>(
     resolver: &mut ResourceResolver<'_, 'a>,
     state: &'a [u8],
 ) -> Option<(super::paint::Parameters, bool)> {
-    if !metadata::dictionary_entries_complete(state) {
-        return None;
-    }
     let keys = [
         "Type", "OPM", "AIS", "BM", "CA", "OP", "SA", "SMask", "ca", "op", "TK", "BG2", "UCR2",
         "SM", "FL", "LW", "LC", "LJ", "ML",

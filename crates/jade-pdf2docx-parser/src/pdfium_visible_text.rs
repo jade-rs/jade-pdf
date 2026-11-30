@@ -9,7 +9,7 @@ mod recovery_spans;
 fn hidden(character: &PdfPageTextChar<'_>, tags: &crate::pdfium_font_tags::Tagged) -> bool {
     hidden_paint(
         character.render_mode().ok(),
-        || tags.is_type3(&character.font_name()),
+        || tags.type3_uses_pdf1_visibility(&character.font_name()),
         || character.fill_color().is_ok_and(|color| color.alpha() == 0),
         || {
             character
@@ -54,7 +54,7 @@ pub(crate) fn hidden_object(
 ) -> bool {
     hidden_paint(
         Some(text.render_mode()),
-        || tags.is_type3(&text.font().name()),
+        || tags.type3_uses_pdf1_visibility(&text.font().name()),
         || text.fill_color().is_ok_and(|color| color.alpha() == 0),
         || text.stroke_color().is_ok_and(|color| color.alpha() == 0),
     )
@@ -124,6 +124,69 @@ pub(crate) fn has_hidden(
     tags: &crate::pdfium_font_tags::Tagged,
 ) -> bool {
     characters.iter().any(|character| hidden(&character, tags))
+}
+
+/// 復元したType3罫線と、元Font・原点・字形矩形が同じnative文字を除外する。
+pub(crate) fn exclude_type3_rules(
+    budget: &DecodeBudget,
+    page: usize,
+    characters: &PdfPageTextChars<'_>,
+    tags: &crate::pdfium_font_tags::Tagged,
+    rules: &[crate::parser::type3_rules::Recovered],
+    excluded: &mut Vec<bool>,
+) -> Result<(), ParseError> {
+    let start = rules.partition_point(|rule| rule.graphic.page < page);
+    let end = rules.partition_point(|rule| rule.graphic.page <= page);
+    if start == end {
+        return Ok(());
+    }
+    let rules = &rules[start..end];
+    for character in characters.iter() {
+        budget.check()?;
+        let Ok(x) = character.origin_x() else {
+            continue;
+        };
+        if !x.value.is_finite() {
+            continue;
+        }
+        let lower = rules.partition_point(|rule| rule.origin[0] < x.value - 0.01);
+        let upper = rules.partition_point(|rule| rule.origin[0] <= x.value + 0.01);
+        if lower == upper {
+            continue;
+        }
+        let Some(font) = tags.type3_object(&character.font_name()) else {
+            continue;
+        };
+        let Ok(y) = character.origin_y() else {
+            continue;
+        };
+        let origin = [x.value, y.value];
+        let Ok(rect) = character.tight_bounds() else {
+            continue;
+        };
+        let ink = crate::ParsedBounds {
+            x0: rect.left().value,
+            y0: rect.bottom().value,
+            x1: rect.right().value,
+            y1: rect.top().value,
+        };
+        if rules[lower..upper]
+            .iter()
+            .any(|rule| rule.matches(font, origin, ink))
+        {
+            if excluded.is_empty() {
+                let count = characters.len();
+                *excluded = budget.metadata_vector(count).ok_or_else(|| {
+                    ParseError::Io(std::io::Error::other("native Type3 rule index stopped"))
+                })?;
+                excluded.resize(count, false);
+            }
+            if let Some(flag) = excluded.get_mut(character.index()) {
+                *flag = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// 座標が重なる文字もindexで識別し、paintする文字だけを予算付きで保存する。

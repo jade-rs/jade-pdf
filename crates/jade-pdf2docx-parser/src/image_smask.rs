@@ -18,18 +18,40 @@ pub(super) struct SoftMask {
 
 impl SoftMask {
     /// 透明度を適用し、Matteありなら色変換前の成分を逆変換する。
-    pub(super) fn apply(&self, budget: &DecodeBudget, rgba: &mut [u8]) -> Option<()> {
+    fn apply(&self, budget: &DecodeBudget, rgba: &mut [u8]) -> Option<()> {
         self.apply_components(budget, rgba, None)
     }
 
-    /// source DecodeをMatteの前に適用し、最終色だけを整数へ丸める。
-    pub(super) fn apply_source_decode(
+    /// RGBとalphaを合成し、恒等DecodeかつMatteなしの画素列は再走査しない。
+    pub(super) fn combine_rgb(
         &self,
         budget: &DecodeBudget,
-        rgba: &mut [u8],
+        rgb: &[u8],
+        decode: Option<&SampleDecode>,
+    ) -> Option<Vec<u8>> {
+        let mut rgba = image_pixels::with_alpha(budget, rgb, &self.alpha)?;
+        if self.matte.is_some() || decode.is_some_and(|mapping| !mapping.is_device_identity()) {
+            self.apply_components(budget, &mut rgba, decode)?;
+        }
+        (!budget.is_stopped()).then_some(rgba)
+    }
+
+    /// GrayのDecodeを適用し、Matteがあるときは合成の最後まで丸めない。
+    pub(super) fn combine_gray(
+        &self,
+        budget: &DecodeBudget,
+        gray: &mut [u8],
         decode: &SampleDecode,
-    ) -> Option<()> {
-        self.apply_components(budget, rgba, Some(decode))
+    ) -> Option<Vec<u8>> {
+        if self.matte.is_none() {
+            if !decode.is_device_identity() {
+                decode.apply(budget, gray)?;
+            }
+            return image_pixels::with_gray_alpha(budget, gray, &self.alpha);
+        }
+        let mut rgba = image_pixels::with_gray_alpha(budget, gray, &self.alpha)?;
+        self.apply_components(budget, &mut rgba, Some(decode))?;
+        Some(rgba)
     }
 
     /// ICC変換の前に、正規化source成分のMatteを整数化せず逆変換する。

@@ -1251,7 +1251,7 @@ fn byte_conversion_decodes_ccitt_group3_byte_aligned_eol_image_xobject_as_png() 
     assert_eq!(u32::from_be_bytes(media[16..20].try_into().unwrap()), 8);
     assert_eq!(u32::from_be_bytes(media[20..24].try_into().unwrap()), 2);
     assert!(
-        png_rgb_has_non_white_pixel(&media),
+        png_has_non_white_pixel(&media),
         "byte-aligned CCITT Group3 stream must preserve black pixels"
     );
 
@@ -1284,7 +1284,7 @@ fn byte_conversion_replaces_unsupported_ccitt_mixed_mode_with_white_image() {
     assert_eq!(u32::from_be_bytes(media[16..20].try_into().unwrap()), 8);
     assert_eq!(u32::from_be_bytes(media[20..24].try_into().unwrap()), 2);
     assert!(
-        !png_rgb_has_non_white_pixel(&media),
+        !png_has_non_white_pixel(&media),
         "unsupported mixed CCITT data must not be decoded as Group 4"
     );
 
@@ -1357,6 +1357,80 @@ fn byte_conversion_ignores_pdf_footer_page_numbers() {
     );
 
     let _ = fs::remove_file(output_docx);
+}
+
+/// 座標が同じでも、Pagination Footerと宣言された出現だけを本文から移す。
+#[test]
+fn byte_conversion_keeps_tagged_roman_number_in_source_page_footer() {
+    let tagged = b"BT /F1 10 Tf 1 0 0 1 20 150 Tm (Front matter) Tj ET
+        /Artifact << /Type /Pagination /Subtype /Footer /Attached [/Bottom] /BBox [141 11 159 23] >> BDC
+        /Span BMC BT /F1 10 Tf 1 0 0 1 147 12 Tm (iv) Tj ET EMC EMC";
+    let untagged = b"BT /F1 10 Tf 1 0 0 1 20 150 Tm (Main matter) Tj ET
+        BT /F1 10 Tf 1 0 0 1 147 12 Tm (v) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[tagged, untagged]);
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("tagged-pagination.pdf", &pdf).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut part = |name: &str| {
+        let mut xml = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    };
+    let body = part("word/document.xml");
+    assert!(body.contains("Front matter") && body.contains("Main matter"));
+    assert!(body.contains(">v</w:t>"));
+    assert!(
+        !body.contains(">iv</w:t>"),
+        "tagged footer was left in body"
+    );
+    let refs = body
+        .split("<w:footerReference ")
+        .skip(1)
+        .map(|entry| {
+            entry
+                .split_once("r:id=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refs.len(), 2);
+    let relationships = part("word/_rels/document.xml.rels");
+    let mut reader = quick_xml::Reader::from_str(&relationships);
+    let mut targets = std::collections::BTreeMap::new();
+    loop {
+        match reader.read_event().unwrap() {
+            quick_xml::events::Event::Empty(element)
+                if element.name().as_ref() == b"Relationship" =>
+            {
+                let id = element
+                    .try_get_attribute("Id")
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .into_owned();
+                let target = element
+                    .try_get_attribute("Target")
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .into_owned();
+                targets.insert(id, String::from_utf8(target).unwrap());
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    let tagged_footer = part(&format!("word/{}", targets[refs[0].as_bytes()]));
+    let untagged_footer = part(&format!("word/{}", targets[refs[1].as_bytes()]));
+    assert!(tagged_footer.contains(">iv</w:t>"));
+    assert!(!untagged_footer.contains("<w:t "));
+    assert!(untagged_footer.contains("w:line=\"1\""));
 }
 
 #[test]
@@ -1551,8 +1625,12 @@ fn byte_conversion_keeps_full_width_heading_before_two_column_body() {
         document_xml.contains(r#"<w:cols w:space="425" w:num="1" />"#),
         "heading section must remain single-column: {document_xml}"
     );
+    let body_section = document_xml.rsplit_once("<w:sectPr>").unwrap().1;
+    let (properties, _) = body_section.split_once("</w:sectPr>").unwrap();
+    let continuous = properties.find(r#"<w:type w:val="continuous" />"#);
+    let columns = properties.find(r#"<w:cols w:space="425" w:num="2" />"#);
     assert!(
-        document_xml.contains(r#"<w:cols w:space="425" w:num="2" /><w:type w:val="continuous" />"#),
+        matches!((continuous, columns), (Some(a), Some(b)) if a < b),
         "body section must switch continuously into two real DOCX columns: {document_xml}"
     );
     assert_eq!(
@@ -2019,9 +2097,8 @@ fn byte_conversion_preserves_pdf_alignment_and_table_width_in_docx_properties() 
         "positioned PDF table widths must not be changed by DOCX autofit: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(
-            r#"<w:tblGrid><w:gridCol w:w="2000" w:type="dxa" /><w:gridCol w:w="2000" w:type="dxa" /></w:tblGrid>"#
-        ),
+        doc_xml
+            .contains(r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#),
         "two 100pt PDF columns must become an explicit 2000twip DOCX table grid: {doc_xml}"
     );
     assert!(
@@ -4315,14 +4392,14 @@ fn parsed_document_for_auto_ocr(
     }
 }
 
-fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
+fn png_has_non_white_pixel(bytes: &[u8]) -> bool {
     if bytes.len() < 33 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
         return false;
     }
     let mut cursor = 8usize;
     let mut width = 0u32;
     let mut height = 0u32;
-    let mut color_type = 0u8;
+    let mut color_type = None;
     let mut idat = Vec::new();
     while cursor + 8 <= bytes.len() {
         let length = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
@@ -4340,7 +4417,7 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
                 width = u32::from_be_bytes(bytes[data_start..data_start + 4].try_into().unwrap());
                 height =
                     u32::from_be_bytes(bytes[data_start + 4..data_start + 8].try_into().unwrap());
-                color_type = bytes[data_start + 9];
+                color_type = Some(bytes[data_start + 9]);
             }
             b"IDAT" => idat.extend_from_slice(&bytes[data_start..data_end]),
             b"IEND" => break,
@@ -4349,8 +4426,9 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
         cursor = data_end + 4;
     }
     let channels = match color_type {
-        2 => 3usize,
-        6 => 4usize,
+        Some(0) => 1usize,
+        Some(2) => 3usize,
+        Some(6) => 4usize,
         _ => return false,
     };
     let row_len = width as usize * channels;
@@ -4368,7 +4446,7 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
             &scanlines[start + 1..start + 1 + row_len.min(scanlines.len() - start - 1)];
         if row_pixels
             .chunks_exact(channels)
-            .any(|pixel| pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255)
+            .any(|pixel| pixel.iter().take(3).any(|&sample| sample != 255))
         {
             return true;
         }

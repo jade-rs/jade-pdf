@@ -229,7 +229,16 @@ fn split(
                     single_line_runs: line.runs.clone(),
                     fallback_runs: Vec::new(),
                     logical_row_right_anchor: Some(*anchors.as_ref()?.get(source_index)?),
-                    source_tabs: None,
+                    source_tabs: original
+                        .source_tabs
+                        .as_ref()
+                        .filter(|tabs| tabs.alignment == docx_rs::TabValueType::Right)
+                        .and_then(|tabs| {
+                            Some(source_cell_tab_stops::CellTabs {
+                                rows: vec![tabs.rows.get(source_index)?.clone()],
+                                alignment: tabs.alignment,
+                            })
+                        }),
                     fitted_source_width: fitted_mixed_run_width(
                         line,
                         original.left,

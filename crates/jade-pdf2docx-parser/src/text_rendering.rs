@@ -8,6 +8,11 @@ pub(crate) struct Mode {
 }
 
 impl Mode {
+    /// クリップ・輪郭線を伴わない不透明な文字塗りかを返す。
+    pub(crate) fn opaque_fill(self, alpha: crate::text_alpha::State) -> bool {
+        self.value == 0 && alpha.fill == 1.
+    }
+
     /// clipを兼ねない明示的な塗りと輪郭線の重ね描きだけを区別する。
     pub(crate) fn fills_and_strokes(self) -> bool {
         self.value == 2
