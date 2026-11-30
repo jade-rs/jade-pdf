@@ -150,6 +150,70 @@ mod tests {
         assert_eq!(columns(&[50], &[0, 70, 85, 100], &v[..1], &h), None);
     }
 
+    /// 上端と本文開始線が一致するとき、短く張り出す下端線を最後の列端と誤認しない。
+    #[test]
+    fn single_spine_bottom_overhang_keeps_the_two_rule_header_envelope() {
+        let (mut v, mut h) = rules();
+        v[2].y0 = 70.;
+        v[2].y1 = 85.;
+        h[0].x1 = 210.;
+        assert_eq!(
+            columns(&[50], &[0, 70, 85, 100], &v, &h),
+            Some(vec![0, 50, 100, 150, 200])
+        );
+    }
+
+    /// 下端の張り出しを、従来の複数本文線を持つ候補へ一般化しない。
+    #[test]
+    fn bottom_overhang_does_not_relax_the_multiple_spine_envelope() {
+        let (v, mut h) = rules();
+        h[0].x1 = 210.;
+        assert_eq!(columns(&[50, 150], &[0, 70, 85, 100], &v, &h), None);
+    }
+
+    /// 左右の不一致・短い下端・列幅に対して長すぎる張り出しは範囲の根拠にしない。
+    #[test]
+    fn single_spine_bottom_cover_must_share_left_and_stay_within_half_a_column() {
+        let (mut v, original) = rules();
+        v[2].y0 = 70.;
+        v[2].y1 = 85.;
+        for (left, right) in [(-10., 210.), (0., 190.), (0., 226.)] {
+            let mut h = original.clone();
+            h[0].x0 = left;
+            h[0].x1 = right;
+            assert_eq!(columns(&[50], &[0, 70, 85, 100], &v, &h), None);
+        }
+    }
+
+    /// 上端以外の共通端点を独立して確認できなければ下端を切り詰めない。
+    #[test]
+    fn single_spine_overhang_requires_an_independent_full_width_interior_rule() {
+        let (mut v, mut h) = rules();
+        v[2].y0 = 70.;
+        v[2].y1 = 85.;
+        h[0].x1 = 210.;
+        h[1].x0 = 50.;
+        h[2].x0 = 50.;
+        assert_eq!(columns(&[50], &[0, 70, 85, 100], &v, &h), None);
+    }
+
+    /// 下端が長くても、本文までの線や実在する見出し列がなければ採用しない。
+    #[test]
+    fn single_spine_overhang_requires_body_and_header_column_evidence() {
+        let (v, mut h) = rules();
+        h[0].x1 = 210.;
+        assert_eq!(columns(&[50], &[0, 70, 85, 100], &v[..1], &h), None);
+        let short = v
+            .into_iter()
+            .map(|mut line| {
+                line.y0 = 70.;
+                line.y1 = 85.;
+                line
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(columns(&[50], &[0, 70, 85, 100], &short, &h), None);
+    }
+
     /// 横線の端点だけでは内部の列境界を発明しない。
     #[test]
     fn horizontal_rules_without_internal_verticals_are_not_proof() {
