@@ -611,7 +611,8 @@ fn cells_impl(
                         },
                         edge_width,
                     );
-                    let rows = source_rows(elements, closed_boxes);
+                    // 明示基線で復元済みの行でも、拡大した上付き文字を別段落へ戻さない。
+                    let rows = source_rows(elements, closed_boxes || source_ys.is_some());
                     // 同じ字形・fontでも別断片の位置を混同せず、確認済み行内の基線差だけを渡す。
                     let offsets = rows
                         .iter()

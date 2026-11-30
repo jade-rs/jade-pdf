@@ -206,6 +206,16 @@ fn source_note_keeps_its_cell_font_size_and_baseline_rise() {
     assert_eq!(result.notes[0].2, Some(8));
 }
 
+/// 拡大で四pointの旧分割閾値を超えた注記も、同じセルで元の字高と基線差を保持する。
+#[test]
+fn scaled_note_is_not_repartitioned_after_source_row_recovery() {
+    let result = inspect(&source(0, 0, 2, true, true, false, true));
+    assert_rows(&result, true);
+    assert_eq!(result.notes.len(), 1);
+    assert_eq!(result.notes[0].1, Some(20));
+    assert_eq!(result.notes[0].2, Some(16));
+}
+
 /// 元の総高を保存し、追加行に横罫線や他の行への下線を発明しない。
 #[test]
 fn source_rows_preserve_total_height_and_only_original_rules() {
