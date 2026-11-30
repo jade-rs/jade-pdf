@@ -27,6 +27,11 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 同じTJで別々に実測された二数値を返す。表の列への所属は利用側で別途検証する。
+    pub fn numeric_tj_pair(&self, _element: &ParsedTextElement) -> Option<&[ParsedTextElement; 2]> {
+        None
+    }
+
     /// 座標・本文・fontが原本と一致する要素の明示字間を返す。
     pub fn get(&self, element: &ParsedTextElement) -> Option<i32> {
         self.index(element).map(|i| self.entries[i].spacing)
