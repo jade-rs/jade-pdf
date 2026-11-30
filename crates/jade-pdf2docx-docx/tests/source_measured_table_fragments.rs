@@ -194,9 +194,7 @@ fn label_pairs_require_independent_label_anchors() {
     for change in ["label-pair-no-labels", "label-pair-shifted-labels"] {
         let rows = rows(&source(0, 0, 1, 2, change));
         assert!(
-            !rows
-                .iter()
-                .any(|r| r.first().is_some_and(|s| s == "Y")),
+            !rows.iter().any(|r| r.first().is_some_and(|s| s == "Y")),
             "{change}: {rows:?}"
         );
     }
