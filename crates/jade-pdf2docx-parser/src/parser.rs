@@ -2335,12 +2335,7 @@ fn decode_single_filter_image(
         return None;
     };
     if let Some(mask) = source_mask {
-        let mut rgba = image_pixels::with_alpha(decode_budget, &rgb, &mask.alpha)?;
-        if defer_decode {
-            mask.apply_source_decode(decode_budget, &mut rgba, &sample_decode)?;
-        } else {
-            mask.apply(decode_budget, &mut rgba)?;
-        }
+        let rgba = mask.combine_rgb(decode_budget, &rgb, defer_decode.then_some(&sample_decode))?;
         return encode_rgba8_png(decode_budget, width, height, &rgba);
     }
     encode_rgb8_png(decode_budget, width, height, &rgb)

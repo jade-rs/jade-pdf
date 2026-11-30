@@ -26,9 +26,8 @@ pub(super) fn with_alpha(budget: &DecodeBudget, rgb: &[u8], alpha: &[u8]) -> Opt
         return None;
     }
     let mut rgba = budget.image_vector(alpha.len().checked_mul(4)?)?;
-    for (pixel, &alpha) in rgb.chunks_exact(3).zip(alpha) {
-        rgba.extend_from_slice(pixel);
-        rgba.push(alpha);
+    for (&[r, g, b], &alpha) in rgb.as_chunks::<3>().0.iter().zip(alpha) {
+        rgba.extend_from_slice(&[r, g, b, alpha]);
     }
     Some(rgba)
 }
