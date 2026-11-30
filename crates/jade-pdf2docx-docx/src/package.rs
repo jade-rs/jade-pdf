@@ -20,8 +20,8 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::normal_weight_package::apply(&mut package)?;
     crate::ruby_package::apply(&mut package)?;
     crate::source_chart_package::apply(&mut package.document, chart_drawings)?;
-    crate::word_page_fit::fit(&mut package)?;
     preserve_source_script_spacing(&mut package.styles)?;
+    crate::word_page_fit::fit(&mut package)?;
     Ok(package)
 }
 
