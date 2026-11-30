@@ -106,6 +106,7 @@ mod nested_table_row_heights;
 mod numbered_page_footers;
 mod numeric_word_gap;
 mod ocr_reconcile;
+mod open_side_table_grid;
 mod output;
 mod package;
 mod page_chrome;
@@ -3756,6 +3757,8 @@ struct PositionedTable {
     cell_alignments: Vec<Vec<ParagraphAlignment>>,
     /// 全辺を確認した、結合も欠損辺もない原本の罫線grid。
     plain_source_grid: bool,
+    /// 原本に行の横罫線がない表では、折り返し時に使う最小行高を指定する。
+    row_heights_are_minimums: bool,
     /// DOCX 出力用のセル結合情報。
     docx_table: Option<DocxTableModel>,
     /// 原本と文字照合できたセルの位置・行・run style。
@@ -4369,7 +4372,14 @@ fn docx_table_from_model_with_row_height_and_nested(
         Some(table) if !table.nested_tables.is_empty() => {
             (minimums.as_deref().unwrap_or_default(), HeightRule::AtLeast)
         }
-        Some(table) => (table.row_heights_twips.as_slice(), HeightRule::Exact),
+        Some(table) => (
+            table.row_heights_twips.as_slice(),
+            if table.row_heights_are_minimums {
+                HeightRule::AtLeast
+            } else {
+                HeightRule::Exact
+            },
+        ),
         None => (&[][..], HeightRule::Exact),
     };
     let rows = model
@@ -5350,6 +5360,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
         cell_underlines: vec![vec![false]],
         cell_alignments: vec![vec![ParagraphAlignment::Left]],
         plain_source_grid: false,
+        row_heights_are_minimums: false,
         docx_table: None,
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
@@ -5704,9 +5715,18 @@ fn infer_positioned_table_from_graphics_with_table_text(
         text_augmented_columns = augmented_xs != xs;
         xs = augmented_xs;
     }
+    let open_side_grid =
+        open_side_table_grid::detect(&xs, &ys, &horizontal, &vertical, table_text, page);
+    let open_side_rows = open_side_grid.is_some();
+    if let Some(grid) = open_side_grid {
+        xs = grid.xs;
+        ys = grid.ys;
+        text_augmented_columns = false;
+    }
     if xs.len() < 2
         || ys.len() < 2
-        || (!unruled_labels
+        || (!open_side_rows
+            && !unruled_labels
             && (graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
                 || (!horizontal_only
                     && !has_grid_lines(&page_graphics, &xs, &ys)
@@ -5801,6 +5821,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                 graphic_table_cells::Options {
                     allow_horizontal_merges: !horizontal_only,
                     unruled_labels,
+                    open_side_rows,
                     doubles: &table_rules.doubles,
                 },
             )
@@ -5898,13 +5919,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
         cell_underlines,
         cell_alignments,
         plain_source_grid,
+        row_heights_are_minimums: open_side_rows,
         docx_table,
         native_cells,
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
-    (!horizontal_only
+    (!horizontal_only && !open_side_rows
         || (positioned.docx_table.is_some() && text_grid_ownership::preserves(parsed, &positioned)))
     .then_some(positioned)
 }
@@ -6299,6 +6321,7 @@ fn docx_table_model_from_grid(
         graphic_table_cells::Options {
             allow_horizontal_merges: true,
             unruled_labels: false,
+            open_side_rows: false,
             doubles: &double_table_rules::DoubleRules::default(),
         },
     )
@@ -6637,6 +6660,7 @@ fn positioned_table_from_text_grid(
         cell_underlines: Vec::new(),
         cell_alignments: Vec::new(),
         plain_source_grid: false,
+        row_heights_are_minimums: false,
         docx_table: None,
         native_cells: Vec::new(),
         source_cell_runs,

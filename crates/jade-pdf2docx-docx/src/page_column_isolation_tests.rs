@@ -368,6 +368,86 @@ fn staggered_tab_row(baselines: &[f32]) -> ParsedDocument {
     parsed
 }
 
+/// 開いた表の列線と共通基線だけを持ち、本文の罫線が少ない原本を作る。
+fn open_side_table() -> ParsedDocument {
+    let mut parsed = staggered_tab_row(&[695.]);
+    let sample = parsed.text_elements.pop().unwrap();
+    let mut add_text = |column, center_y, text: String| {
+        let mut item = sample.clone();
+        let x = [110., 330., 397., 464.][column];
+        item.text = text;
+        item.font_size = 12.;
+        item.baseline_y = Some(center_y - 6.);
+        item.bounds = ParsedBounds {
+            x0: x,
+            x1: x + 32.,
+            y0: center_y - 6.,
+            y1: center_y + 6.,
+        };
+        parsed.text_elements.push(item);
+    };
+    for (column, title) in ["Label", "Values", "by", "group"].into_iter().enumerate() {
+        add_text(column, 543., title.into());
+        add_text(column, 529., format!("Column {}", column + 1));
+        for row in 0..6 {
+            let text = if column == 0 {
+                format!("Item {row}")
+            } else {
+                format!("{}", column * 10 + row)
+            };
+            add_text(column, 433. + row as f32 * 14., text);
+        }
+    }
+    let mut rule = |x0, y0, x1, y1| {
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            stroke_width: 0.4,
+            dashed: false,
+            bounds: ParsedBounds { x0, x1, y0, y1 },
+        });
+    };
+    for y in [420., 440., 468., 520., 522.] {
+        rule(94., y, 515., y);
+    }
+    for (x, top) in [(315., 550.), (382., 536.), (449., 536.)] {
+        rule(x, 420., x, 519.);
+        rule(x, 522., x, top);
+    }
+    parsed
+}
+
+/// 開いた左右の文字列を表に含め、横罫線のない本文行を独立したセルにする。
+#[test]
+fn open_side_table_with_shared_baselines_keeps_each_row_and_column() {
+    let mut parsed = open_side_table();
+    let graphics = table_rule_topology::page(&parsed, 0);
+    let table = infer_positioned_table_from_graphics(&parsed, 0, &graphics).unwrap();
+    assert!(table.row_heights_are_minimums);
+    let model = table.docx_table.unwrap();
+    assert_eq!(model.rows.len(), 8);
+    assert_eq!(model.rows[0][1].grid_span, 3);
+    assert_eq!(
+        model.rows[2]
+            .iter()
+            .map(|cell| cell.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Item 5", "15", "25", "35"]
+    );
+    assert!(
+        model
+            .rows
+            .iter()
+            .flatten()
+            .all(|cell| cell.vertical_merge.is_none())
+    );
+
+    parsed.text_elements.retain(|element| element.text != "35");
+    assert!(
+        infer_positioned_table_from_graphics(&parsed, 0, &graphics)
+            .is_none_or(|table| table.table.col_count() != Some(4))
+    );
+}
+
 /// 半point内の基線差で、独立した入力欄を縦に積まずに一行に保つ。
 #[test]
 fn fractional_baseline_offsets_keep_split_form_fields_in_one_row() {
