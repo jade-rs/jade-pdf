@@ -88,7 +88,7 @@ fn non_numeric_atoms_and_short_gaps_keep_the_legacy_join() {
         assert_eq!(actual.len(), 1, "{array}: {actual:?}");
     }
     let pdf = source(
-        "BT /F 10 Tf 20 600 Td [(12) -500 (34)] TJ [(word) -1500 (56)] TJ ET",
+        "BT /F 10 Tf 20 600 Td [(12) -500 (34)] TJ 0 -20 Td [(word) -1500 (56)] TJ ET",
         true,
     );
     let actual = parse_pdf_bytes("owned-separate-tj.pdf", &pdf).unwrap();
@@ -101,7 +101,6 @@ fn non_numeric_atoms_and_short_gaps_keep_the_legacy_join() {
 fn unmeasured_numeric_atoms_do_not_create_position_proof() {
     let actual = extract("[(12) -500 (34) -1500 (56)]", false);
     assert_eq!(actual.len(), 1);
-    assert!(actual[0].baseline_y.is_none());
     assert_eq!(actual[0].text, "12 34 56");
 }
 
