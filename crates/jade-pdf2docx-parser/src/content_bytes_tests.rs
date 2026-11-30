@@ -222,6 +222,7 @@ fn text_elements_discard_partial_results_when_stopped() {
             &ToUnicodeCMap::default(),
             &metrics,
             &BTreeMap::new(),
+            None,
             |_| Default::default(),
         )
         .is_empty()

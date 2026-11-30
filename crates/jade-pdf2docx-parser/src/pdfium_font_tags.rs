@@ -39,6 +39,8 @@ pub(crate) struct Tagged {
     pub(crate) bytes: Vec<u8>,
     /// name末尾のindexで検索する、元のFont名と識別名。
     tags: Vec<Tag>,
+    /// Type3の可視性にPDF 1.xの例外を使う場合だけ真。
+    type3_pdf1_visibility: bool,
     /// 全weight候補が実際に使われ、SDKが埋め込みを確認した場合だけ真にする。
     weights_confirmed: bool,
 }
@@ -49,6 +51,8 @@ struct Tag {
     marker: [u8; MARKER_LEN],
     /// 公開IRへ戻す元のBaseFont名。
     original: Option<String>,
+    /// 最外辞書の元Font object。入れ子の直接Fontを混同しない。
+    object: Option<u32>,
     /// Type3とweightの用途を混同しない識別種別。
     kind: Kind,
 }
@@ -81,10 +85,21 @@ impl Tagged {
         self.tag_index(name).map(|index| &self.tags[index])
     }
 
-    /// native文字のFontが元PDFでType3だったかを返す。
-    pub(crate) fn is_type3(&self, name: &str) -> bool {
-        self.tag(name)
-            .is_some_and(|tag| matches!(tag.kind, Kind::Type3))
+    /// PDF 1.xのType3だけ、通常文字と異なる可視性規則を使う。
+    pub(crate) fn type3_uses_pdf1_visibility(&self, name: &str) -> bool {
+        self.type3_pdf1_visibility
+            && self
+                .tag(name)
+                .is_some_and(|tag| matches!(tag.kind, Kind::Type3))
+    }
+
+    /// Type3の間接Fontについてだけ、元の間接object番号を返す。
+    pub(crate) fn type3_object(&self, name: &str) -> Option<u32> {
+        let tag = self.tag(name)?;
+        match tag.kind {
+            Kind::Type3 => tag.object,
+            Kind::Weight(_) => None,
+        }
     }
 
     /// Type3を含む場合だけ、従来の文字index抽出を強制する。
@@ -162,7 +177,10 @@ impl Tagged {
         let mut resolver = ResourceResolver::new(&objects, budget);
         let random = RandomState::new();
         let seed = [random.hash_one(0u8), random.hash_one(1u8)];
-        let mut result = Self::default();
+        let mut result = Self {
+            type3_pdf1_visibility: !budget.is_pdf20(),
+            ..Self::default()
+        };
         let mut raw = Vec::new();
         for object in metadata::objects(bytes, Some(&index)) {
             if !index.selects(&object) || objects.get(&object.number).is_none() {
@@ -179,7 +197,7 @@ impl Tagged {
             }
             let edits = edits(
                 budget,
-                object.body,
+                (object.number, object.body),
                 &mut resolver,
                 seed,
                 &mut result.tags,
@@ -200,7 +218,7 @@ impl Tagged {
         for (number, body) in compressed.iter() {
             let edits = edits(
                 budget,
-                body,
+                (*number, body),
                 &mut resolver,
                 seed,
                 &mut result.tags,
@@ -302,7 +320,7 @@ fn marker(seed: [u64; 2], index: usize) -> [u8; MARKER_LEN] {
 /// 最外辞書と入れ子の直接Fontだけを走査し、streamのbinary本文は読まない。
 fn edits<'a>(
     budget: &DecodeBudget,
-    body: &'a [u8],
+    (number, body): (u32, &'a [u8]),
     resolver: &mut ResourceResolver<'_, 'a>,
     seed: [u64; 2],
     tags: &mut Vec<Tag>,
@@ -376,6 +394,7 @@ fn edits<'a>(
                     tags,
                     Tag {
                         marker: marker(seed, tag),
+                        object: starts.is_empty().then_some(number),
                         original,
                         kind,
                     },

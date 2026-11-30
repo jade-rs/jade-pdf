@@ -7,6 +7,8 @@ use super::{
 /// 1ページで有効なfont resource情報。
 #[derive(Debug, Default)]
 pub(super) struct Resources {
+    /// 実際のCharProcから矩形を確認した、同じページの罫線用Type3 font。
+    pub(super) rule_fonts: Option<super::type3_rules::Fonts>,
     /// 同名の別Fontを混同しない、resource固有の生成font選択。
     pub(super) outlines:
         crate::metadata_map::Map<String, std::sync::Arc<super::type1_fonts::Routes>>,
@@ -71,6 +73,23 @@ pub(super) fn build(
                 None => metrics_cache.read(dictionary),
             };
             if let Some(metrics) = metrics {
+                if metrics.is_type3()
+                    && let Some(object) = definition.object_number
+                    && let Some(font) = super::type3_rules::font(
+                        decode_budget,
+                        dictionary,
+                        object,
+                        &mut crate::resource_resolver::ResourceResolver::new(
+                            objects,
+                            decode_budget,
+                        ),
+                    )
+                {
+                    let fonts = page_resources
+                        .rule_fonts
+                        .get_or_insert_with(Default::default);
+                    crate::metadata_map::save(decode_budget, fonts, name, font);
+                }
                 crate::metadata_map::save(
                     decode_budget,
                     &mut page_resources.metrics,

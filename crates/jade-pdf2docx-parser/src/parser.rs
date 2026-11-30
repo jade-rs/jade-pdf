@@ -204,6 +204,8 @@ mod font_local;
 #[path = "font_local_cache.rs"]
 mod font_local_cache;
 use font_local::{Resources as PageFontResources, build as font_resources_from_definitions};
+#[path = "type3_rules.rs"]
+pub(crate) mod type3_rules;
 
 #[path = "font_names.rs"]
 pub(crate) mod font_names;
@@ -526,6 +528,13 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     decode_budget.check()?;
     crate::unsupported_content::collect(decode_budget, bytes, &mut quality);
     decode_budget.check()?;
+    if !pending.type3_rules.is_empty() {
+        for rule in &pending.type3_rules {
+            crate::metadata_workspace::try_push(decode_budget, &mut graphics, rule.graphic.clone());
+        }
+        decode_budget.check()?;
+        graphics = merge_axis_aligned_segments(graphics);
+    }
     let mut image_elements = extract_image_elements_for_layout(
         decode_budget,
         &bytes,
@@ -788,6 +797,16 @@ fn normalize_elements_to_page_viewports(
         normalize_bounds_for_page(graphic.page, &mut graphic.bounds, viewports)
     });
     let mut spacing = crate::SourceCharacterSpacing::default();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        spacing.type3_rules = pending.type3_rules;
+        spacing.type3_rules.sort_unstable_by(|a, b| {
+            a.graphic
+                .page
+                .cmp(&b.graphic.page)
+                .then_with(|| a.origin[0].total_cmp(&b.origin[0]))
+        });
+    }
     let normalize = |text: &mut ParsedTextElement| {
         viewport_for_page(viewports, text.page)
             .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
@@ -1219,6 +1238,20 @@ fn extract_text_elements_with_paint_resources(
             .unwrap_or(&font_cmaps);
         pending.offset = elements.len();
         let page_chart_grids = source_chart_vectors::label_grids_for_page(&chart_grids, page);
+        let type3_fonts = page_resources
+            .and_then(|fonts| fonts.rule_fonts.as_ref())
+            .filter(|_| {
+                type3_rules::safe_page_commands(stream)
+                    && type3_rules::unambiguous_fonts(decode_budget, resource_source, page)
+                    && page_background_group::supported(decode_budget, resource_source, page)
+                    && white_fill_rules::normal_text_paint(
+                        decode_budget,
+                        resource_source,
+                        page,
+                        stream,
+                    )
+            })
+            .map(|fonts| type3_rules::Page { fonts, bytes });
         let mut texts = extract_text_elements_from_content_stream(
             decode_budget,
             pending,
@@ -1247,6 +1280,7 @@ fn extract_text_elements_with_paint_resources(
                         as &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>
                 })
                 .unwrap_or(&empty_outlines),
+            type3_fonts,
             |name| match (
                 alpha_resources
                     .as_ref()
@@ -1359,10 +1393,12 @@ fn extract_form_text_elements(
     let mut resource_fonts = font_local_cache::Cache::default();
     let mut metrics_cache = crate::font_metrics_cache::Cache::new(&objects, budget, bytes);
     let mut elements = Vec::new();
-    crate::form_content::visit(
+    let type3_shows = std::mem::take(&mut pending.type3_shows);
+    crate::form_content::visit_with_type3_rules(
         budget,
         bytes,
         quality,
+        &type3_shows,
         |page, content, resources, matrix, clip, inherited| {
             let mut alpha_resolver =
                 crate::resource_resolver::ResourceResolver::new(&objects, budget);
@@ -1430,6 +1466,7 @@ fn extract_form_text_elements(
                 &ToUnicodeCMap::default(),
                 &fonts.metrics,
                 &fonts.outlines,
+                None,
                 Some(inherited_fonts),
                 state,
                 |name| crate::text_alpha::resolve(resources, name, &mut alpha_resolver),
@@ -2901,6 +2938,7 @@ fn extract_text_elements_from_content_stream(
     cmap: &ToUnicodeCMap,
     metrics: &dyn crate::metadata_map::Lookup<std::sync::Arc<crate::font_widths::Metrics>>,
     outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
+    type3_fonts: Option<type3_rules::Page<'_>>,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
 ) -> Vec<ParsedTextElement> {
     let matrices = crate::form_content::text_matrices(budget, content, [1., 0., 0., 1., 0., 0.]);
@@ -2924,6 +2962,7 @@ fn extract_text_elements_from_content_stream(
         cmap,
         metrics,
         outlines,
+        type3_fonts.filter(|_| !clips.unsupported),
         None,
         crate::text_draws::State::initial(Default::default()),
         alpha,
@@ -2951,6 +2990,7 @@ fn extract_text_elements_with_matrices<'clip>(
     cmap: &ToUnicodeCMap,
     metrics: &dyn crate::metadata_map::Lookup<std::sync::Arc<crate::font_widths::Metrics>>,
     outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
+    type3_fonts: Option<type3_rules::Page<'_>>,
     inherited_fonts: Option<&PageFontResources>,
     state: crate::text_draws::State,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
@@ -2981,6 +3021,41 @@ fn extract_text_elements_with_matrices<'clip>(
                     derived: Option<(&str, &ToUnicodeCMap)>| {
         if budget.is_stopped() {
             return 0.;
+        }
+        if derived.is_none()
+            && let Some(source) = type3_fonts
+            && let Some(font) = state
+                .font
+                .as_deref()
+                .and_then(|alias| source.fonts.get(alias))
+        {
+            let advance = geometry(&bytes[..sequence]).and_then(|geometry| {
+                font.recover(
+                    budget,
+                    source.bytes,
+                    page,
+                    raw,
+                    state,
+                    geometry.transformed(concat_matrix(
+                        matrix,
+                        [state.horizontal_scale, 0., 0., 1., 0., state.rise],
+                    )),
+                    &mut pending.type3_rules,
+                )
+            });
+            if pending
+                .type3_shows
+                .observed(budget, page, sequence, font.object, advance.is_some())
+                .is_none()
+            {
+                return 0.;
+            }
+            if let Some(advance) = advance {
+                last_draw = None;
+                last_sequence = None;
+                last_overprint = None;
+                return advance;
+            }
         }
         let (font_names, font_encodings, font_cmaps, metrics) = if let Some(fonts) =
             inherited_fonts.filter(|_| state.inherited_font)
