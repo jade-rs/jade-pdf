@@ -50,7 +50,6 @@ mod body_fragment_tabs;
 mod body_prose_alignment;
 mod body_tab_font_width;
 mod body_table_rules;
-mod chart_tick_rows;
 mod double_table_rules;
 mod embedded_face;
 #[cfg(test)]
@@ -2392,39 +2391,45 @@ fn text_lines_with_source_layout<'a>(
             };
             texts.sort_by(text_order);
             let page_width = page_width_for_layout(parsed, page, &texts);
+            let unrotated = || {
+                parsed
+                    .pages
+                    .iter()
+                    .any(|source| source.page_number == page && source.rotation == 0)
+            };
+            let has_chart_vectors = || {
+                character_spacing
+                    .chart_vectors()
+                    .binary_search_by_key(&page, |path| path.page)
+                    .is_ok()
+            };
             let chart_layout = (recover_ruby && !has_tables && !has_images)
-                .then(|| {
-                    let has_chart_vectors = character_spacing
-                        .chart_vectors()
-                        .binary_search_by_key(&page, |path| path.page)
-                        .is_ok();
-                    source_chart_labels::detect(&graphics, page_width, has_chart_vectors)
-                })
+                .then(|| source_chart_labels::detect(&graphics, page_width, has_chart_vectors()))
                 .flatten()
-                .filter(|_| {
-                    parsed
-                        .pages
-                        .iter()
-                        .any(|source| source.page_number == page && source.rotation == 0)
-                });
+                .filter(|_| unrotated());
             let positioned_report = chart_layout
                 .as_ref()
                 .is_some_and(source_chart_labels::Layout::has_report_bands);
             let chart_axes = (recover_ruby && !has_images && chart_layout.is_none())
-                .then(|| chart_tick_rows::Axes::detect(&graphics, page_width))
+                .then(|| jade_pdf2docx_parser::SourceTickChartAxes::detect(&graphics, page_width))
                 .flatten();
+            let tick_layout = chart_axes
+                .as_ref()
+                .filter(|_| has_chart_vectors() && unrotated())
+                .and_then(|axes| {
+                    source_chart_labels::Layout::from_tick_plots(axes, &graphics, &tables)
+                });
             let table_heading = (recover_ruby
                 && !has_tables
                 && !has_images
                 && chart_layout.is_none()
-                && parsed
-                    .pages
-                    .iter()
-                    .any(|source| source.page_number == page && source.rotation == 0))
+                && tick_layout.is_none()
+                && unrotated())
             .then(|| ruled_table_heading::Band::detect(&graphics, page_width))
             .flatten();
             let frame_layout = chart_layout
                 .as_ref()
+                .or(tick_layout.as_ref())
                 .map(|layout| SourceFrameLayout::Chart(layout, positioned_report))
                 .or_else(|| table_heading.as_ref().map(SourceFrameLayout::TableHeading));
             let mut page_graphics = table_rule_topology::merge(graphics);
@@ -2508,7 +2513,8 @@ fn text_lines_with_source_layout<'a>(
                 .iter()
                 .zip(&cuts)
                 .flat_map(|(row, cuts)| {
-                    let chart_ticks = chart_axes.as_ref().is_some_and(|axes| axes.confirms(row));
+                    let chart_ticks = tick_layout.is_none()
+                        && chart_axes.as_ref().is_some_and(|axes| axes.confirms(row));
                     text_row_segments::split(row, gutter, cuts)
                         .into_iter()
                         .filter_map(|segment| {
@@ -2545,7 +2551,7 @@ fn text_lines_with_source_layout<'a>(
                 lines,
                 column_rule_x,
                 has_charts: chart_layout.is_some(),
-                has_framed_heading: table_heading.is_some(),
+                has_framed_heading: table_heading.is_some() || tick_layout.is_some(),
                 positioned_report,
             })
         })
@@ -2910,11 +2916,7 @@ fn structured_text_runs_with_guides(
                 source_anchor: character_spacing
                     .widget_anchor(text)
                     .map(StructuredSourceAnchor::Widget)
-                    .or_else(|| {
-                        frame_layout
-                            .and_then(|layout| layout.anchor(text))
-                            .map(StructuredSourceAnchor::Frame)
-                    })
+                    .or_else(|| frame_layout.and_then(|layout| layout.anchor(text)))
                     .map(Box::new),
                 synthetic_separator,
                 source_stretch: None,
@@ -3668,6 +3670,10 @@ enum StructuredSourceAnchor {
     Widget(SourceWidgetAnchor),
     /// グラフや表見出しで確認した原本基線と左右端。
     Frame(ParsedBounds),
+    /// 実際の下軸の目盛りごとに表示する月。
+    ChartMonths { ticks: [f32; 12], baseline: f32 },
+    /// グラフ上端で右揃えにする注記。
+    ChartCaption(ParsedBounds),
 }
 
 /// 一ページで原本座標を使う本文ラベルの領域。
@@ -3678,10 +3684,21 @@ enum SourceFrameLayout<'a> {
 }
 
 impl SourceFrameLayout<'_> {
-    fn anchor(self, text: &ParsedTextElement) -> Option<ParsedBounds> {
+    fn anchor(self, text: &ParsedTextElement) -> Option<StructuredSourceAnchor> {
         match self {
-            Self::Chart(layout, report) => layout.anchor(text, report),
-            Self::TableHeading(band) => band.anchor(text),
+            Self::Chart(layout, report) => layout
+                .month_anchor(text)
+                .or_else(|| {
+                    layout
+                        .right_caption(text)
+                        .map(StructuredSourceAnchor::ChartCaption)
+                })
+                .or_else(|| {
+                    layout
+                        .anchor(text, report)
+                        .map(StructuredSourceAnchor::Frame)
+                }),
+            Self::TableHeading(band) => band.anchor(text).map(StructuredSourceAnchor::Frame),
         }
     }
 }

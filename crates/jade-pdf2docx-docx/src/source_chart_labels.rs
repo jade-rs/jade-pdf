@@ -9,7 +9,18 @@ pub(super) struct Layout {
     bands: Vec<ParsedBounds>,
     /// 左右の目盛りと両方の描画を確認済みの、一体として配置するグラフ枠。
     independent_scales: bool,
+    /// 下軸の実線に十二個の月表示を照合できるプロット。
+    month_axes: Vec<MonthAxis>,
 }
+
+struct MonthAxis {
+    plot: ParsedBounds,
+    ticks: [f32; 12],
+}
+
+const MONTH_LABELS: [&str; 12] = [
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12月",
+];
 
 /// 隣接する二つのグリッドを原本に確認したページで、本文と独立したラベルを選ぶ。
 pub(super) fn detect(
@@ -24,6 +35,7 @@ pub(super) fn detect(
             grids,
             bands: vec![frame],
             independent_scales: true,
+            month_axes: Vec::new(),
         });
     }
     let first = grids.first()?;
@@ -73,10 +85,83 @@ pub(super) fn detect(
         grids,
         bands,
         independent_scales: false,
+        month_axes: Vec::new(),
     })
 }
 
 impl Layout {
+    /// 実曲線を復元した独立のグラフでは、罫線表を除いた目盛りと凡例の領域を配置する。
+    pub(super) fn from_tick_plots(
+        axes: &jade_pdf2docx_parser::SourceTickChartAxes,
+        graphics: &[ParsedGraphicElement],
+        tables: &[&PositionedTable],
+    ) -> Option<Self> {
+        let bands = axes
+            .plot_bounds()
+            .map(|plot| ParsedBounds {
+                x0: plot.x0 - 18.,
+                x1: plot.x1 + 7.,
+                y0: plot.y0 - 14.,
+                y1: plot.y1 + 4.,
+            })
+            .collect::<Vec<_>>();
+        if bands.windows(2).any(|pair| pair[0].x1 >= pair[1].x0)
+            || tables.iter().any(|table| {
+                let table = positioned_table_layout_bounds(table);
+                bands
+                    .iter()
+                    .any(|band| bounds_overlap_with_tolerance(*band, table, 0.))
+            })
+        {
+            return None;
+        }
+        Some(Self {
+            grids: Vec::new(),
+            bands,
+            independent_scales: false,
+            month_axes: axes
+                .plot_bounds()
+                .filter_map(|plot| MonthAxis::detect(plot, graphics))
+                .collect(),
+        })
+    }
+
+    /// 月表示の文字列と外接矩形を、十二本の原本目盛りへ対応させる。
+    pub(super) fn month_anchor(&self, text: &ParsedTextElement) -> Option<StructuredSourceAnchor> {
+        let baseline = text.baseline_y?;
+        let size = text.font_size;
+        let axis = self.month_axes.iter().find(|axis| {
+            (4. ..=12.).contains(&size)
+                && (size..=2. * size).contains(&(axis.plot.y0 - baseline))
+                && (0. ..=0.75 * size).contains(&(axis.ticks[0] - text.bounds.x0))
+                && (0. ..=1.5 * size).contains(&(text.bounds.x1 - axis.ticks[11]))
+        })?;
+        let chars = text.text.chars().filter(|ch| !ch.is_whitespace());
+        if !chars.eq(MONTH_LABELS.iter().flat_map(|label| label.chars())) {
+            return None;
+        }
+        Some(StructuredSourceAnchor::ChartMonths {
+            ticks: axis.ticks,
+            baseline,
+        })
+    }
+
+    /// 上枠の右寄せ注記に入る先行空白は、枠の右端を実測して置き換える。
+    pub(super) fn right_caption(&self, text: &ParsedTextElement) -> Option<ParsedBounds> {
+        if self.month_axes.is_empty() || !text.text.starts_with(' ') {
+            return None;
+        }
+        let anchor = self.anchor(text, false)?;
+        self.month_axes
+            .iter()
+            .any(|axis| {
+                anchor.x0 >= axis.plot.x0
+                    && (0. ..=8.).contains(&(axis.plot.x1 - anchor.x1))
+                    && (0. ..=6.).contains(&(anchor.y0 - axis.plot.y1))
+            })
+            .then_some(anchor)
+    }
+
     /// 水平の枠で区切られた複数パネルを持つ帳票では、前後の本文も原本ページへ配置する。
     pub(super) fn has_report_bands(&self) -> bool {
         if self.independent_scales {
@@ -125,11 +210,48 @@ impl Layout {
     }
 }
 
+impl MonthAxis {
+    fn detect(plot: ParsedBounds, graphics: &[ParsedGraphicElement]) -> Option<Self> {
+        let mut ticks = graphics
+            .iter()
+            .filter_map(|line| {
+                let b = line.bounds;
+                (!line.dashed
+                    && line.stroke_width > 0.
+                    && b.x0 == b.x1
+                    && b.x0 > plot.x0
+                    && b.x0 <= plot.x1
+                    && b.y0 == plot.y0
+                    && (1. ..=4.).contains(&(b.y1 - b.y0)))
+                .then_some(b.x0)
+            })
+            .collect::<Vec<_>>();
+        ticks.sort_unstable_by(f32::total_cmp);
+        ticks.dedup();
+        let ticks: [f32; 12] = ticks.try_into().ok()?;
+        let pitch = (plot.x1 - plot.x0) / 12.;
+        (ticks
+            .iter()
+            .enumerate()
+            .all(|(i, tick)| (*tick - plot.x0 - (i + 1) as f32 * pitch).abs() <= 0.5))
+        .then_some(Self { plot, ticks })
+    }
+}
+
 /// 一行を全部配置できる場合に、近接する書式の断片を同じフレームへまとめる。
 pub(super) fn paragraphs(line: &StructuredTextLine, page: &ParsedPage) -> Option<Vec<Paragraph>> {
     let mut runs = line.runs.iter();
-    let mut group = FragmentGroup::new(runs.next()?)?;
     let (width, height) = parsed_page_display_size_points(page);
+    match runs.clone().next()?.style.source_anchor.as_deref()? {
+        StructuredSourceAnchor::ChartMonths { .. } => {
+            return month_paragraphs(runs, width, height);
+        }
+        StructuredSourceAnchor::ChartCaption(_) => {
+            return runs.map(|run| caption_paragraph(run, height)).collect();
+        }
+        _ => {}
+    }
+    let mut group = FragmentGroup::new(runs.next()?)?;
     let mut paragraphs = Vec::new();
     for run in runs {
         let bounds = chart_bounds(run)?;
@@ -141,6 +263,74 @@ pub(super) fn paragraphs(line: &StructuredTextLine, page: &ParsedPage) -> Option
         }
     }
     paragraphs.push(group.frame(width, height)?);
+    Some(paragraphs)
+}
+
+fn caption_paragraph(run: &StructuredTextRun, height: f32) -> Option<Paragraph> {
+    let StructuredSourceAnchor::ChartCaption(bounds) = run.style.source_anchor.as_deref()? else {
+        return None;
+    };
+    if run.style.placement.is_some()
+        || run.style.ruby.is_some()
+        || run.style.source_stretch.is_some()
+    {
+        return None;
+    }
+    let mut caption = run.clone();
+    caption.text = run.text.trim().to_owned();
+    caption.style.synthetic_separator = false;
+    let paragraph = Paragraph::new()
+        .align(AlignmentType::Right)
+        .add_run(docx_run_from_structured_run(&caption));
+    frame(
+        paragraph,
+        bounds.x0,
+        bounds.x1,
+        bounds.y0,
+        run.style.font_size,
+        height,
+    )
+}
+
+fn month_paragraphs<'a>(
+    runs: impl Iterator<Item = &'a StructuredTextRun>,
+    width: f32,
+    height: f32,
+) -> Option<Vec<Paragraph>> {
+    let mut paragraphs = Vec::new();
+    for run in runs {
+        let style = &run.style;
+        let StructuredSourceAnchor::ChartMonths { ticks, baseline } =
+            style.source_anchor.as_deref()?
+        else {
+            return None;
+        };
+        if style.ruby.is_some() || style.placement.is_some() || style.source_stretch.is_some() {
+            return None;
+        }
+        let size = style.font_size;
+        let half = size * 1.5;
+        let mut label = run.clone();
+        label.style.synthetic_separator = false;
+        label.style.source_spacing = None;
+        for (&tick, text) in ticks.iter().zip(MONTH_LABELS) {
+            if half > tick || tick + half > width {
+                return None;
+            }
+            text.clone_into(&mut label.text);
+            let paragraph = Paragraph::new()
+                .align(AlignmentType::Center)
+                .add_run(docx_run_from_structured_run(&label));
+            paragraphs.push(frame(
+                paragraph,
+                tick - half,
+                tick + half,
+                *baseline,
+                size,
+                height,
+            )?);
+        }
+    }
     Some(paragraphs)
 }
 

@@ -4,7 +4,7 @@ use super::{
     stroked_rectangles::{drawing_operand, joined, resources},
 };
 use crate::{
-    ParsedBounds, ParsedGraphicElement, SourceChartGrid, content_clip,
+    ParsedBounds, ParsedGraphicElement, SourceChartGrid, SourceTickChartAxes, content_clip,
     decode::DecodeBudget,
     form_clip::Clip,
     metadata_workspace::try_push,
@@ -78,6 +78,8 @@ struct State {
     miter: f32,
     /// 実線であるか。
     solid: bool,
+    /// 確認済みの塗る長さと空白の長さ。
+    dash: Option<[f32; 2]>,
 }
 
 impl State {
@@ -92,7 +94,7 @@ impl State {
         let [a, b, c, d, _, _] = self.matrix.map(f64::from);
         let squared = a * a + b * b;
         let width = (squared.sqrt() * f64::from(self.width)) as f32;
-        (self.solid
+        ((self.solid || self.dash.is_some())
             && squared == c * c + d * d
             && a * c + b * d == 0.
             && (0.01..=12.).contains(&width)
@@ -202,9 +204,9 @@ impl Path {
 }
 
 /// 確認済みのグリッド内部にあるpaintの座標を選ぶ。
-fn in_plot(grids: &[SourceChartGrid], b: ParsedBounds) -> bool {
+fn in_plot(grids: &[SourceChartGrid], b: ParsedBounds, side_tolerance: f32) -> bool {
     grids.iter().any(|grid| {
-        if b.x0 < grid.left - 0.005 || b.x1 > grid.right + 0.005 {
+        if !between_plot_sides(grid, b, side_tolerance) {
             return false;
         }
         let start = grid.levels.partition_point(|&level| level < b.y0 - 24.);
@@ -222,6 +224,11 @@ fn in_plot(grids: &[SourceChartGrid], b: ParsedBounds) -> bool {
     })
 }
 
+/// データと軸の独立した描画座標に、同じ横方向の許容幅を使う。
+fn between_plot_sides(grid: &SourceChartGrid, bounds: ParsedBounds, tolerance: f32) -> bool {
+    bounds.x0 >= grid.left - tolerance && bounds.x1 <= grid.right + tolerance
+}
+
 /// 8bitのdevice色を範囲検査して作る。
 fn channel(v: f32) -> Option<u8> {
     (0. ..=1.).contains(&v).then_some((v * 255.).round() as u8)
@@ -229,10 +236,48 @@ fn channel(v: f32) -> Option<u8> {
 
 #[path = "source_chart_clip.rs"]
 mod chart_clip;
+#[path = "source_chart_dash.rs"]
+mod chart_dash;
 
 /// 単独で本文を区切れる長さの水平線を候補にする。
 fn horizontal_rule_bounds(bounds: ParsedBounds) -> bool {
     bounds.y0 == bounds.y1 && bounds.x1 - bounds.x0 >= 48.
+}
+
+/// 単色の塗りと線の合成を変えないグラフ用ExtGStateだけを通す。
+fn neutral_chart_state<'a>(
+    budget: &DecodeBudget,
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<()> {
+    let resources = resources?;
+    let (states, _) = resolver.resolve(crate::metadata::value(resources, b"ExtGState")?)?;
+    let state = resolver.graphics_state(budget, resources, states, name)?;
+    let keys = ["Type", "OP", "op", "OPM", "SA", "SM"];
+    let mut seen = 0u8;
+    for (key, value) in crate::metadata::entries(state)? {
+        let index = keys.iter().position(|key_name| {
+            crate::metadata_names::resource_name_order(key, key_name).is_eq()
+        })?;
+        let (value, _) = resolver.resolve(value)?;
+        let keyword = || super::image_draws::resources::keyword(value);
+        if seen & (1 << index) != 0
+            || !match index {
+                0 => crate::metadata::is_name(value, b"ExtGState"),
+                1 | 2 | 4 => keyword() == Some(b"false"),
+                3 => matches!(keyword(), Some(b"0" | b"1")),
+                5 => keyword()
+                    .and_then(crate::page_attributes::number_value)
+                    .is_some_and(|value| (0. ..=1.).contains(&value)),
+                _ => false,
+            }
+        {
+            return None;
+        }
+        seen |= 1 << index;
+    }
+    Some(())
 }
 
 /// clipに含まれるpaintだけを確定し、順序付きの出力に移す。
@@ -243,6 +288,7 @@ fn emit(
     state: State,
     page: usize,
     grids: &[SourceChartGrid],
+    side_tolerance: f32,
     clip: Option<&Clip>,
     page_clip: &Clip,
     fill: bool,
@@ -256,7 +302,7 @@ fn emit(
     if path.invalid || path.clips || path.commands.len() < 2 {
         return Some(());
     }
-    let chart = in_plot(grids, b);
+    let chart = in_plot(grids, b, side_tolerance);
     if !chart
         && (!capture_body
             || fill
@@ -294,6 +340,24 @@ fn emit(
         Some(stroke)
     } else {
         None
+    };
+    let b = if let Some((stroke, pattern)) = stroke.zip(state.dash) {
+        if !chart || fill.is_some() {
+            return Some(());
+        }
+        let scale = f64::from(stroke.width) / f64::from(state.width);
+        let Some(expanded) = chart_dash::expand(
+            budget,
+            &path.commands,
+            pattern.map(|length| f64::from(length) * scale),
+        )?
+        else {
+            return Some(());
+        };
+        *path = expanded;
+        path.bounds?
+    } else {
+        b
     };
     // clipが切らなければ、元の命令をそのまま移せる。
     let pad = stroke.map_or(0., |line| {
@@ -414,10 +478,13 @@ fn scan(
     content: &[u8],
     page: usize,
     grids: &[SourceChartGrid],
+    side_tolerance: f32,
     page_clip: &Clip,
     device_gray: bool,
     device_rgb: bool,
     capture_body: bool,
+    tick_chart: bool,
+    mut neutral_state: impl FnMut(&[u8]) -> bool,
     output: &mut Collection,
 ) -> Option<()> {
     let clips = content_clip::scan(budget, content, IDENTITY);
@@ -433,6 +500,7 @@ fn scan(
         join: Some(0),
         miter: 10.,
         solid: true,
+        dash: None,
     };
     let mut saved = Vec::new();
     let mut path = Path::default();
@@ -494,12 +562,18 @@ fn scan(
                 state.join = [0., 1., 2.].iter().position(|n| n == v).map(|v| v as u8)
             }
             (b"M", [N(v)]) => state.miter = *v,
-            (b"d", [Array(array), N(_)]) => {
+            (b"d", [Array(array), N(phase)]) => {
                 state.solid = array
                     .iter()
-                    .all(|b| b.is_ascii_whitespace() || matches!(b, b'[' | b']'))
+                    .all(|b| b.is_ascii_whitespace() || matches!(b, b'[' | b']'));
+                state.dash = (tick_chart && !state.solid && *phase == 0.)
+                    .then(|| chart_dash::pair(array))
+                    .flatten();
             }
-            (b"d", _) => state.solid = false,
+            (b"d", _) => {
+                state.solid = false;
+                state.dash = None;
+            }
             (b"g" | b"G", [N(gray)]) if device_gray => {
                 let color = channel(*gray).map(|v| [v; 3]);
                 if word == b"g" {
@@ -581,6 +655,7 @@ fn scan(
                     state,
                     page,
                     grids,
+                    side_tolerance,
                     clips.get(span.start),
                     page_clip,
                     fill,
@@ -591,6 +666,7 @@ fn scan(
                 path.clear();
             }
             (b"n", []) => path.clear(),
+            (b"gs", [Operand::Name(name)]) if neutral_state(name) => {}
             (b"Do" | b"sh" | b"BI" | b"gs", _) => {
                 // クリップ内で他の描画が覆った位置や表示条件は未確認。
                 break;
@@ -716,7 +792,15 @@ pub(super) fn collect(
         let hi = graphics.partition_point(|g| g.page <= page);
         let page_graphics = &graphics[lo..hi];
         let plan = source_chart_grid_plan(page_graphics, viewport.page.width, true);
-        let grids = plan.grids;
+        let tick_axes = plan
+            .grids
+            .is_empty()
+            .then(|| SourceTickChartAxes::detect(page_graphics, viewport.page.width))
+            .flatten();
+        let tick_chart = tick_axes.is_some();
+        let grids = tick_axes.map_or(plan.grids, SourceTickChartAxes::into_grids);
+        // 軸とデータ系列を別描画命令が置くときの、四分の一点以内の差を許す。
+        let side_tolerance = if tick_chart { 0.25 } else { 0.005 };
         if grids.is_empty()
             && !(capture_body
                 && page_graphics
@@ -754,18 +838,26 @@ pub(super) fn collect(
             &content,
             page,
             &grids,
+            side_tolerance,
             &page_clip,
             gray,
             rgb,
             capture_body,
+            tick_chart,
+            |name| {
+                tick_chart
+                    && neutral_chart_state(budget, &mut resolver, page_resources, name).is_some()
+            },
             &mut output,
         )?;
         let paths = &output.paths[start..];
-        let has_data = if plan.independent_scale_frame.is_some() {
+        let has_data = if plan.independent_scale_frame.is_some() || tick_chart {
             grids.iter().all(|grid| {
-                has_chart_marks(paths.iter().filter(|p| {
-                    p.bounds.x0 >= grid.left - 0.005 && p.bounds.x1 <= grid.right + 0.005
-                }))
+                has_chart_marks(
+                    paths
+                        .iter()
+                        .filter(|p| between_plot_sides(grid, p.bounds, side_tolerance)),
+                )
             })
         } else {
             has_chart_marks(paths)

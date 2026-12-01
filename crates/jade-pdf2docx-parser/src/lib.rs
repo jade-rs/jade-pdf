@@ -98,6 +98,7 @@ mod resource_cache;
 mod resource_resolver;
 mod source_character_spacing;
 mod source_chart_grids;
+mod source_tick_chart_axes;
 mod source_widget_text;
 mod stream_index;
 mod structure;
@@ -156,3 +157,4 @@ pub use parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 pub use source_chart_grids::{
     SourceChartGrid, SourceChartGridPlan, paired_chart_grids, source_chart_grid_plan,
 };
+pub use source_tick_chart_axes::SourceTickChartAxes;
