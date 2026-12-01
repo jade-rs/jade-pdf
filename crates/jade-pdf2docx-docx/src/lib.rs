@@ -2410,15 +2410,36 @@ fn text_lines_with_source_layout<'a>(
             let positioned_report = chart_layout
                 .as_ref()
                 .is_some_and(source_chart_labels::Layout::has_report_bands);
-            let chart_axes = (recover_ruby && !has_images && chart_layout.is_none())
-                .then(|| jade_pdf2docx_parser::SourceTickChartAxes::detect(&graphics, page_width))
-                .flatten();
+            let chart_axes = (recover_ruby
+                && chart_layout.is_none()
+                && (!has_images || has_chart_vectors()))
+            .then(|| jade_pdf2docx_parser::SourceTickChartAxes::detect(&graphics, page_width))
+            .flatten();
             let tick_layout = chart_axes
                 .as_ref()
                 .filter(|_| has_chart_vectors() && unrotated())
                 .and_then(|axes| {
-                    source_chart_labels::Layout::from_tick_plots(axes, &graphics, &tables)
+                    let obstacles = tables
+                        .iter()
+                        .map(|table| positioned_table_layout_bounds(table))
+                        .chain(
+                            parsed
+                                .image_elements
+                                .iter()
+                                .filter(|image| image.page == page)
+                                .map(|image| image.bounds),
+                        );
+                    source_chart_labels::Layout::from_tick_plots(
+                        axes,
+                        &graphics,
+                        obstacles,
+                        &texts,
+                        character_spacing,
+                    )
                 });
+            if let Some(layout) = &tick_layout {
+                layout.split_title_fragments(&mut texts, character_spacing);
+            }
             let table_heading = (recover_ruby
                 && !has_tables
                 && !has_images
@@ -2513,7 +2534,8 @@ fn text_lines_with_source_layout<'a>(
                 .iter()
                 .zip(&cuts)
                 .flat_map(|(row, cuts)| {
-                    let chart_ticks = tick_layout.is_none()
+                    let chart_ticks = !has_images
+                        && tick_layout.is_none()
                         && chart_axes.as_ref().is_some_and(|axes| axes.confirms(row));
                     text_row_segments::split(row, gutter, cuts)
                         .into_iter()

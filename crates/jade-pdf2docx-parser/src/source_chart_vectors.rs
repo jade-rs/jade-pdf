@@ -280,6 +280,65 @@ fn neutral_chart_state<'a>(
     Some(())
 }
 
+/// XObjectの描画範囲を単位正方形で確定できる画像だけを認める。
+fn is_image_xobject<'a>(
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<()> {
+    let (xobjects, _) = resolver.resolve(crate::metadata::value(resources?, b"XObject")?)?;
+    let mut matches = crate::metadata::entries(xobjects)?
+        .filter(|(key, _)| crate::metadata_names::same_resource_name(key, name));
+    let (_, value) = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let (image, Some(_)) = resolver.resolve(value)? else {
+        return None;
+    };
+    let (subtype, _) = resolver.resolve(crate::metadata::value(image, b"Subtype")?)?;
+    crate::metadata::is_name(subtype, b"Image").then_some(())
+}
+
+/// 原本での画像の四隅を囲む表示矩形。
+fn image_bounds(matrix: [f32; 6]) -> Option<ParsedBounds> {
+    let mut bounds = None;
+    for point in [[0., 0.], [1., 0.], [1., 1.], [0., 1.]] {
+        let point = content_clip::transform(point, matrix).map(|x| x as f32);
+        if !point.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        super::source_diagonals::geometry::grow(&mut bounds, point);
+    }
+    bounds
+}
+
+/// 線幅と接合部を含むグラフの範囲が、画像と重なる可能性を確認する。
+fn image_overlaps_path(image: ParsedBounds, path: &SourceChartPath) -> bool {
+    let b = path.bounds;
+    let pad = stroke_extent(path.stroke, path.commands.len());
+    b.x0 - pad <= image.x1
+        && b.x1 + pad >= image.x0
+        && b.y0 - pad <= image.y1
+        && b.y1 + pad >= image.y0
+}
+
+fn stroke_extent(stroke: Option<SourceChartStroke>, commands: usize) -> f32 {
+    stroke.map_or(0., |line| {
+        line.width / 2.
+            * if line.join == 0 && commands > 2 {
+                line.miter
+            } else {
+                1.42
+            }
+    })
+}
+
+enum ExternalPaint {
+    GraphicsState,
+    Image,
+}
+
 /// clipに含まれるpaintだけを確定し、順序付きの出力に移す。
 #[allow(clippy::too_many_arguments)]
 fn emit(
@@ -360,14 +419,7 @@ fn emit(
         b
     };
     // clipが切らなければ、元の命令をそのまま移せる。
-    let pad = stroke.map_or(0., |line| {
-        line.width / 2.
-            * if line.join == 0 && path.commands.len() > 2 {
-                line.miter
-            } else {
-                1.42
-            }
-    });
+    let pad = stroke_extent(stroke, path.commands.len());
     let region = [b.x0 - pad, b.y0 - pad, b.x1 + pad, b.y1 + pad];
     if page_clip.contains_rect(region, IDENTITY)
         && clip.is_none_or(|c| c.contains_rect(region, IDENTITY))
@@ -484,7 +536,7 @@ fn scan(
     device_rgb: bool,
     capture_body: bool,
     tick_chart: bool,
-    mut neutral_state: impl FnMut(&[u8]) -> bool,
+    mut allowed_resource: impl FnMut(ExternalPaint, &[u8]) -> bool,
     output: &mut Collection,
 ) -> Option<()> {
     let clips = content_clip::scan(budget, content, IDENTITY);
@@ -503,6 +555,7 @@ fn scan(
         dash: None,
     };
     let mut saved = Vec::new();
+    let mut images = Vec::new();
     let mut path = Path::default();
     let mut args = [Operand::Other; 6];
     let mut count = 0;
@@ -514,7 +567,14 @@ fn scan(
     let rule_start = output.body_rules.len();
     loop {
         let Some((token, span)) = lexer.next_spanned() else {
-            return Some(());
+            if images.iter().all(|&image| {
+                output.paths[path_start..]
+                    .iter()
+                    .all(|path| !image_overlaps_path(image, path))
+            }) {
+                return Some(());
+            }
+            break;
         };
         if budget.is_stopped() {
             return None;
@@ -666,7 +726,19 @@ fn scan(
                 path.clear();
             }
             (b"n", []) => path.clear(),
-            (b"gs", [Operand::Name(name)]) if neutral_state(name) => {}
+            (b"gs", [Operand::Name(name)])
+                if allowed_resource(ExternalPaint::GraphicsState, name) => {}
+            (b"Do", [Operand::Name(name)])
+                if tick_chart
+                    && !capture_body
+                    && images.len() < 64
+                    && allowed_resource(ExternalPaint::Image, name) =>
+            {
+                let Some(bounds) = image_bounds(state.matrix) else {
+                    break;
+                };
+                try_push(budget, &mut images, bounds)?;
+            }
             (b"Do" | b"sh" | b"BI" | b"gs", _) => {
                 // クリップ内で他の描画が覆った位置や表示条件は未確認。
                 break;
@@ -844,9 +916,17 @@ pub(super) fn collect(
             rgb,
             capture_body,
             tick_chart,
-            |name| {
+            |operation, name| {
                 tick_chart
-                    && neutral_chart_state(budget, &mut resolver, page_resources, name).is_some()
+                    && match operation {
+                        ExternalPaint::GraphicsState => {
+                            neutral_chart_state(budget, &mut resolver, page_resources, name)
+                                .is_some()
+                        }
+                        ExternalPaint::Image => {
+                            is_image_xobject(&mut resolver, page_resources, name).is_some()
+                        }
+                    }
             },
             &mut output,
         )?;
@@ -877,4 +957,50 @@ pub(super) fn collect(
     }
     output.label_grids.sort_unstable_by_key(|(page, _)| *page);
     Some(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ParseLimits;
+
+    #[test]
+    fn chart_paths_survive_only_a_verified_separate_image() {
+        let limits = ParseLimits::default();
+        for (position, resolved, expected) in [
+            ("100 100", true, 1),
+            ("35 35", true, 0),
+            ("100 100", false, 0),
+        ] {
+            let budget = DecodeBudget::new(&limits);
+            let page = Clip::page(&budget, Some([0., 0., 200., 200.]), None).unwrap();
+            let grids = [SourceChartGrid {
+                left: 20.,
+                right: 80.,
+                levels: vec![20., 40., 60., 80.],
+            }];
+            let mut result = Collection::default();
+            let content = format!("30 30 m 70 50 l S q 10 0 0 10 {position} cm /Im0 Do Q");
+            scan(
+                &budget,
+                content.as_bytes(),
+                0,
+                &grids,
+                0.25,
+                &page,
+                true,
+                true,
+                false,
+                true,
+                |kind, name| resolved && matches!(kind, ExternalPaint::Image) && name == b"Im0",
+                &mut result,
+            )
+            .unwrap();
+            assert_eq!(
+                result.paths.len(),
+                expected,
+                "{position}, resolved={resolved}"
+            );
+        }
+    }
 }
