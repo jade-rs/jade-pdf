@@ -73,6 +73,7 @@ mod positioned_type1;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
+mod ruled_table_heading;
 mod single_spine_row_anchors;
 mod single_spine_row_lines;
 mod single_spine_row_notes;
@@ -1375,14 +1376,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && adjacent_tables.iter().all(Option::is_none))
     .then(|| leading_table_paragraphs::spacings(&blocks, &paragraph_after_spacing))
     .flatten();
-    let source_chart_page = if page.has_charts && text_column_layout.is_none() {
-        parsed
-            .pages
-            .iter()
-            .find(|source| source.page_number == page.page)
-    } else {
-        None
-    };
+    let source_frame_page = source_page
+        .filter(|_| (page.has_charts || page.has_framed_heading) && text_column_layout.is_none());
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
     let mut previous_column_index = 0usize;
@@ -1406,7 +1401,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     continue;
                 }
                 if (block_index != 0 || page.positioned_report)
-                    && let Some(paragraphs) = source_chart_page.and_then(|source| {
+                    && let Some(paragraphs) = source_frame_page.and_then(|source| {
                         source_chart_labels::paragraphs(&line, source).or_else(|| {
                             if !page.positioned_report {
                                 return None;
@@ -2379,6 +2374,7 @@ fn text_lines_with_source_layout<'a>(
                     lines,
                     column_rule_x: None,
                     has_charts: false,
+                    has_framed_heading: false,
                     positioned_report: false,
                 });
             }
@@ -2417,6 +2413,20 @@ fn text_lines_with_source_layout<'a>(
             let chart_axes = (recover_ruby && !has_images && chart_layout.is_none())
                 .then(|| chart_tick_rows::Axes::detect(&graphics, page_width))
                 .flatten();
+            let table_heading = (recover_ruby
+                && !has_tables
+                && !has_images
+                && chart_layout.is_none()
+                && parsed
+                    .pages
+                    .iter()
+                    .any(|source| source.page_number == page && source.rotation == 0))
+            .then(|| ruled_table_heading::Band::detect(&graphics, page_width))
+            .flatten();
+            let frame_layout = chart_layout
+                .as_ref()
+                .map(|layout| SourceFrameLayout::Chart(layout, positioned_report))
+                .or_else(|| table_heading.as_ref().map(SourceFrameLayout::TableHeading));
             let mut page_graphics = table_rule_topology::merge(graphics);
             body_table_rules::remove_outer_frames(&mut page_graphics, &tables);
             let fractions =
@@ -2508,9 +2518,7 @@ fn text_lines_with_source_layout<'a>(
                                 page_width,
                                 Some(&guides),
                                 character_spacing,
-                                chart_layout
-                                    .as_ref()
-                                    .map(|layout| (layout, positioned_report)),
+                                frame_layout,
                             )
                             .map(|mut line| {
                                 mark_embedded_fonts_in_line(
@@ -2537,6 +2545,7 @@ fn text_lines_with_source_layout<'a>(
                 lines,
                 column_rule_x,
                 has_charts: chart_layout.is_some(),
+                has_framed_heading: table_heading.is_some(),
                 positioned_report,
             })
         })
@@ -2624,14 +2633,14 @@ fn structured_text_line_with_guides(
     page_width: f32,
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
-    chart_layout: Option<(&source_chart_labels::Layout, bool)>,
+    frame_layout: Option<SourceFrameLayout<'_>>,
 ) -> Option<StructuredTextLine> {
     let runs = structured_text_runs_with_guides(
         &segment.texts,
         page_graphics,
         guides,
         character_spacing,
-        chart_layout,
+        frame_layout,
     );
     if runs.is_empty() {
         return None;
@@ -2842,7 +2851,7 @@ fn structured_text_runs_with_guides(
     page_graphics: &[ParsedGraphicElement],
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
-    chart_layout: Option<(&source_chart_labels::Layout, bool)>,
+    frame_layout: Option<SourceFrameLayout<'_>>,
 ) -> Vec<StructuredTextRun> {
     let Some(first) = row.first() else {
         return Vec::new();
@@ -2902,9 +2911,9 @@ fn structured_text_runs_with_guides(
                     .widget_anchor(text)
                     .map(StructuredSourceAnchor::Widget)
                     .or_else(|| {
-                        chart_layout
-                            .and_then(|(layout, report)| layout.anchor(text, report))
-                            .map(StructuredSourceAnchor::Chart)
+                        frame_layout
+                            .and_then(|layout| layout.anchor(text))
+                            .map(StructuredSourceAnchor::Frame)
                     })
                     .map(Box::new),
                 synthetic_separator,
@@ -3408,6 +3417,8 @@ struct StructuredTextPage {
     column_rule_x: Option<f32>,
     /// 座標を確認したグラフのラベルを持つ。
     has_charts: bool,
+    /// 原本の罫線で囲まれた表見出しを、独立した本文フレームとして配置する。
+    has_framed_heading: bool,
     /// 原本の複数パネルに合わせ、同じページのフォーム行も用紙に固定する。
     positioned_report: bool,
 }
@@ -3655,8 +3666,24 @@ struct StructuredTextRun {
 enum StructuredSourceAnchor {
     /// PDFフォーム欄の整列と位置。
     Widget(SourceWidgetAnchor),
-    /// 確認済みのグラフ領域で使う原本基線と左右端。
-    Chart(ParsedBounds),
+    /// グラフや表見出しで確認した原本基線と左右端。
+    Frame(ParsedBounds),
+}
+
+/// 一ページで原本座標を使う本文ラベルの領域。
+#[derive(Clone, Copy)]
+enum SourceFrameLayout<'a> {
+    Chart(&'a source_chart_labels::Layout, bool),
+    TableHeading(&'a ruled_table_heading::Band),
+}
+
+impl SourceFrameLayout<'_> {
+    fn anchor(self, text: &ParsedTextElement) -> Option<ParsedBounds> {
+        match self {
+            Self::Chart(layout, report) => layout.anchor(text, report),
+            Self::TableHeading(band) => band.anchor(text),
+        }
+    }
 }
 
 /// structured DOCX へ反映する text style。

@@ -221,7 +221,7 @@ impl FragmentGroup {
 /// 別のルビや垂直位置補正が必要なrunは、従来どおり本文の段落を使う。
 fn chart_bounds(run: &StructuredTextRun) -> Option<ParsedBounds> {
     let style = &run.style;
-    let StructuredSourceAnchor::Chart(bounds) = *style.source_anchor.as_deref()? else {
+    let StructuredSourceAnchor::Frame(bounds) = *style.source_anchor.as_deref()? else {
         return None;
     };
     (!run.text.trim().is_empty()
