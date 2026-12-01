@@ -71,6 +71,7 @@ pub(super) fn with_interior_spaces<'a>(
                 || matches_adjacent_baseline(&local, text))
     }));
     row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+    let algorithm = algorithm_comment_tabs::has_step_and_comment(&row);
     let mut kept = Vec::with_capacity(row.len());
     let mut index = 0;
     while index < row.len() {
@@ -83,23 +84,55 @@ pub(super) fn with_interior_spaces<'a>(
         while index < row.len() && is_space(row[index]) {
             index += 1;
         }
-        if start > 0
-            && index < row.len()
-            && row[start - 1..=index].windows(2).all(|pair| {
-                let gap = pair[1].bounds.x0 - pair[0].bounds.x1;
-                let Some(left_height) = spacing_height(pair[0]) else {
-                    return false;
-                };
-                let Some(right_height) = spacing_height(pair[1]) else {
-                    return false;
-                };
-                gap >= 0.0 && gap <= left_height.min(right_height) * 0.8
-            })
-        {
+        if start == 0 || index == row.len() {
+            continue;
+        }
+        let between_words = &row[start - 1..=index];
+        if between_words.windows(2).all(|pair| {
+            let gap = pair[1].bounds.x0 - pair[0].bounds.x1;
+            let Some(left_height) = spacing_height(pair[0]) else {
+                return false;
+            };
+            let Some(right_height) = spacing_height(pair[1]) else {
+                return false;
+            };
+            gap >= 0.0 && gap <= left_height.min(right_height) * 0.8
+        }) || matches!(
+            between_words,
+            [left, space, right] if algorithm && has_measured_word_gap(left, space, right)
+        ) {
             kept.extend_from_slice(&row[start..index]);
         }
     }
     kept
+}
+
+/// 文字原点が確定し、空白の推定advanceだけが次の文字と重なる場合を判定する。
+fn has_measured_word_gap(
+    left: &ParsedTextElement,
+    space: &ParsedTextElement,
+    right: &ParsedTextElement,
+) -> bool {
+    let Some(em) = spacing_height(space) else {
+        return false;
+    };
+    let Some(baseline) = space.baseline_y else {
+        return false;
+    };
+    let bounds = space.bounds;
+    space.text == " "
+        && baseline == bounds.y0
+        && (bounds.y1 - bounds.y0 - em).abs() <= 0.02
+        && (bounds.x1 - bounds.x0 - em * 0.5).abs() <= 0.02
+        && (bounds.x0 - left.bounds.x1).abs() <= 0.05
+        && !left.text.ends_with(char::is_whitespace)
+        && !right.text.starts_with(char::is_whitespace)
+        && right.bounds.x0 - bounds.x0 >= em * 0.18
+        && right.bounds.x0 < bounds.x1
+        && bounds.x1 <= right.bounds.x1
+        && [left, right]
+            .iter()
+            .all(|text| text.baseline_y.is_some_and(|y| (y - baseline).abs() <= 0.5))
 }
 
 /// 添字で行全体の縦範囲が広い場合も、直近の字に沿う実空白だけを二分探索で確認する。
@@ -244,6 +277,42 @@ mod tests {
             "a b"
         );
     }
+
+    /// 次の文字を明示移動したPDFで、実際の単語間隔がある単独の空白を保つ。
+    #[test]
+    fn estimated_space_advance_preserves_a_measured_word_gap() {
+        let mut step = fragment("3:", 0.0, 7.0);
+        let mut left = fragment("alpha", 10.0, 6.0);
+        let mut space = fragment(" ", 16.0, 6.0);
+        let mut right = fragment("beta", 18.7, 7.0);
+        let mut comment = fragment("▷ note", 45.0, 20.0);
+        for item in [&mut step, &mut left, &mut space, &mut right, &mut comment] {
+            item.baseline_y = Some(10.0);
+        }
+        let restored = |space, right, is_algorithm| {
+            let row = if is_algorithm {
+                vec![&step, &left, right, &comment]
+            } else {
+                vec![&left, right]
+            };
+            with_interior_spaces([space], row)
+                .into_iter()
+                .map(|element| element.text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(restored(&space, &right, true), "3:alpha beta▷ note");
+        assert_eq!(restored(&space, &right, false), "alphabeta");
+
+        let mut narrow = right.clone();
+        narrow.bounds.x0 = 16.6;
+        assert_eq!(restored(&space, &narrow, true), "3:alphabeta▷ note");
+        let other_baseline = ParsedTextElement {
+            baseline_y: Some(11.0),
+            ..space.clone()
+        };
+        assert_eq!(restored(&other_baseline, &right, true), "3:alphabeta▷ note");
+    }
+
     /// 無効なfont高を可視の空白へ昇格させず、元の本文断片を保つ。
     #[test]
     fn invalid_space_font_size_does_not_invent_a_separator() {

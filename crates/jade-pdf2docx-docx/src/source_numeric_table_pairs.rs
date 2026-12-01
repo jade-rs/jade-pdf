@@ -3,7 +3,7 @@ use super::*;
 
 /// 隣接列の中に全字面が収まり、同じ二列に独立した二行以上の裏付けがある場合だけ認める。
 pub(super) fn verified(
-    parsed: &ParsedDocument,
+    source: &native_table_text::TableTextSource<'_>,
     pair: &[ParsedTextElement; 2],
     xs: &[i32],
     ys: &[i32],
@@ -31,11 +31,8 @@ pub(super) fn verified(
         return false;
     }
     let mut baselines = [Vec::new(), Vec::new()];
-    for text in &parsed.text_elements {
-        if text.page != first.page
-            || !decimal(&text.text)
-            || (text.font_size - first.font_size).abs() > 0.05
-        {
+    for text in source.nonempty_texts(first.page) {
+        if !decimal(&text.text) || (text.font_size - first.font_size).abs() > 0.05 {
             continue;
         }
         let Some(y) = text.baseline_y.filter(|y| y.is_finite()) else {

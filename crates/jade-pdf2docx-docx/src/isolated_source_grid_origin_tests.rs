@@ -31,14 +31,23 @@ fn margins(parsed: &ParsedDocument, body: bool) -> (PageMargin, PositionedTable)
         page: 0,
         lines: Vec::new(),
         column_rule_x: None,
+        has_charts: false,
+        positioned_report: false,
     };
     if body {
         page.lines = text_lines_by_page_from_pdf_text_elements(parsed, &[])[0]
             .lines
             .clone();
     }
-    let (_, margin) =
-        structured_page_layout(parsed, &tables, &page, &RepeatedPageChrome::default()).unwrap();
+    let page_rules = table_rule_topology::PageRules::new(parsed);
+    let (_, margin) = structured_page_layout(
+        parsed,
+        &tables,
+        &page,
+        &RepeatedPageChrome::default(),
+        &page_rules,
+    )
+    .unwrap();
     (margin, tables[0].clone())
 }
 
@@ -76,6 +85,8 @@ fn unverified_font_does_not_enable_precise_page_origin() {
                 page: 0,
                 lines: Vec::new(),
                 column_rule_x: None,
+                has_charts: false,
+                positioned_report: false,
             },
             &RepeatedPageChrome::default(),
         )

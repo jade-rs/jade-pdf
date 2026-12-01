@@ -68,6 +68,8 @@ fn source(
                     text: format!("Body{page}"),
                     style: StructuredTextStyle::default(),
                 }],
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
                 split_from_row: false,
                 text: format!("Body{page}"),
             }];
@@ -106,6 +108,8 @@ fn source(
                             ..Default::default()
                         },
                     }],
+                    tab_baseline: None,
+                    algorithm_marker_baseline: None,
                     split_from_row: false,
                     text,
                 });
@@ -114,6 +118,8 @@ fn source(
                 page,
                 lines,
                 column_rule_x: None,
+                has_charts: false,
+                positioned_report: false,
             }
         })
         .collect();
@@ -123,7 +129,7 @@ fn source(
 /// 選択した全ラベルの原文・既知基線を保持し、最後の無番号ページで明示的に解除する。
 fn assert_selected(first: u32, count: usize, tail: usize, size: f32, baseline: f32) {
     let (parsed, pages) = source(first, count, tail, size, baseline);
-    let plan = extract(&parsed, &pages);
+    let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
     for (page, original) in pages.iter().enumerate().take(count) {
         let footer = plan
             .page(page)
@@ -201,7 +207,7 @@ fn incomplete_or_unconfirmed_prefixes_keep_all_original_lines() {
             }
             _ => unreachable!(),
         }
-        let plan = extract(&parsed, &pages);
+        let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
         assert!(
             (0..6).all(|p| plan.page(p).footer.is_none()),
             "deviation {deviation}"
@@ -219,7 +225,7 @@ fn incomplete_or_unconfirmed_prefixes_keep_all_original_lines() {
 fn fewer_than_three_confirmed_hyphen_labels_do_not_move() {
     for count in [1, 2] {
         let (parsed, pages) = source(1, count, 1, 8., 10.6871);
-        let plan = extract(&parsed, &pages);
+        let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
         assert!((0..count + 1).all(|p| plan.page(p).footer.is_none()));
     }
 }
@@ -229,7 +235,7 @@ fn fewer_than_three_confirmed_hyphen_labels_do_not_move() {
 fn mismatched_visible_run_text_blocks_the_whole_prefix() {
     let (parsed, mut pages) = source(1, 5, 1, 8., 10.6871);
     pages[2].lines[1].runs[0].text = "-99-".into();
-    let plan = extract(&parsed, &pages);
+    let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
     assert!((0..6).all(|p| plan.page(p).footer.is_none()));
     assert_eq!(remove(pages.clone(), &plan), pages);
 }
@@ -239,7 +245,7 @@ fn mismatched_visible_run_text_blocks_the_whole_prefix() {
 fn missing_structured_tail_label_does_not_truncate_the_source_sequence() {
     let (parsed, mut pages) = source(1, 5, 1, 8., 10.6871);
     pages[4].lines.remove(1);
-    let plan = extract(&parsed, &pages);
+    let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
     assert!((0..6).all(|p| plan.page(p).footer.is_none()));
     assert_eq!(remove(pages.clone(), &plan), pages);
 }
@@ -257,7 +263,7 @@ fn source_diagonal_paint_blocks_partial_footer_promotion() {
             end: [bounds.x1, bounds.y1],
             stroke_width: 1.,
         });
-    let plan = extract(&parsed, &pages);
+    let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
     assert!((0..6).all(|p| plan.page(p).footer.is_none()));
     assert_eq!(remove(pages.clone(), &plan), pages);
 }

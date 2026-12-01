@@ -9,17 +9,18 @@ mod fixture;
 
 /// 一本の本文区切り、見出しの列線、共通端点を持つ三本の横罫線を描く。
 fn source(cols: u8, dx: u8, dy: u8, scale: u8, spine: bool) -> Vec<u8> {
-    source_with_bottom_overhang(cols, dx, dy, scale, spine, 0)
+    source_with_layout(cols, dx, dy, scale, spine, 0, true)
 }
 
-/// 上端・中間線の列幅を保ち、下端の実線だけを指定した長さだけ右へ伸ばす。
-fn source_with_bottom_overhang(
+/// 離れた下端罫線と、数値行または署名欄の本文を個別に指定する。
+fn source_with_layout(
     cols: u8,
     dx: u8,
     dy: u8,
     scale: u8,
     spine: bool,
     overhang: u8,
+    numeric_body: bool,
 ) -> Vec<u8> {
     let right = 10 + u16::from(cols) * 20;
     let mut content = format!("q {scale} 0 0 {scale} {dx} {dy} cm 0.5 w ");
@@ -35,7 +36,11 @@ fn source_with_bottom_overhang(
     for (row, y) in [40, 135, 155].into_iter().enumerate() {
         for col in 0..cols {
             let x = 14 + u16::from(col) * 20;
-            let value = 100 + row * 20 + usize::from(col);
+            let value = if row == 0 && !numeric_body {
+                ["Sign", "Name", "Date", "ID"][usize::from(col)].to_string()
+            } else {
+                (100 + row * 20 + usize::from(col)).to_string()
+            };
             content.push_str(&format!("BT /F 6 Tf {x} {y} Td ({value}) Tj ET "));
         }
     }
@@ -88,7 +93,7 @@ fn source_header_rules_precede_text_column_synthesis() {
 fn bottom_rule_overhang_keeps_the_ten_source_columns() {
     let parsed = parse_pdf_bytes(
         "owned-single-spine-bottom-overhang.pdf",
-        &source_with_bottom_overhang(10, 0, 0, 1, true, 8),
+        &source_with_layout(10, 0, 0, 1, true, 8, true),
     )
     .unwrap();
     let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
@@ -100,6 +105,15 @@ fn bottom_rule_overhang_keeps_the_ten_source_columns() {
             assert_eq!(cell, &(140 - row * 20 + col).to_string());
         }
     }
+}
+
+/// 同じ開いた枠でも、署名欄を数値表の列へ分割しない。
+#[test]
+fn signature_band_does_not_prove_numeric_body_columns() {
+    let bytes = source_with_layout(4, 0, 0, 1, true, 0, false);
+    let parsed = parse_pdf_bytes("owned-signature-band.pdf", &bytes).unwrap();
+    let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
+    assert!(!tables.iter().any(|table| table.col_count() == Some(4)));
 }
 
 proptest! {
@@ -122,7 +136,7 @@ proptest! {
     /// 張り出し・移動・拡大・列数を変えても、見出しの列数と全数値の所属を保つ。
     #[test]
     fn bottom_overhang_survives_source_transforms(cols in 3u8..=11, dx in 0u8..=20, dy in 0u8..=20, scale in 1u8..=2, overhang in 2u8..=10) {
-        let parsed = parse_pdf_bytes("owned-bottom-cover-transform.pdf", &source_with_bottom_overhang(cols, dx, dy, scale, true, overhang)).unwrap();
+        let parsed = parse_pdf_bytes("owned-bottom-cover-transform.pdf", &source_with_layout(cols, dx, dy, scale, true, overhang, true)).unwrap();
         let tables = infer_ocr_tables_from_pdf_graphics(&parsed);
         prop_assert_eq!(tables.len(), 1);
         prop_assert_eq!(tables[0].col_count(), Some(usize::from(cols)));

@@ -39,13 +39,18 @@ pub(super) fn paragraph(line: &StructuredTextLine, origin: f64, end: f64) -> Opt
     )
 }
 
-/// Word上でもstopを越えないよう、対応する標準fontを一字一emで保守的に見積もる。
+/// WordのCourier Newは固定字幅で測り、Helveticaの代替は一字一emで見積もる。
 fn section_text_end(run: &StructuredTextRun, bounds: ParsedBounds) -> Option<f64> {
     let style = &run.style;
-    if !matches!(style.font_name.as_deref(), Some("Courier" | "Helvetica"))
-        || style.font_embedded
+    let ems_per_byte = match style.font_name.as_deref() {
+        Some("Courier") => 0.6,
+        Some("Helvetica") => 1.0,
+        _ => return None,
+    };
+    if style.font_embedded
         || style.fill_stroke_width.is_some()
         || style.font_weight.is_some_and(|weight| weight > 500)
+        || style.placement.is_some()
         || ![bounds.x0, bounds.x1, style.font_size]
             .iter()
             .all(|v| v.is_finite())
@@ -56,7 +61,7 @@ fn section_text_end(run: &StructuredTextRun, bounds: ParsedBounds) -> Option<f64
     {
         return None;
     }
-    let estimated_end =
-        f64::from(bounds.x0) + run.text.trim_start().len() as f64 * f64::from(style.font_size);
+    let estimated_end = f64::from(bounds.x0)
+        + run.text.trim_start().len() as f64 * f64::from(style.font_size) * ems_per_byte;
     Some(estimated_end.max(f64::from(bounds.x1)) * 20.)
 }

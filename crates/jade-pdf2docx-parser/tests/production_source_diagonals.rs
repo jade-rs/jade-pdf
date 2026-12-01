@@ -67,6 +67,58 @@ fn directed_diagonals_remain_separate_from_axis_aligned_rules() {
     assert_eq!(p.graphics[0].bounds.y0, p.graphics[0].bounds.y1);
 }
 
+/// 確認済みの実線にResourceの幅を反映し、半透明の対角線は既存のまま除外する。
+#[test]
+fn resource_line_width_matches_direct_diagonal_strokes() {
+    let direct = document(&["2 0 0 2 0 0 cm 1.25 w 60 80 m 80 60 l S"], "<< >>", "");
+    let resources = "<< /ExtGState << /Wide << /LW 1.25 >> /Half << /LW 2 /CA .5 >> >> >>";
+    let resolved = document(
+        &["2 0 0 2 0 0 cm /Wide gs 60 80 m 80 60 l S /Half gs 90 80 m 110 60 l S"],
+        resources,
+        "",
+    );
+    assert_eq!(direct.source_diagonals.len(), 1);
+    assert_eq!(resolved.source_diagonals, direct.source_diagonals);
+}
+
+/// 辞書のline capと幅は直接命令と同じ端点を保ち、Qで以前の状態へ戻す。
+#[test]
+fn resource_line_caps_match_direct_diagonal_strokes() {
+    for cap in 0..=2 {
+        let line = "100 200 m 200 100 l S";
+        let later = "100 300 m 200 220 l S";
+        let direct = document(
+            &[&format!(
+                "3 J q {cap} J 2 w {line} /Clear gs {line} Q {later}"
+            )],
+            "<< /ExtGState << /Clear << /CA 1 >> >> >>",
+            "",
+        );
+        let resource = document(
+            &[&format!(
+                "3 J q /Stroke gs {line} /Clear gs {line} Q {later}"
+            )],
+            &format!("<< /ExtGState << /Stroke << /L#43 {cap} /LW 2 >> /Clear << /CA 1 >> >> >>"),
+            "",
+        );
+        assert_eq!(direct.source_diagonals.len(), 2);
+        assert_eq!(
+            resource.source_diagonals, direct.source_diagonals,
+            "LC {cap}"
+        );
+    }
+}
+
+/// 範囲外・整数でない・重複したline capで黒い対角線を推測しない。
+#[test]
+fn malformed_resource_line_caps_do_not_produce_source_diagonals() {
+    for entries in ["/LC 3", "/LC -1", "/LC 1.0", "/LC true", "/LC 1 /L#43 2"] {
+        let resources = format!("<< /ExtGState << /Bad << {entries} >> >> >>");
+        let p = document(&["/Bad gs 100 200 m 200 100 l S"], &resources, "");
+        assert!(p.source_diagonals.is_empty(), "{entries}");
+    }
+}
+
 /// q保存・一様拡縮・逆順の端点と、分割ContentsのSを保持する。
 #[test]
 fn source_state_and_direction_survive_contents_boundaries() {

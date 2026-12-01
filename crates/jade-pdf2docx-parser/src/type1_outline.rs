@@ -1,4 +1,7 @@
 //! Type1の外形を、PostScriptを実行せず有限の型付き演算で読む。
+#[path = "type1_outline_alias.rs"]
+mod alias;
+pub(crate) use alias::Aliases;
 #[path = "type1_outline_assemble.rs"]
 mod assemble;
 #[path = "type1_outline_attributes.rs"]

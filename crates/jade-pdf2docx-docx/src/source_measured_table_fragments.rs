@@ -15,13 +15,13 @@ struct Group {
 
 /// 数値列の右端と、名称対では名称の左端も、別の二行が同時に裏付ける場合だけ認める。
 pub(super) fn cells(
-    parsed: &ParsedDocument,
+    text: &native_table_text::TableTextSource<'_>,
     spacing: &SourceCharacterSpacing,
     fragments: &[ParsedTextElement],
     xs: &[i32],
     ys: &[i32],
 ) -> Option<Vec<ParsedTextElement>> {
-    check(parsed, spacing, fragments, xs, ys)?;
+    check(text, spacing, fragments, xs, ys)?;
     let mut result: Vec<ParsedTextElement> = Vec::new();
     let mut last_col = None;
     for part in fragments {
@@ -45,13 +45,13 @@ pub(super) fn cells(
 
 /// 既存出力への安全なfallbackを保ち、断片・列・照合元の件数を局所的に制限する。
 fn check(
-    parsed: &ParsedDocument,
+    text: &native_table_text::TableTextSource<'_>,
     spacing: &SourceCharacterSpacing,
     fragments: &[ParsedTextElement],
     xs: &[i32],
     ys: &[i32],
 ) -> Option<()> {
-    if parsed.text_elements.len() > 8192 || xs.len() > 65 {
+    if text.parsed.text_elements.len() > 8192 || xs.len() > 65 {
         return None;
     }
     let groups = partition(fragments, xs, ys)?;
@@ -76,12 +76,11 @@ fn check(
     let baseline = first.baseline_y?;
     let row = row_index_for_y(baseline, ys)?;
     let mut witnesses = vec![Vec::new(); anchors.len()];
-    for owner in &parsed.text_elements {
+    for owner in text.nonempty_texts(first.page) {
         let Some(y) = owner.baseline_y.filter(|y| y.is_finite()) else {
             continue;
         };
-        if owner.page != first.page
-            || (owner.font_size - first.font_size).abs() > 0.05
+        if (owner.font_size - first.font_size).abs() > 0.05
             || (y - baseline).abs() <= 0.05
             || row_index_for_y(y, ys) != Some(row)
         {

@@ -1,4 +1,5 @@
 //! 自分で生成したDOCX runの指定を読み、未埋め込みsourceのfamily参照と内部spaceを区別する。
+use super::FAMILY_PREFIX;
 use crate::ConvertError;
 use quick_xml::{
     Reader,
@@ -22,6 +23,10 @@ struct Signature {
 
 /// sourceからXMLを受け取らない生成packageの、所有space runが選ぶfamilyだけを返す。
 pub(crate) fn read(document: &[u8]) -> Result<Option<String>, ConvertError> {
+    // 生成XMLではASCIIのfamily接頭辞がそのまま出る。
+    if memchr::memmem::find(document, FAMILY_PREFIX.as_bytes()).is_none() {
+        return Ok(None);
+    }
     let mut reader = Reader::from_reader(document);
     let mut run = None::<Signature>;
     let mut in_text = false;
@@ -38,8 +43,9 @@ pub(crate) fn read(document: &[u8]) -> Result<Option<String>, ConvertError> {
                         b"w:rFonts" => {
                             if let Some(name) = attribute(e, b"w:ascii")?
                                 && name.len() < 63
-                                && name.starts_with("JadeLayoutSpace-")
-                                && name[16..].parse::<usize>().is_ok()
+                                && name
+                                    .strip_prefix(FAMILY_PREFIX)
+                                    .is_some_and(|suffix| suffix.parse::<usize>().is_ok())
                             {
                                 run.family = Some(name);
                             }

@@ -45,6 +45,11 @@ fn color(args: Option<&[f32]>, count: usize) -> Option<Color> {
 }
 
 impl State {
+    /// 丸める前の確認済みDevice fill成分を返す。
+    pub(crate) fn fill_components(self) -> Option<(usize, [f32; 4])> {
+        self.fill.map(|color| (color.count, color.values))
+    }
+
     /// stroke/nonstrokeを独立に更新し、未知の色命令から同色を推測しない。
     pub(crate) fn update(&mut self, word: &[u8], args: Option<&[f32]>) {
         match word {
