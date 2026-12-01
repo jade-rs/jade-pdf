@@ -1623,7 +1623,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 let (origin, table_placement) = if placement.is_some() {
                     (table.bounds.x0, TablePlacement::Floating)
                 } else {
-                    (origin_x, TablePlacement::Inline)
+                    let origin = uniform_body_margin
+                        .filter(|_| {
+                            table
+                                .source_rule_grid
+                                .as_ref()
+                                .is_some_and(|g| g.right_framed_body)
+                        })
+                        .map_or(origin_x, |margin| margin.left as f32 / 20.);
+                    (origin, TablePlacement::Inline)
                 };
                 let output = docx_table_from_structured_table(&table, origin, table_placement);
                 let output = match placement {
@@ -5831,12 +5839,18 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let unruled_labels =
         partially_ruled_amount_table::matches_frame(&xs, &ys, &vertical, &horizontal);
     // 本文の区切りが一本でも、見出しの実線で確定できる列を文字クラスタで置き換えない。
+    let right_framed_columns =
+        open_side_table_grid::right_framed_columns(&xs, &ys, &vertical, &horizontal).filter(
+            |columns| open_side_table_grid::has_aligned_body_values(columns, &ys, table_text, page),
+        );
+    let has_right_framed_columns = right_framed_columns.is_some();
     let single_spine_columns = (xs.len() == 1)
         .then(|| open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal))
         .flatten()
         .filter(|columns| {
             open_side_table_grid::has_aligned_body_values(columns, &ys, table_text, page)
-        });
+        })
+        .or(right_framed_columns);
     let has_single_spine_columns = single_spine_columns.is_some();
     if horizontal_only {
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
@@ -5867,7 +5881,9 @@ fn infer_positioned_table_from_graphics_with_table_text(
     if let Some(columns) = open_side_columns {
         xs = columns;
     }
-    xs = augment_xs_from_partial_verticals(&xs, &ys, &vertical);
+    if !has_right_framed_columns {
+        xs = augment_xs_from_partial_verticals(&xs, &ys, &vertical);
+    }
     let augmented_ys = augment_ys_from_partial_horizontals(&xs, &ys, &horizontal);
     if horizontal_only && augmented_ys != ys {
         return None;
@@ -6045,6 +6061,9 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .filter(|_| !has_side_framed_rows)
         .and_then(|grid| grid.heights(0.0));
     let mut geometry = physical_grid.filter(|grid| grid.differs_from_projection(&xs, &ys));
+    if let Some(grid) = geometry.as_mut() {
+        grid.right_framed_body = has_right_framed_columns;
+    }
     let model = docx_table
         .clone()
         .unwrap_or_else(|| docx_table_model_from_ocr_table(&table));

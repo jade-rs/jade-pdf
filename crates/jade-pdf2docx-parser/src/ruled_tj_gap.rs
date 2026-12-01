@@ -5,6 +5,20 @@ use crate::{
 };
 use std::cell::OnceCell;
 
+/// 漢字の見出しでは、一em未満の間隔でも物理的な罫線を照合する。
+pub(super) fn candidate_gap(previous: &str, current: &str, gap: f32, size: f32) -> bool {
+    gap >= size
+        || (gap >= size * 0.5
+            && previous
+                .chars()
+                .next_back()
+                .is_some_and(|ch| matches!(ch, '\u{3400}'..='\u{9fff}'))
+            && current
+                .chars()
+                .next()
+                .is_some_and(|ch| matches!(ch, '\u{3400}'..='\u{9fff}')))
+}
+
 /// 通常ページの既存描画を借用し、実際に分離候補が見つかった時だけ可視性を照合する。
 pub(super) struct Rules<'a> {
     /// 追加解析を避けるための、旧graphicsの候補。
