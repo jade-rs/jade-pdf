@@ -1,5 +1,6 @@
 //! 罫線のない本文帯の同期した表示行を、元の辺と文字位置を保つWord行へ分ける。
 use super::*;
+use crate::source_measured_table_fragments::release_schedule;
 
 /// 一つの物理行から、照合できた表示行と同じ数だけ作ったWord行。
 struct Split {
@@ -45,13 +46,24 @@ pub(super) fn refine(table: PositionedTable) -> PositionedTable {
     let mut cells = Vec::new();
     let mut heights = Vec::new();
     let mut changed = false;
-    for ((row, native), height) in model
+    let schedule = model.rows.len() == 3
+        && model.rows[1].len() == 5
+        && release_schedule::headings(model.rows[1][..4].iter().map(|cell| cell.text.as_str()))
+        && model.rows[1][4].text.trim().is_empty();
+    for (index, ((row, native), height)) in model
         .rows
         .iter()
         .zip(&table.native_cells)
         .zip(&table.row_heights_twips)
+        .enumerate()
     {
-        if let Some(split) = split(row, native, *height, table.plain_source_grid) {
+        if let Some(split) = split(
+            row,
+            native,
+            *height,
+            table.plain_source_grid,
+            schedule && index == 2,
+        ) {
             rows.extend(split.rows);
             cells.extend(split.cells);
             heights.extend(split.heights);
@@ -129,15 +141,22 @@ fn split(
     native: &[Option<Cell>],
     height: f32,
     plain_grid: bool,
+    schedule: bool,
 ) -> Option<Split> {
+    let schedule_notes = if schedule {
+        Some(schedule_note_rows(native)?)
+    } else {
+        None
+    };
     if row.len() != native.len()
         || row.iter().any(|cell| {
             cell.vertical_merge.is_some()
                 || cell.borders.is_some_and(|b| {
                     b.diagonal_tl2br.is_some()
                         || b.diagonal_tr2bl.is_some()
-                        || b.source_side_sizes[0].is_some()
-                        || b.source_side_sizes[2].is_some()
+                        || (!schedule
+                            && (b.source_side_sizes[0].is_some()
+                                || b.source_side_sizes[2].is_some()))
                 })
         })
         || !height.is_finite()
@@ -157,32 +176,52 @@ fn split(
     let first = occupied[0];
     let count = occupied.iter().map(|cell| cell.lines.len()).max()?;
     let minimum = occupied.iter().map(|cell| cell.lines.len()).min()?;
-    if minimum < 3
-        || count - minimum > 1
-        || occupied.iter().any(|cell| {
-            cell.top != first.top
-                || cell.bottom != first.bottom
-                || (count != minimum
+    if !schedule
+        && (minimum < 3
+            || count - minimum > 1
+            || occupied.iter().any(|cell| {
+                count != minimum
                     && cell.lines.len() == count
                     && structured_line_max_font_size(&cell.lines[0])
-                        >= structured_line_max_font_size(&cell.lines[1]) * 0.8)
-        })
+                        >= structured_line_max_font_size(&cell.lines[1]) * 0.8
+            }))
     {
         return None;
     }
-    if plain_grid && !has_item_columns(&occupied, minimum) {
+    if !schedule && plain_grid && !has_item_columns(&occupied, minimum) {
         return None;
     }
+    if occupied
+        .iter()
+        .any(|cell| cell.top != first.top || cell.bottom != first.bottom)
+    {
+        return None;
+    }
+    let index_in_cell = |cell: &Cell, column, row| {
+        if let Some(notes) = &schedule_notes {
+            if column == 4 {
+                return notes.binary_search(&row).ok();
+            }
+            return Some(row);
+        }
+        row.checked_sub(count.checked_sub(cell.lines.len())?)
+    };
     let mut edges = vec![first.top];
     for index in 0..count {
-        let top = occupied
-            .iter()
-            .filter_map(|cell| line_at(cell, index, count).map(|line| line.top_y))
+        let row_lines = || {
+            native.iter().enumerate().filter_map(|(column, cell)| {
+                if row[column].text.trim().is_empty() {
+                    return None;
+                }
+                let cell = cell.as_ref()?;
+                cell.lines.get(index_in_cell(cell, column, index)?)
+            })
+        };
+        let top = row_lines()
+            .map(|line| line.top_y)
             .fold(f32::NEG_INFINITY, f32::max);
         if !top.is_finite()
-            || occupied
-                .iter()
-                .filter_map(|cell| line_at(cell, index, count))
+            || row_lines()
                 .any(|line| !line.top_y.is_finite() || top - line.top_y > TEXT_ROW_Y_TOLERANCE_PT)
         {
             return None;
@@ -224,7 +263,9 @@ fn split(
         used += row_height;
         let mut next_row = Vec::new();
         let mut next_cells = Vec::new();
-        for ((model, original), anchors) in row.iter().zip(native).zip(&anchors) {
+        for (column, ((model, original), anchors)) in
+            row.iter().zip(native).zip(&anchors).enumerate()
+        {
             let mut model = DocxTableCellModel {
                 text: String::new(),
                 ..*model
@@ -232,13 +273,18 @@ fn split(
             if let Some(borders) = model.borders.as_mut() {
                 borders.top &= index == 0;
                 borders.bottom &= index + 1 == count;
+                if schedule && index > 0 {
+                    borders.source_side_sizes[0] = None;
+                }
+                if schedule && index + 1 < count {
+                    borders.source_side_sizes[2] = None;
+                }
             }
-            let line = original
-                .as_ref()
-                .and_then(|cell| line_at(cell, index, count));
-            let cell = if let Some(line) = line {
-                let original = original.as_ref()?;
-                let source_index = index.checked_sub(count.checked_sub(original.lines.len())?)?;
+            let source = original.as_ref().and_then(|cell| {
+                let source_index = index_in_cell(cell, column, index)?;
+                Some((cell, source_index, cell.lines.get(source_index)?))
+            });
+            let cell = if let Some((original, source_index, line)) = source {
                 let cell = Cell {
                     background: original.background,
                     left: original.left,
@@ -292,6 +338,58 @@ fn split(
         cells,
         heights,
     })
+}
+
+/// 四つの日付欄が同じ表示行に並ぶときだけ、疎な備考を一意の行へ対応させる。
+fn schedule_note_rows(native: &[Option<Cell>]) -> Option<Vec<usize>> {
+    let [
+        Some(month),
+        Some(date),
+        Some(other_month),
+        Some(other_date),
+        notes,
+    ] = native
+    else {
+        return None;
+    };
+    let count = month.lines.len();
+    if !(3..=256).contains(&count)
+        || [month, other_month].iter().any(|cell| {
+            cell.lines.len() != count
+                || !cell
+                    .lines
+                    .iter()
+                    .all(|line| release_schedule::survey_month(&line.text).is_some())
+        })
+        || [date, other_date].iter().any(|cell| {
+            cell.lines.len() != count
+                || !cell
+                    .lines
+                    .iter()
+                    .all(|line| release_schedule::release_date(&line.text).is_some())
+        })
+    {
+        return None;
+    }
+    let mut indices = Vec::new();
+    if let Some(notes) = notes {
+        for note in &notes.lines {
+            if !note.text.trim_start().starts_with('※') {
+                return None;
+            }
+            let mut candidates = month
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(_, line)| (line.top_y - note.top_y).abs() <= TEXT_ROW_Y_TOLERANCE_PT);
+            let (index, _) = candidates.next()?;
+            if candidates.next().is_some() || indices.last().is_some_and(|last| *last >= index) {
+                return None;
+            }
+            indices.push(index);
+        }
+    }
+    Some(indices)
 }
 
 /// 通常の閉じたセルでは、名称列、数値列、セル内に収まる文字位置を照合する。
@@ -350,12 +448,6 @@ fn valid_date_component(text: &str, limit: u8) -> bool {
         && text
             .parse::<u8>()
             .is_ok_and(|value| (1..=limit).contains(&value))
-}
-
-/// 単位行を持たない列を先頭の空セルで揃え、本文の各行を一度だけ参照する。
-fn line_at(cell: &Cell, index: usize, count: usize) -> Option<&StructuredTextLine> {
-    cell.lines
-        .get(index.checked_sub(count.checked_sub(cell.lines.len())?)?)
 }
 
 #[cfg(test)]

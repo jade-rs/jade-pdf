@@ -3,7 +3,10 @@ use crate::{
     ParsedBounds, ParsedGraphicElement, ParsedSourceDiagonal, ParsedTextElement,
     decode::DecodeBudget,
 };
-use std::cell::OnceCell;
+use std::{
+    cell::OnceCell,
+    collections::{BTreeMap, BTreeSet},
+};
 
 /// 漢字の見出しでは、一em未満の間隔でも物理的な罫線を照合する。
 pub(super) fn candidate_gap(previous: &str, current: &str, gap: f32, size: f32) -> bool {
@@ -31,6 +34,8 @@ pub(super) struct Rules<'a> {
     content: &'a [u8],
     /// 同じページの透明度・clip・後続遮蔽を一度だけ検査した内部縦線。
     verified: OnceCell<Option<Vec<ParsedSourceDiagonal>>>,
+    /// 小さい字詰めを含む断片を残す候補の列が、同じ原本帯にあるか。
+    measured_columns: OnceCell<bool>,
 }
 
 impl<'a> Rules<'a> {
@@ -47,7 +52,41 @@ impl<'a> Rules<'a> {
             page,
             content,
             verified: OnceCell::new(),
+            measured_columns: OnceCell::new(),
         }
+    }
+
+    /// 始終端を共有する長い実罫線が複数の別列を囲むとき、列内の小さい字詰めを残す。
+    pub(super) fn keeps_measured_kern(&self, budget: &DecodeBudget) -> bool {
+        *self.measured_columns.get_or_init(|| {
+            let mut bands = BTreeMap::<_, BTreeSet<_>>::new();
+            let mut candidates = 0;
+            for line in self.legacy {
+                if budget.is_stopped() {
+                    return false;
+                }
+                let b = line.bounds;
+                if line.page == self.page
+                    && !line.dashed
+                    && (1. ..=3.).contains(&line.stroke_width)
+                    && b.x0 == b.x1
+                    && b.x0.is_finite()
+                    && b.y0.is_finite()
+                    && (120. ..=620.).contains(&(b.y1 - b.y0))
+                {
+                    candidates += 1;
+                    if candidates > 128 {
+                        return false;
+                    }
+                    let columns = bands.entry((b.y0.to_bits(), b.y1.to_bits())).or_default();
+                    columns.insert(b.x0.to_bits());
+                    if columns.len() >= 5 {
+                        return true;
+                    }
+                }
+            }
+            false
+        })
     }
 
     /// 未確認の旧罫線は候補選択に限り、実描画の根拠が揃った同ページの線だけで分離する。

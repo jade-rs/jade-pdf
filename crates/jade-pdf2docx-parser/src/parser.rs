@@ -3652,8 +3652,12 @@ fn extract_text_elements_with_matrices<'clip>(
                         last_begin == begin
                             && state.size.is_finite()
                             && state.size > 0.
-                            && crate::text_draws::gap(matrix, width, current)
-                                .is_some_and(|gap| gap >= 0.)
+                            && crate::text_draws::gap(matrix, width, current).is_some_and(|gap| {
+                                gap >= 0.
+                                    || (gap >= -state.size * 0.075
+                                        && source_rules
+                                            .is_some_and(|rules| rules.keeps_measured_kern(budget)))
+                            })
                     },
                 );
             if budget.capture_character_spacing
