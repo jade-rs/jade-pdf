@@ -5,8 +5,8 @@ use proptest::prelude::*;
 #[path = "ruled_tj_gap_tests.rs"]
 mod ruled_tj_gap_tests;
 
-/// 同じ所有矩形をgid1とgid2へ明示的に配置した、三glyphの原本programを作る。
-fn two_glyph_program() -> Vec<u8> {
+/// gid2が矩形または空の改行になる、三glyphの原本programを作る。
+fn three_glyph_program(blank_cr: bool) -> Vec<u8> {
     let original = owned_cid_font();
     let count = usize::from(word(&original, 4));
     let mut bytes = original[..12 + count * 16].to_vec();
@@ -15,8 +15,18 @@ fn two_glyph_program() -> Vec<u8> {
         let tag: [u8; 4] = original[at..at + 4].try_into().unwrap();
         let mut payload = table(&original, &tag).to_vec();
         match &tag {
-            b"glyf" => payload.extend_from_slice(table(&original, &tag)),
-            b"loca" => payload.extend_from_slice(&(word(&payload, 4) * 2).to_be_bytes()),
+            b"glyf" if !blank_cr => payload.extend_from_slice(table(&original, &tag)),
+            b"loca" => {
+                let end = word(&payload, 4) * if blank_cr { 1 } else { 2 };
+                payload.extend_from_slice(&end.to_be_bytes());
+            }
+            b"hhea" if blank_cr => payload[34..36].copy_from_slice(&3u16.to_be_bytes()),
+            b"hmtx" if blank_cr => {
+                payload = [1000u16, 0, 1000, 0, 0, 0]
+                    .into_iter()
+                    .flat_map(u16::to_be_bytes)
+                    .collect();
+            }
             b"hmtx" => payload.extend_from_slice(&0u16.to_be_bytes()),
             b"maxp" => payload[4..6].copy_from_slice(&3u16.to_be_bytes()),
             b"head" => payload[8..12].fill(0),
@@ -48,7 +58,7 @@ fn shared_alias_objects(
     second_unicode: u16,
     reverse: bool,
 ) -> (Vec<String>, Vec<u8>) {
-    let program = two_glyph_program();
+    let program = three_glyph_program(false);
     let first = "BT /F1 10 Tf 20 120 Td <0001> Tj ET";
     let second = format!("BT /F2 10 Tf 80 120 Td <{second_gid:04X}> Tj ET");
     let content = if reverse {
@@ -120,9 +130,11 @@ fn cmap_gid(bytes: &[u8], unicode: u16) -> u16 {
     let sub = &cmap[offset..];
     assert_eq!(word(sub, 0), 4);
     let count = usize::from(word(sub, 6)) / 2;
-    let index = (0..count)
-        .find(|&i| word(sub, 16 + count * 2 + i * 2) <= unicode && unicode <= word(sub, 14 + i * 2))
-        .unwrap();
+    let Some(index) = (0..count).find(|&i| {
+        word(sub, 16 + count * 2 + i * 2) <= unicode && unicode <= word(sub, 14 + i * 2)
+    }) else {
+        return 0;
+    };
     assert_eq!(word(sub, 16 + count * 6 + index * 2), 0);
     unicode.wrapping_add(word(sub, 16 + count * 4 + index * 2))
 }
@@ -147,6 +159,36 @@ fn distinct_subset_aliases_share_the_verified_unicode_union() {
             assert_eq!(table(&font.bytes, tag), table(&original, tag));
         }
     }
+}
+
+/// 既定幅を持つ空の改行を除き、共有するすべての可視文字を元のglyphへ対応させる。
+#[test]
+fn blank_carriage_return_preserves_printable_alias_glyphs() {
+    let (mut objects, visible) = shared_alias_objects(1, 0x672c, false);
+    let blank = three_glyph_program(true);
+    objects[11] = page_attribute_pdf::stream(
+        "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <672C> <0002> <000D> endbfchar",
+    );
+    objects[8] = page_attribute_pdf::stream(&"0".repeat(blank.len()));
+    let parsed =
+        crate::parse_pdf_bytes("owned-blank-cr.pdf", &encode_alias_pdf(&objects, &blank)).unwrap();
+    assert_eq!(parsed.embedded_fonts.len(), 2);
+    for font in &parsed.embedded_fonts {
+        assert_eq!(cmap_gid(&font.bytes, 0x65e5), 1);
+        assert_eq!(cmap_gid(&font.bytes, 0x672c), 1);
+        assert_eq!(cmap_gid(&font.bytes, u16::from(b'\r')), 0);
+        assert_eq!(table(&font.bytes, b"glyf"), table(&blank, b"glyf"));
+    }
+
+    // 幅と輪郭を持つglyphで同じ制御文字を宣言しても、幅の不一致は拒否する。
+    objects[8] = page_attribute_pdf::stream(&"0".repeat(visible.len()));
+    objects[10] = objects[10].replace("/W [1 [1000 1000]]", "/W [1 [1000 0]]");
+    let parsed = crate::parse_pdf_bytes(
+        "owned-visible-cr.pdf",
+        &encode_alias_pdf(&objects, &visible),
+    )
+    .unwrap();
+    assert!(parsed.embedded_fonts.is_empty());
 }
 
 /// 一つの元gidへ異なるUnicodeが対応しても、各aliasの文字列と両対応を失わない。

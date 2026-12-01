@@ -156,6 +156,15 @@ impl<'a> Font<'a> {
         )
     }
 
+    /// 元のlocaが空の輪郭を指す場合だけ、描画されないglyphとして扱う。
+    pub(super) fn empty_glyph(&self, id: u16) -> bool {
+        id < self.count
+            && self
+                .offset(id)
+                .zip(self.offset(id + 1))
+                .is_some_and(|(start, end)| start == end)
+    }
+
     /// 必須字形の輪郭と複合参照を検査し、空glyphは空白文字だけへ対応させる。
     pub(super) fn glyph(&self, id: u16, unicode: u16, work: &mut usize) -> bool {
         let mut path = [0u16; 32];
