@@ -6,7 +6,7 @@ use proptest::prelude::*;
 #[test]
 fn confirmed_clipped_footer_keeps_its_source_line_height() {
     let (parsed, pages) = source(1, 5, 1, 8., 10.687);
-    let plan = extract(&parsed, &pages);
+    let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
     let layout = SectionProperty::default();
     for (page, original) in pages.iter().enumerate().take(5) {
         let chrome = plan.page(page);
