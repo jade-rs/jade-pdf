@@ -68,6 +68,7 @@ mod long_text_lists;
 mod normal_weight_package;
 mod partially_ruled_amount_table;
 mod positioned_type1;
+mod record_tables;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
@@ -878,7 +879,11 @@ fn drop_rule_glyphs(parsed: &mut ParsedDocument) {
         }
         let bounds = normalized_bounds(text.bounds);
         let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
-        let line_like = (height <= 1.5 && width >= 3.0) || (width <= 1.5 && height >= 3.0);
+        // 引き伸ばした括弧の線（厚さ 2pt 前後で長さが厚さの何倍もある字）も線とみなす。
+        let thin = |thickness: f32, length: f32| {
+            (thickness <= 1.5 && length >= 3.0) || (thickness <= 2.5 && length >= 8.0 * thickness)
+        };
+        let line_like = thin(height, width) || thin(width, height);
         // 同じ字を 3 つ以上つないだだけの文字片も、罫線を字で組んだものとみなす。
         let mut chars = body.chars();
         let first = chars.next();
@@ -910,25 +915,196 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{EA6F}', "°"),
     ('\u{EA74}', "."),
     ('\u{EA75}', ","),
-    ('\u{E9E5}', "（ア）"),
-    ('\u{E9E6}', "（イ）"),
-    ('\u{E9E7}', "（ウ）"),
-    ('\u{E9E8}', "（エ）"),
-    ('\u{E9E9}', "（オ）"),
-    ('\u{E9EA}', "（カ）"),
-    ('\u{E9EB}', "（キ）"),
-    ('\u{E9F5}', "（チ）"),
     ('\u{E712}', "□"),
     ('\u{E61C}', "－"),
     ('\u{E68C}', "㎠"),
+    ('\u{E68D}', "㎡"),
+    ('\u{E690}', "㎥"),
+    // 欄の見出しの括弧付きの英字（原本の字形で確かめた）。
+    ('\u{E94F}', "(A)"),
+    ('\u{E950}', "(B)"),
+    ('\u{E951}', "(C)"),
+    // 数式の斜体のギリシア文字（ρair など）。
+    ('\u{E254}', "ρ"),
+    // 2 行にわたる大きな括弧の四隅の、別の大きさの組（左上・左下・右上・右下）。
+    ('\u{EAE9}', "（"),
+    ('\u{EAEA}', ""),
+    ('\u{EAEB}', ""),
+    ('\u{EAEC}', "）"),
+    // 横に引き伸ばした波括弧の部品と、点線を字で組んだもの。
+    ('\u{EA55}', ""),
+    ('\u{EB29}', ""),
+    ('\u{EB2E}', ""),
+    // 斜体のマイクロ（0.3μm）、括弧付きの漢数字、1 字で組んだローマ数字。
+    ('\u{E24F}', "μ"),
+    ('\u{E859}', "㈡"),
+    ('\u{E81D}', "XIII"),
+    ('\u{EA56}', ""),
+    ('\u{EA0F}', ""),
     ('\u{E467}', "辻"),
     ('\u{E469}', "鄭"),
+    // kanpo-parser が字形（CFF）で確かめた引用符。
+    ('\u{E20A}', "“"),
+    ('\u{E209}', "”"),
+    // 2 行にわたる大きな括弧の四隅（左上・左下・右上・右下）。2 行の本文を 1 組の括弧で囲む。
+    ('\u{EAED}', "（"),
+    ('\u{EAEE}', ""),
+    ('\u{EAEF}', ""),
+    ('\u{EAF0}', "）"),
+    // 何行にもわたって引き伸ばした括弧の線の部品（厚さ 2pt 前後の平たい字だけで現れる）。
+    ('\u{E7A0}', ""),
+    ('\u{E7A1}', ""),
+    ('\u{E7A2}', ""),
+    ('\u{E7A3}', ""),
+    ('\u{EB27}', ""),
+    ('\u{EB2C}', ""),
+    // 引き伸ばした波括弧の上・下・中の部品（「年月日から／年月日まで」や 2 行の欄を束ねる）。
+    ('\u{E7A4}', ""),
+    ('\u{E7A5}', ""),
+    ('\u{E7A6}', ""),
+    ('\u{E7A7}', ""),
+    ('\u{EB24}', ""),
+    ('\u{EB31}', ""),
+    ('\u{EB36}', ""),
 ];
+
+/// 丸囲みの 2 桁の番号を左右の字で重ねて組んだものの、左の十の位の字（2〜4）。
+/// kanpo-parser が㉑を、原本の字形で㉖・㉗・㉜・㊵・㊻を確かめた。
+fn circled_tens(ch: char) -> Option<u32> {
+    match ch {
+        '\u{EAD6}' => Some(2),
+        '\u{EAD7}' => Some(3),
+        '\u{EAD8}' => Some(4),
+        _ => None,
+    }
+}
+
+/// 重ねて組んだ丸囲みの番号の、右の一の位の字（EADF〜EAE7 が 1〜9、EAE8 が 0）。
+fn circled_unit(ch: char) -> Option<u32> {
+    match ch as u32 {
+        code @ 0xEADF..=0xEAE7 => Some(code - 0xEADF + 1),
+        0xEAE8 => Some(0),
+        _ => None,
+    }
+}
+
+/// 丸囲みの番号 20〜49 の字。
+fn circled_number(number: u32) -> Option<char> {
+    match number {
+        20 => Some('⑳'),
+        21..=35 => char::from_u32(0x3251 + number - 21),
+        36..=50 => char::from_u32(0x32B1 + number - 36),
+        _ => None,
+    }
+}
+
+/// 丸囲みの 2 桁の番号の左右の字が別の文字片で重なるとき（右の字だけの文字片が、左の字で
+/// 終わる文字片と同じ所で終わる）、左の文字片へ右の字を寄せる（[`join_circled_twenties`] で
+/// 1 字にする）。
+fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
+    let mut taken = vec![false; parsed.text_elements.len()];
+    for index in 0..parsed.text_elements.len() {
+        let base = &parsed.text_elements[index];
+        if base
+            .text
+            .trim_end()
+            .chars()
+            .last()
+            .and_then(circled_tens)
+            .is_none()
+        {
+            continue;
+        }
+        let a = normalized_bounds(base.bounds);
+        let em = base.font_size.max(1.0);
+        // 右の字は、左の字の 1 字分の枠に重なる文字片の頭にある（右の字だけの文字片か、
+        // 続く字と 1 つの文字片になる）。
+        let partner = parsed
+            .text_elements
+            .iter()
+            .enumerate()
+            .position(|(other, text)| {
+                let b = normalized_bounds(text.bounds);
+                other != index
+                    && !taken[other]
+                    && text.page == base.page
+                    && text
+                        .text
+                        .trim_start()
+                        .chars()
+                        .next()
+                        .and_then(circled_unit)
+                        .is_some()
+                    && (a.y0 - b.y0).abs() <= 1.0
+                    && ((a.x1 - b.x1).abs() <= 1.0 && b.x0 >= a.x0 - 1.0
+                        || (b.x0 - (a.x1 - em)).abs() <= 1.0)
+            });
+        if let Some(other) = partner {
+            let rest = parsed.text_elements[other].text.trim_start().to_string();
+            let mut chars = rest.chars();
+            let unit = chars.next().expect("partner starts with a unit");
+            let remainder = chars.as_str().to_string();
+            if remainder.trim().is_empty() {
+                taken[other] = true;
+            } else {
+                let partner = &mut parsed.text_elements[other];
+                partner.text = remainder;
+                partner.bounds.x0 = partner.bounds.x0.max(a.x1);
+            }
+            let base = &mut parsed.text_elements[index];
+            base.text = format!("{}{}", base.text.trim_end(), unit);
+        }
+    }
+    let mut index = 0;
+    parsed.text_elements.retain(|_| {
+        let keep = !taken[index];
+        index += 1;
+        keep
+    });
+}
+
+/// 重ねて組んだ丸囲みの 2 桁の番号（⑳〜㊾）を 1 字に戻す。
+fn join_circled_twenties(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if let Some(tens) = circled_tens(ch)
+            && let Some(unit) = chars.peek().copied().and_then(circled_unit)
+            && let Some(circled) = circled_number(tens * 10 + unit)
+        {
+            out.push(circled);
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// 2 桁の括弧付き番号の左の半分（「（１」〜「（９」）が並ぶ私用領域の先頭と個数。kanpo-parser が
+/// １・２を、原本の字形で３・８を確かめ、その間も連番で並ぶ。
+const DYNAFONT_ORDINAL_LEFT_HALVES: (u32, u32) = (0xEAC1, 9);
+
+/// 括弧付きのかな（「（ア）」から五十音順）が並ぶ私用領域の先頭と、並ぶかな。（ア）〜（キ）・
+/// （チ）・（ニ）・（ハ）を原本の字形で確かめた。
+const DYNAFONT_PARENTHESIZED_KANA: (u32, &str) = (
+    0xE9E5,
+    "アイウエオカキクケコサシスセソタチツテトナニヌネノハ",
+);
+
+/// 2 桁の括弧付き番号の右の半分（「１）」〜「９）」「０）」）が並ぶ私用領域の先頭と個数。
+/// kanpo-parser が１・２・６〜９・０を確かめ、その間も連番で並ぶ。
+const DYNAFONT_ORDINAL_RIGHT_HALVES: (u32, u32) = (0xEACB, 10);
 
 /// 連番で並ぶ DynaFont の項目記号（先頭の私用領域の符号位置, 対応する Unicode の先頭, 個数）。
 ///
-/// ⑴⑵⑶⑷ と ①② を目視で確認し、Unicode の連番と同じ順に並ぶことから範囲で対応させる。
-const DYNAFONT_PRIVATE_USE_RUNS: &[(u32, u32, u32)] = &[(0xE7B2, 0x2474, 20), (0xE7D1, 0x2460, 20)];
+/// ⑴〜⑽・⑪〜⑳・①〜⑩ が 10 字ずつ並ぶ（⑴⑵⑶⑷・⑪⑭⑳・①②④ を目視で確かめた。⑪ は
+/// kanpo-parser も確かめた。以前は ⑴ から 20 字とみなし、⑪〜⑳ を ⑾〜⒇ にしていた）。
+const DYNAFONT_PRIVATE_USE_RUNS: &[(u32, u32, u32)] = &[
+    (0xE7B2, 0x2474, 10),
+    (0xE7BC, 0x246A, 10),
+    (0xE7D1, 0x2460, 10),
+];
 
 /// 括弧付きのローマ数字（先頭の私用領域の符号位置, ローマ数字の先頭, 個数）。kanpo-parser が
 /// 原本の字形で確かめた（Ⅰ）〜（Ⅸ）・（ⅰ）〜（ⅹ）の範囲。
@@ -944,6 +1120,22 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
         return Some((*value).to_string());
     }
     let code = ch as u32;
+    let (left_start, left_count) = DYNAFONT_ORDINAL_LEFT_HALVES;
+    if (left_start..left_start + left_count).contains(&code) {
+        return char::from_u32('１' as u32 + code - left_start).map(|digit| format!("（{digit}"));
+    }
+    let (kana_start, kana) = DYNAFONT_PARENTHESIZED_KANA;
+    if let Some(kana) = code
+        .checked_sub(kana_start)
+        .and_then(|offset| kana.chars().nth(offset as usize))
+    {
+        return Some(format!("（{kana}）"));
+    }
+    let (right_start, right_count) = DYNAFONT_ORDINAL_RIGHT_HALVES;
+    if (right_start..right_start + right_count).contains(&code) {
+        let digit = (code - right_start + 1) % 10;
+        return char::from_u32('０' as u32 + digit).map(|digit| format!("{digit}）"));
+    }
     if let Some((start, roman, _)) = DYNAFONT_PARENTHESIZED_ROMAN_RUNS
         .iter()
         .find(|(start, _, count)| (*start..*start + *count).contains(&code))
@@ -960,6 +1152,7 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
 /// 縦書き用の約物を横組みの字へ戻し、既知のフォントの私用領域の字・Unicode の対応が無い字を
 /// Unicode の字へ置き換え、罫線用フォントの字は除く。
 fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
+    join_overlaid_circled_twenties(parsed);
     let is_private_use = |ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch);
     parsed.text_elements.retain_mut(|text| {
         if let Some(normalized) = vertical_forms::normalize(&text.text) {
@@ -994,15 +1187,17 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
                 .collect();
             return !text.text.trim().is_empty();
         }
-        if font.contains("DFHS") {
+        // 官報の DynaFont（DFHS）とモリサワ系（MF）の本文用フォント。
+        if font.contains("DFHS") || font.contains("MF") {
             let mut mapped = String::with_capacity(text.text.len());
-            for ch in text.text.chars() {
+            for ch in join_circled_twenties(&text.text).chars() {
                 match dynafont_private_use_glyph(ch) {
                     Some(value) => mapped.push_str(&value),
                     None => mapped.push(ch),
                 }
             }
             text.text = mapped;
+            return !text.text.trim().is_empty();
         }
         true
     });
@@ -6470,6 +6665,18 @@ fn infer_positioned_tables_for_page(
     preserve_source_text: bool,
 ) -> Vec<PositionedTable> {
     let parsed = table_text.parsed;
+    // 縦書きのページの罫線の無い記録の表は、見出しを囲む 1 マスの枠のほかに罫線の表が無いときに探す。
+    if graphic_tables
+        .iter()
+        .all(|table| table.table.row_count() == 1 && table.table.col_count() == Some(1))
+    {
+        let records = record_tables::infer(parsed, page);
+        if !records.is_empty() {
+            let mut tables = attach_nested_positioned_tables(graphic_tables);
+            tables.extend(records);
+            return tables;
+        }
+    }
     if !graphic_tables.is_empty() {
         if let [graphic] = graphic_tables.as_slice()
             && graphic.docx_table.is_none()
@@ -7339,15 +7546,38 @@ fn infer_positioned_table_from_graphics_with_table_text(
     if let Some(top) = side_framed_top {
         ys.push(top);
     }
-    let has_side_framed_rows = open_edge_rows.is_some() || side_framed_top.is_some();
+    let cut_bottom = (side_framed_top.is_none() && open_edge_rows.is_none())
+        .then(|| page_cut_table_bottom(&xs, &ys, &vertical, &horizontal))
+        .flatten();
+    if let Some(bottom) = cut_bottom {
+        // 切れた下端の直前の行は、字形が罫線の端より下へ出ることがあるので、表の中の字の
+        // 下端まで表を伸ばす。
+        let (left, right) = (xs[0] as f32, xs[xs.len() - 1] as f32);
+        let lowest = table_text
+            .nonempty_texts(page)
+            .filter_map(|text| {
+                let bounds = normalized_bounds(text.bounds);
+                let x = (bounds.x0 + bounds.x1) / 2.0;
+                let y = (bounds.y0 + bounds.y1) / 2.0;
+                (x > left && x < right && y > bottom as f32 && y < ys[0] as f32)
+                    .then(|| bounds.y0.min(bounds.y1 - text.font_size))
+            })
+            .fold(bottom as f32, f32::min);
+        ys.insert(0, lowest.floor() as i32);
+    }
+    let has_side_framed_rows =
+        open_edge_rows.is_some() || side_framed_top.is_some() || cut_bottom.is_some();
     let mut text_augmented_columns = false;
     if !horizontal_only
         && !unruled_labels
         && xs.len() >= 2
         && ys.len() >= 2
         && !has_side_framed_rows
-        // 内側罫線が全行を分ける完成グリッドは、セル内の折返しアンカーで置き換えない。
-        && !(xs.len() > 2 && has_grid_lines(&page_graphics, &xs, &ys))
+        // 内側罫線が全行を分ける完成グリッドや、横に結合した行（備考の行など）のほかは内側罫線で
+        // 分かれるグリッドは、セル内の折返しアンカーで置き換えない。
+        && !(xs.len() > 2
+            && (has_grid_lines(page_graphics, &xs, &ys)
+                || has_relaxed_span_grid_lines(page_graphics, &xs, &ys)))
         && let Some(augmented_xs) = augment_xs_from_text_columns(table_text, page, &xs, &ys)
     {
         text_augmented_columns = augmented_xs != xs;
@@ -7894,6 +8124,54 @@ fn augment_ys_from_partial_horizontals(
     augmented.sort();
     augmented.dedup();
     augmented
+}
+
+/// ページの下端で切れた表（次のページへ続く新旧対照表など）の下端を返す。
+///
+/// 上端と各行の罫線は全幅にあり、すべての列の縦罫線が最下行の罫線より下の同じ高さまで
+/// 伸びて、そこに行罫線が無いときは、縦罫線の下端を表の下端とする（罫線は足さない）。
+fn page_cut_table_bottom(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+) -> Option<i32> {
+    if xs.len() < 3 || ys.len() < 2 {
+        return None;
+    }
+    let left = *xs.first()? as f32;
+    let right = *xs.last()? as f32;
+    let lowest_row = *ys.first()? as f32;
+    let top = *ys.last()? as f32;
+    let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
+    let full_width = |y: f32| {
+        horizontal.iter().any(|line| {
+            (line.y0 - y).abs() <= 1.
+                && (line.x0 - left).abs() <= tolerance
+                && (line.x1 - right).abs() <= tolerance
+        })
+    };
+    if !ys.iter().all(|&y| full_width(y as f32)) {
+        return None;
+    }
+    // 各列の縦罫線の、上端から最下行の罫線より下へ伸びる下端。
+    let bottoms = xs
+        .iter()
+        .map(|&x| {
+            vertical
+                .iter()
+                .filter(|line| {
+                    (line.x0 - x as f32).abs() <= 1.
+                        && (line.y1 - top).abs() <= tolerance
+                        && line.y0 < lowest_row - tolerance
+                })
+                .map(|line| line.y0)
+                .reduce(f32::min)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let bottom = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
+    (bottoms.iter().all(|y| (y - bottom).abs() <= 1.) && !full_width(bottom))
+        .then_some(bottom.round() as i32)
 }
 
 /// 左右の縦罫線が、幅の大半を覆う行罫線の上で同じ高さまで伸びる表の上端を返す。
@@ -8631,6 +8909,30 @@ fn is_vertical_line(bounds: &ParsedBounds) -> bool {
 mod tests {
     use super::*;
 
+    /// 次のページへ続く表は、そろった縦罫線の下端を表の下端とし、開いた枠や欠けた列では返さない。
+    #[test]
+    fn page_cut_table_bottom_follows_aligned_column_rules() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [70, 425, 781];
+        let ys = [457, 474];
+        let horizontal = [b(69.5, 456.9, 780.5, 456.9), b(69.5, 474.1, 780.5, 474.1)];
+        let vertical = [
+            b(69.5, 46.0, 69.5, 474.1),
+            b(425.0, 46.0, 425.0, 474.1),
+            b(780.5, 46.0, 780.5, 474.1),
+        ];
+        assert_eq!(
+            page_cut_table_bottom(&xs, &ys, &vertical, &horizontal),
+            Some(46)
+        );
+        // 下端に行罫線があれば閉じた表なので扱わない。
+        let closed = [horizontal[0], horizontal[1], b(69.5, 46.0, 780.5, 46.0)];
+        assert_eq!(page_cut_table_bottom(&xs, &ys, &vertical, &closed), None);
+        // 中の縦罫線が途中で終わる表は扱わない。
+        let short = [vertical[0], b(425.0, 300.0, 425.0, 474.1), vertical[2]];
+        assert_eq!(page_cut_table_bottom(&xs, &ys, &short, &horizontal), None);
+    }
+
     /// 数字に挟まれた小さな私用領域の点は小数点に戻し、離れた字はそのまま残す。
     #[test]
     fn private_use_dot_between_digits_becomes_decimal_point() {
@@ -8819,6 +9121,29 @@ mod tests {
                 text("ABCDEF+DFHSMinchoRPro6N-W3", "\u{E7B4}\u{E7D2}"),
                 text("ABCDEF+MFHSLine-W3", "\u{E007}\u{E007}"),
                 text("Other", "\u{E88B}"),
+                text("ABCDEF+MFRoman", "\u{E20A}Due to reasons\u{E209}"),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "\u{EAC1}\u{EACB}\u{EAC2}\u{EAD4}",
+                ),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "\u{EAED}社員退職給付引当\u{EAEF}",
+                ),
+                text("ABCDEF+DFHSMinchoRPro6N-W3", "\u{EAEE}金\u{EAF0}"),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "支給額\u{EAD6}\u{EAE4}・\u{EAD6}\u{EADF}\u{E7A5}\u{EB31}\u{E7A4}",
+                ),
+                text("ABCDEF+DFHSMinchoRPro6N-W3", "8000㎏／\u{E690}"),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "Ｅ－\u{E7BF}－\u{EAD7}\u{EAE0}－\u{EAD8}\u{EAE8}－\u{EAD8}\u{EAE4}",
+                ),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "\u{E9FE}式\u{EAC8}\u{EACD}0.3\u{E24F}m Article \u{E81D}",
+                ),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -8831,7 +9156,72 @@ mod tests {
             .iter()
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(texts, vec!["号外第165号", "△12", "⑶②", "\u{E88B}"]);
+        assert_eq!(
+            texts,
+            vec![
+                "号外第165号",
+                "△12",
+                "⑶②",
+                "\u{E88B}",
+                "“Due to reasons”",
+                "（１１）（２０）",
+                "（社員退職給付引当",
+                "金）",
+                "支給額㉖・㉑",
+                "8000㎏／㎥",
+                "Ｅ－⑭－㉜－㊵－㊻",
+                "（ハ）式（８３）0.3μm Article XIII",
+            ]
+        );
+    }
+
+    /// 重ねて組んだ丸囲みの番号の右の字が、続く字と 1 つの文字片になっていても左の字と 1 字にする。
+    #[test]
+    fn overlaid_circled_number_halves_join_across_fragments() {
+        let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: 322.2,
+                x1,
+                y1: 330.5,
+            },
+            font_size: 8.0,
+            font_name: Some("ABCDEF+DFHSMinchoRPro6N-W3".to_string()),
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        };
+        let mut parsed = ParsedDocument {
+            quality: Default::default(),
+            path: "circled.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: Vec::new(),
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            text_elements: vec![
+                text(437.0, 453.0, "－\u{EAD8}"),
+                text(445.0, 461.0, "\u{EAE8}－"),
+                text(461.0, 501.0, "48488"),
+            ],
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        };
+        map_known_private_use_glyphs(&mut parsed);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["－㊵", "－", "48488"]);
     }
 
     /// 罫線用フォントの細長い私用領域の字は除き、点のような字は文字のまま残す。
