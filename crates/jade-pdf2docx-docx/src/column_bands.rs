@@ -417,3 +417,96 @@ pub(super) fn merge_margin_band_lines(
     body.extend(merged);
     body
 }
+
+#[cfg(test)]
+mod frame_gutter_tests {
+    use super::*;
+
+    fn rule(x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        }
+    }
+
+    fn rectangle(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<ParsedGraphicElement> {
+        vec![
+            rule(x0, y0, x0, y1),
+            rule(x1, y0, x1, y1),
+            rule(x0, y0, x1, y0),
+            rule(x0, y1, x1, y1),
+        ]
+    }
+
+    fn text(body: &str, x0: f32, y0: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0,
+                x1: x0 + 8.0 * body.chars().count() as f32,
+                y1: y0 + 8.0,
+            },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    /// 横に並んだ二重線の囲みの間の溝を、ページの段の区切りにする（同じ高さの左右の囲みの
+    /// 行を 1 行に混ぜない）。
+    #[test]
+    fn gutter_between_side_by_side_frames_is_a_column_edge() {
+        let mut graphics = Vec::new();
+        for (x0, x1) in [(47.0, 209.0), (216.6, 378.6)] {
+            for (y0, y1) in [
+                (54.0, 228.0),
+                (238.0, 412.0),
+                (422.0, 596.0),
+                (606.0, 780.0),
+            ] {
+                graphics.extend(rectangle(x0, y0, x1, y1));
+                graphics.extend(rectangle(x0 + 2.0, y0 + 2.0, x1 - 2.0, y1 - 2.0));
+            }
+        }
+        let mut texts = Vec::new();
+        for top in [760.0, 576.0, 392.0, 208.0] {
+            for line in 0..5 {
+                let y = top - 12.0 * line as f32;
+                texts.push(text("左の公告の行", 60.0, y));
+                texts.push(text("右の公告の行", 230.0, y));
+            }
+        }
+        let parsed = ParsedDocument {
+            quality: Default::default(),
+            path: "frames.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: vec![jade_pdf2docx_parser::ParsedPage {
+                page_number: 0,
+                width: 595.0,
+                height: 842.0,
+                rotation: 0,
+            }],
+            graphics,
+            fills: Vec::new(),
+            text_elements: texts,
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        };
+        let edges = column_band_edges(&parsed, 0, &[]);
+        assert_eq!(edges.len(), 1, "{edges:?}");
+        assert!(edges[0] > 209.0 && edges[0] < 216.6, "{edges:?}");
+    }
+}
