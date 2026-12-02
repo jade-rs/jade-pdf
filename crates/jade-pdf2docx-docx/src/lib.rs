@@ -926,7 +926,23 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{E712}', "□"),
     ('\u{E61C}', "－"),
     ('\u{E68C}', "㎠"),
+    ('\u{E68D}', "㎡"),
     ('\u{E690}', "㎥"),
+    // 欄の見出しの括弧付きの英字（原本の字形で確かめた）。
+    ('\u{E94F}', "(A)"),
+    ('\u{E950}', "(B)"),
+    ('\u{E951}', "(C)"),
+    // 数式の斜体のギリシア文字（ρair など）。
+    ('\u{E254}', "ρ"),
+    // 2 行にわたる大きな括弧の四隅の、別の大きさの組（左上・左下・右上・右下）。
+    ('\u{EAE9}', "（"),
+    ('\u{EAEA}', ""),
+    ('\u{EAEB}', ""),
+    ('\u{EAEC}', "）"),
+    // 横に引き伸ばした波括弧の部品と、点線を字で組んだもの。
+    ('\u{EA55}', ""),
+    ('\u{EA56}', ""),
+    ('\u{EA0F}', ""),
     ('\u{E467}', "辻"),
     ('\u{E469}', "鄭"),
     // kanpo-parser が字形（CFF）で確かめた引用符。
@@ -957,19 +973,50 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{EB36}', ""),
 ];
 
-/// 丸囲みの 2 桁の番号を左右の字で重ねて組んだもの（左の「2」の丸の半分, 右の 1〜7 の先頭）。
-/// kanpo-parser が㉑を、原本の字形で㉖・㉗を確かめ、その間も連番で並ぶ。
-const DYNAFONT_CIRCLED_TWENTIES: (char, u32, u32) = ('\u{EAD6}', 0xEADF, 7);
+/// 丸囲みの 2 桁の番号を左右の字で重ねて組んだものの、左の十の位の字（2〜4）。
+/// kanpo-parser が㉑を、原本の字形で㉖・㉗・㉜・㊵・㊻を確かめた。
+fn circled_tens(ch: char) -> Option<u32> {
+    match ch {
+        '\u{EAD6}' => Some(2),
+        '\u{EAD7}' => Some(3),
+        '\u{EAD8}' => Some(4),
+        _ => None,
+    }
+}
+
+/// 重ねて組んだ丸囲みの番号の、右の一の位の字（EADF〜EAE7 が 1〜9、EAE8 が 0）。
+fn circled_unit(ch: char) -> Option<u32> {
+    match ch as u32 {
+        code @ 0xEADF..=0xEAE7 => Some(code - 0xEADF + 1),
+        0xEAE8 => Some(0),
+        _ => None,
+    }
+}
+
+/// 丸囲みの番号 20〜49 の字。
+fn circled_number(number: u32) -> Option<char> {
+    match number {
+        20 => Some('⑳'),
+        21..=35 => char::from_u32(0x3251 + number - 21),
+        36..=50 => char::from_u32(0x32B1 + number - 36),
+        _ => None,
+    }
+}
 
 /// 丸囲みの 2 桁の番号の左右の字が別の文字片で重なるとき（右の字だけの文字片が、左の字で
 /// 終わる文字片と同じ所で終わる）、左の文字片へ右の字を寄せる（[`join_circled_twenties`] で
 /// 1 字にする）。
 fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
-    let (left, start, count) = DYNAFONT_CIRCLED_TWENTIES;
     let mut taken = vec![false; parsed.text_elements.len()];
     for index in 0..parsed.text_elements.len() {
         let base = &parsed.text_elements[index];
-        if !base.text.trim_end().ends_with(left) {
+        if !base
+            .text
+            .trim_end()
+            .chars()
+            .last()
+            .is_some_and(|ch| circled_tens(ch).is_some())
+        {
             continue;
         }
         let a = normalized_bounds(base.bounds);
@@ -986,7 +1033,7 @@ fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
                 other != index
                     && !taken[other]
                     && text.page == base.page
-                    && (start..start + count).contains(&(ch as u32))
+                    && circled_unit(ch).is_some()
                     && (a.x1 - b.x1).abs() <= 1.0
                     && (a.y0 - b.y0).abs() <= 1.0
                     && b.x0 >= a.x0 - 1.0
@@ -1006,16 +1053,14 @@ fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
     });
 }
 
-/// 重ねて組んだ丸囲みの 2 桁の番号（㉑〜㉗）を 1 字に戻す。
+/// 重ねて組んだ丸囲みの 2 桁の番号（⑳〜㊾）を 1 字に戻す。
 fn join_circled_twenties(text: &str) -> String {
-    let (left, start, count) = DYNAFONT_CIRCLED_TWENTIES;
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
-        if ch == left
-            && let Some(&next) = chars.peek()
-            && (start..start + count).contains(&(next as u32))
-            && let Some(circled) = char::from_u32(0x3251 + next as u32 - start)
+        if let Some(tens) = circled_tens(ch)
+            && let Some(unit) = chars.peek().copied().and_then(circled_unit)
+            && let Some(circled) = circled_number(tens * 10 + unit)
         {
             out.push(circled);
             chars.next();
@@ -1032,8 +1077,13 @@ const DYNAFONT_ORDINAL_RIGHT_HALVES: (u32, u32) = (0xEACB, 10);
 
 /// 連番で並ぶ DynaFont の項目記号（先頭の私用領域の符号位置, 対応する Unicode の先頭, 個数）。
 ///
-/// ⑴⑵⑶⑷ と ①② を目視で確認し、Unicode の連番と同じ順に並ぶことから範囲で対応させる。
-const DYNAFONT_PRIVATE_USE_RUNS: &[(u32, u32, u32)] = &[(0xE7B2, 0x2474, 20), (0xE7D1, 0x2460, 20)];
+/// ⑴〜⑽・⑪〜⑳・①〜⑩ が 10 字ずつ並ぶ（⑴⑵⑶⑷・⑪⑭⑳・①②④ を目視で確かめた。⑪ は
+/// kanpo-parser も確かめた。以前は ⑴ から 20 字とみなし、⑪〜⑳ を ⑾〜⒇ にしていた）。
+const DYNAFONT_PRIVATE_USE_RUNS: &[(u32, u32, u32)] = &[
+    (0xE7B2, 0x2474, 10),
+    (0xE7BC, 0x246A, 10),
+    (0xE7D1, 0x2460, 10),
+];
 
 /// 括弧付きのローマ数字（先頭の私用領域の符号位置, ローマ数字の先頭, 個数）。kanpo-parser が
 /// 原本の字形で確かめた（Ⅰ）〜（Ⅸ）・（ⅰ）〜（ⅹ）の範囲。
@@ -9054,6 +9104,10 @@ mod tests {
                     "支給額\u{EAD6}\u{EAE4}・\u{EAD6}\u{EADF}\u{E7A5}\u{EB31}\u{E7A4}",
                 ),
                 text("ABCDEF+DFHSMinchoRPro6N-W3", "8000㎏／\u{E690}"),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "Ｅ－\u{E7BF}－\u{EAD7}\u{EAE0}－\u{EAD8}\u{EAE8}－\u{EAD8}\u{EAE4}",
+                ),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -9079,6 +9133,7 @@ mod tests {
                 "金）",
                 "支給額㉖・㉑",
                 "8000㎏／㎥",
+                "Ｅ－⑭－㉜－㊵－㊻",
             ]
         );
     }
