@@ -13,7 +13,7 @@ struct Split {
 }
 
 /// 原本との対応が完全な罫線表だけを対象に、本文行を局所的に細分する。
-pub(super) fn refine(table: PositionedTable) -> PositionedTable {
+pub(super) fn refine(table: PositionedTable, parsed: &ParsedDocument) -> PositionedTable {
     if !table.nested_tables.is_empty()
         || !table.source_cell_runs.is_empty()
         || !table.native_cells.iter().any(|row| {
@@ -62,7 +62,7 @@ pub(super) fn refine(table: PositionedTable) -> PositionedTable {
             native,
             *height,
             table.plain_source_grid,
-            schedule && index == 2,
+            (schedule && index == 2).then_some(parsed),
         ) {
             rows.extend(split.rows);
             cells.extend(split.cells);
@@ -141,8 +141,9 @@ fn split(
     native: &[Option<Cell>],
     height: f32,
     plain_grid: bool,
-    schedule: bool,
+    schedule_source: Option<&ParsedDocument>,
 ) -> Option<Split> {
+    let schedule = schedule_source.is_some();
     let schedule_notes = if schedule {
         Some(schedule_note_rows(native)?)
     } else {
@@ -285,16 +286,30 @@ fn split(
                 Some((cell, source_index, cell.lines.get(source_index)?))
             });
             let cell = if let Some((original, source_index, line)) = source {
+                let mut line = line.clone();
+                let mut fitted_source_width =
+                    fitted_mixed_run_width(&line, original.left, original.right);
+                if column == 4
+                    && let Some(parsed) = schedule_source
+                    && let [run] = line.runs.as_mut_slice()
+                    && let Some(spacing) =
+                        release_schedule::remark_spacing(parsed, run, original.left, original.right)
+                {
+                    run.style.source_spacing = Some(spacing);
+                    fitted_source_width = None;
+                }
+                let single_line_runs = line.runs.clone();
+                model.text = line.text.clone();
                 let cell = Cell {
                     background: original.background,
                     left: original.left,
                     right: original.right,
                     top: edges[index],
                     bottom: edges[index + 1],
-                    lines: vec![line.clone()],
+                    lines: vec![line],
                     // 論理行の細分だけでは、原本の単一物理行の基線を証明しない。
                     single_source_baseline: None,
-                    single_line_runs: line.runs.clone(),
+                    single_line_runs,
                     fallback_runs: Vec::new(),
                     logical_row_right_anchor: Some(*anchors.as_ref()?.get(source_index)?),
                     source_tabs: original
@@ -307,17 +322,12 @@ fn split(
                                 alignment: tabs.alignment,
                             })
                         }),
-                    fitted_source_width: fitted_mixed_run_width(
-                        line,
-                        original.left,
-                        original.right,
-                    ),
+                    fitted_source_width,
                 };
                 // 本番と同じ容量・丸め規則を使い、検査で段落IDを生成しない。
                 if !line_spacings(&cell)?.all(|spacing| spacing.is_some()) {
                     return None;
                 }
-                model.text = line.text.clone();
                 Some(cell)
             } else {
                 model.underlined = false;

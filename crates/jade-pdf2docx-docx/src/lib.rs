@@ -4990,7 +4990,7 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
     source_cell_rule_widths::apply(parsed, &mut tables);
     let mut tables = tables
         .into_iter()
-        .map(native_table_text::refine_logical_rows)
+        .map(|table| native_table_text::refine_logical_rows(table, parsed))
         .collect::<Vec<_>>();
     tables.sort_by(|a, b| {
         a.page

@@ -1,6 +1,46 @@
 //! 調査月と公表日の四つの欄を、原本の実測文字と縦罫線から分離する。
 use super::*;
 
+/// 原本の単純cmapと実測前進幅で確認できる備考の小さい字詰めをWordへ渡す。
+pub(crate) fn remark_spacing(
+    parsed: &ParsedDocument,
+    run: &StructuredTextRun,
+    left: f32,
+    right: f32,
+) -> Option<i32> {
+    let style = &run.style;
+    if !run.text.starts_with('※')
+        || !style.font_embedded
+        || style.synthetic_separator
+        || style.placement.is_some()
+        || style.source_spacing.is_some()
+    {
+        return None;
+    }
+    let bounds = style.source_bounds?;
+    if bounds.x0 < left || bounds.x1 > right || bounds.x1 <= bounds.x0 {
+        return None;
+    }
+    let name = style.font_name.as_deref()?;
+    let font = parsed
+        .embedded_fonts
+        .iter()
+        .find(|font| font.font_name == name)?;
+    let glyph_gaps = run
+        .text
+        .chars()
+        .count()
+        .checked_sub(1)
+        .filter(|&gaps| gaps > 0)?;
+    let size = pdf_font_size_to_half_points(style.font_size)? as f64 * 0.5;
+    let nominal = source_cell_tab_stops::simple_advance(&font.bytes, &run.text)? * size;
+    let width = f64::from(bounds.x1) - f64::from(bounds.x0);
+    let spacing = ((width - nominal) * 20.0 / glyph_gaps as f64).round();
+    (-size * 2.0..=-1.0)
+        .contains(&spacing)
+        .then_some(spacing as i32)
+}
+
 /// 原本に公表予定の列名が揃うページだけで、欠けた交差罫線を検討する。
 pub(crate) fn has_source_heading(
     source: &native_table_text::TableTextSource<'_>,
