@@ -83,6 +83,7 @@ mod source_table_pagination_tests;
 #[cfg(test)]
 mod source_typography_tests;
 mod split_body_row_tabs;
+mod statement_tables;
 mod table_opening;
 mod text_grid_cell_styles;
 #[cfg(test)]
@@ -6745,12 +6746,16 @@ fn infer_positioned_tables_for_page(
     // 縦書きの正誤表は欄の境の短い罫線だけで引かれるので、罫線の表より先に探し、重なる罫線の表は使わない。
     let errata = errata_tables::infer(table_text.parsed, page);
     if errata.is_empty() {
-        return infer_ruled_and_text_tables_for_page(
-            table_text,
+        return with_statement_tables(
+            table_text.parsed,
             page,
-            graphic_tables,
-            dense_body_columns,
-            preserve_source_text,
+            infer_ruled_and_text_tables_for_page(
+                table_text,
+                page,
+                graphic_tables,
+                dense_body_columns,
+                preserve_source_text,
+            ),
         );
     }
     graphic_tables.retain(|table| {
@@ -6771,6 +6776,24 @@ fn infer_positioned_tables_for_page(
             .any(|errata| bounds_overlap_with_tolerance(errata.bounds, table.bounds, 0.0))
     });
     tables.extend(errata);
+    tables
+}
+
+/// 縦書きのページの罫線の無い財務諸表の要旨を、ほかの表と重ならない範囲で加える。
+fn with_statement_tables(
+    parsed: &ParsedDocument,
+    page: usize,
+    mut tables: Vec<PositionedTable>,
+) -> Vec<PositionedTable> {
+    let statements = statement_tables::infer(parsed, page)
+        .into_iter()
+        .filter(|statement| {
+            !tables
+                .iter()
+                .any(|table| bounds_overlap_with_tolerance(statement.bounds, table.bounds, 0.0))
+        })
+        .collect::<Vec<_>>();
+    tables.extend(statements);
     tables
 }
 
