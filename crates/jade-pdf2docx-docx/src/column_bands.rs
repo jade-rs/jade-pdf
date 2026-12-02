@@ -15,12 +15,12 @@ const RULE_CLUSTER_PT: f32 = 25.0;
 /// 区切りの両側に必要な文字片の数。
 const MIN_TEXTS_PER_SIDE: usize = 5;
 
-/// ページの段の区切りの x 座標（左から順）を返す。表の中の罫線は区切りにしない。
-pub(super) fn column_band_edges(
+/// 段の区切りになる縦罫線（枠の間の溝を含む）。表の中の罫線は区切りにしない。
+fn edge_rules(
     parsed: &ParsedDocument,
     page: usize,
     tables: &[PositionedTable],
-) -> Vec<f32> {
+) -> Vec<ParsedBounds> {
     let Some(parsed_page) = parsed
         .pages
         .iter()
@@ -29,7 +29,7 @@ pub(super) fn column_band_edges(
         return Vec::new();
     };
     let (width, height) = parsed_page_display_size_points(parsed_page);
-    let mut xs = parsed
+    parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
@@ -50,6 +50,29 @@ pub(super) fn column_band_edges(
                     && bounds.y1 > area.y0
             })
         })
+        .collect()
+}
+
+/// 段の区切りの縦罫線が通る高さの範囲（その外の行（柱など）は段で分けない）。
+pub(super) fn band_edge_extent(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Option<(f32, f32)> {
+    edge_rules(parsed, page, tables)
+        .iter()
+        .map(|bounds| (bounds.y0, bounds.y1))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// ページの段の区切りの x 座標（左から順）を返す。表の中の罫線は区切りにしない。
+pub(super) fn column_band_edges(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Vec<f32> {
+    let mut xs = edge_rules(parsed, page, tables)
+        .iter()
         .map(|bounds| bounds.x0)
         .collect::<Vec<_>>();
     xs.sort_by(f32::total_cmp);
@@ -147,8 +170,10 @@ const GUTTER_GAP_PT: (f32, f32) = (3.0, 15.0);
 const MIN_FRAME_EDGE_RATIO: f32 = 0.1;
 /// 枠の辺の端と横罫線の端を同じ角とみなす差（pt）。
 const CORNER_PT: f32 = 1.0;
+/// 上下に続く溝を同じ位置とみなす横の差（pt）。
+const GUTTER_SAME_X_PT: f32 = 2.0;
 /// 上下に続く溝を一つにまとめる、溝の端の間の空きの上限（pt。枠の行の間の空き）。
-const GUTTER_JOIN_PT: f32 = 20.0;
+const GUTTER_JOIN_PT: f32 = 30.0;
 
 /// 横に並んだ枠（官報の決算公告などの囲み）の間の溝を、縦の区切り（溝の中央の縦線）として
 /// 返す。
@@ -244,12 +269,42 @@ fn frame_gutters(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<Parse
             });
         }
     }
+    // 枠の辺そのもの（左右の辺。隣に枠の無い縦書きの公告などとの境）と、公告の間の縦の点線も、
+    // 両側に字があれば区切り。
+    for edge in &verticals {
+        let divider = parsed.graphics.iter().any(|graphic| {
+            graphic.page == page && graphic.dashed && normalized_bounds(graphic.bounds) == *edge
+        });
+        if !(divider || corners(edge, true) || corners(edge, false)) {
+            continue;
+        }
+        let in_rows = |text: &&ParsedBounds| {
+            let y = (text.y0 + text.y1) / 2.0;
+            y > edge.y0 && y < edge.y1
+        };
+        let left_side = texts
+            .iter()
+            .filter(in_rows)
+            .filter(|text| text.x1 <= edge.x0)
+            .count();
+        let right_side = texts
+            .iter()
+            .filter(in_rows)
+            .filter(|text| text.x0 >= edge.x0)
+            .count();
+        let crossed = texts.iter().any(|text| {
+            text.x0 < edge.x0 && text.x1 > edge.x0 && text.y1 > edge.y0 && text.y0 < edge.y1
+        });
+        if left_side >= MIN_TEXTS_PER_SIDE && right_side >= MIN_TEXTS_PER_SIDE && !crossed {
+            gutters.push(*edge);
+        }
+    }
     // 同じ位置で上下に続く溝をまとめる。
     gutters.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
     let mut joined: Vec<ParsedBounds> = Vec::new();
     for gutter in gutters {
         match joined.iter_mut().find(|other| {
-            (other.x0 - gutter.x0).abs() <= GUTTER_GAP_PT.1
+            (other.x0 - gutter.x0).abs() <= GUTTER_SAME_X_PT
                 && gutter.y0 <= other.y1 + GUTTER_JOIN_PT
                 && gutter.y1 >= other.y0 - GUTTER_JOIN_PT
         }) {

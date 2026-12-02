@@ -166,6 +166,7 @@ mod rule_glyphs;
 mod staged_output;
 mod table_cell_text;
 mod table_grid;
+mod vertical_blocks;
 mod vertical_forms;
 mod vertical_pages;
 #[cfg(not(target_arch = "wasm32"))]
@@ -448,12 +449,14 @@ fn convert_pdf_file_with_check(
     check(Stage::Parsed)?;
     rule_glyphs::convert_to_graphics(&mut parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     vertical_pages::rotate(&mut parsed);
+    vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed);
 
@@ -579,12 +582,14 @@ fn convert_pdf_bytes_with_check(
     check(Stage::Parsed)?;
     rule_glyphs::convert_to_graphics(&mut parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     vertical_pages::rotate(&mut parsed);
+    vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed);
     let positioned_tables =
@@ -4057,7 +4062,13 @@ fn text_lines_with_source_layout<'a>(
             }
             // 縦罫線で段を区切るページは、段をまたいで行をつながない。
             let band_edges = column_bands::column_band_edges(parsed, page, positioned_tables);
+            // 区切りの縦罫線が通らない高さの行（柱など）は段で分けない。
+            let band_extent = column_bands::band_edge_extent(parsed, page, positioned_tables);
             let text_band = |text: &ParsedTextElement| {
+                let y = (text.bounds.y0 + text.bounds.y1) / 2.0;
+                if band_extent.is_some_and(|(y0, y1)| y < y0 || y > y1) {
+                    return 0;
+                }
                 column_bands::band_of((text.bounds.x0 + text.bounds.x1) / 2.0, &band_edges)
             };
             let mut rows: Vec<Vec<&ParsedTextElement>> = Vec::new();
