@@ -1,6 +1,28 @@
 //! 調査月と公表日の四つの欄を、原本の実測文字と縦罫線から分離する。
 use super::*;
 
+/// 原本に公表予定の列名が揃うページだけで、欠けた交差罫線を検討する。
+pub(crate) fn has_source_heading(
+    source: &native_table_text::TableTextSource<'_>,
+    page: usize,
+) -> bool {
+    source.nonempty_texts(page).any(|owner| {
+        heading_text(&owner.text)
+            && source
+                .measured_fragments(owner)
+                .is_some_and(|parts| parts.len() >= 4)
+    })
+}
+
+/// 空白を挟んだ一つの原本文字列から、四つの列名を確認する。
+fn heading_text(text: &str) -> bool {
+    text.len() <= 72
+        && text
+            .chars()
+            .filter(|ch| !ch.is_whitespace())
+            .eq("調査月公表日調査月公表日".chars())
+}
+
 /// 同じ表の見出しで所属を確かめ、四つの日付欄と任意の備考欄を取り出す。
 pub(super) fn cells(
     source: &native_table_text::TableTextSource<'_>,
@@ -39,11 +61,7 @@ pub(super) fn cells(
     source
         .nonempty_texts(first.page)
         .any(|owner| {
-            owner
-                .text
-                .chars()
-                .filter(|ch| !ch.is_whitespace())
-                .eq("調査月公表日調査月公表日".chars())
+            heading_text(&owner.text)
                 && owner.baseline_y.and_then(|y| row_index_for_y(y, ys)) == Some(1)
                 && spacing
                     .measured_text_fragments(owner)

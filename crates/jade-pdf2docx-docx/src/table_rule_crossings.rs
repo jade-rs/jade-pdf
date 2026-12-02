@@ -15,10 +15,15 @@ struct Rule {
 }
 
 /// 原本の線はそのままにし、交差線が覆う区間だけを表の整数化前に補う。
-pub(super) fn add(lines: &mut Vec<ParsedGraphicElement>, page: usize) {
+pub(super) fn add(
+    lines: &mut Vec<ParsedGraphicElement>,
+    page: usize,
+    schedule_heading: impl FnOnce() -> bool,
+) {
     if !lines
         .iter()
         .any(|line| !line.dashed && line.stroke_width > 1.)
+        || !schedule_heading()
     {
         return;
     }
@@ -138,7 +143,9 @@ mod tests {
             line(40.2, 12., 40.2, 29.),
             line(60., 12., 60., 29.),
         ];
-        add(&mut original, 1);
+        add(&mut original, 1, || false);
+        assert_eq!(original.len(), 6);
+        add(&mut original, 1, || true);
         assert_eq!(original.len(), 7);
         assert_eq!(original[6], line(39.45, 20.8, 40.95, 20.8));
     }

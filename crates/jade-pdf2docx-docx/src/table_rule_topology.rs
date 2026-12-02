@@ -38,7 +38,11 @@ impl<'a> PageRules<'a> {
     }
 
     /// 元の垂直・水平罫線の交差で隙間が実際に埋まる辺も、表の幾何だけに渡す。
-    pub(super) fn projected_for_table(&self, page_number: usize) -> Vec<ParsedGraphicElement> {
+    pub(super) fn projected_for_table(
+        &self,
+        page_number: usize,
+        schedule_heading: impl FnOnce() -> bool,
+    ) -> Vec<ParsedGraphicElement> {
         let mut lines = if self.parsed.page_count <= 1 {
             original_rules(self.parsed)
                 .filter(|line| line.page == page_number)
@@ -47,7 +51,7 @@ impl<'a> PageRules<'a> {
         } else {
             self.rules(page_number).iter().copied().cloned().collect()
         };
-        crossings::add(&mut lines, page_number);
+        crossings::add(&mut lines, page_number, schedule_heading);
         merge(lines)
     }
 
