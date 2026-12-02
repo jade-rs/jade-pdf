@@ -104,11 +104,11 @@ pub(crate) fn split_across_boundaries(
         .map_or(0, |index| index + 1);
     // 字形の範囲（始め括弧の字形は字の枠の後ろ半分、終わり括弧は前半分にある）。
     let half_em_bracket = |index: usize, marks: &str| {
-        chars
-            .get(index)
-            .is_some_and(|ch| marks.contains(*ch))
-            .then_some(0.5 * em)
-            .unwrap_or(0.0)
+        if chars.get(index).is_some_and(|ch| marks.contains(*ch)) {
+            0.5 * em
+        } else {
+            0.0
+        }
     };
     let ink_start = edges[content_start] + half_em_bracket(content_start, "「『（［〔【｛〈《");
     let ink_end =
