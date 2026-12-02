@@ -1010,12 +1010,13 @@ fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
     let mut taken = vec![false; parsed.text_elements.len()];
     for index in 0..parsed.text_elements.len() {
         let base = &parsed.text_elements[index];
-        if !base
+        if base
             .text
             .trim_end()
             .chars()
             .last()
-            .is_some_and(|ch| circled_tens(ch).is_some())
+            .and_then(circled_tens)
+            .is_none()
         {
             continue;
         }
