@@ -68,6 +68,7 @@ mod long_text_lists;
 mod normal_weight_package;
 mod partially_ruled_amount_table;
 mod positioned_type1;
+mod record_tables;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
@@ -6503,6 +6504,18 @@ fn infer_positioned_tables_for_page(
     preserve_source_text: bool,
 ) -> Vec<PositionedTable> {
     let parsed = table_text.parsed;
+    // 縦書きのページの罫線の無い記録の表は、見出しを囲む 1 マスの枠のほかに罫線の表が無いときに探す。
+    if graphic_tables
+        .iter()
+        .all(|table| table.table.row_count() == 1 && table.table.col_count() == Some(1))
+    {
+        let records = record_tables::infer(parsed, page);
+        if !records.is_empty() {
+            let mut tables = attach_nested_positioned_tables(graphic_tables);
+            tables.extend(records);
+            return tables;
+        }
+    }
     if !graphic_tables.is_empty() {
         if let [graphic] = graphic_tables.as_slice()
             && graphic.docx_table.is_none()

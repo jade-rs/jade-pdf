@@ -18,7 +18,7 @@ use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
 /// 縦書きのページの印（回転角に足す。360 の倍数なので回転角としての意味は変えない）。
 /// 印の後ろに段の数 × 360 を足して、段の数も持たせる。
-const MARK: i32 = 3600;
+pub(crate) const MARK: i32 = 3600;
 /// 縦書きのページとみなす縦の行の字数の下限。
 const MIN_VERTICAL_CHARS: usize = 40;
 /// 縦の行・横の行とみなす文字片の縦横比。
