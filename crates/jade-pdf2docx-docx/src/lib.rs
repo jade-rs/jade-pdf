@@ -67,6 +67,7 @@ mod identifier_description_tables;
 mod layout_space;
 mod long_text_lists;
 mod normal_weight_package;
+mod notice_frames;
 mod partially_ruled_amount_table;
 mod positioned_type1;
 mod record_tables;
@@ -6675,6 +6676,8 @@ fn infer_positioned_tables_for_page(
     dense_body_columns: bool,
     preserve_source_text: bool,
 ) -> Vec<PositionedTable> {
+    // 字の無い小さな枠（字の飾りの細い長方形など）は表にしない。
+    graphic_tables.retain(|table| !is_tiny_empty_table(table));
     // 縦書きの正誤表は欄の境の短い罫線だけで引かれるので、罫線の表より先に探し、重なる罫線の表は使わない。
     let errata = errata_tables::infer(table_text.parsed, page);
     if errata.is_empty() {
@@ -6705,6 +6708,23 @@ fn infer_positioned_tables_for_page(
     });
     tables.extend(errata);
     tables
+}
+
+/// 字の無い表とみなして捨てる、表の幅か高さの上限（pt。字の 1 字分に満たない枠）。
+const TINY_EMPTY_TABLE_PT: f32 = 8.0;
+
+/// 字も子表も無い、幅か高さが字 1 字分に満たない表か。
+fn is_tiny_empty_table(table: &PositionedTable) -> bool {
+    let bounds = normalized_bounds(table.bounds);
+    table.nested_tables.is_empty()
+        && table
+            .table
+            .rows
+            .iter()
+            .flatten()
+            .all(|cell| cell.trim().is_empty())
+        && (bounds.x1 - bounds.x0 < TINY_EMPTY_TABLE_PT
+            || bounds.y1 - bounds.y0 < TINY_EMPTY_TABLE_PT)
 }
 
 /// 罫線の表と、罫線の無い表を文字の並びから探す。
