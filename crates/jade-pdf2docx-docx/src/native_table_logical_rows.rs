@@ -1,6 +1,9 @@
 //! 罫線のない本文帯の同期した表示行を、元の辺と文字位置を保つWord行へ分ける。
 use super::*;
 
+/// 高さで対応させるとき、同じ行の字とみなす上端の差（字の大きさに対する比）。
+const SAME_ROW_RATIO: f32 = 0.5;
+
 /// 名称と金額の行で、金額の行を分けた行の上端へそろえるずれの上限（pt）。
 const ITEM_ROW_NUDGE_PT: f32 = 1.0;
 
@@ -141,39 +144,42 @@ fn split(
         return None;
     }
     let first = occupied[0];
-    let count = occupied.iter().map(|cell| cell.lines.len()).max()?;
-    let minimum = occupied.iter().map(|cell| cell.lines.len()).min()?;
-    // 名称の列と数値だけの列が並ぶ行（貸借対照表の科目と金額など）は 2 行から分ける。
-    let least = if item_columns && count == minimum {
-        2
-    } else {
-        3
-    };
-    if minimum < least
-        || count - minimum > 1
-        || occupied.iter().any(|cell| {
-            cell.top != first.top
-                || cell.bottom != first.bottom
-                || (count != minimum
-                    && cell.lines.len() == count
-                    && structured_line_max_font_size(&cell.lines[0])
-                        >= structured_line_max_font_size(&cell.lines[1]) * 0.8)
-        })
+    let positions = row
+        .iter()
+        .enumerate()
+        .filter(|(_, cell)| cell.vertical_merge.is_none() && !cell.text.trim().is_empty())
+        .map(|(position, _)| position)
+        .collect::<Vec<_>>();
+    if occupied
+        .iter()
+        .any(|cell| cell.top != first.top || cell.bottom != first.bottom)
     {
         return None;
     }
+    // 分けた行ごとの、各セルの表示行の番号。
+    let slots = indexed_slots(native, &positions, &occupied, item_columns).or_else(|| {
+        item_columns
+            .then(|| aligned_slots(native, &positions))
+            .flatten()
+    })?;
+    let count = slots.len();
+    let line_at = |position: usize, index: usize| {
+        let cell = native.get(position)?.as_ref()?;
+        cell.lines
+            .get(slots.get(index)?.get(position).copied().flatten()?)
+    };
     let mut edges = vec![first.top];
     // 分けた各行で、最も上にある字の上端（金額の行のずれをそろえる先）。
     let mut line_tops = Vec::with_capacity(count);
     for index in 0..count {
-        let top = occupied
+        let top = positions
             .iter()
-            .filter_map(|cell| line_at(cell, index, count).map(|line| line.top_y))
+            .filter_map(|&position| line_at(position, index).map(|line| line.top_y))
             .fold(f32::NEG_INFINITY, f32::max);
         if !top.is_finite()
-            || occupied
+            || positions
                 .iter()
-                .filter_map(|cell| line_at(cell, index, count))
+                .filter_map(|&position| line_at(position, index))
                 .any(|line| !line.top_y.is_finite() || top - line.top_y > TEXT_ROW_Y_TOLERANCE_PT)
         {
             return None;
@@ -216,7 +222,9 @@ fn split(
         used += row_height;
         let mut next_row = Vec::new();
         let mut next_cells = Vec::new();
-        for ((model, original), anchors) in row.iter().zip(native).zip(&anchors) {
+        for (position, ((model, original), anchors)) in
+            row.iter().zip(native).zip(&anchors).enumerate()
+        {
             if model.vertical_merge.is_some() {
                 let mut model = model.clone();
                 if index > 0 {
@@ -235,9 +243,7 @@ fn split(
                 borders.top &= index == 0;
                 borders.bottom &= index + 1 == count;
             }
-            let line = original
-                .as_ref()
-                .and_then(|cell| line_at(cell, index, count));
+            let line = line_at(position, index);
             // 字送りと字の大きさが同じ行では、金額の行が名称の行より 1pt 足らず下にずれていても
             // 同じ行の字（分けた行の上端にそろえる）。
             let nudged = line.filter(|_| item_columns).and_then(|line| {
@@ -250,7 +256,7 @@ fn split(
             let line = nudged.as_ref().or(line);
             let cell = if let Some(line) = line {
                 let original = original.as_ref()?;
-                let source_index = index.checked_sub(count.checked_sub(original.lines.len())?)?;
+                let source_index = slots[index][position]?;
                 let mut cell = Cell {
                     background: original.background,
                     left: original.left,
@@ -346,8 +352,88 @@ fn amount_token(text: &str) -> bool {
             == text.chars().filter(|ch| matches!(ch, ')' | '）')).count()
 }
 
-/// 単位行を持たない列を先頭の空セルで揃え、本文の各行を一度だけ参照する。
-fn line_at(cell: &Cell, index: usize, count: usize) -> Option<&StructuredTextLine> {
-    cell.lines
-        .get(index.checked_sub(count.checked_sub(cell.lines.len())?)?)
+/// 表示行の数がそろうセルを、行の順で対応させる（単位行を持たない列は先頭を空ける）。
+fn indexed_slots(
+    native: &[Option<Cell>],
+    positions: &[usize],
+    occupied: &[&Cell],
+    item_columns: bool,
+) -> Option<Vec<Vec<Option<usize>>>> {
+    let count = occupied.iter().map(|cell| cell.lines.len()).max()?;
+    let minimum = occupied.iter().map(|cell| cell.lines.len()).min()?;
+    // 名称の列と数値だけの列が並ぶ行（貸借対照表の科目と金額など）は 2 行から分ける。
+    let least = if item_columns && count == minimum {
+        2
+    } else {
+        3
+    };
+    if minimum < least
+        || count - minimum > 1
+        || occupied.iter().any(|cell| {
+            count != minimum
+                && cell.lines.len() == count
+                && structured_line_max_font_size(&cell.lines[0])
+                    >= structured_line_max_font_size(&cell.lines[1]) * 0.8
+        })
+    {
+        return None;
+    }
+    Some(
+        (0..count)
+            .map(|index| {
+                (0..native.len())
+                    .map(|position| {
+                        let cell = native[position].as_ref()?;
+                        if !positions.contains(&position) {
+                            return None;
+                        }
+                        index.checked_sub(count.checked_sub(cell.lines.len())?)
+                    })
+                    .collect()
+            })
+            .collect(),
+    )
+}
+
+/// 名称と金額の行で、表示行の数がそろわないセル（左右に並べた資産と負債の欄など）を、表示行
+/// の高さで対応させる。同じ高さに同じセルの行が二つある行や、金額の無い行（折り返した本文）が
+/// あれば分けない。
+fn aligned_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<Option<usize>>>> {
+    let mut lines = positions
+        .iter()
+        .flat_map(|&position| {
+            native[position].iter().flat_map(move |cell| {
+                cell.lines
+                    .iter()
+                    .enumerate()
+                    .map(move |(index, line)| (position, index, line))
+            })
+        })
+        .collect::<Vec<_>>();
+    lines.sort_by(|a, b| b.2.top_y.total_cmp(&a.2.top_y));
+    let mut rows: Vec<(f32, Vec<Option<usize>>)> = Vec::new();
+    for (position, index, line) in lines {
+        let size = structured_line_max_font_size(line);
+        match rows.last_mut() {
+            Some((top, slots)) if *top - line.top_y <= SAME_ROW_RATIO * size => {
+                if slots[position].replace(index).is_some() {
+                    return None;
+                }
+            }
+            _ => {
+                let mut slots = vec![None; native.len()];
+                slots[position] = Some(index);
+                rows.push((line.top_y, slots));
+            }
+        }
+    }
+    // どの行にも金額の字がある（折り返した本文の続きの行は、金額の無い行になる）。
+    let has_amount = |slots: &[Option<usize>]| {
+        slots.iter().enumerate().any(|(position, slot)| {
+            slot.and_then(|index| native[position].as_ref()?.lines.get(index))
+                .is_some_and(|line| amount_token(&line.text))
+        })
+    };
+    (rows.len() >= 2 && rows.iter().all(|(_, slots)| has_amount(slots)))
+        .then(|| rows.into_iter().map(|(_, slots)| slots).collect())
 }
