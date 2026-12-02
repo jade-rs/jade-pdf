@@ -799,8 +799,8 @@ fn join_line_fragments(
                     && (center - base.bounds.y0).min(base.bounds.y1 - center) >= -0.1 * size
                     && candidate.bounds.y1 - candidate.bounds.y0
                         <= base.bounds.y1 - base.bounds.y0 + 0.3 * size
-                    // 約物の枠は前の字の枠に重なることがある
-                    && candidate.bounds.x0 >= base.bounds.x1 - 0.5 * size
+                    // 約物や縦書きの長音記号の枠は、前の字の枠に重なることがある
+                    && candidate.bounds.x0 >= base.bounds.x1 - 0.75 * size
                     && candidate.bounds.x1 > base.bounds.x1
                     && nearest_tier(tiers, candidate.bounds.x0, candidate.bounds.x1)
                         == nearest_tier(tiers, base.bounds.x0, base.bounds.x1)
@@ -1149,6 +1149,7 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
         {
             shift(&mut image.bounds);
         }
+        close_cut_tables(parsed, page, display_width, count);
         if let Some(parsed_page) = parsed
             .pages
             .iter_mut()
@@ -1159,6 +1160,128 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
             parsed_page.rotation = MARK + 360 * i32::try_from(count).unwrap_or(1);
         }
     }
+}
+
+/// 段の境で終わる罫線とみなす距離（pt）。
+const TIER_CUT_TOLERANCE_PT: f32 = 1.5;
+
+/// 段の高さに対するこの割合以上の縦罫線は、表ではなくページの枠とみなす。
+const FRAME_RULE_TIER_RATIO: f32 = 0.85;
+
+/// 段の境やページの下端で切れた表（新旧対照表など）の切り口に、表の幅の罫線を引いて閉じる。
+///
+/// 原本で段やページをまたぐ表は、切れた側の罫線が無いまま終わる。同じ表の縦罫線（その間を
+/// 渡る横罫線でつながるもの）が 2 本以上同じ高さで終わり、そこに横罫線が無く、表の幅の中で
+/// それより先（段の中）に字が無いときは、その高さで閉じる（閉じないと罫線の表として扱えず、
+/// 左右の欄の行が 1 行に混ざる）。段の高さのほとんどにわたる罫線（ページの枠）は扱わない。
+fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, count: usize) {
+    let rules = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page && !graphic.dashed)
+        .map(|graphic| (normalized_bounds(graphic.bounds), graphic.stroke_width))
+        .collect::<Vec<_>>();
+    let horizontal = |bounds: &ParsedBounds| bounds.y1 - bounds.y0 <= 0.5;
+    let verticals = rules
+        .iter()
+        .filter(|(bounds, _)| {
+            let length = bounds.y1 - bounds.y0;
+            bounds.x1 - bounds.x0 <= 0.5
+                && length > TIER_CUT_TOLERANCE_PT
+                && length < FRAME_RULE_TIER_RATIO * tier_height
+        })
+        .collect::<Vec<_>>();
+    let tier_range = |y: f32| {
+        let tier = ((y / tier_height).floor().max(0.0) as usize).min(count.max(1) - 1);
+        (tier as f32 * tier_height, (tier + 1) as f32 * tier_height)
+    };
+    let texts = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page && char_count(text) > 0)
+        .map(|text| normalized_bounds(text.bounds))
+        .collect::<Vec<_>>();
+    let mut cuts = verticals
+        .iter()
+        .flat_map(|(bounds, _)| [(bounds.y0, true), (bounds.y1, false)])
+        .collect::<Vec<_>>();
+    cuts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+    cuts.dedup_by(|a, b| a.1 == b.1 && (a.0 - b.0).abs() <= TIER_CUT_TOLERANCE_PT);
+    let mut closings = Vec::<ParsedGraphicElement>::new();
+    for (cut, bottom) in cuts {
+        let (tier_low, tier_high) = tier_range(if bottom { cut + 0.5 } else { cut - 0.5 });
+        let mut ends = verticals
+            .iter()
+            .filter(|(bounds, _)| {
+                (if bottom { bounds.y0 } else { bounds.y1 } - cut).abs() <= TIER_CUT_TOLERANCE_PT
+            })
+            .collect::<Vec<_>>();
+        ends.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+        // 同じ表の縦罫線は、両方の範囲の中で間を渡る横罫線（見出しの行の罫線など）でつながる。
+        let mut groups: Vec<Vec<&&(ParsedBounds, f32)>> = Vec::new();
+        for end in &ends {
+            let joined = groups
+                .last()
+                .and_then(|group| group.last())
+                .is_some_and(|last| {
+                    let (low, high) = (
+                        last.0.y0.max(end.0.y0) - TIER_CUT_TOLERANCE_PT,
+                        last.0.y1.min(end.0.y1) + TIER_CUT_TOLERANCE_PT,
+                    );
+                    rules.iter().any(|(bounds, _)| {
+                        horizontal(bounds)
+                            && bounds.y0 >= low
+                            && bounds.y0 <= high
+                            && bounds.x0 <= last.0.x0 + TIER_CUT_TOLERANCE_PT
+                            && bounds.x1 >= end.0.x0 - TIER_CUT_TOLERANCE_PT
+                    })
+                });
+            match groups.last_mut() {
+                Some(group) if joined => group.push(end),
+                _ => groups.push(vec![end]),
+            }
+        }
+        for group in groups.into_iter().filter(|group| group.len() >= 2) {
+            let x0 = group[0].0.x0;
+            let x1 = group[group.len() - 1].0.x1;
+            let closed = rules
+                .iter()
+                .map(|(bounds, _)| bounds)
+                .chain(closings.iter().map(|closing| &closing.bounds))
+                .any(|bounds| {
+                    horizontal(bounds)
+                        && (bounds.y0 - cut).abs() <= TIER_CUT_TOLERANCE_PT
+                        && bounds.x0 <= x0 + TIER_CUT_TOLERANCE_PT
+                        && bounds.x1 >= x1 - TIER_CUT_TOLERANCE_PT
+                });
+            // 表の幅の中で切り口より先（同じ段の中）に字があれば、切れた表ではない。
+            let beyond = texts.iter().any(|text| {
+                let x = (text.x0 + text.x1) / 2.0;
+                let y = (text.y0 + text.y1) / 2.0;
+                x > x0
+                    && x < x1
+                    && if bottom {
+                        y < cut && y > tier_low
+                    } else {
+                        y > cut && y < tier_high
+                    }
+            });
+            if !closed && !beyond {
+                closings.push(ParsedGraphicElement {
+                    page,
+                    bounds: ParsedBounds {
+                        x0,
+                        y0: cut,
+                        x1,
+                        y1: cut,
+                    },
+                    stroke_width: group.iter().map(|(_, width)| *width).fold(0.0, f32::max),
+                    dashed: false,
+                });
+            }
+        }
+    }
+    parsed.graphics.extend(closings);
 }
 
 /// 縦書きのページの段の左右の範囲（回した座標、pt）。段に積んだ高さから求める。
@@ -1444,6 +1567,77 @@ mod tests {
         assert_eq!((right.x0, right.x1), (62.0, 442.0));
         // 右の縦の行は上の横の行になる。
         assert!(right.y0 > left.y1);
+    }
+
+    /// 縦書きの長音記号だけの文字片は、字の枠が前の字に重なっても同じ行につなぐ。
+    #[test]
+    fn vertical_long_vowel_fragment_joins_its_line() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text(body, 452.0, 400.0, 460.0, 780.0),
+            text(body, 440.0, 400.0, 448.0, 780.0),
+            text("）の場合において、スル", 141.5, 531.5, 149.2, 614.7),
+            text("ー", 141.5, 523.4, 146.2, 530.2),
+            text("プットがその最大値の九", 141.5, 435.4, 149.4, 522.8),
+            // 隣の行から測る字送り（8.12pt）。
+            text("受信設備の特性を定める", 153.7, 531.5, 161.3, 620.82),
+        ]);
+        rotate(&mut parsed);
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .any(|text| text.text == "）の場合において、スループットがその最大値の九"),
+            "{:?}",
+            parsed
+                .text_elements
+                .iter()
+                .map(|text| text.text.as_str())
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// 段の境で切れた表は、上の段の下端と下の段の上端を閉じる。段を区切る 1 本の罫線と、
+    /// 先に字が続く開いた枠は閉じない。
+    #[test]
+    fn tables_cut_at_a_tier_break_are_closed() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(vec![text("本文の続き", 940.0, 40.0, 960.0, 80.0)]);
+        parsed.graphics = vec![
+            // 上の段の表（上端と見出しの行の罫線はあり、下端が段の境 595 で切れる）
+            rule(69.5, 595.0, 69.5, 1000.5),
+            rule(241.0, 595.0, 241.0, 1000.5),
+            rule(412.5, 595.0, 412.5, 1000.5),
+            rule(69.5, 1000.5, 412.5, 1000.5),
+            rule(69.5, 981.4, 412.5, 981.4),
+            // 下の段の続き（下端はあり、上端が段の境で切れる）
+            rule(437.5, 484.0, 437.5, 595.0),
+            rule(780.5, 484.0, 780.5, 595.0),
+            rule(437.5, 484.0, 780.5, 484.0),
+            // 段の境で終わる 1 本だけの罫線
+            rule(900.0, 595.0, 900.0, 700.0),
+            // 下が開いた枠の下に字が続く
+            rule(920.0, 100.0, 920.0, 300.0),
+            rule(1000.0, 100.0, 1000.0, 300.0),
+            rule(920.0, 300.0, 1000.0, 300.0),
+        ];
+        close_cut_tables(&mut parsed, 0, 595.0, 2);
+        let closings = parsed.graphics[12..]
+            .iter()
+            .map(|graphic| {
+                let b = graphic.bounds;
+                (b.x0, b.y0, b.x1, b.y1)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            closings,
+            vec![(437.5, 595.0, 780.5, 595.0), (69.5, 595.0, 412.5, 595.0)]
+        );
     }
 
     /// 上下の段は、上の段を先に読むよう上から下へ積み、段ごとの範囲を返す。

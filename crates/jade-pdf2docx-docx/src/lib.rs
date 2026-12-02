@@ -7346,8 +7346,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
         && xs.len() >= 2
         && ys.len() >= 2
         && !has_side_framed_rows
-        // 内側罫線が全行を分ける完成グリッドは、セル内の折返しアンカーで置き換えない。
-        && !(xs.len() > 2 && has_grid_lines(&page_graphics, &xs, &ys))
+        // 内側罫線が全行を分ける完成グリッドや、横に結合した行（備考の行など）のほかは内側罫線で
+        // 分かれるグリッドは、セル内の折返しアンカーで置き換えない。
+        && !(xs.len() > 2
+            && (has_grid_lines(&page_graphics, &xs, &ys)
+                || has_relaxed_span_grid_lines(page_graphics, &xs, &ys)))
         && let Some(augmented_xs) = augment_xs_from_text_columns(table_text, page, &xs, &ys)
     {
         text_augmented_columns = augmented_xs != xs;
