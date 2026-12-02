@@ -9,6 +9,10 @@ use super::*;
 
 /// 表とみなす金額のある行の数の下限。
 const MIN_ROWS: usize = 4;
+/// 前の段から続く表の頭に置ける区分の名前の行の数。
+const MAX_LEAD_LABELS: usize = 2;
+/// 段の境で切れた表の、段ごとの金額のある行の数の下限。
+const MIN_CUT_ROWS: usize = 2;
 /// 金額の右端がそろうとみなす差（字の大きさに対する比）。
 const RIGHT_EDGE_RATIO: f32 = 1.0;
 /// 科目と金額の間の空きの下限（字の大きさに対する比）。
@@ -77,26 +81,44 @@ pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Vec<PositionedTable
         }
     }
     let mut out = Vec::new();
+    // 前の段の終わりまで続いた表（段の境で続く表は、次の段の頭から題なしで続く）。
+    let mut continued = false;
     for glyphs in tiers.into_values() {
         let lines = lines(glyphs);
         let mut index = 0;
+        let mut reached_end = false;
         while index < lines.len() {
-            match table_at(page, &lines, index) {
+            match table_at(page, &lines, index, continued && index == 0) {
                 Some((table, end)) => {
                     out.push(table);
+                    reached_end = end == lines.len();
                     index = end;
                 }
                 None => index += 1,
             }
         }
+        continued = reached_end;
     }
     out
 }
 
 /// `start` の行から始まる科目と金額の行の並び（金額のある行から始まる）を表にする。
-fn table_at(page: usize, lines: &[Line], start: usize) -> Option<(PositionedTable, usize)> {
+fn table_at(
+    page: usize,
+    lines: &[Line],
+    start: usize,
+    continued: bool,
+) -> Option<(PositionedTable, usize)> {
     let (_, first_amount) = split(&lines[start]);
-    let right = first_amount.last()?.x1;
+    let right = match first_amount.last() {
+        Some(last) => last.x1,
+        // 前の段から続く表は、区分の名前の行から始まることがある。
+        None if continued => lines
+            .iter()
+            .take(MAX_LEAD_LABELS + 1)
+            .find_map(|line| split(line).1.last().map(|glyph| glyph.x1))?,
+        None => return None,
+    };
     let size = lines[start].size;
     // 表の前の区分の名前の行（「資産の部」）も表に入れる。
     let mut begin = start;
@@ -151,17 +173,21 @@ fn table_at(page: usize, lines: &[Line], start: usize) -> Option<(PositionedTabl
         rows.pop();
         end -= 1;
     }
-    if amounts < MIN_ROWS {
-        return None;
-    }
-    // 財務諸表の要旨の題（「貸借対照表の要旨」「損益計算書」など）のすぐ後の並びだけ。
+    // 財務諸表の要旨の題（「貸借対照表の要旨」「損益計算書」など）のすぐ後の並びか、前の段から
+    // 続く並びだけ。段の境で切れた並びは短くてもよい。
     let titled = lines[begin.saturating_sub(TITLE_LINES)..begin]
         .iter()
         .any(|line| {
             let text = line.glyphs.iter().map(|glyph| glyph.ch).collect::<String>();
             STATEMENT_TITLES.iter().any(|title| text.contains(title))
         });
-    if !titled {
+    let continues = continued && begin == 0;
+    let least = if (titled && end == lines.len()) || continues {
+        MIN_CUT_ROWS
+    } else {
+        MIN_ROWS
+    };
+    if !(titled || continues) || amounts < least {
         return None;
     }
     let amount_left = lines[begin..end]
