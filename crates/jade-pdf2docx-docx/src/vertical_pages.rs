@@ -1156,6 +1156,9 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
     for (page, (display_width, display_height)) in pages {
         take_running_head(parsed, page, (display_width, display_height));
         take_captions(parsed, page);
+        // 横書きの囲み（決算公告の枠など）は回さずに、回した座標の同じ範囲へ戻す。
+        let upright = vertical_blocks::upright_boxes(parsed, page);
+        vertical_blocks::hide_upright(parsed, page, &upright);
         for text in parsed
             .text_elements
             .iter_mut()
@@ -1188,6 +1191,9 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
         collapse_horizontal_runs(parsed, page, &tiers);
         join_line_fragments(parsed, page, &tiers, &pitches);
         pad_row_gaps(parsed, page, &tiers, &pitches);
+        vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
+            rotate_bounds(bounds, display_height)
+        });
         let count = tiers.len().max(1);
         let shift = |bounds: &mut ParsedBounds| {
             let tier = nearest_tier(&tiers, bounds.x0, bounds.x1);
