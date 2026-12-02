@@ -926,6 +926,7 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{E712}', "□"),
     ('\u{E61C}', "－"),
     ('\u{E68C}', "㎠"),
+    ('\u{E690}', "㎥"),
     ('\u{E467}', "辻"),
     ('\u{E469}', "鄭"),
     // kanpo-parser が字形（CFF）で確かめた引用符。
@@ -9052,6 +9053,7 @@ mod tests {
                     "ABCDEF+DFHSMinchoRPro6N-W3",
                     "支給額\u{EAD6}\u{EAE4}・\u{EAD6}\u{EADF}\u{E7A5}\u{EB31}\u{E7A4}",
                 ),
+                text("ABCDEF+DFHSMinchoRPro6N-W3", "8000㎏／\u{E690}"),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -9076,6 +9078,7 @@ mod tests {
                 "（社員退職給付引当",
                 "金）",
                 "支給額㉖・㉑",
+                "8000㎏／㎥",
             ]
         );
     }
