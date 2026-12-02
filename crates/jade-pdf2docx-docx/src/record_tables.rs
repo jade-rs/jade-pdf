@@ -27,23 +27,23 @@ const MAX_LINE_GAP: f32 = 2.5;
 
 /// 位置を見積もった 1 字。
 #[derive(Clone)]
-struct Glyph {
-    ch: char,
-    x0: f32,
-    x1: f32,
-    y: f32,
-    top: f32,
-    bottom: f32,
-    size: f32,
+pub(super) struct Glyph {
+    pub(super) ch: char,
+    pub(super) x0: f32,
+    pub(super) x1: f32,
+    pub(super) y: f32,
+    pub(super) top: f32,
+    pub(super) bottom: f32,
+    pub(super) size: f32,
 }
 
 /// 同じ高さの字の並び。
-struct Line {
-    glyphs: Vec<Glyph>,
-    y: f32,
-    top: f32,
-    bottom: f32,
-    size: f32,
+pub(super) struct Line {
+    pub(super) glyphs: Vec<Glyph>,
+    pub(super) y: f32,
+    pub(super) top: f32,
+    pub(super) bottom: f32,
+    pub(super) size: f32,
 }
 
 /// 半角の字か（字の幅を全角の半分と見積もる）。
@@ -52,7 +52,7 @@ fn half_width(ch: char) -> bool {
 }
 
 /// 文字片の字ごとの位置を、字の幅の比で見積もる（空白も幅に数えるが字としては出さない）。
-fn glyphs(text: &ParsedTextElement) -> Vec<Glyph> {
+pub(super) fn glyphs(text: &ParsedTextElement) -> Vec<Glyph> {
     let bounds = normalized_bounds(text.bounds);
     let units = |ch: char| if half_width(ch) { 0.5 } else { 1.0 };
     let total = text.text.chars().map(units).sum::<f32>();
@@ -86,7 +86,7 @@ fn glyphs(text: &ParsedTextElement) -> Vec<Glyph> {
 }
 
 /// 字を高さでまとめ、上の行から並べる。
-fn lines(mut glyphs: Vec<Glyph>) -> Vec<Line> {
+pub(super) fn lines(mut glyphs: Vec<Glyph>) -> Vec<Line> {
     glyphs.sort_by(|a, b| b.y.total_cmp(&a.y));
     let mut out: Vec<Line> = Vec::new();
     for glyph in glyphs {

@@ -54,6 +54,7 @@ mod double_table_rules;
 mod embedded_face;
 #[cfg(test)]
 mod embedded_style_tests;
+mod errata_tables;
 mod glyph_metrics;
 mod graphic_table_cells;
 mod graphic_table_free_ends;
@@ -1411,6 +1412,12 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument) {
     if rules_by_page.is_empty() {
         return;
     }
+    let vertical = parsed
+        .pages
+        .iter()
+        .filter(|page| vertical_pages::is_vertical(page))
+        .map(|page| page.page_number)
+        .collect::<BTreeSet<_>>();
     let mut output = Vec::with_capacity(parsed.text_elements.len());
     for text in parsed.text_elements.drain(..) {
         let Some(rules) = rules_by_page.get(&text.page) else {
@@ -1435,7 +1442,11 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument) {
             text: text.text.clone(),
             font_size: text.font_size,
         };
-        for piece in table_cell_text::split_across_boundaries(&fragment, &crossing) {
+        for piece in table_cell_text::split_across_boundaries(
+            &fragment,
+            &crossing,
+            vertical.contains(&text.page),
+        ) {
             output.push(ParsedTextElement {
                 bounds: piece.bounds,
                 text: piece.text,
@@ -6658,6 +6669,46 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
 
 /// 罫線・反復列の選択を同じページ内だけで比較し、別ページの表を上書きしない。
 fn infer_positioned_tables_for_page(
+    table_text: &native_table_text::TableTextSource<'_>,
+    page: usize,
+    mut graphic_tables: Vec<PositionedTable>,
+    dense_body_columns: bool,
+    preserve_source_text: bool,
+) -> Vec<PositionedTable> {
+    // 縦書きの正誤表は欄の境の短い罫線だけで引かれるので、罫線の表より先に探し、重なる罫線の表は使わない。
+    let errata = errata_tables::infer(table_text.parsed, page);
+    if errata.is_empty() {
+        return infer_ruled_and_text_tables_for_page(
+            table_text,
+            page,
+            graphic_tables,
+            dense_body_columns,
+            preserve_source_text,
+        );
+    }
+    graphic_tables.retain(|table| {
+        !errata
+            .iter()
+            .any(|errata| bounds_overlap_with_tolerance(errata.bounds, table.bounds, 0.0))
+    });
+    let mut tables = infer_ruled_and_text_tables_for_page(
+        table_text,
+        page,
+        graphic_tables,
+        dense_body_columns,
+        preserve_source_text,
+    );
+    tables.retain(|table| {
+        !errata
+            .iter()
+            .any(|errata| bounds_overlap_with_tolerance(errata.bounds, table.bounds, 0.0))
+    });
+    tables.extend(errata);
+    tables
+}
+
+/// 罫線の表と、罫線の無い表を文字の並びから探す。
+fn infer_ruled_and_text_tables_for_page(
     table_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     graphic_tables: Vec<PositionedTable>,

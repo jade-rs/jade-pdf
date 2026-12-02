@@ -821,6 +821,13 @@ fn join_line_fragments(
                         && (candidate.font_size - base.font_size).abs() <= 0.25
                         && candidate.fill_color == base.fill_color
                         && candidate.bounds.x0 - base.bounds.x1 < JOIN_GAP_EM * pitches.near(base)
+                        // 表のマスの境の縦罫線を挟む文字片は別のマスの字。
+                        && !rule_between(
+                            parsed,
+                            page,
+                            (base.bounds.x1, candidate.bounds.x0),
+                            (base.bounds.y0, base.bounds.y1),
+                        )
                 });
             let Some(next) = next else {
                 break;
@@ -846,6 +853,27 @@ fn join_line_fragments(
         index += 1;
         keep
     });
+}
+
+/// 文字片の間 `(x0, x1)` を、行の高さ `(y0, y1)` で縦罫線（回した座標）が横切るか。
+fn rule_between(
+    parsed: &ParsedDocument,
+    page: usize,
+    (x0, x1): (f32, f32),
+    (y0, y1): (f32, f32),
+) -> bool {
+    parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .any(|bounds| {
+            bounds.x1 - bounds.x0 <= THIN_RULE_PT
+                && bounds.x0 > x0
+                && bounds.x1 < x1
+                && bounds.y0 <= y0
+                && bounds.y1 >= y1
+        })
 }
 
 /// 文字片の間 `(x0, x1)` の行の高さ `(y0, y1)` の範囲に、罫線・塗り・地紋があるか。
@@ -1161,6 +1189,9 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
         }
     }
 }
+
+/// 縦罫線とみなす太さの上限（pt）。
+const THIN_RULE_PT: f32 = 1.0;
 
 /// 段の境で終わる罫線とみなす距離（pt）。
 const TIER_CUT_TOLERANCE_PT: f32 = 1.5;
@@ -1625,6 +1656,58 @@ mod tests {
                 .map(|text| text.text.as_str())
                 .collect::<Vec<_>>()
         );
+    }
+
+    /// 表のマスの境の罫線を挟む同じ行の文字片はつながない（つなぐと別のマスの字が前のマスへ
+    /// 寄る）。罫線が無ければつなぐ。
+    #[test]
+    fn fragments_on_either_side_of_a_rule_stay_apart() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let fragments = || {
+            vec![
+                text(body, 452.0, 400.0, 460.0, 780.0),
+                text(body, 440.0, 400.0, 448.0, 780.0),
+                text("九上", 134.9, 600.0, 142.5, 617.6),
+                text("〃", 134.9, 591.0, 140.5, 595.6),
+                // 隣の行から測る字送り。
+                text("受信設備の特性を定める", 153.7, 531.5, 161.3, 620.82),
+            ]
+        };
+        let texts = |parsed: &ParsedDocument| {
+            parsed
+                .text_elements
+                .iter()
+                .map(|text| text.text.trim().to_string())
+                .collect::<Vec<_>>()
+        };
+        let mut joined = document(fragments());
+        rotate(&mut joined);
+        assert!(
+            texts(&joined).iter().any(|text| text.starts_with("九上〃")),
+            "{:?}",
+            texts(&joined)
+        );
+        let mut ruled = document(fragments());
+        ruled.graphics = vec![ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 125.2,
+                y0: 597.8,
+                x1: 170.6,
+                y1: 597.8,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        }];
+        rotate(&mut ruled);
+        let texts = texts(&ruled);
+        assert!(
+            texts
+                .iter()
+                .any(|text| text.starts_with("九上") && !text.contains('〃')),
+            "{texts:?}"
+        );
+        assert!(texts.iter().any(|text| text == "〃"), "{texts:?}");
     }
 
     /// 段の境で切れた表は、上の段の下端と下の段の上端を閉じる。段を区切る 1 本の罫線と、
