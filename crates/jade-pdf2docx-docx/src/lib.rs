@@ -901,6 +901,7 @@ fn build_structured_docx_with_image_payloads(
         true,
         use_source_sections.then_some(&mut vertical_pages),
         character_spacing,
+        |_| true,
     );
     let page_chrome = page_chrome::extract(parsed, &pages, character_spacing);
     let mut pages = page_chrome::remove(pages, &page_chrome);
@@ -2263,12 +2264,22 @@ fn text_lines_by_page_from_pdf_text_elements(
     parsed: &ParsedDocument,
     positioned_tables: &[PositionedTable],
 ) -> Vec<StructuredTextPage> {
+    text_lines_for_pages(parsed, positioned_tables, |_| true)
+}
+
+/// 段組の判定が必要なページだけに、通常previewと同じ読順を使う。
+fn text_lines_for_pages(
+    parsed: &ParsedDocument,
+    positioned_tables: &[PositionedTable],
+    include_page: impl Fn(usize) -> bool,
+) -> Vec<StructuredTextPage> {
     let mut pages = text_lines_with_source_layout(
         parsed,
         positioned_tables,
         false,
         None,
         &SourceCharacterSpacing::default(),
+        include_page,
     );
     let table_pages: BTreeSet<_> = positioned_tables.iter().map(|table| table.page).collect();
     for page in &mut pages {
@@ -2305,6 +2316,7 @@ fn text_lines_with_source_layout<'a>(
     recover_ruby: bool,
     mut vertical_pages: Option<&mut BTreeMap<usize, vertical_prose::Page<'a>>>,
     character_spacing: &SourceCharacterSpacing,
+    include_page: impl Fn(usize) -> bool,
 ) -> Vec<StructuredTextPage> {
     let space_family = layout_space::family(&parsed.embedded_fonts, &parsed.text_elements);
     let mut inputs_by_page = BTreeMap::<usize, BodyPageInputs<'_, '_>>::new();
@@ -2333,6 +2345,7 @@ fn text_lines_with_source_layout<'a>(
 
     inputs_by_page
         .into_iter()
+        .filter(|(page, _)| include_page(*page))
         .filter_map(|(page, inputs)| {
             let BodyPageInputs {
                 texts: page_texts,
@@ -4875,21 +4888,20 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
         .collect::<Vec<_>>();
     // 罫線のない原本の散文列は表へ昇格せず、従来の混在文書の段組条件も維持する。
     let has_graphic_tables = graphic_tables.iter().any(|(_, tables)| !tables.is_empty());
-    let body_column_pages = text_lines_by_page_from_pdf_text_elements(parsed, &[])
+    let needs_column_layout = |page| {
+        !has_graphic_tables
+            || graphic_tables
+                .binary_search_by_key(&page, |(number, _)| *number)
+                .map_or(true, |index| graphic_tables[index].1.is_empty())
+    };
+    let body_column_pages = text_lines_for_pages(parsed, &[], needs_column_layout)
         .into_iter()
         .filter(|page| {
-            !graphic_tables
-                .iter()
-                .any(|(number, tables)| *number == page.page && !tables.is_empty())
-                && ((page.column_rule_x.is_some()
-                    && detected_text_columns_for_page(parsed, page, &[]).is_some())
-                    || detected_text_columns_for_page(parsed, page, &[]).is_some_and(|layout| {
-                        layout.columns.len() > 2
-                            || source_prose_columns::has_distinct_dense_columns(
-                                parsed, page, 2, None,
-                            )
-                    })
-                    || (has_graphic_tables && has_dense_body_columns(parsed, page)))
+            detected_text_columns_for_page(parsed, page, &[]).is_some_and(|layout| {
+                page.column_rule_x.is_some()
+                    || layout.columns.len() > 2
+                    || source_prose_columns::has_distinct_dense_columns(parsed, page, 2, None)
+            }) || (has_graphic_tables && has_dense_body_columns(parsed, page))
         })
         .map(|page| page.page)
         .collect::<BTreeSet<_>>();
