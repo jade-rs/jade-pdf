@@ -181,6 +181,9 @@ fn occupied(columns: &[(f32, f32)], line: &Line) -> BTreeSet<usize> {
         .collect()
 }
 
+/// 段の終わりまで続いた表の欄の範囲・字の大きさ・記録の行の左端。
+type Carried = (Vec<(f32, f32)>, f32, f32);
+
 /// 縦書きのページの段ごとに、見出しのある罫線の無い記録の表を探す。
 pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Vec<PositionedTable> {
     let Some(source) = parsed
@@ -199,20 +202,50 @@ pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Vec<PositionedTable
                 .extend([glyph]);
         }
     }
-    tiers
-        .into_values()
-        .flat_map(|glyphs| tables_in_tier(parsed, page, lines(glyphs)))
-        .collect()
+    // 前の段の表の欄（段の境で続く記録は、見出しを繰り返さずに次の段の頭から続く）。
+    let mut carried: Option<Carried> = None;
+    let mut out = Vec::new();
+    for glyphs in tiers.into_values() {
+        let (tables, last) = tables_in_tier(page, lines(glyphs), carried.take());
+        out.extend(tables);
+        carried = last;
+    }
+    out
 }
-
-/// 1 段の行から記録の表を探す。
-fn tables_in_tier(parsed: &ParsedDocument, page: usize, lines: Vec<Line>) -> Vec<PositionedTable> {
+/// 1 段の行から記録の表を探し、段の終わりまで続く表があればその欄も返す。
+fn tables_in_tier(
+    page: usize,
+    lines: Vec<Line>,
+    carried: Option<Carried>,
+) -> (Vec<PositionedTable>, Option<Carried>) {
     let mut out = Vec::new();
     let mut start = 0;
     let mut floor = 0;
+    let mut last = None;
+    // 前の段から続く記録は、段の最初の行から前の段の欄で読む。段ごとに字の横の位置がずれる
+    // ので、欄は記録の行の左端でそろえる。
+    if let Some((columns, size, left)) = carried
+        && let Some(first) = lines.first().and_then(|line| line.glyphs.first())
+    {
+        let dx = first.x0 - left;
+        let columns = columns
+            .iter()
+            .map(|(x0, x1)| (x0 + dx, x1 + dx))
+            .collect::<Vec<_>>();
+        if let Some((table, end, left)) = records_table(page, &lines, &columns, size, Vec::new(), 0)
+        {
+            if end == lines.len() {
+                last = Some((columns, size, left));
+            }
+            out.push(table);
+            start = end;
+            floor = end;
+        }
+    }
     while start < lines.len() {
-        match table_at(parsed, page, &lines, start, floor) {
-            Some((table, end)) => {
+        match table_at(page, &lines, start, floor) {
+            Some((table, end, columns, size, left)) => {
+                last = (end == lines.len()).then_some((columns, size, left));
                 out.push(table);
                 start = end;
                 floor = end;
@@ -220,22 +253,16 @@ fn tables_in_tier(parsed: &ParsedDocument, page: usize, lines: Vec<Line>) -> Vec
             None => start += 1,
         }
     }
-    out
+    (out, last)
 }
 
 /// `start` の行から始まる見出しと記録の表と、表の次の行の番号を返す。
 fn table_at(
-    parsed: &ParsedDocument,
     page: usize,
     lines: &[Line],
     start: usize,
     floor: usize,
-) -> Option<(PositionedTable, usize)> {
-    let follows = |index: usize| {
-        index > 0
-            && lines[index - 1].bottom - lines[index].top
-                <= MAX_LINE_GAP * lines[index].size.max(lines[index - 1].size)
-    };
+) -> Option<(PositionedTable, usize, Vec<(f32, f32)>, f32, f32)> {
     // 見出し: 続けて並ぶ見出しの行（最初の行に欄の数だけ語がある）。
     if words(&lines[start]).len() < MIN_COLUMNS / 2 || !label_line(&lines[start]) {
         return None;
@@ -280,6 +307,26 @@ fn table_at(
     if wrapped * 2 < columns.len() {
         return None;
     }
+    let size = header.iter().map(|line| line.size).fold(0.0, f32::max);
+    let (table, end, left) = records_table(page, lines, &columns, size, header, header_end)?;
+    Some((table, end, columns, size, left))
+}
+
+/// 欄の範囲 `columns` で、`first` の行から記録を読んで表にする（`header` が空なら見出しの行は無い）。
+fn records_table(
+    page: usize,
+    lines: &[Line],
+    columns: &[(f32, f32)],
+    size: f32,
+    header: Vec<&Line>,
+    first: usize,
+) -> Option<(PositionedTable, usize, f32)> {
+    let follows = |index: usize| {
+        index > 0
+            && lines[index - 1].bottom - lines[index].top
+                <= MAX_LINE_GAP * lines[index].size.max(lines[index - 1].size)
+    };
+    let continued = header.is_empty();
     let boundaries = columns
         .windows(2)
         .map(|pair| (pair[0].1 + pair[1].0) / 2.0)
@@ -291,7 +338,6 @@ fn table_at(
             .filter(|&&x| line.glyphs.iter().any(|glyph| glyph.x0 < x && glyph.x1 > x))
             .count()
     };
-    let size = header.iter().map(|line| line.size).fold(0.0, f32::max);
     let left = columns[0].0 - size;
     let right = columns[columns.len() - 1].1 + size;
     // 記録の始まりの行は多くの欄に字があり、欄の値の間が空く（本文の行は字が続く）。
@@ -304,10 +350,10 @@ fn table_at(
         cells.len() + 1 >= columns.len() && gaps * 2 >= columns.len() - 1
     };
     // 記録: 多くの欄に字のある行から、次のそのような行の前まで。
-    let mut header_rows = header.clone();
+    let mut header_rows = header;
     let mut records: Vec<Vec<&Line>> = Vec::new();
-    let mut end = header_end;
-    while end < lines.len() && follows(end) {
+    let mut end = first;
+    while end < lines.len() && (end == first || follows(end)) {
         let line = &lines[end];
         // 欄の外（見出しの語の範囲から 2 字分より外）に字のある行で表は終わる。
         if line.glyphs.iter().any(|glyph| {
@@ -316,7 +362,7 @@ fn table_at(
         }) {
             break;
         }
-        let cells = occupied(&columns, line);
+        let cells = occupied(columns, line);
         if starts_record(line, &cells) {
             records.push(vec![line]);
         } else if !records.is_empty() && crossed(line) >= 2 {
@@ -324,6 +370,9 @@ fn table_at(
             break;
         } else if let Some(record) = records.last_mut() {
             record.push(line);
+        } else if continued {
+            // 前の段から続く記録は、段の最初の行から始まる。
+            return None;
         } else {
             // 最初の記録より前の行は見出しの続き（「（令和）」など）。
             header_rows.push(line);
@@ -350,7 +399,7 @@ fn table_at(
         let mut cells = vec![String::new(); columns.len()];
         for line in rows {
             for glyph in &line.glyphs {
-                cells[column_of(&columns, (glyph.x0 + glyph.x1) / 2.0)].push(glyph.ch);
+                cells[column_of(columns, (glyph.x0 + glyph.x1) / 2.0)].push(glyph.ch);
             }
         }
         cells
@@ -365,14 +414,18 @@ fn table_at(
     }
     // 字ごとに空けて組んだ見出し（「敷　地　の　幅　員」）を 1 字ずつの欄に分けていたら、欄の
     // 位置を取り違えている。
-    let header_cells = row_text(&header_rows);
-    if header_cells.iter().any(|cell| cell.chars().count() < 2) {
-        return None;
+    let mut rows = Vec::new();
+    if !continued {
+        let header_cells = row_text(&header_rows);
+        if header_cells.iter().any(|cell| cell.chars().count() < 2) {
+            return None;
+        }
+        rows.push(header_cells);
     }
-    let mut rows = vec![header_cells];
     rows.extend(record_rows);
     let top = header_rows
         .iter()
+        .chain(records.iter().flatten())
         .map(|line| line.top)
         .fold(f32::NEG_INFINITY, f32::max);
     let bottom = records
@@ -431,8 +484,13 @@ fn table_at(
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
     };
-    let _ = parsed;
-    Some((positioned, end))
+    // 記録の行の左端（次の段へ続くときに欄をそろえる）。
+    let record_left = records
+        .iter()
+        .filter_map(|record| record[0].glyphs.first())
+        .map(|glyph| glyph.x0)
+        .fold(f32::INFINITY, f32::min);
+    Some((positioned, end, record_left))
 }
 
 #[cfg(test)]
@@ -539,6 +597,70 @@ mod tests {
                 "一実",
                 "茨城県日立市会瀬町",
                 "八、四、九"
+            ]
+        );
+    }
+
+    /// 段の終わりまで続いた記録は、見出しを繰り返さない次の段の頭からも同じ欄で読む。
+    #[test]
+    fn records_continue_into_the_next_tier_without_a_header() {
+        let header = [
+            ("政治団体", 65.3, 100.0),
+            ("代表者", 117.3, 141.3),
+            ("会計責任", 161.2, 193.2),
+            ("主たる事務", 205.4, 245.4),
+            ("公職の種類", 253.4, 293.4),
+        ];
+        let header2 = [
+            ("の名称", 66.2, 90.2),
+            ("の氏名", 118.2, 142.2),
+            ("者の氏名", 161.2, 193.2),
+            ("所の所在地", 205.2, 245.2),
+            ("（第一号）", 253.4, 293.4),
+        ];
+        let record = |y: f32, name: &str| {
+            vec![
+                text(name, 61.3, y, 101.3),
+                text("西條昌良", 117.3, y, 149.3),
+                text("卯月秀一", 161.2, y, 193.2),
+                text("茨城県神栖", 205.5, y, 245.5),
+                text("衆議院議員", 253.2, y, 293.2),
+            ]
+        };
+        let mut texts = Vec::new();
+        for (body, x0, x1) in header {
+            texts.push(text(body, x0, 640.0, x1));
+        }
+        for (body, x0, x1) in header2 {
+            texts.push(text(body, x0, 632.0, x1));
+        }
+        // 上の段（595〜1190）の記録は段の下端まで、下の段（0〜595）の頭から続く。
+        for (index, y) in [620.0, 610.0, 600.0].into_iter().enumerate() {
+            texts.extend(record(y, ["甲党", "乙党", "丙党"][index]));
+        }
+        for (index, y) in [585.0, 575.0, 565.0].into_iter().enumerate() {
+            texts.extend(record(y, ["丁党", "戊党", "己党"][index]));
+        }
+        let mut parsed = document(texts);
+        parsed.pages[0].height = 1190.0;
+        parsed.pages[0].rotation = vertical_pages::MARK + 720;
+        let tables = infer(&parsed, 0);
+        let names = tables
+            .iter()
+            .map(|table| {
+                table
+                    .table
+                    .rows
+                    .iter()
+                    .map(|row| row[0].clone())
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            names,
+            vec![
+                vec!["政治団体の名称", "甲党", "乙党", "丙党"],
+                vec!["丁党", "戊党", "己党"],
             ]
         );
     }
