@@ -7339,7 +7339,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
     if let Some(top) = side_framed_top {
         ys.push(top);
     }
-    let has_side_framed_rows = open_edge_rows.is_some() || side_framed_top.is_some();
+    let cut_bottom = (side_framed_top.is_none() && open_edge_rows.is_none())
+        .then(|| page_cut_table_bottom(&xs, &ys, &vertical, &horizontal))
+        .flatten();
+    if let Some(bottom) = cut_bottom {
+        ys.insert(0, bottom);
+    }
+    let has_side_framed_rows =
+        open_edge_rows.is_some() || side_framed_top.is_some() || cut_bottom.is_some();
     let mut text_augmented_columns = false;
     if !horizontal_only
         && !unruled_labels
@@ -7897,6 +7904,54 @@ fn augment_ys_from_partial_horizontals(
     augmented.sort();
     augmented.dedup();
     augmented
+}
+
+/// ページの下端で切れた表（次のページへ続く新旧対照表など）の下端を返す。
+///
+/// 上端と各行の罫線は全幅にあり、すべての列の縦罫線が最下行の罫線より下の同じ高さまで
+/// 伸びて、そこに行罫線が無いときは、縦罫線の下端を表の下端とする（罫線は足さない）。
+fn page_cut_table_bottom(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+) -> Option<i32> {
+    if xs.len() < 3 || ys.len() < 2 {
+        return None;
+    }
+    let left = *xs.first()? as f32;
+    let right = *xs.last()? as f32;
+    let lowest_row = *ys.first()? as f32;
+    let top = *ys.last()? as f32;
+    let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
+    let full_width = |y: f32| {
+        horizontal.iter().any(|line| {
+            (line.y0 - y).abs() <= 1.
+                && (line.x0 - left).abs() <= tolerance
+                && (line.x1 - right).abs() <= tolerance
+        })
+    };
+    if !ys.iter().all(|&y| full_width(y as f32)) {
+        return None;
+    }
+    // 各列の縦罫線の、上端から最下行の罫線より下へ伸びる下端。
+    let bottoms = xs
+        .iter()
+        .map(|&x| {
+            vertical
+                .iter()
+                .filter(|line| {
+                    (line.x0 - x as f32).abs() <= 1.
+                        && (line.y1 - top).abs() <= tolerance
+                        && line.y0 < lowest_row - tolerance
+                })
+                .map(|line| line.y0)
+                .reduce(f32::min)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let bottom = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
+    (bottoms.iter().all(|y| (y - bottom).abs() <= 1.) && !full_width(bottom))
+        .then_some(bottom.round() as i32)
 }
 
 /// 左右の縦罫線が、幅の大半を覆う行罫線の上で同じ高さまで伸びる表の上端を返す。
@@ -8633,6 +8688,30 @@ fn is_vertical_line(bounds: &ParsedBounds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 次のページへ続く表は、そろった縦罫線の下端を表の下端とし、開いた枠や欠けた列では返さない。
+    #[test]
+    fn page_cut_table_bottom_follows_aligned_column_rules() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [70, 425, 781];
+        let ys = [457, 474];
+        let horizontal = [b(69.5, 456.9, 780.5, 456.9), b(69.5, 474.1, 780.5, 474.1)];
+        let vertical = [
+            b(69.5, 46.0, 69.5, 474.1),
+            b(425.0, 46.0, 425.0, 474.1),
+            b(780.5, 46.0, 780.5, 474.1),
+        ];
+        assert_eq!(
+            page_cut_table_bottom(&xs, &ys, &vertical, &horizontal),
+            Some(46)
+        );
+        // 下端に行罫線があれば閉じた表なので扱わない。
+        let closed = [horizontal[0], horizontal[1], b(69.5, 46.0, 780.5, 46.0)];
+        assert_eq!(page_cut_table_bottom(&xs, &ys, &vertical, &closed), None);
+        // 中の縦罫線が途中で終わる表は扱わない。
+        let short = [vertical[0], b(425.0, 300.0, 425.0, 474.1), vertical[2]];
+        assert_eq!(page_cut_table_bottom(&xs, &ys, &short, &horizontal), None);
+    }
 
     /// 数字に挟まれた小さな私用領域の点は小数点に戻し、離れた字はそのまま残す。
     #[test]
