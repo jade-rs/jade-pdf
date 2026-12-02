@@ -102,7 +102,19 @@ pub(crate) fn split_across_boundaries(
         .iter()
         .rposition(|ch| !ch.is_whitespace())
         .map_or(0, |index| index + 1);
+    // 字形の範囲（始め括弧の字形は字の枠の後ろ半分、終わり括弧は前半分にある）。
+    let half_em_bracket = |index: usize, marks: &str| {
+        chars
+            .get(index)
+            .is_some_and(|ch| marks.contains(*ch))
+            .then_some(0.5 * em)
+            .unwrap_or(0.0)
+    };
+    let ink_start = edges[content_start] + half_em_bracket(content_start, "「『（［〔【｛〈《");
+    let ink_end =
+        edges[content_end] - half_em_bracket(content_end.wrapping_sub(1), "」』）］〕】｝〉》");
     let mut cuts = Vec::new();
+    let mut kept_whole = false;
     for boundary in inside {
         let space = (0..chars.len())
             .filter(|index| chars[*index].is_whitespace())
@@ -114,9 +126,15 @@ pub(crate) fn split_across_boundaries(
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index);
-        // 全角の送りの文字片の両端の空白は字の間ではない。そこで分けると字の外接矩形が片方の
-        // 列に縮むので、分けずに元の位置のまま残す。
-        if even_pitch && space.is_some_and(|index| index < content_start || index >= content_end) {
+        // 全角の送りの文字片の両端の空白は字の間ではない。罫線が字の上を通るときにそこで分ける
+        // と字の外接矩形が片方の列に縮むので、分けずに元の位置のまま残す（罫線が両端の空白の
+        // 上を通るときは、これまでどおりその空白で分ける）。
+        if even_pitch
+            && space.is_some_and(|index| index < content_start || index >= content_end)
+            && ink_start + 0.5 * em < boundary
+            && boundary < ink_end - 0.5 * em
+        {
+            kept_whole = true;
             continue;
         }
         // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
@@ -136,6 +154,10 @@ pub(crate) fn split_across_boundaries(
         if !cuts.iter().any(|(existing, _)| *existing == cut) {
             cuts.push((cut, boundary));
         }
+    }
+    // 両端の空白で分けなかった文字片は、空白（原本の字の間の空き）ごとそのまま残す。
+    if kept_whole && cuts.is_empty() {
+        return vec![fragment.clone()];
     }
     cuts.sort_by_key(|(cut, _)| *cut);
     let mut pieces = Vec::new();
@@ -226,8 +248,7 @@ mod tests {
             font_size: 8.0,
         };
         let pieces = split_across_boundaries(&fragment, &[675.5], true);
-        assert_eq!(pieces.len(), 1);
-        assert!(pieces[0].bounds.x1 > 680.0, "{:?}", pieces[0].bounds);
+        assert_eq!(pieces, vec![fragment.clone()]);
         // 横書きの文字片はこれまでどおり空白で分ける。
         assert_eq!(
             split_across_boundaries(&fragment, &[675.5], false)[0]
