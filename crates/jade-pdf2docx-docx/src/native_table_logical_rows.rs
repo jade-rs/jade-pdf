@@ -18,7 +18,17 @@ struct Split {
 }
 
 /// 原本との対応が完全な罫線表だけを対象に、本文行を局所的に細分する。
-pub(super) fn refine(mut table: PositionedTable) -> PositionedTable {
+pub(super) fn refine(table: PositionedTable) -> PositionedTable {
+    refine_rows(table, false)
+}
+
+/// `items_only` なら、名称と金額の行だけを分ける（囲みの表の中の子表）。
+fn refine_rows(mut table: PositionedTable, items_only: bool) -> PositionedTable {
+    // 囲みの表の中の子表（公告の枠の中の貸借対照表など）は、名称と金額の行だけ分ける。
+    table.nested_tables = std::mem::take(&mut table.nested_tables)
+        .into_iter()
+        .map(|child| refine_rows(child, true))
+        .collect();
     if !table.nested_tables.is_empty()
         || !table.source_cell_runs.is_empty()
         || !table.native_cells.iter().any(|row| {
@@ -60,7 +70,7 @@ pub(super) fn refine(mut table: PositionedTable) -> PositionedTable {
         .zip(&table.native_cells)
         .zip(&table.row_heights_twips)
     {
-        if let Some(split) = split(row, native, *height, table.plain_source_grid) {
+        if let Some(split) = split(row, native, *height, table.plain_source_grid, items_only) {
             rows.extend(split.rows);
             cells.extend(split.cells);
             heights.extend(split.heights);
@@ -113,6 +123,7 @@ fn split(
     native: &[Option<Cell>],
     height: f32,
     plain_grid: bool,
+    items_only: bool,
 ) -> Option<Split> {
     if row.len() != native.len()
         || row.iter().any(|cell| {
@@ -140,7 +151,9 @@ fn split(
     }
     let item_columns = has_item_columns(&occupied);
     // 縦に結合したセルのある行は、名称と金額の行だけ分ける（折り返した本文の行は分けない）。
-    if (plain_grid || row.iter().any(|cell| cell.vertical_merge.is_some())) && !item_columns {
+    if (items_only || plain_grid || row.iter().any(|cell| cell.vertical_merge.is_some()))
+        && !item_columns
+    {
         return None;
     }
     let first = occupied[0];

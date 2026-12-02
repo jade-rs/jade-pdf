@@ -15,6 +15,21 @@ const CORNER_PT: f32 = 1.0;
 
 /// 罫線（整数に丸めて結合したもの）から、二重線の枠の辺を除く。
 pub(super) fn without_double_frames(rules: Vec<ParsedGraphicElement>) -> Vec<ParsedGraphicElement> {
+    without_frames(rules, false)
+}
+
+/// 縦書きのページでは、中に罫線（貸借対照表の表など）のある二重線の枠は表として残す（横書きの
+/// 囲みを周りの縦書きの行と混ぜないため）。中に罫線の無い枠（本文だけの公告）は外す。
+pub(super) fn without_plain_double_frames(
+    rules: Vec<ParsedGraphicElement>,
+) -> Vec<ParsedGraphicElement> {
+    without_frames(rules, true)
+}
+
+fn without_frames(
+    rules: Vec<ParsedGraphicElement>,
+    keep_enclosing: bool,
+) -> Vec<ParsedGraphicElement> {
     let rectangles = rectangles(&rules);
     let mut framed = BTreeSet::new();
     for (outer, outer_sides) in &rectangles {
@@ -29,6 +44,7 @@ pub(super) fn without_double_frames(rules: Vec<ParsedGraphicElement>) -> Vec<Par
                 .iter()
                 .all(|gap| *gap >= DOUBLE_GAP_PT.0 && *gap <= DOUBLE_GAP_PT.1)
                 && !touches_inside(&rules, inner, outer_sides, inner_sides)
+                && !(keep_enclosing && encloses_rules(&rules, inner, outer_sides, inner_sides))
             {
                 framed.extend(outer_sides.iter().chain(inner_sides).copied());
             }
@@ -64,6 +80,24 @@ fn touches_inside(
         } else {
             b.y0 > inner.y0 && b.y0 < inner.y1 && (near(b.x0, inner.x0) || near(b.x1, inner.x1))
         }
+    })
+}
+
+/// 枠の内側に（枠に接しない）罫線があるか。
+fn encloses_rules(
+    rules: &[ParsedGraphicElement],
+    inner: &ParsedBounds,
+    outer_sides: &[usize; 4],
+    inner_sides: &[usize; 4],
+) -> bool {
+    rules.iter().enumerate().any(|(index, rule)| {
+        let b = normalized_bounds(rule.bounds);
+        !outer_sides.contains(&index)
+            && !inner_sides.contains(&index)
+            && b.x0 > inner.x0
+            && b.x1 < inner.x1
+            && b.y0 > inner.y0
+            && b.y1 < inner.y1
     })
 }
 

@@ -28,12 +28,21 @@ impl<'a> PageRules<'a> {
 
     /// 指定ページだけを投影し、呼出側が変更できる罫線候補を返す。
     pub(super) fn projected(&self, page_number: usize) -> Vec<ParsedGraphicElement> {
-        // 公告の囲み（二重線の枠）は表の罫線にしない。
-        super::notice_frames::without_double_frames(if self.parsed.page_count <= 1 {
+        let rules = if self.parsed.page_count <= 1 {
             page(self.parsed, page_number)
         } else {
             merge(self.rules(page_number).iter().copied().cloned().collect())
-        })
+        };
+        // 公告の囲み（二重線の枠）は表の罫線にしない。縦書きのページの、表を囲む横書きの囲みは、
+        // 囲みを表にして周りの縦書きの行と混ぜない。
+        let vertical = self.parsed.pages.iter().any(|page| {
+            page.page_number == page_number && super::vertical_pages::is_vertical(page)
+        });
+        if vertical {
+            super::notice_frames::without_plain_double_frames(rules)
+        } else {
+            super::notice_frames::without_double_frames(rules)
+        }
     }
 
     /// Wordの左余白に使う、指定ページだけの罫線左端。
