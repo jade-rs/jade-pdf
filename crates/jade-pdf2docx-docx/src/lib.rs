@@ -946,7 +946,84 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{E7A3}', ""),
     ('\u{EB27}', ""),
     ('\u{EB2C}', ""),
+    // 引き伸ばした波括弧の上・下・中の部品（「年月日から／年月日まで」や 2 行の欄を束ねる）。
+    ('\u{E7A4}', ""),
+    ('\u{E7A5}', ""),
+    ('\u{E7A6}', ""),
+    ('\u{E7A7}', ""),
+    ('\u{EB24}', ""),
+    ('\u{EB31}', ""),
+    ('\u{EB36}', ""),
 ];
+
+/// 丸囲みの 2 桁の番号を左右の字で重ねて組んだもの（左の「2」の丸の半分, 右の 1〜7 の先頭）。
+/// kanpo-parser が㉑を、原本の字形で㉖・㉗を確かめ、その間も連番で並ぶ。
+const DYNAFONT_CIRCLED_TWENTIES: (char, u32, u32) = ('\u{EAD6}', 0xEADF, 7);
+
+/// 丸囲みの 2 桁の番号の左右の字が別の文字片で重なるとき（右の字だけの文字片が、左の字で
+/// 終わる文字片と同じ所で終わる）、左の文字片へ右の字を寄せる（[`join_circled_twenties`] で
+/// 1 字にする）。
+fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
+    let (left, start, count) = DYNAFONT_CIRCLED_TWENTIES;
+    let mut taken = vec![false; parsed.text_elements.len()];
+    for index in 0..parsed.text_elements.len() {
+        let base = &parsed.text_elements[index];
+        if !base.text.trim_end().ends_with(left) {
+            continue;
+        }
+        let a = normalized_bounds(base.bounds);
+        let partner = parsed
+            .text_elements
+            .iter()
+            .enumerate()
+            .position(|(other, text)| {
+                let b = normalized_bounds(text.bounds);
+                let mut chars = text.text.trim().chars();
+                let (Some(ch), None) = (chars.next(), chars.next()) else {
+                    return false;
+                };
+                other != index
+                    && !taken[other]
+                    && text.page == base.page
+                    && (start..start + count).contains(&(ch as u32))
+                    && (a.x1 - b.x1).abs() <= 1.0
+                    && (a.y0 - b.y0).abs() <= 1.0
+                    && b.x0 >= a.x0 - 1.0
+            });
+        if let Some(other) = partner {
+            taken[other] = true;
+            let ch = parsed.text_elements[other].text.trim().to_string();
+            let base = &mut parsed.text_elements[index];
+            base.text = format!("{}{}", base.text.trim_end(), ch);
+        }
+    }
+    let mut index = 0;
+    parsed.text_elements.retain(|_| {
+        let keep = !taken[index];
+        index += 1;
+        keep
+    });
+}
+
+/// 重ねて組んだ丸囲みの 2 桁の番号（㉑〜㉗）を 1 字に戻す。
+fn join_circled_twenties(text: &str) -> String {
+    let (left, start, count) = DYNAFONT_CIRCLED_TWENTIES;
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch == left
+            && let Some(&next) = chars.peek()
+            && (start..start + count).contains(&(next as u32))
+            && let Some(circled) = char::from_u32(0x3251 + next as u32 - start)
+        {
+            out.push(circled);
+            chars.next();
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
 
 /// 2 桁の括弧付き番号の右の半分（「１）」〜「９）」「０）」）が並ぶ私用領域の先頭と個数。
 /// kanpo-parser が１・２・６〜９・０を確かめ、その間も連番で並ぶ。
@@ -992,6 +1069,7 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
 /// 縦書き用の約物を横組みの字へ戻し、既知のフォントの私用領域の字・Unicode の対応が無い字を
 /// Unicode の字へ置き換え、罫線用フォントの字は除く。
 fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
+    join_overlaid_circled_twenties(parsed);
     let is_private_use = |ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch);
     parsed.text_elements.retain_mut(|text| {
         if let Some(normalized) = vertical_forms::normalize(&text.text) {
@@ -1029,7 +1107,7 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
         // 官報の DynaFont（DFHS）とモリサワ系（MF）の本文用フォント。
         if font.contains("DFHS") || font.contains("MF") {
             let mut mapped = String::with_capacity(text.text.len());
-            for ch in text.text.chars() {
+            for ch in join_circled_twenties(&text.text).chars() {
                 match dynafont_private_use_glyph(ch) {
                     Some(value) => mapped.push_str(&value),
                     None => mapped.push(ch),
@@ -8970,6 +9048,10 @@ mod tests {
                     "\u{EAED}社員退職給付引当\u{EAEF}",
                 ),
                 text("ABCDEF+DFHSMinchoRPro6N-W3", "\u{EAEE}金\u{EAF0}"),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "支給額\u{EAD6}\u{EAE4}・\u{EAD6}\u{EADF}\u{E7A5}\u{EB31}\u{E7A4}",
+                ),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -8993,6 +9075,7 @@ mod tests {
                 "（１１）（２０）",
                 "（社員退職給付引当",
                 "金）",
+                "支給額㉖・㉑",
             ]
         );
     }
