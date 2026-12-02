@@ -904,6 +904,18 @@ fn drop_rule_glyphs(parsed: &mut ParsedDocument) {
 ///
 /// 縦書きの見出しの数字・財務表の負の印・座標の度分秒・小数点・項目記号など。
 /// 字形を目視で確認したものだけを載せる。
+/// モリサワの欧文フォント（MFRoman）の私用領域の字（ページの描画で確かめたもの）。欧文の
+/// アクセントは、前の字に付く結合文字にする。
+const MF_ROMAN_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
+    ('\u{E200}', "’"),
+    ('\u{E203}', "í"),
+    ('\u{E21B}', "\u{0301}"),
+    ('\u{E21D}', "ʿ"),
+    ('\u{E21F}', "ʿ"),
+    ('\u{E222}', "\u{0308}"),
+    ('\u{E226}', "ß"),
+];
+
 const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{E741}', "（注）"),
     ('\u{E888}', "△"),
@@ -945,6 +957,32 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     // 斜体のマイクロ（0.3μm）、括弧付きの漢数字、1 字で組んだローマ数字。
     ('\u{E24F}', "μ"),
     ('\u{E859}', "㈡"),
+    // ページの描画で確かめた字（㈠ ㈢、(D)～(G)、㎢、△、地名・人名の異体字、組の括弧の線）。
+    ('\u{E858}', "㈠"),
+    ('\u{E85A}', "㈢"),
+    ('\u{E952}', "(D)"),
+    ('\u{E953}', "(E)"),
+    ('\u{E954}', "(F)"),
+    ('\u{E955}', "(G)"),
+    ('\u{E68E}', "㎢"),
+    ('\u{E6F0}', "△"),
+    ('\u{E40D}', "逢"),
+    ('\u{E40E}', "芦"),
+    ('\u{E41F}', "葛"),
+    ('\u{E42E}', "櫛"),
+    ('\u{E43F}', "榊"),
+    ('\u{E440}', "薩"),
+    ('\u{E457}', "箭"),
+    ('\u{E459}', "噌"),
+    ('\u{E475}', "禰"),
+    ('\u{E47F}', "樋"),
+    ('\u{EB33}', ""),
+    ('\u{EAF7}', ""),
+    ('\u{EAF8}', ""),
+    ('\u{EAF9}', ""),
+    ('\u{EAFA}', ""),
+    ('\u{EAFB}', ""),
+    ('\u{EAFC}', ""),
     ('\u{E81D}', "XIII"),
     ('\u{EA56}', ""),
     ('\u{EA0F}', ""),
@@ -1096,7 +1134,7 @@ const DYNAFONT_ORDINAL_LEFT_HALVES: (u32, u32) = (0xEAC1, 9);
 /// （チ）・（ニ）・（ハ）を原本の字形で確かめた。
 const DYNAFONT_PARENTHESIZED_KANA: (u32, &str) = (
     0xE9E5,
-    "アイウエオカキクケコサシスセソタチツテトナニヌネノハ",
+    "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリ",
 );
 
 /// 2 桁の括弧付き番号の右の半分（「１）」〜「９）」「０）」）が並ぶ私用領域の先頭と個数。
@@ -1197,8 +1235,17 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
         // 官報の DynaFont（DFHS）とモリサワ系（MF）の本文用フォント。
         if font.contains("DFHS") || font.contains("MF") {
             let mut mapped = String::with_capacity(text.text.len());
+            let roman = font.contains("MFRoman");
             for ch in join_circled_twenties(&text.text).chars() {
-                match dynafont_private_use_glyph(ch) {
+                let roman_glyph = roman
+                    .then(|| {
+                        MF_ROMAN_PRIVATE_USE_GLYPHS
+                            .iter()
+                            .find(|(glyph, _)| *glyph == ch)
+                    })
+                    .flatten()
+                    .map(|(_, value)| (*value).to_string());
+                match roman_glyph.or_else(|| dynafont_private_use_glyph(ch)) {
                     Some(value) => mapped.push_str(&value),
                     None => mapped.push(ch),
                 }
@@ -9229,6 +9276,14 @@ mod tests {
                     "ABCDEF+DFHSMinchoRPro6N-W3",
                     "\u{E9FE}式\u{EAC8}\u{EACD}0.3\u{E24F}m Article \u{E81D}",
                 ),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "兵庫県\u{E40E}屋市\u{E43F}原\u{EA01}\u{EA0C}\u{E952}\u{E858}",
+                ),
+                text(
+                    "ABCDEF+MFRoman",
+                    "Fu\u{E226}ball I\u{E21B}slands Jama\u{E21F}at",
+                ),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -9256,6 +9311,8 @@ mod tests {
                 "8000㎏／㎥",
                 "Ｅ－⑭－㉜－㊵－㊻",
                 "（ハ）式（８３）0.3μm Article XIII",
+                "兵庫県芦屋市榊原（ヘ）（リ）(D)㈠",
+                "Fußball I\u{0301}slands Jamaʿat",
             ]
         );
     }
