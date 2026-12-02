@@ -915,14 +915,6 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{EA6F}', "°"),
     ('\u{EA74}', "."),
     ('\u{EA75}', ","),
-    ('\u{E9E5}', "（ア）"),
-    ('\u{E9E6}', "（イ）"),
-    ('\u{E9E7}', "（ウ）"),
-    ('\u{E9E8}', "（エ）"),
-    ('\u{E9E9}', "（オ）"),
-    ('\u{E9EA}', "（カ）"),
-    ('\u{E9EB}', "（キ）"),
-    ('\u{E9F5}', "（チ）"),
     ('\u{E712}', "□"),
     ('\u{E61C}', "－"),
     ('\u{E68C}', "㎠"),
@@ -941,6 +933,12 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{EAEC}', "）"),
     // 横に引き伸ばした波括弧の部品と、点線を字で組んだもの。
     ('\u{EA55}', ""),
+    ('\u{EB29}', ""),
+    ('\u{EB2E}', ""),
+    // 斜体のマイクロ（0.3μm）、括弧付きの漢数字、1 字で組んだローマ数字。
+    ('\u{E24F}', "μ"),
+    ('\u{E859}', "㈡"),
+    ('\u{E81D}', "XIII"),
     ('\u{EA56}', ""),
     ('\u{EA0F}', ""),
     ('\u{E467}', "辻"),
@@ -948,9 +946,6 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     // kanpo-parser が字形（CFF）で確かめた引用符。
     ('\u{E20A}', "“"),
     ('\u{E209}', "”"),
-    // 2 桁の括弧付き番号を左右の半分の字で組んだもの（kanpo-parser が確かめた半分）。
-    ('\u{EAC1}', "（１"),
-    ('\u{EAC2}', "（２"),
     // 2 行にわたる大きな括弧の四隅（左上・左下・右上・右下）。2 行の本文を 1 組の括弧で囲む。
     ('\u{EAED}', "（"),
     ('\u{EAEE}', ""),
@@ -1021,29 +1016,43 @@ fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
             continue;
         }
         let a = normalized_bounds(base.bounds);
+        let em = base.font_size.max(1.0);
+        // 右の字は、左の字の 1 字分の枠に重なる文字片の頭にある（右の字だけの文字片か、
+        // 続く字と 1 つの文字片になる）。
         let partner = parsed
             .text_elements
             .iter()
             .enumerate()
             .position(|(other, text)| {
                 let b = normalized_bounds(text.bounds);
-                let mut chars = text.text.trim().chars();
-                let (Some(ch), None) = (chars.next(), chars.next()) else {
-                    return false;
-                };
                 other != index
                     && !taken[other]
                     && text.page == base.page
-                    && circled_unit(ch).is_some()
-                    && (a.x1 - b.x1).abs() <= 1.0
+                    && text
+                        .text
+                        .trim_start()
+                        .chars()
+                        .next()
+                        .and_then(circled_unit)
+                        .is_some()
                     && (a.y0 - b.y0).abs() <= 1.0
-                    && b.x0 >= a.x0 - 1.0
+                    && ((a.x1 - b.x1).abs() <= 1.0 && b.x0 >= a.x0 - 1.0
+                        || (b.x0 - (a.x1 - em)).abs() <= 1.0)
             });
         if let Some(other) = partner {
-            taken[other] = true;
-            let ch = parsed.text_elements[other].text.trim().to_string();
+            let rest = parsed.text_elements[other].text.trim_start().to_string();
+            let mut chars = rest.chars();
+            let unit = chars.next().expect("partner starts with a unit");
+            let remainder = chars.as_str().to_string();
+            if remainder.trim().is_empty() {
+                taken[other] = true;
+            } else {
+                let partner = &mut parsed.text_elements[other];
+                partner.text = remainder;
+                partner.bounds.x0 = partner.bounds.x0.max(a.x1);
+            }
             let base = &mut parsed.text_elements[index];
-            base.text = format!("{}{}", base.text.trim_end(), ch);
+            base.text = format!("{}{}", base.text.trim_end(), unit);
         }
     }
     let mut index = 0;
@@ -1071,6 +1080,17 @@ fn join_circled_twenties(text: &str) -> String {
     }
     out
 }
+
+/// 2 桁の括弧付き番号の左の半分（「（１」〜「（９」）が並ぶ私用領域の先頭と個数。kanpo-parser が
+/// １・２を、原本の字形で３・８を確かめ、その間も連番で並ぶ。
+const DYNAFONT_ORDINAL_LEFT_HALVES: (u32, u32) = (0xEAC1, 9);
+
+/// 括弧付きのかな（「（ア）」から五十音順）が並ぶ私用領域の先頭と、並ぶかな。（ア）〜（キ）・
+/// （チ）・（ニ）・（ハ）を原本の字形で確かめた。
+const DYNAFONT_PARENTHESIZED_KANA: (u32, &str) = (
+    0xE9E5,
+    "アイウエオカキクケコサシスセソタチツテトナニヌネノハ",
+);
 
 /// 2 桁の括弧付き番号の右の半分（「１）」〜「９）」「０）」）が並ぶ私用領域の先頭と個数。
 /// kanpo-parser が１・２・６〜９・０を確かめ、その間も連番で並ぶ。
@@ -1100,6 +1120,17 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
         return Some((*value).to_string());
     }
     let code = ch as u32;
+    let (left_start, left_count) = DYNAFONT_ORDINAL_LEFT_HALVES;
+    if (left_start..left_start + left_count).contains(&code) {
+        return char::from_u32('１' as u32 + code - left_start).map(|digit| format!("（{digit}"));
+    }
+    let (kana_start, kana) = DYNAFONT_PARENTHESIZED_KANA;
+    if let Some(kana) = code
+        .checked_sub(kana_start)
+        .and_then(|offset| kana.chars().nth(offset as usize))
+    {
+        return Some(format!("（{kana}）"));
+    }
     let (right_start, right_count) = DYNAFONT_ORDINAL_RIGHT_HALVES;
     if (right_start..right_start + right_count).contains(&code) {
         let digit = (code - right_start + 1) % 10;
@@ -9109,6 +9140,10 @@ mod tests {
                     "ABCDEF+DFHSMinchoRPro6N-W3",
                     "Ｅ－\u{E7BF}－\u{EAD7}\u{EAE0}－\u{EAD8}\u{EAE8}－\u{EAD8}\u{EAE4}",
                 ),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "\u{E9FE}式\u{EAC8}\u{EACD}0.3\u{E24F}m Article \u{E81D}",
+                ),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -9135,8 +9170,58 @@ mod tests {
                 "支給額㉖・㉑",
                 "8000㎏／㎥",
                 "Ｅ－⑭－㉜－㊵－㊻",
+                "（ハ）式（８３）0.3μm Article XIII",
             ]
         );
+    }
+
+    /// 重ねて組んだ丸囲みの番号の右の字が、続く字と 1 つの文字片になっていても左の字と 1 字にする。
+    #[test]
+    fn overlaid_circled_number_halves_join_across_fragments() {
+        let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: 322.2,
+                x1,
+                y1: 330.5,
+            },
+            font_size: 8.0,
+            font_name: Some("ABCDEF+DFHSMinchoRPro6N-W3".to_string()),
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        };
+        let mut parsed = ParsedDocument {
+            quality: Default::default(),
+            path: "circled.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: Vec::new(),
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            text_elements: vec![
+                text(437.0, 453.0, "－\u{EAD8}"),
+                text(445.0, 461.0, "\u{EAE8}－"),
+                text(461.0, 501.0, "48488"),
+            ],
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        };
+        map_known_private_use_glyphs(&mut parsed);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["－㊵", "－", "48488"]);
     }
 
     /// 罫線用フォントの細長い私用領域の字は除き、点のような字は文字のまま残す。
