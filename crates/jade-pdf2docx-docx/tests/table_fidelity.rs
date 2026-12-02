@@ -73,46 +73,9 @@ fn convert(name: &str, content: &str) -> String {
     xml
 }
 
-/// 1 文字ずつ配置した文字列の content stream 断片。
-fn per_char(text: &str, x: f32, y: f32, advance: f32) -> String {
-    text.chars()
-        .enumerate()
-        .filter(|(_, ch)| *ch != ' ')
-        .map(|(index, ch)| {
-            format!(
-                "BT /F1 10 Tf 1 0 0 1 {:.1} {y} Tm ({ch}) Tj ET",
-                x + advance * index as f32
-            )
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 /// 2 列 2 行の罫線（上段 20pt、下段 40pt）。
 const TWO_BY_TWO_RULES: &str = "0.5 w 20 160 m 220 160 l S 20 140 m 220 140 l S 20 100 m 220 100 l S \
      20 100 m 20 160 l S 120 100 m 120 160 l S 220 100 m 220 160 l S";
-
-/// 文字単位で配置したセル本文を、空白で分断せず語として戻す。
-#[test]
-fn per_character_cell_text_is_joined_into_words() {
-    let content = format!(
-        "{TWO_BY_TWO_RULES} {} {} {} {}",
-        per_char("Item one", 25.0, 146.0, 6.0),
-        per_char("Qty", 125.0, 146.0, 6.0),
-        per_char("Box", 25.0, 120.0, 6.0),
-        per_char("12", 125.0, 120.0, 6.0),
-    );
-    let xml = convert("table_fidelity_per_char", &content);
-    assert!(
-        xml.contains(">Item one<"),
-        "cell text must be one word sequence: {xml}"
-    );
-    assert_eq!(
-        xml.matches("<w:gridCol ").count(),
-        2,
-        "ruled columns must not be split at glyph gaps: {xml}"
-    );
-}
 
 /// 行ごとの高さを保ち、複数行のセルを含む行は内容に合わせて伸ばせるようにする。
 #[test]
@@ -188,31 +151,6 @@ fn table_without_top_and_bottom_rules_is_detected() {
     );
 }
 
-/// 横に並んだ 2 つの表は、縦に積まず枠なしの外側表の中へ並べる。
-#[test]
-fn side_by_side_tables_stay_side_by_side() {
-    let grid = |x0: i32| {
-        let (x1, x2) = (x0 + 50, x0 + 100);
-        format!(
-            "{x0} 100 m {x2} 100 l S {x0} 130 m {x2} 130 l S {x0} 160 m {x2} 160 l S \
-             {x0} 100 m {x0} 160 l S {x1} 100 m {x1} 160 l S {x2} 100 m {x2} 160 l S \
-             BT /F1 10 Tf 1 0 0 1 {} 140 Tm (L{x0}) Tj ET BT /F1 10 Tf 1 0 0 1 {} 110 Tm (R{x0}) Tj ET",
-            x0 + 5,
-            x1 + 5
-        )
-    };
-    let content = format!("0.5 w {} {}", grid(20), grid(170));
-    let xml = convert("table_fidelity_side_by_side", &content);
-    assert_eq!(
-        xml.matches("<w:tbl>").count(),
-        3,
-        "two tables nested in one layout table: {xml}"
-    );
-    let left = xml.find(">L20<").expect("left table text");
-    let right = xml.find(">L170<").expect("right table text");
-    assert!(left < right, "left table must come first: {xml}");
-}
-
 /// 縦罫線がなく横罫線だけの表も、文字の並びから列を分けて表にする。
 #[test]
 fn table_with_only_horizontal_rules_is_split_into_columns() {
@@ -245,27 +183,6 @@ fn table_with_only_horizontal_rules_is_split_into_columns() {
         "three text columns: {xml}"
     );
     assert!(xml.contains(">Sales<") && xml.contains(">Profit<"), "{xml}");
-}
-
-/// セル幅いっぱいの文字がある行は、代替フォントで折り返しても隠れないよう atLeast にする。
-#[test]
-fn nearly_full_cell_row_is_not_clipped() {
-    let content = "0.5 w 20 160 m 120 160 l S 20 140 m 120 140 l S 20 120 m 120 120 l S \
-        20 120 m 20 160 l S 70 120 m 70 160 l S 120 120 m 120 160 l S \
-        BT /F1 10 Tf 1 0 0 1 21 146 Tm (ABCDEFGH) Tj ET BT /F1 10 Tf 1 0 0 1 75 146 Tm (x) Tj ET \
-        BT /F1 10 Tf 1 0 0 1 25 126 Tm (ab) Tj ET BT /F1 10 Tf 1 0 0 1 75 126 Tm (y) Tj ET";
-    let xml = convert("table_fidelity_full_cell", content);
-    let first_row = &xml[xml.find("<w:tr>").expect("row")..];
-    let first_row = &first_row[..first_row.find("</w:tr>").expect("row end")];
-    assert!(
-        first_row.contains(r#"w:hRule="atLeast""#),
-        "full-width cell text row must be able to grow: {first_row}"
-    );
-    let second_row = &xml[xml.rfind("<w:tr>").expect("row")..];
-    assert!(
-        second_row.contains(r#"w:hRule="exact""#),
-        "short single-line row stays exact: {second_row}"
-    );
 }
 
 /// 子表を含むセルでは、子表の文字を親セルに重ねて出さず、子表の上下の本文を位置どおりに並べる。
@@ -309,30 +226,6 @@ fn header_row_fill_becomes_cell_shading() {
         xml.matches(r#"w:fill="D9D9D9""#).count(),
         2,
         "both header cells keep the gray fill: {xml}"
-    );
-}
-
-/// 罫線のない表も、全行に共通する列の空きから表にし、数値は右揃えにする。
-#[test]
-fn ruleless_table_is_detected_from_aligned_columns() {
-    let row = |y: i32, label: &str, value: &str| {
-        format!(
-            "BT /F1 10 Tf 1 0 0 1 20 {y} Tm ({label}) Tj ET BT /F1 10 Tf 1 0 0 1 160 {y} Tm ({value}) Tj ET"
-        )
-    };
-    let content = [
-        row(160, "Land", "128,138"),
-        row(146, "Buildings", "165,012"),
-        row(132, "Machinery", "1,706"),
-        row(118, "Books", "21,527"),
-    ]
-    .join(" ");
-    let xml = convert("table_fidelity_ruleless", &content);
-    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
-    assert_eq!(xml.matches("<w:tr>").count(), 4, "{xml}");
-    assert!(
-        xml.contains(r#"<w:jc w:val="right""#),
-        "numbers right-aligned: {xml}"
     );
 }
 

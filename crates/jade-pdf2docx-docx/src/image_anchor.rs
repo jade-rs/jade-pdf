@@ -1,8 +1,8 @@
 //! PDF画像の下端原点とWord描画anchorの上端原点を分離する。
-use super::{ParsedImageElement, ParsedPage, pdf_points_to_emu};
+use super::{ParsedImageElement, ParsedPage, parsed_page_display_size_points, pdf_points_to_emu};
 use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
-/// 所属する正立ページの高さから画像上端を求め、余白に依存しない位置を保存する。
+/// 確認済み表示ページの高さから画像上端を求め、余白に依存しない位置を保存する。
 /// 寸法不明・ページ回転が未解決の場合は従来の配置を保つ。
 pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) -> Pic {
     let extent = upright_extent(&image);
@@ -14,12 +14,7 @@ pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) 
         Pic::new_with_dimensions(bytes, image.width_px, image.height_px)
     };
     if image.floating || image.rotation_degrees != 0 {
-        let top = page
-            .filter(|page| {
-                page.rotation.rem_euclid(360) == 0 && page.height.is_finite() && page.height > 0.
-            })
-            .map(|page| page.height - image.bounds.y1)
-            .filter(|top| top.is_finite());
+        let top = page.and_then(|page| page_top(&image, page));
         pic = pic
             .floating()
             .offset_x(pdf_points_to_emu(image.bounds.x0).unwrap_or(0))
@@ -35,6 +30,50 @@ pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) 
         }
     }
     pic
+}
+
+/// 正立pageの旧経路と、相殺済み画像の検証可能な回転pageだけで表示上端を求める。
+fn page_top(image: &ParsedImageElement, page: &ParsedPage) -> Option<f32> {
+    if page.rotation.rem_euclid(360) == 0 {
+        return (page.height.is_finite() && page.height > 0.)
+            .then_some(page.height - image.bounds.y1)
+            .filter(|top| top.is_finite());
+    }
+    if !matches!(page.rotation.rem_euclid(360), 90 | 180 | 270) || upright_extent(image).is_none() {
+        return None;
+    }
+    let (width, height) = parsed_page_display_size_points(page);
+    let b = image.bounds;
+    let top = height - b.y1;
+    (width.is_finite()
+        && height.is_finite()
+        && width > 0.
+        && height > 0.
+        && b.x0 >= 0.
+        && b.y0 >= 0.
+        && b.x1 <= width
+        && b.y1 <= height
+        && fits_signed_emu(b.x0)
+        && fits_signed_emu(top))
+    .then_some(top)
+}
+
+/// 原本page内の正立した完全矩形だけを、flowから独立したcanvas配置へ使う。
+pub(super) fn verified_page_frame(image: &ParsedImageElement, page: &ParsedPage) -> bool {
+    page.rotation.rem_euclid(360) == 0
+        && page.width.is_finite()
+        && page.height.is_finite()
+        && page.width > 0.
+        && page.height > 0.
+        && upright_extent(image).is_some()
+        && image.bounds.x0 >= 0.
+        && image.bounds.y0 >= 0.
+        && image.bounds.x1 > image.bounds.x0
+        && image.bounds.y1 > image.bounds.y0
+        && image.bounds.x1 <= page.width
+        && image.bounds.y1 <= page.height
+        && fits_signed_emu(image.bounds.x0)
+        && fits_signed_emu(page.height - image.bounds.y1)
 }
 
 /// 正立した画像の有限な原本矩形だけを使い、回転前の辺が不明な画像は従来値へ戻す。
@@ -68,4 +107,10 @@ fn axis_extent(start: f32, end: f32) -> Option<u32> {
     let emu = points * 12_700.;
     (points.is_finite() && points > 0. && emu <= f64::from(u32::MAX))
         .then(|| (emu.round() as u32).max(1))
+}
+
+/// 既存変換の飽和castを成功と誤認せず、位置を丸める前に符号付きEMU範囲を検査する。
+fn fits_signed_emu(points: f32) -> bool {
+    let emu = (f64::from(points) * 12_700.).round();
+    emu.is_finite() && emu >= f64::from(i32::MIN) && emu <= f64::from(i32::MAX)
 }

@@ -38,8 +38,17 @@ mod graphics_budget_tests;
 mod graphics_draws;
 #[path = "graphics_merge.rs"]
 mod graphics_merge;
+#[path = "page_background_group.rs"]
+mod page_background_group;
+#[path = "source_diagonals.rs"]
+mod source_diagonals;
+pub use source_chart_vectors::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 #[path = "stroked_rectangles.rs"]
 mod stroked_rectangles;
+#[path = "text_background.rs"]
+mod text_background;
+#[path = "white_fill_rules.rs"]
+mod white_fill_rules;
 
 /// 罫線本文を共有予算付きで抽出し、失敗時は部分結果を破棄する。
 #[cfg(test)]
@@ -131,6 +140,8 @@ mod image_separation;
 mod image_smask;
 #[path = "image_stencil.rs"]
 mod image_stencil;
+#[path = "image_unfiltered.rs"]
+mod image_unfiltered;
 #[cfg(test)]
 use image_smask::decode_alpha as decode_smask_alpha;
 #[cfg(test)]
@@ -154,6 +165,8 @@ mod image_smask_tests;
 
 #[path = "image_draws.rs"]
 pub(crate) mod image_draws;
+#[path = "image_page_rotation.rs"]
+mod image_page_rotation;
 #[path = "image_pixels.rs"]
 mod image_pixels;
 #[path = "image_png.rs"]
@@ -162,11 +175,16 @@ mod image_png;
 mod image_predictor;
 #[path = "image_sample_decode.rs"]
 mod image_sample_decode;
+#[path = "white_page_image.rs"]
+mod white_page_image;
 
 #[path = "compressed_objects.rs"]
 mod compressed_objects;
 #[path = "embedded_fonts.rs"]
 mod embedded_fonts;
+#[cfg(test)]
+#[path = "embedded_symbolic_mac_tests.rs"]
+mod embedded_symbolic_mac_tests;
 #[path = "font_descriptor_cmaps.rs"]
 mod font_descriptor_cmaps;
 #[path = "type1_fonts.rs"]
@@ -186,6 +204,8 @@ mod font_local;
 #[path = "font_local_cache.rs"]
 mod font_local_cache;
 use font_local::{Resources as PageFontResources, build as font_resources_from_definitions};
+#[path = "type3_rules.rs"]
+pub(crate) mod type3_rules;
 
 #[path = "font_names.rs"]
 pub(crate) mod font_names;
@@ -223,16 +243,52 @@ pub fn parse_pdf_with_options(
     path: &Path,
     options: &ParseOptions,
 ) -> Result<ParsedDocument, ParseError> {
-    let budget = DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
+    parse_file(path, options, false, false).map(|(parsed, _)| parsed)
+}
+
+/// ファイルをWord用に解析し、可視本文の後ろにあると確認済みの白い紙画像を除く。
+pub fn parse_pdf_for_word(
+    path: &Path,
+    options: &ParseOptions,
+) -> Result<ParsedDocument, ParseError> {
+    parse_file(path, options, true, false).map(|(parsed, _)| parsed)
+}
+
+/// ファイルをWord用に解析し、原本で確認した明示字間とフォーム欄の横位置も返す。
+pub fn parse_pdf_for_word_with_spacing(
+    path: &Path,
+    options: &ParseOptions,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    parse_file(path, options, true, true)
+}
+
+/// ファイル経路で品質判定と、Word専用の画像省略設定を共有する。
+fn parse_file(
+    path: &Path,
+    options: &ParseOptions,
+    omit_white_page_images: bool,
+    capture_character_spacing: bool,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    let mut budget =
+        DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
+    budget.omit_white_page_images = omit_white_page_images;
+    budget.capture_widget_text = omit_white_page_images;
+    budget.capture_character_spacing = capture_character_spacing;
+    budget.uses_pdfium_text = cfg!(not(target_arch = "wasm32"));
     budget.check()?;
     let bytes = crate::input::read(fs::File::open(path)?, &options.limits, &budget)?;
     #[cfg(not(target_arch = "wasm32"))]
-    let parsed = crate::pdfium_backend::parse_pdf(path, &bytes, &options.limits, &budget)?;
+    let (parsed, spacing) = crate::pdfium_backend::parse_pdf_with_source_spacing(
+        path,
+        &bytes,
+        &options.limits,
+        &budget,
+    )?;
     #[cfg(target_arch = "wasm32")]
-    let parsed =
-        parse_pdf_bytes_pure_with_budget(path.to_path_buf(), &bytes, &options.limits, &budget)?;
+    let (parsed, spacing) =
+        parse_pdf_bytes_with_widget_text(path.to_path_buf(), &bytes, &options.limits, &budget)?;
     budget.check()?;
-    check_quality(parsed, options.strict)
+    Ok((check_quality(parsed, options.strict)?, spacing))
 }
 
 /// bytes解析に資源上限・品質方針・任意の協調キャンセルを適用する。
@@ -241,10 +297,57 @@ pub fn parse_pdf_bytes_with_options(
     bytes: &[u8],
     options: &ParseOptions,
 ) -> Result<ParsedDocument, ParseError> {
-    let budget = DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
-    let parsed = parse_pdf_bytes_pure_with_budget(path.into(), bytes, &options.limits, &budget)?;
+    parse_bytes(path.into(), bytes, options, false, false).map(|(parsed, _)| parsed)
+}
+
+/// メモリ入力をWord用に解析し、確認済みの白い紙画像や文字の反復描画を省く。
+pub fn parse_pdf_bytes_for_word(
+    path: impl Into<PathBuf>,
+    bytes: &[u8],
+    options: &ParseOptions,
+) -> Result<ParsedDocument, ParseError> {
+    parse_bytes(path.into(), bytes, options, true, false).map(|(parsed, _)| parsed)
+}
+
+/// メモリ入力をWord用に解析し、原本で確認した明示字間とフォーム欄の横位置も返す。
+pub fn parse_pdf_bytes_for_word_with_spacing(
+    path: impl Into<PathBuf>,
+    bytes: &[u8],
+    options: &ParseOptions,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    parse_bytes(path.into(), bytes, options, true, true)
+}
+
+/// byte経路で品質判定とWord向けの正規化設定を共有する。
+fn parse_bytes(
+    path: PathBuf,
+    bytes: &[u8],
+    options: &ParseOptions,
+    word_output: bool,
+    capture_character_spacing: bool,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    let mut budget =
+        DecodeBudget::with_cancellation(&options.limits, options.cancellation.as_ref());
+    budget.omit_white_page_images = word_output;
+    budget.capture_widget_text = word_output;
+    budget.capture_character_spacing = capture_character_spacing;
+    budget.collapse_repeated_text_paint = word_output;
+    let (parsed, spacing) =
+        parse_pdf_bytes_with_widget_text(path, bytes, &options.limits, &budget)?;
     budget.check()?;
-    check_quality(parsed, options.strict)
+    Ok((check_quality(parsed, options.strict)?, spacing))
+}
+
+/// pure出力では本文抽出の完了直後に注釈の文字を合流する。
+fn parse_pdf_bytes_with_widget_text(
+    path: PathBuf,
+    bytes: &[u8],
+    limits: &ParseLimits,
+    budget: &DecodeBudget,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    let (mut parsed, _, mut spacing) = parse_pdf_bytes_with_viewports(path, bytes, limits, budget)?;
+    crate::source_widget_text::append(budget, &mut parsed, &mut spacing)?;
+    Ok((parsed, spacing))
 }
 
 /// 資源検査が成功した結果だけを品質方針で判定する。
@@ -317,6 +420,24 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
 ) -> Result<ParsedDocument, ParseError> {
+    parse_pdf_bytes_with_widget_text(path, bytes, limits, decode_budget)
+        .map(|(document, _)| document)
+}
+
+/// pureの抽出結果と、native文字に再利用できる同じページ表示矩形を返す。
+pub(crate) fn parse_pdf_bytes_with_viewports(
+    path: PathBuf,
+    bytes: &[u8],
+    limits: &ParseLimits,
+    decode_budget: &DecodeBudget,
+) -> Result<
+    (
+        ParsedDocument,
+        Vec<ParsedPageViewport>,
+        crate::SourceCharacterSpacing,
+    ),
+    ParseError,
+> {
     decode_budget.check()?;
     check_limit("input bytes", bytes.len() as u64, limits.max_input_bytes)?;
     let path = path.into();
@@ -345,7 +466,10 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
         .unwrap_or_else(|| crate::text::pdf_bytes_without_stream_payloads(decode_budget, bytes));
     append_compressed_objects_as_indirect_objects(decode_budget, bytes, &mut tree_source);
     decode_budget.check()?;
-    let page_order = crate::page_tree::resolve(
+    let crate::page_tree::Resolved {
+        pages: page_order,
+        widgets,
+    } = crate::page_tree::resolve(
         &path,
         bytes,
         &tree_source,
@@ -369,28 +493,73 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
     decode_budget.check()?;
     let mut quality = QualityReport::default();
     crate::page_geometry_diagnostics::collect(decode_budget, page_count, &pages, &mut quality)?;
-    let (mut graphics, mut fills) =
-        extract_graphics_and_fills_from_pdf_bytes(decode_budget, &bytes);
+    let (
+        mut graphics,
+        mut source_diagonals,
+        source_chart_vectors::Collection {
+            paths: chart_vectors,
+            body_rules,
+            label_grids,
+        },
+        mut fills,
+    ) = extract_graphics_and_diagonals_with_resources(
+        decode_budget,
+        &bytes,
+        &tree_source,
+        &page_viewports,
+    );
     decode_budget.check()?;
-    let mut text_elements = extract_text_elements_from_pdf_bytes(decode_budget, &bytes);
+    let mut pending = crate::source_character_spacing::Pending::default();
+    pending.chart_grids = label_grids;
+    let mut text_elements = extract_text_elements_with_paint_resources(
+        decode_budget,
+        &bytes,
+        &tree_source,
+        &mut pending,
+    );
     decode_budget.check()?;
-    let form_text = extract_form_text_elements(decode_budget, bytes, &mut quality);
+    let form_text = extract_form_text_elements(
+        decode_budget,
+        bytes,
+        &mut quality,
+        &mut pending,
+        text_elements.len(),
+    );
     decode_budget.check()?;
     crate::text_result_storage::append(decode_budget, &mut text_elements, form_text);
     decode_budget.check()?;
     crate::unsupported_content::collect(decode_budget, bytes, &mut quality);
     decode_budget.check()?;
-    let mut image_elements =
-        extract_image_elements_from_pdf_bytes(decode_budget, &bytes, &streams, &mut quality);
+    if !pending.type3_rules.is_empty() {
+        for rule in &pending.type3_rules {
+            crate::metadata_workspace::try_push(decode_budget, &mut graphics, rule.graphic.clone());
+        }
+        decode_budget.check()?;
+        graphics = merge_axis_aligned_segments(graphics);
+    }
+    let mut image_elements = extract_image_elements_for_layout(
+        decode_budget,
+        &bytes,
+        &streams,
+        &page_viewports,
+        &text_elements,
+        &mut quality,
+    );
     decode_budget.check()?;
     fills
         .retain_mut(|fill| normalize_bounds_for_page(fill.page, &mut fill.bounds, &page_viewports));
-    normalize_elements_to_page_viewports(
+    let mut spacing = normalize_elements_to_page_viewports(
+        decode_budget,
         &page_viewports,
         &mut graphics,
         &mut text_elements,
         &mut image_elements,
+        pending,
     );
+    decode_budget.check()?;
+    spacing.chart_vectors = chart_vectors;
+    spacing.body_rules = body_rules;
+    source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));
     if !outlines.is_empty() {
@@ -420,13 +589,15 @@ pub(crate) fn parse_pdf_bytes_pure_with_budget(
         pages,
         graphics,
         fills,
+        source_diagonals,
         text_elements,
         image_elements,
         embedded_fonts,
         text_preview,
     };
     crate::quality::refresh_ocr_diagnostics(decode_budget, &mut parsed)?;
-    Ok(parsed)
+    decode_budget.stage_widget_text(widgets);
+    Ok((parsed, page_viewports, spacing))
 }
 
 /// 画像の decode/白画像生成より前に、各 Image XObject の寸法を検査する。
@@ -492,7 +663,7 @@ fn count_page_objects(decode_budget: &DecodeBudget, bytes: &[u8]) -> usize {
 
 /// PDF page の表示寸法と、content座標を表示原点へ移すoffsetを表す。
 #[derive(Debug, Clone, PartialEq)]
-struct ParsedPageViewport {
+pub(crate) struct ParsedPageViewport {
     /// 公開IRへ渡す表示ページ情報。
     page: ParsedPage,
     /// content座標上の表示矩形左端。
@@ -624,46 +795,83 @@ fn page_bounds_are_usable(bounds: ParsedBounds) -> bool {
 
 /// 抽出要素をpageの有効表示原点へ移し、表示矩形外を除外する。
 fn normalize_elements_to_page_viewports(
+    budget: &DecodeBudget,
     viewports: &[ParsedPageViewport],
     graphics: &mut Vec<ParsedGraphicElement>,
     text_elements: &mut Vec<ParsedTextElement>,
     image_elements: &mut Vec<ParsedImageElement>,
-) {
+    pending: crate::source_character_spacing::Pending,
+) -> crate::SourceCharacterSpacing {
     graphics.retain_mut(|graphic| {
         normalize_bounds_for_page(graphic.page, &mut graphic.bounds, viewports)
     });
-    text_elements
-        .retain_mut(|text| normalize_bounds_for_page(text.page, &mut text.bounds, viewports));
+    let mut spacing = crate::SourceCharacterSpacing::default();
+    spacing.tagged_page_footers = pending.tagged_page_footers;
+    spacing
+        .tagged_page_footers
+        .retain_mut(|(page, bounds)| normalize_bounds_for_page(*page, bounds, viewports));
+    spacing
+        .tagged_page_footers
+        .sort_unstable_by_key(|(page, _)| *page);
+    for rails in pending.type3_rules.windows(2) {
+        if !rails[0].double_start {
+            continue;
+        }
+        let mut pair = [rails[0].graphic.clone(), rails[1].graphic.clone()];
+        if pair
+            .iter_mut()
+            .all(|rail| normalize_bounds_for_page(rail.page, &mut rail.bounds, viewports))
+            && crate::metadata_workspace::try_push(budget, &mut spacing.type3_double_rules, pair)
+                .is_none()
+        {
+            break;
+        }
+    }
+    spacing
+        .type3_double_rules
+        .sort_unstable_by_key(|pair| pair[0].page);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        spacing.type3_rules = pending.type3_rules;
+        spacing.type3_rules.sort_unstable_by(|a, b| {
+            a.graphic
+                .page
+                .cmp(&b.graphic.page)
+                .then_with(|| a.origin[0].total_cmp(&b.origin[0]))
+        });
+    }
+    let normalize = |text: &mut ParsedTextElement| {
+        viewport_for_page(viewports, text.page)
+            .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
+    };
+    if pending.entries.is_empty() && pending.chart_breaks.is_empty() {
+        text_elements.retain_mut(normalize);
+    } else {
+        let mut entries = pending.entries.into_iter().peekable();
+        let mut breaks = pending.chart_breaks.into_iter().peekable();
+        let mut index = 0;
+        let mut output_index = 0;
+        let mut previous_retained = false;
+        text_elements.retain_mut(|text| {
+            let retained = normalize(text);
+            if breaks.next_if_eq(&index).is_some() && retained && previous_retained {
+                let _ = spacing.add_chart_break(budget, output_index);
+            }
+            output_index += usize::from(retained);
+            previous_retained = retained;
+            if let Some((_, value)) = entries.next_if(|&(element, _)| element == index)
+                && retained
+            {
+                let _ = spacing.push(budget, text, value);
+            }
+            index += 1;
+            retained
+        });
+        spacing.keep_unique(budget, text_elements);
+    }
     image_elements
         .retain_mut(|image| normalize_bounds_for_page(image.page, &mut image.bounds, viewports));
-}
-
-/// 外部抽出したテキストboundsを、pure Rust抽出と同じページ表示座標へ変換する。
-///
-/// 表示範囲外へ外れる要素は他の要素と同じ規則で除く。
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn normalize_text_elements_to_display(
-    decode_budget: &DecodeBudget,
-    bytes: &[u8],
-    text_elements: &mut Vec<ParsedTextElement>,
-) {
-    let viewports = parse_page_viewports(decode_budget, bytes);
-    text_elements.retain_mut(|text| {
-        let before = text.bounds.y0.min(text.bounds.y1);
-        let kept = normalize_bounds_for_page(text.page, &mut text.bounds, &viewports);
-        // ベースラインは回転のないページでだけ、bounds と同じだけ表示原点へ移す。
-        let unrotated = viewports
-            .iter()
-            .find(|viewport| viewport.page.page_number == text.page)
-            .is_none_or(|viewport| viewport.page.rotation.rem_euclid(360) == 0);
-        text.baseline_y = if unrotated {
-            text.baseline_y
-                .map(|baseline| baseline + text.bounds.y0.min(text.bounds.y1) - before)
-        } else {
-            None
-        };
-        kept
-    });
+    spacing
 }
 
 /// 1要素のboundsを表示原点へ移し、page内に残る場合だけ`true`を返す。
@@ -672,12 +880,51 @@ fn normalize_bounds_for_page(
     bounds: &mut ParsedBounds,
     viewports: &[ParsedPageViewport],
 ) -> bool {
-    let Some(viewport) = viewports
-        .iter()
-        .find(|viewport| viewport.page.page_number == page)
-    else {
-        return true;
-    };
+    viewport_for_page(viewports, page)
+        .is_none_or(|viewport| normalize_bounds_for_viewport(bounds, viewport))
+}
+
+/// ページ順で作られた表示矩形から、欠損を許容して該当ページを探す。
+fn viewport_for_page(viewports: &[ParsedPageViewport], page: usize) -> Option<&ParsedPageViewport> {
+    let index = viewports
+        .binary_search_by_key(&page, |viewport| viewport.page.page_number)
+        .ok()?;
+    viewports.get(index)
+}
+
+/// native文字を、pureと同じCropBox・回転基準の表示座標に移す。
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn normalize_native_page_text(
+    viewports: &[ParsedPageViewport],
+    page: usize,
+    text: &mut Vec<ParsedTextElement>,
+) {
+    if let Some(viewport) = viewport_for_page(viewports, page) {
+        text.retain_mut(|text| normalize_text_for_viewport(text, viewport));
+    }
+}
+
+/// 文字と背景を一緒に移し、PDF水平原点は水平座標の場合だけ保持する。
+fn normalize_text_for_viewport(
+    text: &mut ParsedTextElement,
+    viewport: &ParsedPageViewport,
+) -> bool {
+    let keep = normalize_bounds_for_viewport(&mut text.bounds, viewport);
+    text.baseline_y = crate::text_baseline::in_viewport(
+        text.baseline_y,
+        viewport.origin_y,
+        viewport.page.rotation,
+    );
+    if let Some(background) = text.source_background.as_mut()
+        && !normalize_bounds_for_viewport(&mut background.bounds, viewport)
+    {
+        text.source_background = None;
+    }
+    keep
+}
+
+/// 表示原点から外れたboundsを対象外にし、表示領域に従って座標を回転する。
+fn normalize_bounds_for_viewport(bounds: &mut ParsedBounds, viewport: &ParsedPageViewport) -> bool {
     let min_x = bounds.x0.min(bounds.x1) - viewport.origin_x;
     let max_x = bounds.x0.max(bounds.x1) - viewport.origin_x;
     let min_y = bounds.y0.min(bounds.y1) - viewport.origin_y;
@@ -763,16 +1010,28 @@ pub(crate) fn parser_source_with_compressed_objects(
     if let Some(source) = decode_budget.parser_source(bytes) {
         return crate::metadata_source::Source::Shared(source);
     }
+    let mut source = parser_source_preserving_strings(decode_budget, bytes);
+    if decode_budget.is_stopped() {
+        return crate::metadata_source::Source::Owned(Vec::new());
+    }
+    crate::metadata::mask_ignored(&mut source);
+    crate::metadata_source::store(decode_budget, bytes, source)
+}
+
+/// 有効revisionのmetadataを展開し、登録情報用のPDF文字列をbyteのまま保持する。
+pub(crate) fn parser_source_preserving_strings(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+) -> Vec<u8> {
     let mut source = crate::text::pdf_bytes_without_stream_payloads(decode_budget, bytes);
     append_compressed_objects_as_indirect_objects(decode_budget, bytes, &mut source);
     if decode_budget.is_stopped() {
-        return crate::metadata_source::Source::Owned(Vec::new());
+        return Vec::new();
     }
     if let Some(index) = decode_budget.stream_index(bytes) {
         index.mask_references(&mut source);
     }
-    crate::metadata::mask_ignored(&mut source);
-    crate::metadata_source::store(decode_budget, bytes, source)
+    source
 }
 
 /// object stream 展開済み body を `n 0 obj ... endobj` として追記する。
@@ -809,64 +1068,173 @@ fn extract_graphics_from_pdf_bytes(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
 ) -> Vec<ParsedGraphicElement> {
-    extract_graphics_and_fills_from_pdf_bytes(decode_budget, bytes).0
+    extract_graphics_with_resources(decode_budget, bytes, bytes)
 }
 
-/// 罫線と、白以外で塗りつぶした矩形をページ順に抽出する。
-fn extract_graphics_and_fills_from_pdf_bytes(
+/// 描画本文は元入力から、白の確認用Resourceは検証済み展開metadataから借用する。
+#[cfg(test)]
+fn extract_graphics_with_resources(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
-) -> (Vec<ParsedGraphicElement>, Vec<ParsedFillElement>) {
+    resource_source: &[u8],
+) -> Vec<ParsedGraphicElement> {
+    extract_graphics_and_diagonals_with_resources(decode_budget, bytes, resource_source, &[]).0
+}
+
+/// 既存の軸平行罫線と原本の対角線を、同じ展開済みContentsから別々に抽出する。
+fn extract_graphics_and_diagonals_with_resources(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    resource_source: &[u8],
+    viewports: &[ParsedPageViewport],
+) -> (
+    Vec<ParsedGraphicElement>,
+    Vec<crate::ParsedSourceDiagonal>,
+    source_chart_vectors::Collection,
+    Vec<ParsedFillElement>,
+) {
+    let stroke_definition = std::cell::OnceCell::new();
+    let rule_objects = std::cell::OnceCell::new();
+    let rule_resources = std::cell::OnceCell::new();
+    let mut rule_resolver = None;
     let mut segments = Vec::new();
     let mut fills = Vec::new();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Default::default(), Vec::new());
         }
         extract_flate_streams(decode_budget, bytes)
     } else {
         streams
     };
     if stroked_rectangles::append(decode_budget, bytes, &streams, &mut segments).is_none() {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
-    for (page, stream) in streams {
-        if graphics_draws::append_with_fills(
+    let mut diagonals = Vec::new();
+    if source_diagonals::append(decode_budget, resource_source, &streams, &mut diagonals).is_none()
+    {
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
+    }
+    let mut proof_page = None;
+    let mut proof = None;
+    let mut offset = 0_usize;
+    for (page, stream) in &streams {
+        if proof_page != Some(*page) {
+            proof_page = Some(*page);
+            proof = None;
+            offset = 0;
+        }
+        let mut confirmed_white = |position| {
+            let positions = proof.get_or_insert_with(|| {
+                white_fill_rules::positions(decode_budget, resource_source, *page, &streams)
+            });
+            positions
+                .as_ref()
+                .is_some_and(|positions| positions.binary_search(&(offset + position)).is_ok())
+        };
+        if graphics_draws::append_filtered(
             decode_budget,
-            page,
-            &stream,
+            *page,
+            stream,
             &mut segments,
             &mut fills,
+            &mut confirmed_white,
+            || {
+                *stroke_definition
+                    .get_or_init(|| graphics_draws::may_define_stroke(resource_source))
+            },
+            |page, name| {
+                let objects = rule_objects
+                    .get_or_init(|| crate::object_index::build(decode_budget, resource_source))
+                    .as_ref()?;
+                let resolver = rule_resolver.get_or_insert_with(|| {
+                    crate::resource_resolver::ResourceResolver::new(objects, decode_budget)
+                });
+                let resources = rule_resources
+                    .get_or_init(|| {
+                        decode_budget
+                            .page_resources_from_objects(objects)
+                            .or_else(|| {
+                                let dictionaries = decode_budget.page_dictionaries(resource_source);
+                                let mut pages =
+                                    decode_budget.metadata_vector(dictionaries.len())?;
+                                for dictionary in dictionaries {
+                                    pages.push(
+                                        stroked_rectangles::resources::inherited(
+                                            decode_budget,
+                                            resolver,
+                                            dictionary,
+                                        )
+                                        .flatten(),
+                                    );
+                                }
+                                Some(pages)
+                            })
+                    })
+                    .as_ref()?;
+                graphics_draws::resolve_stroke(
+                    decode_budget,
+                    resolver,
+                    resources.get(page).copied().flatten(),
+                    name,
+                )
+            },
         )
         .is_none()
         {
-            return (Vec::new(), Vec::new());
+            return (Vec::new(), Vec::new(), Default::default(), Vec::new());
         }
+        offset = match offset.checked_add(stream.len()) {
+            Some(offset) => offset,
+            None => return (Vec::new(), Vec::new(), Default::default(), Vec::new()),
+        };
     }
     if decode_budget.is_stopped() {
-        return (Vec::new(), Vec::new());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
-    (merge_axis_aligned_segments(segments), fills)
+    let graphics = merge_axis_aligned_segments(segments);
+    let vectors = if decode_budget.capture_character_spacing {
+        source_chart_vectors::collect(
+            decode_budget,
+            resource_source,
+            &streams,
+            &graphics,
+            viewports,
+        )
+        .unwrap_or_default()
+    } else {
+        Default::default()
+    };
+    (graphics, diagonals, vectors, fills)
 }
 
 /// PDFの座標付き本文を抽出し、空のページFont対応も全体fallbackより優先する。
+#[cfg(test)]
 fn extract_text_elements_from_pdf_bytes(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
 ) -> Vec<ParsedTextElement> {
-    let font_names = parse_font_resource_base_fonts(decode_budget, bytes);
-    let font_encodings = parse_font_resource_encodings(decode_budget, bytes);
-    let font_cmaps = parse_font_resource_tounicode_cmaps(decode_budget, bytes);
-    let page_font_resources = parse_page_font_resources(decode_budget, bytes);
-    let cmap = parse_tounicode_cmap(decode_budget, bytes);
+    extract_text_elements_with_paint_resources(decode_budget, bytes, bytes, &mut Default::default())
+}
+
+/// 文字本文と、検証済み展開metadataから得るpaintの根拠を分けて借用する。
+fn extract_text_elements_with_paint_resources(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    resource_source: &[u8],
+    pending: &mut crate::source_character_spacing::Pending,
+) -> Vec<ParsedTextElement> {
+    let mut type3_rule_pages = Vec::new();
+    let page_font_resources =
+        parse_page_font_resources_with_type3(decode_budget, bytes, &mut type3_rule_pages);
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         extract_flate_streams(decode_budget, bytes)
     } else {
         streams
     };
-    let mut elements = Vec::new();
+    let mut elements = crate::text_result_storage::PageChunks::default();
     let empty_metrics = BTreeMap::new();
     let empty_outlines =
         crate::metadata_map::Map::<String, std::sync::Arc<type1_fonts::Routes>>::default();
@@ -875,6 +1243,19 @@ fn extract_text_elements_from_pdf_bytes(
     let Some(streams) = crate::form_storage::pages(decode_budget, streams) else {
         return Vec::new();
     };
+    // 空でも検証済みの局所資源を持つページは、従来どおり全体の対応に頼らない。
+    let (font_names, font_encodings, font_cmaps, cmap) = streams
+        .iter()
+        .any(|(page, _)| page_font_resources.get(*page).is_none())
+        .then(|| {
+            (
+                parse_font_resource_base_fonts(decode_budget, bytes),
+                parse_font_resource_encodings(decode_budget, bytes),
+                parse_font_resource_tounicode_cmaps(decode_budget, bytes),
+                parse_tounicode_cmap(decode_budget, bytes),
+            )
+        })
+        .unwrap_or_default();
     // gsがある場合だけ索引を用意し、通常本文のmetadata予約量を増やさない。
     let alpha_source = streams
         .iter()
@@ -889,7 +1270,9 @@ fn extract_text_elements_from_pdf_bytes(
     let mut alpha_resolver = alpha_objects
         .as_ref()
         .map(|objects| crate::resource_resolver::ResourceResolver::new(objects, decode_budget));
-    for (page, stream) in streams {
+    let chart_grids = std::mem::take(&mut pending.chart_grids);
+    for (page, stream) in &streams {
+        let page = *page;
         let page_resources = page_font_resources.get(page);
         let page_font_names = page_resources
             .map(|resources| &resources.base_fonts as &dyn crate::metadata_map::Lookup<String>)
@@ -900,10 +1283,30 @@ fn extract_text_elements_from_pdf_bytes(
         let page_font_cmaps = page_resources
             .map(|resources| &resources.cmaps as &dyn crate::metadata_map::Lookup<ToUnicodeCMap>)
             .unwrap_or(&font_cmaps);
-        let texts = extract_text_elements_from_content_stream(
+        pending.offset = elements.len();
+        let page_chart_grids = source_chart_vectors::label_grids_for_page(&chart_grids, page);
+        let type3_fonts = type3_rule_pages
+            .binary_search_by_key(&page, |(page, _)| *page)
+            .ok()
+            .map(|index| &type3_rule_pages[index].1)
+            .filter(|fonts| {
+                type3_rules::uses_rules_on_supported_page(decode_budget, stream, fonts)
+                    && type3_rules::unambiguous_fonts(decode_budget, resource_source, page)
+                    && page_background_group::supported(decode_budget, resource_source, page)
+                    && white_fill_rules::normal_text_paint(
+                        decode_budget,
+                        resource_source,
+                        page,
+                        stream,
+                    )
+            })
+            .map(|fonts| type3_rules::Page { fonts, bytes });
+        let mut texts = extract_text_elements_from_content_stream(
             decode_budget,
+            pending,
             page,
             &stream,
+            page_chart_grids,
             page_font_names,
             page_font_encodings,
             page_font_cmaps,
@@ -926,6 +1329,7 @@ fn extract_text_elements_from_pdf_bytes(
                         as &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>
                 })
                 .unwrap_or(&empty_outlines),
+            type3_fonts,
             |name| match (
                 alpha_resources
                     .as_ref()
@@ -940,19 +1344,42 @@ fn extract_text_elements_from_pdf_bytes(
                 _ => Default::default(),
             },
         );
-        if crate::text_result_storage::append(decode_budget, &mut elements, texts).is_none() {
+        if texts.iter().any(|t| t.source_background.is_some())
+            && !page_background_group::supported(decode_budget, resource_source, page)
+        {
+            for text in &mut texts {
+                text.source_background = None;
+            }
+        }
+        if texts
+            .iter()
+            .any(|t| t.fill_stroke_width.is_some() || t.source_background.is_some())
+            && !white_fill_rules::normal_text_paint(decode_budget, resource_source, page, stream)
+        {
+            for text in &mut texts {
+                text.fill_stroke_width = None;
+                text.source_background = None;
+            }
+        }
+        if elements.push(decode_budget, texts).is_none() {
             return Vec::new();
         }
     }
-    if decode_budget.is_stopped() {
-        Vec::new()
-    } else {
-        elements
-    }
+    elements.finish(decode_budget).unwrap_or_default()
 }
 
-/// 各ページの Font 情報を返し、ページ順の結果配列を確保前に予約する。
+/// 通常のFont資源だけを確認する既存のテスト向け入口。
+#[cfg(test)]
 fn parse_page_font_resources(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<PageFontResources> {
+    parse_page_font_resources_with_type3(decode_budget, bytes, &mut Vec::new())
+}
+
+/// ページ順にFont資源を組み、Type3のあるページだけの描画対応を別に積む。
+fn parse_page_font_resources_with_type3(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    type3_rule_pages: &mut Vec<(usize, type3_rules::Fonts)>,
+) -> Vec<PageFontResources> {
     let parser_source = parser_source_with_compressed_objects(decode_budget, bytes);
     let dictionaries = decode_budget.page_dictionaries(&parser_source);
     let Some(mut resources) = decode_budget.metadata_vector(dictionaries.len()) else {
@@ -987,7 +1414,8 @@ fn parse_page_font_resources(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<
                 .unwrap_or_default(),
             None => inherited_page_font_resource_definitions(decode_budget, &objects, page_object),
         };
-        let page_resources = font_resources_from_definitions(
+        let mut type3_fonts = None;
+        let page_resources = font_local::build_with_type3(
             decode_budget,
             bytes,
             definitions,
@@ -996,7 +1424,14 @@ fn parse_page_font_resources(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<
             &cmaps,
             &stream_offsets,
             &mut metrics_cache,
+            Some(&mut type3_fonts),
         );
+        if let Some(fonts) = type3_fonts
+            && crate::metadata_workspace::try_push(decode_budget, type3_rule_pages, (page, fonts))
+                .is_none()
+        {
+            return Vec::new();
+        }
         resources.push(page_resources);
     }
     if decode_budget.is_stopped() {
@@ -1010,6 +1445,8 @@ fn extract_form_text_elements(
     budget: &DecodeBudget,
     bytes: &[u8],
     quality: &mut QualityReport,
+    pending: &mut crate::source_character_spacing::Pending,
+    offset: usize,
 ) -> Vec<ParsedTextElement> {
     let source = parser_source_with_compressed_objects(budget, bytes);
     let Some(objects) = crate::object_index::build(budget, &source) else {
@@ -1019,10 +1456,12 @@ fn extract_form_text_elements(
     let mut resource_fonts = font_local_cache::Cache::default();
     let mut metrics_cache = crate::font_metrics_cache::Cache::new(&objects, budget, bytes);
     let mut elements = Vec::new();
-    crate::form_content::visit(
+    let type3_shows = std::mem::take(&mut pending.type3_shows);
+    crate::form_content::visit_with_type3_rules(
         budget,
         bytes,
         quality,
+        &type3_shows,
         |page, content, resources, matrix, clip, inherited| {
             let mut alpha_resolver =
                 crate::resource_resolver::ResourceResolver::new(&objects, budget);
@@ -1077,19 +1516,24 @@ fn extract_form_text_elements(
             if budget.is_stopped() {
                 return;
             }
+            pending.offset = offset.saturating_add(elements.len());
             let texts = extract_text_elements_with_matrices(
                 budget,
+                pending,
                 page,
                 content,
+                &[],
                 &fonts.base_fonts,
                 &fonts.encodings,
                 &fonts.cmaps,
                 &ToUnicodeCMap::default(),
                 &fonts.metrics,
                 &fonts.outlines,
+                None,
                 Some(inherited_fonts),
                 state,
                 |name| crate::text_alpha::resolve(resources, name, &mut alpha_resolver),
+                None,
                 |prefix| {
                     matrices.get(&prefix.len()).copied().map(|matrix| {
                         crate::text_geometry::TextGeometry::new(matrix, Some(clip))
@@ -1147,16 +1591,38 @@ fn content_stream_has_text_showing_operator(content: &[u8]) -> bool {
 }
 
 /// PDF バイト列から最小 Image XObject 情報を抽出する。
+#[cfg(test)]
 fn extract_image_elements_from_pdf_bytes(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
     streams: &[crate::structure::StreamSpan<'_>],
     quality: &mut QualityReport,
 ) -> Vec<ParsedImageElement> {
+    extract_image_elements_for_layout(decode_budget, bytes, streams, &[], &[], quality)
+}
+
+/// 画像と描画位置を復号し、Word用では可視本文の後ろにある白い紙画像を省く。
+fn extract_image_elements_for_layout(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    streams: &[crate::structure::StreamSpan<'_>],
+    viewports: &[ParsedPageViewport],
+    texts: &[ParsedTextElement],
+    quality: &mut QualityReport,
+) -> Vec<ParsedImageElement> {
     let mut placements = extract_image_placements_from_pdf_bytes(decode_budget, bytes);
     if form_images::append(decode_budget, bytes, streams, quality, &mut placements).is_none() {
         return Vec::new();
     }
+    let visible_text_pages = if placements.iter().any(|p| p.paint.first_unclipped_draw) {
+        let Some(pages) = white_page_image::visible_text_pages(decode_budget, viewports, texts)
+        else {
+            return Vec::new();
+        };
+        pages
+    } else {
+        Vec::new()
+    };
     let mut placed_object_numbers = crate::metadata_workspace::Set::default();
     for placement in &placements {
         if placed_object_numbers
@@ -1197,7 +1663,7 @@ fn extract_image_elements_from_pdf_bytes(
         let filter = ImageFilter::read(dict).or_else(|| image_filter_chain::terminal_filter(dict));
         let mut stencil = false;
         // 枚数や旧400万画素閾値では代替せず、decoderの明示的な資源予算で制限する。
-        let png_bytes = {
+        let (png_bytes, decoded) = {
             let repaired_before = decode_budget.ccitt_repaired_rows();
             let decoded = decode_image_stream_as_png(
                 decode_budget,
@@ -1227,7 +1693,7 @@ fn extract_image_elements_from_pdf_bytes(
                     {
                         return Vec::new();
                     }
-                    png_bytes
+                    (png_bytes, damaged_rows == 0)
                 }
                 None => {
                     if crate::metadata_workspace::try_push(
@@ -1235,7 +1701,7 @@ fn extract_image_elements_from_pdf_bytes(
                         &mut quality.issues,
                         QualityIssue::ImageReplaced {
                             object_number,
-                            reason: if filter.is_some() {
+                            reason: if filter.is_some() || image_unfiltered::is_candidate(dict) {
                                 ImageReplacementReason::DecodeFailed
                             } else {
                                 ImageReplacementReason::UnsupportedFilter
@@ -1249,7 +1715,7 @@ fn extract_image_elements_from_pdf_bytes(
                     let Some(png) = fallback_image_png_bytes(decode_budget, width, height) else {
                         return Vec::new();
                     };
-                    png
+                    (png, false)
                 }
             }
         };
@@ -1262,6 +1728,7 @@ fn extract_image_elements_from_pdf_bytes(
                 width,
                 height,
                 stencil,
+                decoded,
             },
         )
         .is_none()
@@ -1279,6 +1746,7 @@ fn extract_image_elements_from_pdf_bytes(
             .iter()
             .filter(|placement| Some(placement.object_number) == stream.object_number)
             .peekable();
+        let mut opaque_white = None;
         if matching_placements.peek().is_none() {
             if placements.is_empty() {
                 let placement = ImagePlacement {
@@ -1316,11 +1784,21 @@ fn extract_image_elements_from_pdf_bytes(
             {
                 return Vec::new();
             }
-            let Some(image) = stream.to_element(decode_budget, placement) else {
-                return Vec::new();
-            };
-            if crate::metadata_workspace::try_push(decode_budget, &mut images, image).is_none() {
-                return Vec::new();
+            let redundant = placement.paint.first_unclipped_draw
+                && stream.decoded
+                && !stream.stencil
+                && visible_text_pages.get(placement.page) == Some(&true)
+                && *opaque_white.get_or_insert_with(|| {
+                    white_page_image::is_opaque_white(decode_budget, &stream.png_bytes)
+                });
+            if !redundant {
+                let Some(image) = stream.to_element(decode_budget, placement) else {
+                    return Vec::new();
+                };
+                if crate::metadata_workspace::try_push(decode_budget, &mut images, image).is_none()
+                {
+                    return Vec::new();
+                }
             }
             if let Err(index) = painted_pages.binary_search(&placement.page) {
                 if crate::metadata_workspace::try_push(
@@ -1445,6 +1923,8 @@ fn unpainted_xobject_image_object_numbers(
 struct ImageStreamEntry {
     /// 成功復号したstencilは配置ごとの塗り色が必要。
     stencil: bool,
+    /// 代替画像ではなく参照元から復号したか。
+    decoded: bool,
     /// image object number。
     object_number: Option<u32>,
     /// DOCX に埋め込む PNG バイト列。
@@ -1523,7 +2003,7 @@ impl ImageStreamEntry {
                 .flatten()
                 .or_else(|| image_png::copy(decode_budget, source))?
         };
-        Some(ParsedImageElement {
+        let mut image = ParsedImageElement {
             page,
             bounds,
             png_bytes,
@@ -1535,7 +2015,9 @@ impl ImageStreamEntry {
             } else {
                 rotation_degrees
             },
-        })
+        };
+        image_page_rotation::cancel(decode_budget, placement, &mut image);
+        Some(image)
     }
 }
 
@@ -1573,7 +2055,7 @@ struct PngRgbaImage {
     rgba: Vec<u8>,
 }
 
-/// 自前 PNG encoder が出した filter 0 の RGB/RGBA PNG を RGBA8 に戻す。
+/// 自前 PNG encoder が出した filter 0 の Gray/RGB/RGBA PNG を RGBA8 に戻す。
 fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Option<PngRgbaImage> {
     if png.len() < 33 || &png[0..8] != b"\x89PNG\r\n\x1a\n" {
         return None;
@@ -1581,7 +2063,7 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
     let mut cursor = 8usize;
     let mut width = 0u32;
     let mut height = 0u32;
-    let mut color_type = 0u8;
+    let mut color_type = None;
     let mut idat = Vec::new();
     while cursor.checked_add(8)? <= png.len() {
         let length = u32::from_be_bytes(png[cursor..cursor + 4].try_into().ok()?) as usize;
@@ -1601,7 +2083,7 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
                 if png[data_start + 8] != 8 {
                     return None;
                 }
-                color_type = png[data_start + 9];
+                color_type = Some(png[data_start + 9]);
             }
             b"IDAT" => image_png::append(decode_budget, &mut idat, &png[data_start..data_end])?,
             b"IEND" => break,
@@ -1609,7 +2091,8 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
         }
         cursor = data_end + 4;
     }
-    let channels = match color_type {
+    let channels = match color_type? {
+        0 => 1usize,
         2 => 3usize,
         6 => 4usize,
         _ => return None,
@@ -1628,9 +2111,16 @@ fn decode_filter0_png_to_rgba(decode_budget: &DecodeBudget, png: &[u8]) -> Optio
         if scanlines[start] != 0 {
             return None;
         }
-        for pixel in scanlines[start + 1..start + 1 + row_len].chunks_exact(channels) {
-            rgba.extend_from_slice(&pixel[0..3]);
-            rgba.push(if channels == 4 { pixel[3] } else { 255 });
+        let samples = &scanlines[start + 1..start + 1 + row_len];
+        if channels == 1 {
+            for &gray in samples {
+                rgba.extend_from_slice(&[gray, gray, gray, 255]);
+            }
+        } else {
+            for pixel in samples.chunks_exact(channels) {
+                rgba.extend_from_slice(&pixel[0..3]);
+                rgba.push(if channels == 4 { pixel[3] } else { 255 });
+            }
         }
     }
     Some(PngRgbaImage {
@@ -1741,7 +2231,17 @@ fn extract_image_placements_from_pdf_bytes(
 ) -> Vec<ImagePlacement> {
     let structural_source = parser_source_with_compressed_objects(decode_budget, bytes);
     let xobject_refs = page_xobject_refs_from_source(decode_budget, &structural_source);
-    let contents = extract_page_content_streams_with_page(decode_budget, bytes);
+    let (references, contents) = if decode_budget.omit_white_page_images {
+        let references =
+            parse_page_content_object_refs_with_page(decode_budget, &structural_source);
+        let contents = load_page_content_streams(decode_budget, bytes, &references);
+        (references, contents)
+    } else {
+        (
+            Vec::new(),
+            extract_page_content_streams_with_page(decode_budget, bytes),
+        )
+    };
     if decode_budget.is_stopped() {
         return Vec::new();
     }
@@ -1750,7 +2250,7 @@ fn extract_image_placements_from_pdf_bytes(
         decode_budget,
         &structural_source,
         &contents,
-        |page, name, matrix, paint| {
+        |page, name, matrix, mut paint| {
             if !matrix.iter().all(|value| value.is_finite()) {
                 return Some(());
             }
@@ -1762,6 +2262,11 @@ fn extract_image_placements_from_pdf_bytes(
             else {
                 return Some(());
             };
+            paint.first_unclipped_draw = decode_budget.omit_white_page_images
+                && paint.first_unclipped_draw
+                && paint.opacity == Some(1.0)
+                && white_page_image::covers_media_box(decode_budget, page, matrix)
+                && white_page_image::has_all_contents(page, &references, &contents);
             crate::metadata_workspace::try_push(
                 decode_budget,
                 &mut placements,
@@ -1781,6 +2286,12 @@ fn extract_image_placements_from_pdf_bytes(
     .is_none()
     {
         return Vec::new();
+    }
+    if placements
+        .iter()
+        .any(|placement| placement.paint.first_unclipped_draw)
+    {
+        white_page_image::check_device_spaces(decode_budget, &structural_source, &mut placements);
     }
     placements
 }
@@ -1861,6 +2372,9 @@ fn decode_image_stream_as_png(
     height: u32,
 ) -> Option<Vec<u8>> {
     decode_budget.check_image_pixels(width, height)?;
+    if image_unfiltered::is_candidate(dict) {
+        return image_unfiltered::decode(decode_budget, pdf_bytes, dict, data, width, height);
+    }
     if image_filter_chain::terminal_filter(dict).is_some() {
         let (dictionary, decoded) =
             image_filter_chain::unwrap(decode_budget, pdf_bytes, dict, data)?;
@@ -1926,8 +2440,7 @@ fn decode_single_filter_image(
         return image_smask::apply_to_png(decode_budget, pdf_bytes, dict, png);
     }
     if filter == ImageFilter::Ccitt {
-        let png = image_ccitt::decode_source(decode_budget, pdf_bytes, data, width, height, dict)?;
-        return image_smask::apply_to_png(decode_budget, pdf_bytes, dict, png);
+        return image_ccitt::decode_source(decode_budget, pdf_bytes, data, width, height, dict);
     }
     if width == 0 || height == 0 {
         return None;
@@ -1970,6 +2483,9 @@ fn decode_single_filter_image(
             decoded.get_mut(..pixel_count.checked_mul(components)?)?,
         )?;
     }
+    if source_mask.is_none() && crate::metadata::is_name(&color_space, b"DeviceGray") {
+        return encode_gray8_png(decode_budget, width, height, decoded.get(..pixel_count)?);
+    }
     let rgb = if crate::metadata::array_values(&color_space, 4).is_some() {
         let palette =
             parse_indexed_device_rgb_palette_from_pdf(decode_budget, pdf_bytes, &color_space)?;
@@ -1993,12 +2509,7 @@ fn decode_single_filter_image(
         return None;
     };
     if let Some(mask) = source_mask {
-        let mut rgba = image_pixels::with_alpha(decode_budget, &rgb, &mask.alpha)?;
-        if defer_decode {
-            mask.apply_source_decode(decode_budget, &mut rgba, &sample_decode)?;
-        } else {
-            mask.apply(decode_budget, &mut rgba)?;
-        }
+        let rgba = mask.combine_rgb(decode_budget, &rgb, defer_decode.then_some(&sample_decode))?;
         return encode_rgba8_png(decode_budget, width, height, &rgba);
     }
     encode_rgb8_png(decode_budget, width, height, &rgb)
@@ -2424,6 +2935,16 @@ fn read_palette_object_bytes(
     )
 }
 
+/// Gray8 の画素列を予算内で一成分の PNG バイト列へ符号化する。
+fn encode_gray8_png(
+    decode_budget: &DecodeBudget,
+    width: u32,
+    height: u32,
+    gray: &[u8],
+) -> Option<Vec<u8>> {
+    image_png::encode(decode_budget, width, height, gray, 1, 0)
+}
+
 /// RGB8 の画素列を予算内で PNG バイト列へ符号化する。
 fn encode_rgb8_png(
     decode_budget: &DecodeBudget,
@@ -2486,31 +3007,45 @@ fn one_pixel_png_bytes() -> &'static [u8] {
 #[allow(clippy::too_many_arguments)]
 fn extract_text_elements_from_content_stream(
     budget: &DecodeBudget,
+    pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
+    chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
     font_cmaps: &dyn crate::metadata_map::Lookup<ToUnicodeCMap>,
     cmap: &ToUnicodeCMap,
     metrics: &dyn crate::metadata_map::Lookup<std::sync::Arc<crate::font_widths::Metrics>>,
     outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
+    type3_fonts: Option<type3_rules::Page<'_>>,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
 ) -> Vec<ParsedTextElement> {
     let matrices = crate::form_content::text_matrices(budget, content, [1., 0., 0., 1., 0., 0.]);
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
+    let overprint_frame = (budget.collapse_repeated_text_paint && !clips.unsupported)
+        .then(|| {
+            budget
+                .page_crop_box(page)?
+                .or_else(|| budget.page_media_box(page))
+        })
+        .flatten();
     extract_text_elements_with_matrices(
         budget,
+        pending,
         page,
         content,
+        chart_grids,
         font_names,
         font_encodings,
         font_cmaps,
         cmap,
         metrics,
         outlines,
+        type3_fonts.filter(|_| !clips.unsupported),
         None,
         crate::text_draws::State::initial(Default::default()),
         alpha,
+        overprint_frame,
         |prefix| {
             matrices.get(&prefix.len()).copied().map(|matrix| {
                 crate::text_geometry::TextGeometry::new(matrix, None)
@@ -2524,25 +3059,42 @@ fn extract_text_elements_from_content_stream(
 #[allow(clippy::too_many_arguments)]
 fn extract_text_elements_with_matrices<'clip>(
     budget: &DecodeBudget,
+    pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
+    chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
     font_cmaps: &dyn crate::metadata_map::Lookup<ToUnicodeCMap>,
     cmap: &ToUnicodeCMap,
     metrics: &dyn crate::metadata_map::Lookup<std::sync::Arc<crate::font_widths::Metrics>>,
     outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
+    type3_fonts: Option<type3_rules::Page<'_>>,
     inherited_fonts: Option<&PageFontResources>,
     state: crate::text_draws::State,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
+    overprint_frame: Option<[f32; 4]>,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
 ) -> Vec<ParsedTextElement> {
+    let backgrounds = inherited_fonts
+        .is_none()
+        .then(|| text_background::scan(budget, content))
+        .flatten();
     let bytes = content;
+    let footer_range = (budget.capture_character_spacing && inherited_fonts.is_none())
+        .then(|| crate::pagination_footers::single_range(budget, bytes))
+        .flatten();
+    let mut footer_bounds: Option<ParsedBounds> = None;
+    let mut last_footer = false;
     let mut elements = Vec::<ParsedTextElement>::new();
     let mut last_sequence = None;
     let mut last_draw = None;
+    let mut last_overprint = None::<crate::text_overprint::Draw>;
+    let mut opaque_stream = None;
     let mut last_derived = false;
     let mut last_positioned = false;
+    // 結合した要素の幅が一度でも推定なら、その要素を新しい列分離の根拠にしない。
+    let mut last_measured = false;
     let mut current_sequence = None;
     let mut current_geometry = None;
     let mut emit = |begin: usize,
@@ -2553,6 +3105,41 @@ fn extract_text_elements_with_matrices<'clip>(
                     derived: Option<(&str, &ToUnicodeCMap)>| {
         if budget.is_stopped() {
             return 0.;
+        }
+        if derived.is_none()
+            && let Some(source) = type3_fonts
+            && let Some(font) = state
+                .font
+                .as_deref()
+                .and_then(|alias| source.fonts.get(alias))
+        {
+            let advance = geometry(&bytes[..sequence]).and_then(|geometry| {
+                font.recover(
+                    budget,
+                    source.bytes,
+                    page,
+                    raw,
+                    state,
+                    geometry.transformed(concat_matrix(
+                        matrix,
+                        [state.horizontal_scale, 0., 0., 1., 0., state.rise],
+                    )),
+                    &mut pending.type3_rules,
+                )
+            });
+            if pending
+                .type3_shows
+                .observed(budget, page, sequence, font.object, advance.is_some())
+                .is_none()
+            {
+                return 0.;
+            }
+            if let Some(advance) = advance {
+                last_draw = None;
+                last_sequence = None;
+                last_overprint = None;
+                return advance;
+            }
         }
         let (font_names, font_encodings, font_cmaps, metrics) = if let Some(fonts) =
             inherited_fonts.filter(|_| state.inherited_font)
@@ -2597,6 +3184,11 @@ fn extract_text_elements_with_matrices<'clip>(
                     .unwrap_or(resource)
             })
         });
+        let font_weight = state
+            .font
+            .as_deref()
+            .and_then(|name| metrics.get(name))
+            .and_then(|font| font.font_weight());
         if current_sequence != Some(sequence) {
             current_sequence = Some(sequence);
             current_geometry = geometry(&bytes[..sequence]);
@@ -2605,7 +3197,7 @@ fn extract_text_elements_with_matrices<'clip>(
             concat_matrix(matrix, [state.horizontal_scale, 0., 0., 1., 0., state.rise]);
         let geometry = current_geometry.map(|geometry| geometry.transformed(rendering_matrix));
         let page_matrix = geometry.map(|geometry| geometry.matrix);
-        let layout = state
+        let measured_layout = state
             .font
             .as_ref()
             .and_then(|font| metrics.get(font))
@@ -2617,69 +3209,79 @@ fn extract_text_elements_with_matrices<'clip>(
                     state.character_spacing,
                     state.word_spacing,
                 )
-            })
-            .unwrap_or_else(|| {
-                let width = estimate_text_width_for_matrix(
-                    &text,
-                    state.size,
-                    font_name,
-                    geometry.as_ref().map_or(matrix, |geometry| geometry.matrix),
-                );
-                state
-                    .font
-                    .as_ref()
-                    .and_then(|font| metrics.get(font))
-                    .and_then(|metrics| {
-                        metrics.estimated_layout(
-                            budget,
-                            raw,
-                            width,
-                            state.character_spacing,
-                            state.word_spacing,
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        crate::font_widths::Layout::estimated(
-                            &text,
-                            width,
-                            state.character_spacing,
-                            state.word_spacing,
-                        )
-                    })
             });
+        let measured = measured_layout.is_some();
+        let layout = measured_layout.unwrap_or_else(|| {
+            let width = estimate_text_width_for_matrix(
+                &text,
+                state.size,
+                font_name,
+                geometry.as_ref().map_or(matrix, |geometry| geometry.matrix),
+            );
+            state
+                .font
+                .as_ref()
+                .and_then(|font| metrics.get(font))
+                .and_then(|metrics| {
+                    metrics.estimated_layout(
+                        budget,
+                        raw,
+                        width,
+                        state.character_spacing,
+                        state.word_spacing,
+                    )
+                })
+                .unwrap_or_else(|| {
+                    crate::font_widths::Layout::estimated(
+                        &text,
+                        width,
+                        state.character_spacing,
+                        state.word_spacing,
+                    )
+                })
+        });
         if budget.is_stopped() {
             return 0.;
         }
         let font_size = state.size * geometry.map_or(1., |g| g.vertical_scale().max(f32::EPSILON));
-        let clipped = geometry
-            .filter(|g| g.needs_glyph_clip(layout.left, layout.right, state.size))
-            .and_then(|geometry| {
-                crate::text_clipping::filter(
-                    budget,
-                    raw,
-                    state.font.as_deref().and_then(|font| metrics.get(font))?,
-                    geometry,
-                    state.size,
-                    state.character_spacing,
-                    state.word_spacing,
-                    derived.map(|(_, cmap)| cmap).unwrap_or_else(|| {
-                        state
-                            .font
-                            .as_deref()
-                            .and_then(|font| font_cmaps.get(font))
-                            .unwrap_or(cmap)
-                    }),
-                    if derived.is_some() {
-                        None
-                    } else {
-                        state
-                            .font
-                            .as_deref()
-                            .and_then(|font| font_encodings.get(font))
-                            .map(String::as_str)
-                    },
-                )
-            });
+        let fill_stroke_width = (state.rendering.fills_and_strokes()
+            && inherited_fonts.is_none()
+            && state
+                .font
+                .as_deref()
+                .and_then(|name| metrics.get(name))
+                .is_some_and(|font| !font.is_type3()))
+        .then(|| current_geometry.and_then(|g| state.stroke_paint.same_color_width(g.matrix)))
+        .flatten();
+        let glyph_clip =
+            geometry.filter(|g| g.needs_glyph_clip(layout.left, layout.right, state.size));
+        let clipped = glyph_clip.and_then(|geometry| {
+            crate::text_clipping::filter(
+                budget,
+                raw,
+                state.font.as_deref().and_then(|font| metrics.get(font))?,
+                geometry,
+                state.size,
+                state.character_spacing,
+                state.word_spacing,
+                derived.map(|(_, cmap)| cmap).unwrap_or_else(|| {
+                    state
+                        .font
+                        .as_deref()
+                        .and_then(|font| font_cmaps.get(font))
+                        .unwrap_or(cmap)
+                }),
+                if derived.is_some() {
+                    None
+                } else {
+                    state
+                        .font
+                        .as_deref()
+                        .and_then(|font| font_encodings.get(font))
+                        .map(String::as_str)
+                },
+            )
+        });
         let bounds = if let Some((visible, bounds)) = clipped {
             text = visible;
             bounds
@@ -2690,6 +3292,16 @@ fn extract_text_elements_with_matrices<'clip>(
                     .bounds(budget, layout.right - layout.left, state.size)
             })
         };
+        let source_background = backgrounds
+            .as_ref()
+            .filter(|_| {
+                state
+                    .font
+                    .as_deref()
+                    .and_then(|font| metrics.get(font))
+                    .is_some_and(|font| !font.is_type3())
+            })
+            .and_then(|proof| proof.behind(sequence, bounds?));
         let adjacent = page_matrix.is_some_and(|current| {
             last_draw.is_some_and(|(last_begin, previous, width)| {
                 last_begin == begin
@@ -2705,30 +3317,114 @@ fn extract_text_elements_with_matrices<'clip>(
         let source_baseline = page_matrix
             .filter(|_| horizontal && font_size.is_finite() && font_size > 0.)
             .and_then(crate::text_baseline::upright);
+        let spacing = if budget.capture_character_spacing
+            && state.character_spacing != 0.
+            && measured
+            && derived.is_none()
+            && glyph_clip.is_none()
+            && source_baseline.is_some()
+        {
+            crate::source_character_spacing::measured(state, page_matrix, &layout, &text)
+        } else {
+            None
+        };
         let positioned = derived.is_some()
             && page_matrix
                 .and_then(crate::text_baseline::upright)
                 .is_some();
-        // 同じ文字列配列の中でも、字送りで 1.5 em を超えて離した部分（表の隣の列の見出しなど）は
-        // 別の文字片にする。
-        let wide_gap = page_matrix
-            .and_then(|current| {
-                let (last_begin, matrix, width) = last_draw?;
-                (last_begin == begin)
-                    .then(|| crate::text_draws::gap(matrix, width, current))
-                    .flatten()
-            })
-            .is_some_and(|gap| state.size > 0. && gap > 1.5 * state.size);
+        let is_footer = footer_range
+            .as_ref()
+            .is_some_and(|range| range.contains(&sequence));
+        let separate_numeric_position = measured
+            && last_measured
+            && source_baseline.is_some()
+            && page_matrix.is_some_and(|current| {
+                last_draw.is_some_and(|(last_begin, matrix, width)| {
+                    last_begin == begin
+                        && last_sequence == Some(sequence)
+                        && crate::text_draws::gap(matrix, width, current).is_some_and(|gap| {
+                            elements.last().is_some_and(|previous| {
+                                crate::numeric_tj_gap::separates(
+                                    &previous.text,
+                                    &text,
+                                    gap,
+                                    state.size,
+                                )
+                            })
+                        })
+                })
+            });
         let merge = !positioned
             && !last_positioned
-            && !wide_gap
+            && last_footer == is_footer
+            && !separate_numeric_position
             && (last_sequence == Some(sequence) || adjacent)
             && elements.last().is_some_and(|previous| {
                 previous.font_size == font_size
+                    && previous.source_background == source_background
+                    && previous.fill_stroke_width == fill_stroke_width
+                    && previous.font_weight == font_weight
                     && crate::text_baseline::compatible(previous.baseline_y, source_baseline)
                     && previous.font_name.as_deref() == font_name
                     && previous.fill_color == state.color
             });
+        let chart_break = !chart_grids.is_empty()
+            && !positioned
+            && !last_positioned
+            && measured
+            && last_measured
+            && last_sequence == Some(sequence)
+            && page_matrix
+                .zip(last_draw)
+                .and_then(|(current, (last_begin, matrix, width))| {
+                    (last_begin == begin)
+                        .then(|| crate::text_draws::gap(matrix, width, current))
+                        .flatten()
+                })
+                .zip(elements.last())
+                .zip(bounds.zip(source_baseline))
+                .is_some_and(|((gap, previous), (right, baseline))| {
+                    source_chart_text::separates(
+                        chart_grids,
+                        previous.bounds,
+                        right,
+                        baseline,
+                        gap / state.size * font_size,
+                        font_size,
+                    ) && !previous.text.trim().is_empty()
+                        && !text.trim().is_empty()
+                });
+        let merge = merge && !chart_break;
+        let overprint = overprint_frame.zip(bounds).and_then(|(frame, bounds)| {
+            if !measured
+                || derived.is_some()
+                || glyph_clip.is_some()
+                || source_baseline.is_none()
+                || !crate::text_overprint::inside(bounds, frame)
+            {
+                return None;
+            }
+            crate::text_overprint::Draw::new(
+                bytes,
+                raw,
+                sequence,
+                page_matrix?,
+                state,
+                metrics.get(state.font.as_deref()?)?,
+            )
+        });
+        if let Some((now, first)) = overprint.as_ref().zip(last_overprint.as_mut())
+            && last_footer == is_footer
+            && elements.last().is_some_and(|previous| {
+                previous.text == text && previous.source_background == source_background
+            })
+            && now.matches(first, bytes, font_size)
+            // 未確認のExtGStateで合成が変わる入力は、両方の描画を保持する。
+            && *opaque_stream.get_or_insert_with(|| !crate::text_alpha::is_used(bytes))
+        {
+            first.sequence = sequence;
+            return layout.advance * state.horizontal_scale;
+        }
         if state.rendering.paints_with_alpha(
             state
                 .font
@@ -2745,6 +3441,17 @@ fn extract_text_elements_with_matrices<'clip>(
                     .all(|ch| ch.is_whitespace() && !ch.is_control())))
             && let Some(bounds) = bounds
         {
+            if is_footer && source_baseline.is_some() && !text.trim().is_empty() {
+                footer_bounds = Some(match footer_bounds {
+                    Some(previous) => ParsedBounds {
+                        x0: previous.x0.min(bounds.x0),
+                        y0: previous.y0.min(bounds.y0),
+                        x1: previous.x1.max(bounds.x1),
+                        y1: previous.y1.max(bounds.y1),
+                    },
+                    None => bounds,
+                });
+            }
             let separator = page_matrix
                 .and_then(|current| {
                     let (last_begin, matrix, width) = last_draw?;
@@ -2775,6 +3482,9 @@ fn extract_text_elements_with_matrices<'clip>(
                         budget,
                         &mut elements,
                         ParsedTextElement {
+                            source_background: None,
+                            fill_stroke_width: None,
+                            font_weight: None,
                             baseline_y: source_baseline,
                             page,
                             bounds: gap,
@@ -2822,6 +3532,9 @@ fn extract_text_elements_with_matrices<'clip>(
                     budget,
                     &mut elements,
                     ParsedTextElement {
+                        source_background,
+                        fill_stroke_width,
+                        font_weight,
                         baseline_y: source_baseline,
                         page,
                         bounds,
@@ -2836,14 +3549,52 @@ fn extract_text_elements_with_matrices<'clip>(
                     return 0.;
                 }
             }
+            if chart_break
+                && crate::metadata_workspace::try_push(
+                    budget,
+                    &mut pending.chart_breaks,
+                    pending.offset + elements.len() - 1,
+                )
+                .is_none()
+            {
+                return 0.;
+            }
+            if budget.capture_character_spacing
+                && (spacing.is_some() || merge && !pending.entries.is_empty())
+            {
+                let continuous = !merge
+                    || !separator
+                        && page_matrix
+                            .zip(last_draw)
+                            .and_then(|(current, (_, previous, advance))| {
+                                crate::text_draws::gap(previous, advance, current)
+                            })
+                            .is_some_and(|gap| gap.abs() <= 0.0001);
+                if pending
+                    .record(
+                        budget,
+                        elements.len() - 1,
+                        spacing.filter(|_| continuous),
+                        merge,
+                    )
+                    .is_none()
+                {
+                    return 0.;
+                }
+            }
             last_sequence = Some(sequence);
+            last_footer = is_footer;
+            last_overprint = if merge { None } else { overprint };
             last_derived = derived.is_some();
             last_positioned = positioned;
+            last_measured = measured && (!merge || last_measured);
             last_draw = page_matrix.map(|matrix| (begin, matrix, layout.advance));
         } else {
             last_sequence = None;
+            last_overprint = None;
             last_derived = false;
             last_positioned = false;
+            last_measured = false;
             last_draw = None;
         }
         layout.advance * state.horizontal_scale
@@ -2895,6 +3646,13 @@ fn extract_text_elements_with_matrices<'clip>(
             }
         },
     );
+    if let Some(bounds) = footer_bounds {
+        crate::metadata_workspace::try_push(
+            budget,
+            &mut pending.tagged_page_footers,
+            (page, bounds),
+        );
+    }
     if budget.is_stopped() {
         Vec::new()
     } else {
@@ -3224,11 +3982,20 @@ pub(crate) fn extract_page_content_streams_with_page(
 ) -> Vec<(usize, Vec<u8>)> {
     let page_ref_source = parser_source_with_compressed_objects(decode_budget, bytes);
     let references = parse_page_content_object_refs_with_page(decode_budget, &page_ref_source);
+    load_page_content_streams(decode_budget, bytes, &references)
+}
+
+/// 確認済みContentsの参照順を保って、復号できるstreamを組み立てる。
+fn load_page_content_streams(
+    decode_budget: &DecodeBudget,
+    bytes: &[u8],
+    references: &[(usize, u32)],
+) -> Vec<(usize, Vec<u8>)> {
     let Some(mut streams) = decode_budget.metadata_vector(references.len()) else {
         return Vec::new();
     };
     let stream_offsets = stream_object_offsets(decode_budget, bytes);
-    for (page, object_number) in references {
+    for &(page, object_number) in references {
         if let Some(stream) =
             stream_payload_for_object_number(decode_budget, bytes, object_number, &stream_offsets)
         {
@@ -4274,6 +5041,7 @@ startxref\n\
     fn merge_axis_aligned_segments_keeps_disjoint_same_axis_segments_separate() {
         let graphics = merge_axis_aligned_segments(vec![
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 20.0,
@@ -4282,9 +5050,9 @@ startxref\n\
                     y1: 80.0,
                 },
                 stroke_width: 1.0,
-                dashed: false,
             },
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 20.0,
@@ -4293,9 +5061,9 @@ startxref\n\
                     y1: 150.0,
                 },
                 stroke_width: 1.0,
-                dashed: false,
             },
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 20.0,
@@ -4304,7 +5072,6 @@ startxref\n\
                     y1: 100.0,
                 },
                 stroke_width: 1.0,
-                dashed: false,
             },
         ]);
 
@@ -4599,3 +5366,8 @@ startxref\n\
         encoder.finish().expect("zlib finish must succeed")
     }
 }
+
+#[path = "source_chart_text.rs"]
+mod source_chart_text;
+#[path = "source_chart_vectors.rs"]
+mod source_chart_vectors;

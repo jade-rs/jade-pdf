@@ -138,14 +138,6 @@ pub(super) fn partial_band_rules(
         .collect()
 }
 
-/// 点が、一部の高さの区切り罫線のうち何本の右にあるか（その y を区切る罫線だけを数える）。
-pub(super) fn partial_band_of(x: f32, y: f32, rules: &[ParsedBounds]) -> usize {
-    rules
-        .iter()
-        .filter(|rule| y >= rule.y0 && y <= rule.y1 && x > rule.x0)
-        .count()
-}
-
 /// x 座標が属する段の番号を返す。
 pub(super) fn band_of(x: f32, edges: &[f32]) -> usize {
     edges.iter().filter(|edge| x > **edge).count()
@@ -216,61 +208,6 @@ pub(super) fn insertion_index_in_band(
     } else {
         index.saturating_mul(2)
     }
-}
-
-/// 4 辺の罫線で囲まれた枠（50pt 四方以上）を、ページの罫線から探す。
-pub(super) fn ruled_frames(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
-    let page_graphics = parsed
-        .graphics
-        .iter()
-        .filter(|graphic| graphic.page == page)
-        .cloned()
-        .collect::<Vec<_>>();
-    let (horizontal, vertical) = grid_rules_from_graphics(&page_graphics);
-    let mut frames = Vec::new();
-    for (index, left) in vertical.iter().enumerate() {
-        for right in vertical.iter().skip(index + 1) {
-            let (left, right) = if left.at <= right.at {
-                (left, right)
-            } else {
-                (right, left)
-            };
-            if right.at - left.at < 50.0 {
-                continue;
-            }
-            let bottom = left.start.max(right.start);
-            let top = left.end.min(right.end);
-            if top - bottom < 50.0
-                || (left.start - right.start).abs() > 2.0
-                || (left.end - right.end).abs() > 2.0
-            {
-                continue;
-            }
-            let spans = |y: f32| table_grid::coverage(&horizontal, y, left.at, right.at) >= 0.95;
-            if spans(bottom) && spans(top) {
-                frames.push(ParsedBounds {
-                    x0: left.at,
-                    y0: bottom,
-                    x1: right.at,
-                    y1: top,
-                });
-            }
-        }
-    }
-    frames
-}
-
-/// 点を囲む最も小さい枠の番号を返す。
-pub(super) fn frame_of(x: f32, y: f32, frames: &[ParsedBounds]) -> Option<usize> {
-    frames
-        .iter()
-        .enumerate()
-        .filter(|(_, frame)| x > frame.x0 && x < frame.x1 && y > frame.y0 && y < frame.y1)
-        .min_by(|a, b| {
-            let area = |frame: &ParsedBounds| (frame.x1 - frame.x0) * (frame.y1 - frame.y0);
-            area(a.1).total_cmp(&area(b.1))
-        })
-        .map(|(index, _)| index)
 }
 
 /// ページ端の幅の狭い段（余白の縦書きの見出し）の行を、読む順に 1 行へまとめる。

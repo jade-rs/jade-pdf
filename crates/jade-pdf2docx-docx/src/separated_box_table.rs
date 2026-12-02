@@ -4,11 +4,23 @@ use super::*;
 /// 閉じた枠の角を比較する座標誤差。本文の近接や欠けた辺の補完には使わない。
 const EDGE_EPSILON: f32 = 0.01;
 
-/// 元の各辺が完全な黒い長方形だけを、同じ列配置が反復する一つの表として復元する。
+/// 独立した枠を検査するテストでも、実変換と同じ空白候補を使う。
+#[cfg(test)]
 pub(super) fn infer(
     parsed: &ParsedDocument,
     page: usize,
     graphics: &[ParsedGraphicElement],
+) -> Option<PositionedTable> {
+    let table_text = native_table_text::TableTextSource::new(parsed);
+    infer_with_table_text(parsed, page, graphics, &table_text)
+}
+
+/// 元の各辺が完全な黒い長方形だけを、同じ列配置が反復する一つの表として復元する。
+pub(super) fn infer_with_table_text(
+    parsed: &ParsedDocument,
+    page: usize,
+    graphics: &[ParsedGraphicElement],
+    table_text: &native_table_text::TableTextSource<'_>,
 ) -> Option<PositionedTable> {
     if !(24..=4096).contains(&graphics.len()) {
         return None;
@@ -62,11 +74,7 @@ pub(super) fn infer(
         y1: *ys.last()? as f32,
     };
     let mut texts = vec![vec![Vec::<ParsedTextElement>::new(); width]; height];
-    for text in parsed
-        .text_elements
-        .iter()
-        .filter(|t| t.page == page && !t.text.trim().is_empty())
-    {
+    for text in table_text.nonempty_texts(page) {
         let b = text.bounds;
         if ![b.x0, b.x1, b.y0, b.y1].iter().all(|n| n.is_finite()) || b.x1 <= b.x0 || b.y1 <= b.y0 {
             return None;
@@ -147,7 +155,6 @@ pub(super) fn infer(
                             text: text.clone(),
                             underlined: false,
                             alignment: ParagraphAlignment::Left,
-                            vertical_alignment: None,
                             grid_span: 1,
                             vertical_merge: None,
                             width_twips: pdf_points_to_twips(b.x1 - b.x0),
@@ -158,7 +165,7 @@ pub(super) fn infer(
             })
             .collect(),
     };
-    let native_cells = native_table_text::boxed_cells(parsed, &xs, &ys, &texts, &model);
+    let native_cells = native_table_text::boxed_cells(table_text, &xs, &ys, &texts, &model);
     let fonts = texts
         .iter()
         .flatten()
@@ -179,21 +186,19 @@ pub(super) fn infer(
             texts.iter().flatten().flatten().map(|t| t.font_size),
         ),
         column_widths_twips: table_column_widths_twips(&xs),
+        source_rule_grid: None,
         row_heights_twips: native_table_rows::heights(&ys, 0.),
+        legacy_source_grid_row_heights: None,
+        source_row_heights_twips: None,
         table: OcrTable::new(cells),
         cell_underlines: vec![vec![false; width]; height],
         cell_alignments: vec![vec![ParagraphAlignment::Left; width]; height],
+        plain_source_grid: false,
+        row_heights_are_minimums: false,
         docx_table: Some(model),
         native_cells,
+        source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
-        cell_vertical_alignments: Vec::new(),
-        row_heights_pt: Vec::new(),
-        row_line_counts: Vec::new(),
-        cell_padding_pt: None,
-        cell_font_sizes: Vec::new(),
-        cell_tab_stops: Vec::new(),
-        cell_fragments: Vec::new(),
-        cell_shading: Vec::new(),
     })
 }
 
@@ -293,11 +298,15 @@ fn borders(cell: ParsedBounds, graphics: &[ParsedGraphicElement], stroke: f32) -
         })
     };
     DocxCellBorders {
+        diagonal_tl2br: None,
+        diagonal_tr2bl: None,
         top: horizontal(cell.y1),
         left: vertical(cell.x0),
         bottom: horizontal(cell.y0),
         right: vertical(cell.x1),
         size_eighths_pt: table_border_size_for_pdf_rule(stroke),
-        dashed: [false; 4],
+        source_side_sizes: [None; 4],
+        source_side_dashes: [false; 4],
+        source_side_doubles: [None; 4],
     }
 }

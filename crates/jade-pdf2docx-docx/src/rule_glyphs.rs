@@ -97,6 +97,9 @@ mod tests {
             font_name: Some(font.to_string()),
             fill_color: None,
             text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
         }
     }
 
@@ -136,6 +139,7 @@ mod tests {
                     (150.0, 503.0, 156.0, 504.0),
                 ),
             ],
+            source_diagonals: Vec::new(),
         };
         convert_to_graphics(&mut parsed);
         assert_eq!(parsed.text_elements.len(), 3);

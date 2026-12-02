@@ -216,7 +216,8 @@ fn length_attribute(
                 None
             }
         }
-        b"w:sz" | b"w:szCs" | b"w:kern" => (key == b"w:val").then_some(true),
+        b"w:sz" | b"w:szCs" | b"w:kern" | b"w:fitText" | b"w:hps" | b"w:hpsRaise"
+        | b"w:hpsBaseText" => (key == b"w:val").then_some(true),
         b"w:position" => (key == b"w:val").then_some(false),
         b"w:tab" => (key == b"w:pos").then_some(false),
         b"w:cols" | b"w:col" => matches!(key, b"w:w" | b"w:space").then_some(false),
@@ -238,8 +239,8 @@ fn length_attribute(
                 | b"w:bottomFromText"
         )
         .then_some(false),
-        b"wp:extent" | b"a:ext" => matches!(key, b"cx" | b"cy").then_some(true),
-        b"a:off" | b"wp:simplePos" => matches!(key, b"x" | b"y").then_some(false),
+        b"wp:extent" | b"a:ext" | b"a:chExt" => matches!(key, b"cx" | b"cy").then_some(true),
+        b"a:off" | b"a:chOff" | b"wp:simplePos" => matches!(key, b"x" | b"y").then_some(false),
         b"wp:effectExtent" => matches!(key, b"l" | b"t" | b"r" | b"b").then_some(false),
         b"wp:anchor" | b"wp:inline" => {
             matches!(key, b"distT" | b"distB" | b"distL" | b"distR").then_some(false)

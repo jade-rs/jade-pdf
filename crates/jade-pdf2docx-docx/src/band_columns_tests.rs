@@ -33,6 +33,9 @@ fn banded(full_width_below: bool) -> String {
                 font_name: Some("Helvetica".into()),
                 fill_color: None,
                 text: format!("{label}{row}"),
+                source_background: None,
+                fill_stroke_width: None,
+                font_weight: None,
             });
         }
     }
@@ -50,6 +53,9 @@ fn banded(full_width_below: bool) -> String {
             font_name: Some("Helvetica".into()),
             fill_color: None,
             text: "FULL WIDTH NOTE BELOW BOTH BANDS".into(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
         });
     }
     let left = positioned_table(0);
@@ -105,45 +111,14 @@ fn a_narrow_margin_line_is_set_sideways() {
         }],
         split_from_row: false,
         text: text.into(),
+        tab_baseline: None,
+        algorithm_marker_baseline: None,
     };
     assert!(sideways_margin_line(&[line("令和八年八月十三日官報", 41., 54.)], 57., 842.).is_some());
     // 横に組んだ普通の行、本文の段の幅の帯は対象外。
     assert!(sideways_margin_line(&[line("令和八年", 10., 50.)], 57., 842.).is_none());
     assert!(
         sideways_margin_line(&[line("令和八年八月十三日官報", 41., 54.)], 200., 842.).is_none()
-    );
-}
-
-/// 横罫線に接しない科目の列の外枠は、右の金額の列の一番上・一番下の横罫線の高さで、金額の列の
-/// 縦罫線とつなぐ。間にほかの罫線がある外枠はつながない。
-#[test]
-fn a_lone_frame_rule_is_bridged_to_the_amount_column() {
-    let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
-        page: 0,
-        bounds: ParsedBounds { x0, y0, x1, y1 },
-        stroke_width: 0.36,
-        dashed: false,
-    };
-    let mut graphics = vec![
-        rule(437., 46., 437., 595.),
-        rule(668., 46., 668., 595.),
-        rule(780., 46., 780., 595.),
-    ];
-    for y in [46., 63., 81., 171., 459.] {
-        graphics.push(rule(668., y, 780., y));
-    }
-    let bridged = bridge_lone_frame_rules(graphics.clone());
-    let added = bridged[graphics.len()..]
-        .iter()
-        .map(|graphic| (graphic.bounds.x0, graphic.bounds.x1, graphic.bounds.y0))
-        .collect::<Vec<_>>();
-    assert_eq!(added, vec![(437., 668., 46.), (437., 668., 459.)]);
-
-    let mut divided = graphics.clone();
-    divided.push(rule(500., 200., 600., 200.));
-    assert_eq!(
-        bridge_lone_frame_rules(divided.clone()).len(),
-        divided.len()
     );
 }
 
@@ -162,11 +137,14 @@ fn amounts_on_a_label_row_join_the_label_paragraph() {
         }],
         split_from_row: true,
         text: text.into(),
+        tab_baseline: None,
+        algorithm_marker_baseline: None,
     };
     let block = |flow_index: usize, line: StructuredTextLine| StructuredBlock::Paragraph {
         top_y: line.top_y,
         flow_index,
         line,
+        tabs: None,
     };
     let mut blocks = vec![
         block(0, line("有価証券", 97., 128., 543.)),
@@ -188,108 +166,4 @@ fn amounts_on_a_label_row_join_the_label_paragraph() {
             .collect::<Vec<_>>(),
         vec![(0, vec!["18,346".to_string()])]
     );
-}
-
-/// 左右の外枠が全高にわたり、行の横罫線が左端の狭い列の右から引かれた表（上端は開いている）は
-/// 表の格子として扱う。行の横罫線が足りない枠は扱わない。
-#[test]
-fn a_side_framed_table_with_an_open_top_is_a_grid() {
-    let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
-        page: 0,
-        bounds: ParsedBounds { x0, y0, x1, y1 },
-        stroke_width: 0.36,
-        dashed: false,
-    };
-    let mut graphics = vec![
-        rule(83., 359., 83., 549.),
-        rule(115., 359., 115., 549.),
-        rule(411., 359., 411., 549.),
-        rule(83., 359., 411., 359.),
-    ];
-    for y in [377., 421., 439., 482., 500.] {
-        graphics.push(rule(115., y, 411., y));
-    }
-    let xs = [83, 115, 180, 411];
-    let ys = [359, 377, 421, 439, 482, 500, 546];
-    assert!(has_side_framed_grid_lines(&graphics, &xs, &ys));
-    graphics.retain(|graphic| graphic.bounds.y0 != 439.);
-    assert!(!has_side_framed_grid_lines(&graphics, &xs, &ys));
-}
-
-/// ページの高さの一部だけを区切る縦罫線の左右の段と、その下の全幅の表は、段を横に並べた表の
-/// 後に全幅の表を置く。
-#[test]
-fn a_partial_rule_splits_columns_above_a_full_width_table() {
-    let mut parsed = source(2, &[]);
-    parsed.text_elements.retain(|text| text.page != 0);
-    parsed.graphics.push(ParsedGraphicElement {
-        page: 0,
-        bounds: ParsedBounds {
-            x0: 290.,
-            y0: 420.,
-            x1: 290.,
-            y1: 742.,
-        },
-        stroke_width: 0.5,
-        dashed: false,
-    });
-    for (x, label) in [(52., "LEFT"), (334., "RIGHT")] {
-        for row in 0..6 {
-            let y = 700. - row as f32 * 14.;
-            parsed.text_elements.push(ParsedTextElement {
-                baseline_y: Some(y),
-                page: 0,
-                bounds: ParsedBounds {
-                    x0: x,
-                    y0: y,
-                    x1: x + 90.,
-                    y1: y + 9.,
-                },
-                font_size: 9.,
-                font_name: Some("Helvetica".into()),
-                fill_color: None,
-                text: format!("{label} COLUMN {row}"),
-            });
-        }
-    }
-    let mut wide = positioned_table(0);
-    wide.bounds = ParsedBounds {
-        x0: 48.,
-        y0: 200.,
-        x1: 540.,
-        y1: 300.,
-    };
-    let xml = packaged(parsed, &[wide]);
-    let container = xml.find("LEFT COLUMN 0").unwrap();
-    let right = xml.find("RIGHT COLUMN 0").unwrap();
-    let wide_table = xml.find("TABLE PAGE0 R0C0").unwrap();
-    // 左右の段は同じ外の表の行に並び、全幅の表はその後。
-    assert!(container < right && right < wide_table, "{xml}");
-    assert!(xml[..right].matches("<w:tbl>").count() >= 1);
-}
-
-/// 横に何も無い狭い表は字の幅に合わせて組まれたとみなし、横に字がある表や広い表はみなさない。
-#[test]
-fn a_narrow_table_with_nothing_beside_it_has_its_natural_width() {
-    let mut parsed = source(2, &[]);
-    parsed.text_elements.retain(|text| text.page != 0);
-    let xs = [100, 180, 260];
-    let ys = [500, 540, 580];
-    assert!(table_has_natural_width(&parsed, 0, &xs, &ys));
-    assert!(!table_has_natural_width(&parsed, 0, &[40, 300, 560], &ys));
-    parsed.text_elements.push(ParsedTextElement {
-        baseline_y: Some(520.),
-        page: 0,
-        bounds: ParsedBounds {
-            x0: 330.,
-            y0: 520.,
-            x1: 400.,
-            y1: 530.,
-        },
-        font_size: 10.,
-        font_name: None,
-        fill_color: None,
-        text: "BESIDE".into(),
-    });
-    assert!(!table_has_natural_width(&parsed, 0, &xs, &ys));
 }

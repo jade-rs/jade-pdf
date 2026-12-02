@@ -3,7 +3,7 @@ use super::ToUnicodeCMap;
 use crate::{decode::DecodeBudget, lossy_chunks::LossyChunks};
 use encoding_rs::{BIG5, CoderResult, EUC_KR, Encoding, GBK, SHIFT_JIS};
 
-/// byte列と必要なhex/幅一覧・出力を、確保前の累積予約で復号する。
+/// byte列と必要なhex・出力を、確保前の累積予約で復号する。
 pub(super) fn decode(
     budget: &DecodeBudget,
     raw: &[u8],
@@ -22,43 +22,82 @@ pub(crate) fn decode_bytes(
     cmap: &ToUnicodeCMap,
     encoding: Option<&str>,
 ) -> Option<String> {
-    if !cmap.is_empty() {
-        let mut hex = budget.metadata_vector(bytes.len().checked_mul(2)?)?;
-        for &byte in bytes {
-            hex.push(b"0123456789ABCDEF"[usize::from(byte >> 4)]);
-            hex.push(b"0123456789ABCDEF"[usize::from(byte & 15)]);
+    if let Some(collection) = cmap.registered() {
+        if !bytes.len().is_multiple_of(2) {
+            budget.invalid_registered_cid("Identity-H character code has an incomplete byte pair");
+            return None;
         }
-        let hex = std::str::from_utf8(&hex).ok()?;
+        return collect(budget, |emit| {
+            for pair in bytes.chunks_exact(2) {
+                if budget.is_stopped() {
+                    return None;
+                }
+                let Some(text) = collection.lookup(u16::from_be_bytes([pair[0], pair[1]])) else {
+                    budget.invalid_registered_cid(
+                        "code is not defined in the declared Adobe-Japan1 supplement",
+                    );
+                    return None;
+                };
+                emit(text.as_bytes())?;
+            }
+            Some(())
+        });
+    }
+    if !cmap.is_empty() {
+        let inline_hex;
+        let heap_hex;
+        let hex: &[u8] = match *bytes {
+            [byte] => {
+                let [high, low] = hex_digits(byte);
+                inline_hex = [high, low, 0, 0];
+                &inline_hex[..2]
+            }
+            [first, second] => {
+                let [a, b] = hex_digits(first);
+                let [c, d] = hex_digits(second);
+                inline_hex = [a, b, c, d];
+                &inline_hex
+            }
+            _ => {
+                let mut hex = budget.metadata_vector(bytes.len().checked_mul(2)?)?;
+                for &byte in bytes {
+                    let [high, low] = hex_digits(byte);
+                    hex.push(high);
+                    hex.push(low);
+                }
+                heap_hex = hex;
+                &heap_hex
+            }
+        };
+        let hex = std::str::from_utf8(hex).ok()?;
         if cmap.key_is_allowed(hex)
             && let Some(value) = cmap.mappings.get(hex)
         {
             return copy(budget, value);
         }
-        let count = cmap
-            .mappings
-            .keys()
-            .count()
-            .checked_add(cmap.code_space_ranges.len())?;
-        let mut widths = budget.metadata_vector(count)?;
-        widths.extend(cmap.code_space_ranges.iter().map(|range| range.width));
-        widths.extend(
-            cmap.mappings
-                .keys()
-                .filter(|key| cmap.key_is_allowed(key))
-                .map(String::len),
-        );
-        widths.retain(|width| *width > 0);
-        widths.sort_unstable_by(|a, b| b.cmp(a));
-        widths.dedup();
+        let mut inline = [0; u8::BITS as usize];
+        let wide;
+        let widths = if let Some(mask) = cmap.short_width_mask() {
+            let active = (1..=inline.len())
+                .rev()
+                .filter(|&width| mask & (1 << (width - 1)) != 0);
+            for (slot, width) in inline.iter_mut().zip(active) {
+                *slot = width;
+            }
+            &inline[..mask.count_ones() as usize]
+        } else {
+            wide = wide_widths(budget, cmap)?;
+            &wide
+        };
         let mut output_length = 0usize;
-        if visit_mappings(hex, cmap, &widths, |value| {
+        if visit_mappings(hex, cmap, widths, |value| {
             output_length = output_length.checked_add(value.len())?;
             Some(())
         })
         .is_some()
         {
             let mut output = budget.metadata_vector(output_length)?;
-            visit_mappings(hex, cmap, &widths, |value| {
+            visit_mappings(hex, cmap, widths, |value| {
                 output.extend_from_slice(value.as_bytes());
                 Some(())
             })?;
@@ -105,6 +144,36 @@ pub(crate) fn decode_bytes(
         return utf16(budget, bytes, true);
     }
     collect(budget, |emit| visit_encoding(bytes, SHIFT_JIS, emit))
+}
+
+/// raw byteをToUnicodeの大文字hexキー二桁へ変換する。
+fn hex_digits(byte: u8) -> [u8; 2] {
+    let alphabet = b"0123456789ABCDEF";
+    [
+        alphabet[usize::from(byte >> 4)],
+        alphabet[usize::from(byte & 15)],
+    ]
+}
+
+/// 八桁を超える互換CMapでは、従来どおり全候補の容量を予約してから幅を並べる。
+fn wide_widths(budget: &DecodeBudget, cmap: &ToUnicodeCMap) -> Option<Vec<usize>> {
+    let count = cmap
+        .mappings
+        .keys()
+        .count()
+        .checked_add(cmap.code_space_ranges.len())?;
+    let mut widths = budget.metadata_vector(count)?;
+    widths.extend(cmap.code_space_ranges.iter().map(|range| range.width));
+    widths.extend(
+        cmap.mappings
+            .keys()
+            .filter(|key| cmap.key_is_allowed(key))
+            .map(String::len),
+    );
+    widths.retain(|width| *width > 0);
+    widths.sort_unstable_by(|a, b| b.cmp(a));
+    widths.dedup();
+    Some(widths)
 }
 
 /// greedyな長いcode優先で、全codeが対応する場合だけUnicodeを通知する。

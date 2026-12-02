@@ -524,6 +524,7 @@ mod tests {
     #[test]
     fn auto_ocr_runs_for_image_only_pdf_shape() {
         let parsed = jade_pdf2docx_parser::ParsedDocument {
+            source_diagonals: Vec::new(),
             quality: Default::default(),
             path: "scan.pdf".into(),
             byte_len: 1,
@@ -558,6 +559,7 @@ mod tests {
     #[test]
     fn auto_ocr_skips_digital_text_pdf_shape() {
         let parsed = jade_pdf2docx_parser::ParsedDocument {
+            source_diagonals: Vec::new(),
             quality: Default::default(),
             path: "digital.pdf".into(),
             byte_len: 1,
@@ -569,6 +571,9 @@ mod tests {
             fills: Vec::new(),
             embedded_fonts: Vec::new(),
             text_elements: vec![jade_pdf2docx_parser::ParsedTextElement {
+                source_background: None,
+                fill_stroke_width: None,
+                font_weight: None,
                 baseline_y: None,
                 page: 0,
                 bounds: jade_pdf2docx_parser::ParsedBounds {
@@ -605,6 +610,7 @@ mod tests {
     #[test]
     fn auto_ocr_targets_only_pages_without_text_layer() {
         let parsed = jade_pdf2docx_parser::ParsedDocument {
+            source_diagonals: Vec::new(),
             quality: Default::default(),
             path: "mixed.pdf".into(),
             byte_len: 1,
@@ -617,6 +623,9 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_elements: vec![
                 jade_pdf2docx_parser::ParsedTextElement {
+                    source_background: None,
+                    fill_stroke_width: None,
+                    font_weight: None,
                     baseline_y: None,
                     page: 0,
                     bounds: jade_pdf2docx_parser::ParsedBounds {
@@ -631,6 +640,9 @@ mod tests {
                     text: "page one text".to_string(),
                 },
                 jade_pdf2docx_parser::ParsedTextElement {
+                    source_background: None,
+                    fill_stroke_width: None,
+                    font_weight: None,
                     baseline_y: None,
                     page: 2,
                     bounds: jade_pdf2docx_parser::ParsedBounds {

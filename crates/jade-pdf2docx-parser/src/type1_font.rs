@@ -7,7 +7,7 @@ use crate::{
     text::Type1Mapping,
 };
 
-/// Font辞書に組み込み表の適用が必要なら、完成表と未知codeを返す。
+/// 原本Font辞書の検証済み単byte経路から、完成表と未知codeを返す。
 pub(crate) fn read<'bytes>(
     budget: &DecodeBudget,
     bytes: &[u8],
@@ -19,15 +19,21 @@ pub(crate) fn read<'bytes>(
     let subtype = metadata::value(font, b"Subtype")
         .and_then(|v| resolver.resolve(v))?
         .0;
+    if metadata::is_name(subtype, b"TrueType") {
+        return crate::truetype_winansi::read(budget, font, resolver, number);
+    }
     if !metadata::is_name(subtype, b"Type1") && !metadata::is_name(subtype, b"MMType1") {
         return None;
+    }
+    if let Some(mapping) = crate::named_font_encoding::read(budget, font, resolver, number) {
+        return Some(mapping);
     }
     let raw_encoding = metadata::value(font, b"Encoding");
     let pdf_encoding = raw_encoding
         .and_then(|v| resolver.resolve(v))
         .map(|v| v.0)
         .filter(|value| value.trim_ascii() != b"null");
-    // 既存の明示BaseEncoding経路はここで組み込み表に置き換えない。
+    // 上記以外の明示BaseEncoding経路はここで組み込み表に置き換えない。
     if pdf_encoding.is_some_and(|value| {
         matches!(
             Lexer {

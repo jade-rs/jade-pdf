@@ -24,6 +24,8 @@ pub struct ParsedDocument {
     pub graphics: Vec<ParsedGraphicElement>,
     /// PDF content stream から抽出した、白以外で塗りつぶした矩形（表セルの網掛けなど）。
     pub fills: Vec<ParsedFillElement>,
+    /// 軸平行graphicsと分けて保持する、確認済みの不透明な黒い実線の対角線。
+    pub source_diagonals: Vec<ParsedSourceDiagonal>,
     /// PDF content stream から抽出した座標付きテキスト。
     pub text_elements: Vec<ParsedTextElement>,
     /// PDF 内で検出した画像要素。
@@ -72,17 +74,33 @@ pub struct ParsedFillElement {
 pub struct ParsedGraphicElement {
     /// 対象ページ番号。
     pub page: usize,
-    /// 線分の外接 bounds。
+    /// 線分の外接bounds。小数ptの原本座標を保持し、表推定用の整数キーへ丸めない。
     pub bounds: ParsedBounds,
     /// stroke 幅。filled rectangle 由来の場合は推定幅。
     pub stroke_width: f32,
-    /// 破線（`d` 演算子の dash array が空でない）で描いた線か。
+    /// 可視の線と隙間を持つdash配列を確認したstroke。
     pub dashed: bool,
+}
+
+/// dash・stroke alpha・clip内の中心線矩形を確認した、方向を失わない黒い対角線。
+/// セル境界で端のstrokeが切れる場合を含み、clip照合はf32演算差を最大0.001pt許す。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParsedSourceDiagonal {
+    /// 対象ページ番号。
+    pub page: usize,
+    /// graphicsと同じ表示ページ座標系の始点。
+    pub start: [f32; 2],
+    /// graphicsと同じ表示ページ座標系の終点。
+    pub end: [f32; 2],
+    /// 一様なCTMを反映した正のstroke幅。
+    pub stroke_width: f32,
 }
 
 /// PDF content stream から抽出したテキスト要素を表す。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedTextElement {
+    /// 描画順・通常合成・矩形の範囲を確認した文字背後の塗り。未確認はNone。
+    pub source_background: Option<ParsedTextBackground>,
     /// 水平SDK文字または確認済み水平書字の正立描画のbaseline y座標。boundsと同じページ座標系で、未確認はNone。
     /// pure/自作IRではNoneを指定でき、行復元は従来どおりbounds.y0を使う。
     pub baseline_y: Option<f32>,
@@ -92,12 +110,25 @@ pub struct ParsedTextElement {
     pub bounds: ParsedBounds,
     /// PDF text state 由来の font size（pt）。
     pub font_size: f32,
+    /// FontDescriptorの明示weight（1..=1000）。nativeでsourceと結び付けられない場合など未確認はNone。
+    pub font_weight: Option<u16>,
+    /// 同色の不透明なfill-and-stroke描画を確認した実効線幅（font_sizeと同じ単位）。FontDescriptorのweightとは独立し、未確認ではNone。
+    pub fill_stroke_width: Option<f32>,
     /// PDF font resource から解決した BaseFont 名。
     pub font_name: Option<String>,
     /// PDF fill color から解決した RGB hex 色（例: `FF0000`）。
     pub fill_color: Option<String>,
     /// 抽出した Unicode テキスト。
     pub text: String,
+}
+
+/// 原本文字の背後にある、未遮蔽の不透明なDevice色矩形。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ParsedTextBackground {
+    /// 文字boundsと同じページ座標系の原本矩形。
+    pub bounds: ParsedBounds,
+    /// Device色から変換したRGB成分。CMYKは既存の近似変換を使う。
+    pub rgb: [u8; 3],
 }
 
 /// PDF から抽出した画像要素を表す。
@@ -115,7 +146,7 @@ pub struct ParsedImageElement {
     pub height_px: u32,
     /// DOCX で floating picture として配置するか。
     pub floating: bool,
-    /// CTM から推定した時計回り回転角度。
+    /// CTM由来の回転角度。検証済みpageとの厳密な相殺を確認した場合は0。
     pub rotation_degrees: u16,
 }
 
@@ -149,6 +180,11 @@ pub enum ParseError {
     /// ToUnicode の範囲演算が表現可能な値を超えた。
     InvalidToUnicode {
         /// 不正と判断した理由。
+        reason: &'static str,
+    },
+    /// 登録済みCIDのbyte幅または宣言Supplementの範囲が不正。
+    InvalidRegisteredCid {
+        /// 復号を中断した理由。
         reason: &'static str,
     },
     /// 設定された解析上限を超過した。
@@ -212,6 +248,9 @@ impl Display for ParseError {
             ParseError::Io(err) => write!(f, "io error: {err}"),
             ParseError::InvalidToUnicode { reason } => {
                 write!(f, "invalid ToUnicode CMap: {reason}")
+            }
+            ParseError::InvalidRegisteredCid { reason } => {
+                write!(f, "invalid registered CID: {reason}")
             }
             ParseError::ResourceLimit {
                 resource,

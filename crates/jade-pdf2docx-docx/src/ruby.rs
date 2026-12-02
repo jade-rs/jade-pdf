@@ -549,6 +549,9 @@ mod tests {
             font_name: None,
             fill_color: None,
             text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
         }
     }
 
@@ -579,6 +582,7 @@ mod tests {
                 text("けん", 593.0, 167.7, 600.2, 4.0),
                 text("号", 620.0, 159.7, 628.0, 8.0),
             ],
+            source_diagonals: Vec::new(),
         };
         attach(&mut parsed);
         let texts = parsed

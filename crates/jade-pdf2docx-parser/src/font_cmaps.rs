@@ -22,12 +22,10 @@ impl Index {
         self.entries.is_empty()
     }
 }
-impl IntoIterator for Index {
-    type Item = (u32, u16, ToUnicodeCMap);
-    type IntoIter = std::vec::IntoIter<Self::Item>;
-    /// fallbackを番号順へ走査し、世代と共有CMapを移す。
-    fn into_iter(self) -> Self::IntoIter {
-        self.entries.into_iter()
+impl AsRef<[(u32, u16, ToUnicodeCMap)]> for Index {
+    /// fallbackで照合する番号・世代と共有CMapを、object番号順に借用する。
+    fn as_ref(&self) -> &[(u32, u16, ToUnicodeCMap)] {
+        &self.entries
     }
 }
 
@@ -42,6 +40,25 @@ pub(super) fn read(
         return Index::default();
     };
     let mut resolver = crate::resource_resolver::ResourceResolver::new(objects, budget);
+    // 通常の構造用本文はliteralを隠す。候補があるときだけ元の登録文字列を読む。
+    let registered_source = objects
+        .iter()
+        .any(|(_, (_, dictionary))| {
+            crate::metadata::value(dictionary, b"Subtype")
+                .and_then(|value| resolver.resolve(value))
+                .is_some_and(|(value, _)| crate::metadata::is_name(value, b"Type0"))
+                && crate::metadata::value(dictionary, b"Encoding")
+                    .and_then(|value| resolver.resolve(value))
+                    .is_some_and(|(value, _)| crate::metadata::is_name(value, b"Identity-H"))
+                && crate::metadata::value(dictionary, b"ToUnicode").is_none()
+        })
+        .then(|| super::parser_source_preserving_strings(budget, bytes));
+    let registered_objects = registered_source
+        .as_ref()
+        .and_then(|source| crate::object_index::build(budget, source));
+    let mut registered_resolver = registered_objects
+        .as_ref()
+        .map(|objects| crate::resource_resolver::ResourceResolver::new(objects, budget));
     for (&number, (generation, dictionary)) in objects.iter() {
         if super::is_font_dictionary(&mut resolver, dictionary)
             && let Some(cmap) = crate::type1_font::read(
@@ -58,15 +75,46 @@ pub(super) fn read(
                     super::font_cmap_for_object_number(budget, bytes, stream, offsets)
                 })
             })
+            .or_else(|| {
+                let (actual, dictionary) = registered_objects.as_ref()?.get(&number)?;
+                if actual != generation {
+                    return None;
+                }
+                crate::registered_cid::read(budget, dictionary, registered_resolver.as_mut()?)
+                    .map(ToUnicodeCMap::for_registered)
+            })
             && !cmap.is_empty()
         {
-            entries.push((number, *generation, cmap));
+            entries.push((
+                number,
+                *generation,
+                with_font_code_space(budget, cmap, dictionary, &mut resolver),
+            ));
         }
         if budget.is_stopped() {
             return Index::default();
         }
     }
     Index { entries }
+}
+
+/// pure経路で、Identity-H の Type0 Font にある矛盾した ToUnicode の桁幅を補う。
+pub(super) fn with_font_code_space<'bytes>(
+    budget: &DecodeBudget,
+    cmap: ToUnicodeCMap,
+    dictionary: &'bytes [u8],
+    resolver: &mut crate::resource_resolver::ResourceResolver<'_, 'bytes>,
+) -> ToUnicodeCMap {
+    cmap.with_identity_code_space(|| {
+        // Pdfium経路は既に文字を確定でき、原本との空白照合を含む既存の配置を使う。
+        !budget.uses_pdfium_text
+            && crate::metadata::value(dictionary, b"Encoding")
+                .and_then(|value| resolver.resolve(value))
+                .is_some_and(|(value, _)| crate::metadata::is_name(value, b"Identity-H"))
+            && crate::metadata::value(dictionary, b"Subtype")
+                .and_then(|value| resolver.resolve(value))
+                .is_some_and(|(value, _)| crate::metadata::is_name(value, b"Type0"))
+    })
 }
 
 /// ToUnicode参照を借用解析し、存在する最新objectと世代が一致する場合だけ返す。

@@ -5,10 +5,13 @@ use jade_pdf2docx_parser::ParsedEmbeddedFont;
 use std::io::{Cursor, Read, Seek, Write};
 #[path = "font_usage.rs"]
 mod font_usage;
+#[path = "source_font_names.rs"]
+mod source_font_names;
 
 /// bytesとファイルで同じXML処理を通し、位置指定をfont幅補正の後・ページ縮小の前に確定する。
 fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertError> {
     let PreparedDocx {
+        chart_drawings,
         docx,
         column_frames,
         vertical_tiers,
@@ -21,30 +24,26 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::layout_space::preserve_advance(&mut package)?;
     crate::inline_baseline::apply(&mut package)?;
     crate::normal_weight_package::apply(&mut package)?;
+    crate::ruby_package::apply(&mut package)?;
+    crate::source_chart_package::apply(&mut package.document, chart_drawings)?;
     crate::word_page_fit::fit(&mut package)?;
     crate::ruby::apply_to_document_xml(&mut package.document);
-    disable_asian_latin_autospace(&mut package.styles);
+    preserve_source_script_spacing(&mut package.styles)?;
     Ok(package)
 }
 
-/// 和文と欧文・数字の間に Word が自動で足す空き（`autoSpaceDE`・`autoSpaceDN`、和文の Word の
-/// 既定で有効）を、文書の既定の段落書式で止める。原本の PDF の字の位置にこの空きは無く、
-/// 原本の行の幅で組んだ行（表のセルの行など）が、空きの分だけ長くなって折り返してしまう。
-fn disable_asian_latin_autospace(styles: &mut Vec<u8>) {
-    const DEFAULT: &str = "<w:pPrDefault><w:pPr>";
-    let Ok(text) = std::str::from_utf8(styles) else {
-        return;
-    };
-    if text.contains("w:autoSpaceDE") || !text.contains(DEFAULT) {
-        return;
-    }
-    *styles = text
-        .replacen(
-            DEFAULT,
-            "<w:pPrDefault><w:pPr><w:autoSpaceDE w:val=\"0\" /><w:autoSpaceDN w:val=\"0\" />",
-            1,
-        )
-        .into_bytes();
+/// PDFの字位置から復元した行に、Wordの和文と欧文・数字の自動字間を加えない。
+fn preserve_source_script_spacing(styles: &mut Vec<u8>) -> Result<(), ConvertError> {
+    // docx-rsの段落既定値には自動字間の設定APIがない。生成した書式へ補う。
+    const DEFAULT_PROPERTIES: &[u8] = b"<w:pPrDefault><w:pPr>";
+    const DISABLE_SPACING: &[u8] = br#"<w:autoSpaceDE w:val="0" /><w:autoSpaceDN w:val="0" />"#;
+    let at = styles
+        .windows(DEFAULT_PROPERTIES.len())
+        .position(|bytes| bytes == DEFAULT_PROPERTIES)
+        .ok_or_else(|| ConvertError::Pack("missing generated paragraph defaults".into()))?
+        + DEFAULT_PROPERTIES.len();
+    styles.splice(at..at, DISABLE_SPACING.iter().copied());
+    crate::word_property_order::rewrite(styles)
 }
 
 /// 途中の section の header に置いた図の中身を media に足し、その図を参照する header の
@@ -166,15 +165,20 @@ fn embed_fonts_in_archive<R: Read + Seek, W: Write + Seek>(
                     .map_err(|err| ConvertError::Pack(err.to_string()))?;
                 continue;
             }
-            let modified_xml = if name == "word/fontTable.xml" || name == "[Content_Types].xml" {
+            let modified_xml = if name == "word/fontTable.xml"
+                || name == "[Content_Types].xml"
+                || usage.aliases.applies_to(index)
+            {
                 let mut bytes = Vec::new();
                 entry
                     .read_to_end(&mut bytes)
                     .map_err(|err| ConvertError::Pack(err.to_string()))?;
-                Some(if name == "word/fontTable.xml" {
-                    add_embedded_fonts_to_font_table(&bytes, &used_fonts)?
-                } else {
-                    add_embedded_font_content_type(&bytes)?
+                Some(match name.as_str() {
+                    "word/fontTable.xml" => {
+                        add_embedded_fonts_to_font_table(&bytes, &used_fonts, &usage.aliases)?
+                    }
+                    "[Content_Types].xml" => add_embedded_font_content_type(&bytes)?,
+                    _ => usage.aliases.rewrite(index, &bytes)?,
                 })
             } else {
                 None
@@ -222,6 +226,7 @@ fn embed_fonts_in_archive<R: Read + Seek, W: Write + Seek>(
 fn add_embedded_fonts_to_font_table(
     font_table_xml: &[u8],
     fonts: &[&ParsedEmbeddedFont],
+    aliases: &source_font_names::Aliases<'_>,
 ) -> Result<Vec<u8>, ConvertError> {
     let mut xml = String::from_utf8(font_table_xml.to_vec())
         .map_err(|err| ConvertError::Pack(err.to_string()))?;
@@ -229,9 +234,10 @@ fn add_embedded_fonts_to_font_table(
     for (index, font) in fonts.iter().enumerate() {
         let key = embedded_font_key(font, index);
         let face = crate::embedded_face::Face::read(&font.bytes).unwrap_or_default();
+        let family = aliases.get(&font.font_name).unwrap_or(&font.font_name);
         definitions.push_str(&format!(
             r#"<w:font w:name="{}"><w:{} r:id="rIdEmbeddedFont{}" w:fontKey="{}" w:subsetted="{}" /></w:font>"#,
-            escape_xml_attribute(font.font_name.as_str()),
+            escape_xml_attribute(family),
             face.slot(),
             index + 1,
             embedded_font_key_guid(&key),
@@ -384,17 +390,6 @@ pub(super) fn pack_docx_to_file(
 mod tests {
     use super::*;
     use docx_rs::{Docx, Header, Paragraph, Pic, Run, Section};
-
-    /// 和文と欧文の間の自動の空きを、文書の既定の段落書式で止める。
-    #[test]
-    fn asian_latin_autospace_is_disabled_by_default() {
-        let mut styles = Docx::new().build().styles;
-        disable_asian_latin_autospace(&mut styles);
-        let text = String::from_utf8(styles).unwrap();
-        assert!(text.contains(
-            "<w:pPrDefault><w:pPr><w:autoSpaceDE w:val=\"0\" /><w:autoSpaceDN w:val=\"0\" />"
-        ));
-    }
 
     /// 途中の section の header の図は、その header の関係の部品と media に登録する。
     #[test]

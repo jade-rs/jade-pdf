@@ -1,27 +1,41 @@
 //! 論理空白専用の所有fontを用い、source fontの未確認codeへ空白を割り当てない。
 use jade_pdf2docx_parser::{ParsedEmbeddedFont, ParsedTextElement};
+use std::collections::BTreeSet;
 mod selection;
 pub(super) use selection::read as selected_family;
 mod writer;
 
+/// 生成XMLで内部space fontを識別する、ASCIIのfamily名接頭辞。
+const FAMILY_PREFIX: &str = "JadeLayoutSpace-";
+
+#[cfg(test)]
+thread_local! {
+    /// 空白fontを選ぶときに正規化した原本font名の数。
+    static NORMALIZED_NAMES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// source familyと衝突しない、文書内だけで使う空白font名を選ぶ。
 pub(super) fn family(fonts: &[ParsedEmbeddedFont], texts: &[ParsedTextElement]) -> String {
+    let mut seen = BTreeSet::new();
     let used = fonts
         .iter()
         .map(|f| f.font_name.as_str())
         .chain(texts.iter().filter_map(|t| t.font_name.as_deref()))
+        .filter(|name| seen.insert(*name))
         .filter_map(|name| {
+            #[cfg(test)]
+            NORMALIZED_NAMES.with(|count| count.set(count.get() + 1));
             let normalized = crate::docx_font_name_from_pdf_font_name(name);
             let name = normalized.as_str();
-            let prefix = name.get(..16)?;
-            (name.len() < 63 && prefix.eq_ignore_ascii_case("JadeLayoutSpace-")).then_some(())?;
-            name.get(16..)?.parse::<usize>().ok()
+            let prefix = name.get(..FAMILY_PREFIX.len())?;
+            (name.len() < 63 && prefix.eq_ignore_ascii_case(FAMILY_PREFIX)).then_some(())?;
+            name.get(FAMILY_PREFIX.len()..)?.parse::<usize>().ok()
         })
-        .collect::<std::collections::BTreeSet<_>>();
+        .collect::<BTreeSet<_>>();
     let index = (0..=used.len())
         .find(|i| !used.contains(i))
         .expect("n occupied indices cannot cover n+1 candidates");
-    format!("JadeLayoutSpace-{index}")
+    format!("{FAMILY_PREFIX}{index}")
 }
 
 /// U+0020だけを持つ固定幅の所有TrueType fontを生成する。
@@ -112,21 +126,56 @@ mod tests {
         assert_eq!(package.settings, before);
     }
 
-    proptest! {
-        /// 入力が内部名を宣言しても、有限個のsource familyと重ならない名前を得る。
-        #[test]
-        fn family_is_collision_free(count in 0usize..40,unembedded in 0usize..40,upper in any::<bool>()) {
-            let prefix=if upper {"JADELAYOUTSPACE-"} else {"JadeLayoutSpace-"};
-            let fonts = (0..count).map(|i| ParsedEmbeddedFont { font_name: format!("{prefix}{i}"), bytes: Vec::new() }).collect::<Vec<_>>();
-            let texts=(count..count+unembedded).map(|i|ParsedTextElement {
-                font_name:Some(format!("ABCDEF+ {prefix}{i} ")),baseline_y:None,page:0,font_size:10.,fill_color:None,
-                bounds:jade_pdf2docx_parser::ParsedBounds {x0:0.,x1:10.,y0:0.,y1:10.},text:"source".into(),
-            }).collect::<Vec<_>>();
-            let name = family(&fonts,&texts);
-            prop_assert_eq!(&name,&format!("JadeLayoutSpace-{}",count+unembedded));
-            prop_assert!(!fonts.iter().any(|f| f.font_name.eq_ignore_ascii_case(&name)));
-            prop_assert!(!texts.iter().any(|t| t.font_name.as_ref().unwrap().eq_ignore_ascii_case(&name)));
-            prop_assert!(name.len() < 63);
-        }
+    /// 同じ原本font名は埋め込みfontと本文の両方に現れても一度だけ正規化する。
+    #[test]
+    fn repeated_font_names_are_normalized_once() {
+        let name = "ABCDEF+ JadeLayoutSpace-0 ";
+        let fonts = [ParsedEmbeddedFont {
+            font_name: name.into(),
+            bytes: Vec::new(),
+        }];
+        let texts = (0..32)
+            .map(|page| ParsedTextElement {
+                source_background: None,
+                fill_stroke_width: None,
+                font_weight: None,
+                font_name: Some(name.into()),
+                baseline_y: None,
+                page,
+                font_size: 10.,
+                fill_color: None,
+                bounds: jade_pdf2docx_parser::ParsedBounds {
+                    x0: 0.,
+                    x1: 10.,
+                    y0: 0.,
+                    y1: 10.,
+                },
+                text: "source".into(),
+            })
+            .collect::<Vec<_>>();
+        NORMALIZED_NAMES.with(|count| count.set(0));
+        assert_eq!(family(&fonts, &texts), "JadeLayoutSpace-1");
+        assert_eq!(NORMALIZED_NAMES.with(std::cell::Cell::get), 1);
     }
+
+    proptest! {
+            /// 入力が内部名を宣言しても、有限個のsource familyと重ならない名前を得る。
+            #[test]
+            fn family_is_collision_free(count in 0usize..40,unembedded in 0usize..40,upper in any::<bool>()) {
+                let prefix=if upper {"JADELAYOUTSPACE-"} else {"JadeLayoutSpace-"};
+                let fonts = (0..count).map(|i| ParsedEmbeddedFont { font_name: format!("{prefix}{i}"), bytes: Vec::new() }).collect::<Vec<_>>();
+                let texts=(count..count+unembedded).map(|i|ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+    font_weight: None,
+                    font_name:Some(format!("ABCDEF+ {prefix}{i} ")),baseline_y:None,page:0,font_size:10.,fill_color:None,
+                    bounds:jade_pdf2docx_parser::ParsedBounds {x0:0.,x1:10.,y0:0.,y1:10.},text:"source".into(),
+                }).collect::<Vec<_>>();
+                let name = family(&fonts,&texts);
+                prop_assert_eq!(&name,&format!("JadeLayoutSpace-{}",count+unembedded));
+                prop_assert!(!fonts.iter().any(|f| f.font_name.eq_ignore_ascii_case(&name)));
+                prop_assert!(!texts.iter().any(|t| t.font_name.as_ref().unwrap().eq_ignore_ascii_case(&name)));
+                prop_assert!(name.len() < 63);
+            }
+        }
 }

@@ -5,6 +5,7 @@ use super::{
     transform_point, transform_rect_bounds,
 };
 use crate::syntax::{Lexer, Token};
+use crate::{metadata, page_attributes::number_value, resource_resolver::ResourceResolver};
 
 /// q/Qで保存・復元する罫線描画状態。
 #[derive(Clone, Copy)]
@@ -13,11 +14,17 @@ struct State {
     matrix: [f32; 6],
     /// 現在の線幅。
     width: f32,
+    /// 有効なPDF dash配列で描かれる線か。
+    dashed: bool,
+    /// Device色で確認した非strokeの白。未知の色命令で解除する。
+    white_fill: bool,
     /// 現在の塗り色（RGB）。
     fill: [u8; 3],
-    /// 破線で描くか（`d` 演算子の dash array に正の値がある）。
-    dashed: bool,
 }
+
+/// q保存の全slotを検査するための実際の状態容量。
+#[cfg(test)]
+pub(super) const SAVED_STATE_BYTES: usize = size_of::<State>();
 
 impl Default for State {
     /// 恒等行列とPDFの既定線幅を返す。
@@ -25,8 +32,9 @@ impl Default for State {
         Self {
             matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
             width: 1.0,
-            fill: [0, 0, 0],
             dashed: false,
+            white_fill: false,
+            fill: [0, 0, 0],
         }
     }
 }
@@ -46,29 +54,19 @@ fn push<T>(budget: &DecodeBudget, values: &mut Vec<T>, value: T) -> Option<()> {
     Some(())
 }
 
-/// 有限座標だけを結果へ保存し、全slotを確保前に予約する。
-fn emit(
+/// 現在のサブパスを始点に戻し、軸に平行な閉鎖辺を保持する。
+fn close_subpath(
     budget: &DecodeBudget,
-    output: &mut Vec<ParsedGraphicElement>,
-    page: usize,
-    bounds: ParsedBounds,
-    width: f32,
-    dashed: bool,
+    segments: &mut Vec<ParsedBounds>,
+    point: &mut Option<(f32, f32)>,
+    start: Option<(f32, f32)>,
 ) -> Option<()> {
-    if [bounds.x0, bounds.y0, bounds.x1, bounds.y1, width]
-        .iter()
-        .all(|v| v.is_finite())
-    {
-        push(
-            budget,
-            output,
-            ParsedGraphicElement {
-                page,
-                bounds,
-                stroke_width: width,
-                dashed,
-            },
-        )?;
+    if let (Some((x0, y0)), Some((x1, y1))) = (*point, start) {
+        let closing = ParsedBounds { x0, y0, x1, y1 };
+        if (x0, y0) != (x1, y1) && is_axis_aligned(closing) {
+            push(budget, segments, closing)?;
+        }
+        *point = start;
     }
     Some(())
 }
@@ -123,20 +121,174 @@ fn emit_fill(
     )
 }
 
-/// 現在の点からサブパスの始点へ戻る辺を加え、現在の点を始点へ移す。
-fn close_subpath(
+/// 有限座標だけを結果へ保存し、全slotを確保前に予約する。
+fn emit(
     budget: &DecodeBudget,
-    segments: &mut Vec<ParsedBounds>,
-    point: &mut Option<(f32, f32)>,
-    start: Option<(f32, f32)>,
+    output: &mut Vec<ParsedGraphicElement>,
+    page: usize,
+    bounds: ParsedBounds,
+    width: f32,
+    dashed: bool,
 ) -> Option<()> {
-    if let (Some((x0, y0)), Some((x1, y1))) = (*point, start)
-        && (x0 != x1 || y0 != y1)
+    if [bounds.x0, bounds.y0, bounds.x1, bounds.y1, width]
+        .iter()
+        .all(|v| v.is_finite())
     {
-        push(budget, segments, ParsedBounds { x0, y0, x1, y1 })?;
+        push(
+            budget,
+            output,
+            ParsedGraphicElement {
+                dashed,
+                page,
+                bounds,
+                stroke_width: width,
+            },
+        )?;
     }
-    *point = start;
     Some(())
+}
+
+/// 可視のstrokeと隙間を両方持つdash配列かを検証する。奇数長の配列は2回繰り返される。
+fn has_dash_gaps<'a>(raw: &'a [u8], mut number: impl FnMut(&'a [u8]) -> Option<f32>) -> bool {
+    let Some(entries) = crate::metadata::array_entries(raw, usize::MAX) else {
+        return false;
+    };
+    let mut positive = [false; 2];
+    let mut count = 0usize;
+    for entry in entries {
+        let Some(value) = entry.and_then(&mut number) else {
+            return false;
+        };
+        if !value.is_finite() || value < 0.0 {
+            return false;
+        }
+        positive[count % 2] |= value > 0.0;
+        count += 1;
+    }
+    if count.is_multiple_of(2) {
+        positive[0] && positive[1]
+    } else {
+        positive[0] || positive[1]
+    }
+}
+
+/// ExtGStateが上書きする罫線属性。Noneは直前の設定を維持する。
+#[derive(Clone, Copy)]
+pub(super) struct StrokeUpdate {
+    /// 罫線の線幅。
+    width: Option<f32>,
+    /// 罫線に可視の隙間があるか。
+    dashed: Option<bool>,
+}
+
+/// 所属ページのExtGStateで指定された線幅とdashを解決する。
+pub(super) fn resolve_stroke<'a>(
+    budget: &DecodeBudget,
+    resolver: &mut ResourceResolver<'_, 'a>,
+    resources: Option<&'a [u8]>,
+    name: &[u8],
+) -> Option<StrokeUpdate> {
+    let state = super::image_draws::resources::state_dictionary(budget, resolver, resources, name)?;
+    let mut dash = None;
+    let mut width = None;
+    let mut unique_dash = true;
+    let mut unique_width = true;
+    for (key, value) in metadata::entries(state)? {
+        if budget.is_stopped() {
+            return None;
+        }
+        if crate::metadata_names::resource_name_order(key, "D").is_eq() {
+            unique_dash &= dash.replace(value).is_none();
+        } else if crate::metadata_names::resource_name_order(key, "LW").is_eq() {
+            unique_width &= width.replace(value).is_none();
+        }
+    }
+    Some(StrokeUpdate {
+        width: width.filter(|_| unique_width).and_then(|value| {
+            number_value(resolver.resolve(value)?.0).filter(|width| *width >= 0.)
+        }),
+        dashed: dash.map(|value| unique_dash && dash_pattern(resolver, value).unwrap_or(false)),
+    })
+}
+
+/// 間接配列・各要素を解決し、有効なdashで可視の隙間があるかを読む。
+fn dash_pattern<'a>(resolver: &mut ResourceResolver<'_, 'a>, value: &'a [u8]) -> Option<bool> {
+    let (value, _) = resolver.resolve(value)?;
+    let mut entries = metadata::array_entries(value, 2)?;
+    let (pattern, _) = resolver.resolve(entries.next()??)?;
+    let (phase, _) = resolver.resolve(entries.next()??)?;
+    if entries.next().is_some() || number_value(phase)? < 0.0 {
+        return None;
+    }
+    Some(has_dash_gaps(pattern, |entry| {
+        number_value(resolver.resolve(entry)?.0)
+    }))
+}
+
+/// 数値の開始をPDFの空白またはコメントで区切った/LW字句の後から読む。
+fn may_define_width(tail: &[u8]) -> bool {
+    let value = match tail {
+        [b'L', rest @ ..] | [b'#', b'4', b'C' | b'c', rest @ ..] => match rest {
+            [b'W', value @ ..] | [b'#', b'5', b'7', value @ ..] => value,
+            _ => return false,
+        },
+        _ => return false,
+    };
+    if !matches!(
+        value.first(),
+        Some(b'%' | b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+    ) {
+        return false;
+    }
+    let mut lexer = Lexer {
+        bytes: value,
+        cursor: 0,
+    };
+    matches!(lexer.next(), Some(Token::Word(number)) if crate::syntax::number_word(number).is_some_and(|width| width >= 0.))
+}
+
+/// /Dまたは/LWを設定できる字句を調べ、無関係なPDFでの索引確保を避ける。
+pub(super) fn may_define_stroke(source: &[u8]) -> bool {
+    let mut offset = 0;
+    source.split_inclusive(|&byte| byte == b'/').any(|segment| {
+        offset += segment.len();
+        if !segment.ends_with(b"/") {
+            return false;
+        }
+        let tail = &source[offset..];
+        if may_define_width(tail) {
+            return true;
+        }
+        let Some(value) = tail
+            .strip_prefix(b"D")
+            .or_else(|| tail.strip_prefix(b"#44"))
+            .filter(|value| {
+                matches!(
+                    value.first(),
+                    Some(b'[' | b'%' | b'\0' | b'\t' | b'\n' | b'\x0c' | b'\r' | b' ')
+                )
+            })
+        else {
+            return false;
+        };
+        let mut lexer = Lexer { bytes: value, cursor: 0 };
+        let outer_array = matches!(lexer.next(), Some(Token::Open(false)));
+        if !outer_array {
+            lexer.cursor = 0;
+        } else {
+            let mut nested = lexer.clone();
+            if matches!(nested.next(), Some(Token::Open(false))) {
+                return true;
+            }
+        }
+        // /D自身または最初のpattern配列が間接参照の場合も解決対象となる。
+        let reference = matches!(lexer.next(), Some(Token::Word(number)) if crate::syntax::number_word(number).is_some())
+            && matches!(lexer.next(), Some(Token::Word(generation)) if crate::syntax::number_word(generation).is_some())
+            && matches!(lexer.next(), Some(Token::Word(b"R")));
+        reference
+            && (!outer_array
+                || matches!(lexer.next(), Some(Token::Word(phase)) if crate::syntax::number_word(phase).is_some()))
+    })
 }
 
 /// ページをまたぐ結果配列へ追記する。失敗時は呼び出し元が全結果を破棄する。
@@ -147,16 +299,29 @@ pub(super) fn append(
     content: &[u8],
     output: &mut Vec<ParsedGraphicElement>,
 ) -> Option<()> {
-    append_with_fills(budget, page, content, output, &mut Vec::new())
+    append_filtered(
+        budget,
+        page,
+        content,
+        output,
+        &mut Vec::new(),
+        |_| false,
+        || false,
+        |_, _| None,
+    )
 }
 
-/// 罫線に加えて、白以外で塗りつぶした矩形も `fills` へ追記する。
-pub(super) fn append_with_fills(
+/// 白の描画候補だけで所属ページの合成・色変換を遅延検証する。
+#[allow(clippy::too_many_arguments)]
+pub(super) fn append_filtered(
     budget: &DecodeBudget,
     page: usize,
     content: &[u8],
     output: &mut Vec<ParsedGraphicElement>,
     fills: &mut Vec<ParsedFillElement>,
+    mut confirmed_white: impl FnMut(usize) -> bool,
+    mut may_define_stroke: impl FnMut() -> bool,
+    mut resolve_stroke: impl FnMut(usize, &[u8]) -> Option<StrokeUpdate>,
 ) -> Option<()> {
     if budget.is_stopped() {
         return None;
@@ -168,45 +333,56 @@ pub(super) fn append_with_fills(
     let mut operands = [0.0f32; 6];
     let mut count = 0usize;
     let mut depth = 0usize;
+    let mut array_start = None;
+    let mut dash_operand = None;
+    let mut name_operand = None;
+    let mut recent_strokes = [None; 2];
     let mut state = State::default();
     let mut saved = Vec::new();
     let mut point = None;
     let mut start = None;
     let mut segments = Vec::new();
     let mut rectangles = Vec::new();
-    // 直前の配列に正の数があったか（`[3 2] 0 d` の dash array の判定に使う）。
-    let mut array_has_positive = false;
     // 曲線を直線近似しない。途中の線分だけから罫線を推測することも避ける。
     let mut curved = false;
     while let Some(token) = lexer.next() {
         match token {
-            Token::Open(_) => {
+            Token::Open(dictionary) => {
                 if depth == 0 {
-                    array_has_positive = false;
+                    array_start = (!dictionary).then_some(lexer.cursor - 1);
+                    dash_operand = None;
+                    name_operand = None;
                 }
                 depth = depth.saturating_add(1);
                 count = 0;
                 continue;
             }
-            Token::Close(_) => {
+            Token::Close(dictionary) => {
                 depth = depth.saturating_sub(1);
-                count = 0;
-                continue;
-            }
-            Token::Word(word) if depth > 0 => {
-                if crate::page_attributes::number_value(word).is_some_and(|value| value > 0.0) {
-                    array_has_positive = true;
+                if depth == 0 {
+                    dash_operand = array_start
+                        .take()
+                        .filter(|_| !dictionary)
+                        .map(|start| &content[start..lexer.cursor]);
                 }
+                count = 0;
                 continue;
             }
             _ if depth > 0 => continue,
             _ => {}
         }
         let Token::Word(word) = token else {
+            name_operand = if let Token::Name(name) = token {
+                Some(name)
+            } else {
+                None
+            };
             count = 0;
+            dash_operand = None;
             continue;
         };
-        if let Some(number) = crate::page_attributes::number_value(word) {
+        if let Some(number) = crate::syntax::number_word(word) {
+            name_operand = None;
             if count == 6 {
                 operands.copy_within(1..6, 0);
                 count = 5;
@@ -216,6 +392,19 @@ pub(super) fn append_with_fills(
             continue;
         }
         let args = &operands[..count];
+        match word {
+            b"g" => state.white_fill = args.len() == 1 && args[0] >= 1.0,
+            b"rg" => state.white_fill = args.len() == 3 && args.iter().all(|v| *v >= 1.0),
+            b"k" => state.white_fill = args.len() == 4 && args.iter().all(|v| *v <= 0.0),
+            b"cs" | b"sc" | b"scn" => state.white_fill = false,
+            _ => {}
+        }
+        // 塗り色。色空間名は見ず、成分の数でグレー・RGB・CMYK を判別する。
+        if matches!(word, b"g" | b"rg" | b"k" | b"sc" | b"scn")
+            && let Some(color) = fill_color(word, args)
+        {
+            state.fill = color;
+        }
         match word {
             b"m" | b"l" if count >= 2 => {
                 let (x, y) = transform_point(state.matrix, args[count - 2], args[count - 1]);
@@ -235,22 +424,28 @@ pub(super) fn append_with_fills(
                         )?;
                     }
                     point = Some((x, y));
-                    if word == b"m" {
-                        start = point;
-                    }
                 } else {
                     point = None;
                 }
+                if word == b"m" {
+                    start = point;
+                }
             }
-            b"h" => close_subpath(budget, &mut segments, &mut point, start)?,
             b"re" if count >= 4 => {
                 let a = &args[count - 4..];
                 let b = transform_rect_bounds(state.matrix, a[0], a[1], a[2], a[3]);
                 let rect = [b.x0, b.y0, b.x1 - b.x0, b.y1 - b.y0];
-                if rect.iter().all(|v| v.is_finite()) {
+                let origin = transform_point(state.matrix, a[0], a[1]);
+                point = (origin.0.is_finite()
+                    && origin.1.is_finite()
+                    && rect.iter().all(|v| v.is_finite()))
+                .then_some(origin);
+                start = point;
+                if point.is_some() {
                     push(budget, &mut rectangles, rect)?;
                 }
             }
+            b"h" if !curved => close_subpath(budget, &mut segments, &mut point, start)?,
             b"c" | b"v" | b"y" => {
                 curved = true;
                 point = None;
@@ -268,37 +463,74 @@ pub(super) fn append_with_fills(
                 state.width = args[count - 1];
             }
             b"d" => {
-                state.dashed = array_has_positive;
+                state.dashed = count == 1
+                    && args[0].is_finite()
+                    && args[0] >= 0.0
+                    && dash_operand.is_some_and(|raw| has_dash_gaps(raw, number_value));
             }
-            // 塗り色。色空間名は見ず、成分の数でグレー・RGB・CMYK を判別する。
-            b"g" | b"rg" | b"k" | b"sc" | b"scn" => {
-                if let Some(color) = fill_color(word, args) {
-                    state.fill = color;
+            b"gs" if name_operand.is_some() && (state.dashed || may_define_stroke()) => {
+                // 連続または交互に使うResourceを、描画ごとに走査し直さない。
+                let resolved = name_operand.and_then(|name| {
+                    if let Some((cached, result)) = recent_strokes[0]
+                        && cached == name
+                    {
+                        return result;
+                    }
+                    if let Some((cached, result)) = recent_strokes[1]
+                        && cached == name
+                    {
+                        recent_strokes.swap(0, 1);
+                        return result;
+                    }
+                    let result = resolve_stroke(page, name);
+                    recent_strokes[1] = recent_strokes[0];
+                    recent_strokes[0] = Some((name, result));
+                    result
+                });
+                if let Some(update) = resolved {
+                    state.width = update.width.unwrap_or(state.width);
+                    state.dashed = update.dashed.unwrap_or(state.dashed);
+                } else {
+                    state.dashed = false;
                 }
             }
-            // 線を描く演算子（塗りと同時のものを含む）。`s`・`b`・`b*` はパスを閉じてから描く。
+            b"gs" => state.dashed = false,
             b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
-                if matches!(word, b"s" | b"b" | b"b*") {
-                    close_subpath(budget, &mut segments, &mut point, start)?;
-                }
-                if !curved && matches!(word, b"B" | b"B*" | b"b" | b"b*") {
-                    for rect in &rectangles {
-                        emit_fill(budget, fills, page, *rect, state.fill)?;
+                if !curved {
+                    if matches!(word, b"s" | b"b" | b"b*") {
+                        close_subpath(budget, &mut segments, &mut point, start)?;
                     }
-                }
-                for segment in segments.drain(..) {
-                    if !curved && is_axis_aligned(segment) {
-                        emit(
-                            budget,
-                            output,
-                            page,
-                            normalized_bounds(segment),
+                    if matches!(word, b"B" | b"B*" | b"b" | b"b*") {
+                        for rect in &rectangles {
+                            emit_fill(budget, fills, page, *rect, state.fill)?;
+                        }
+                    }
+                    if !segments.is_empty() {
+                        let (horizontal, vertical) = super::stroked_rectangles::axis_stroke_widths(
                             state.width,
-                            state.dashed,
-                        )?;
+                            state.matrix,
+                        );
+                        for segment in segments.drain(..) {
+                            let width = if (segment.x0 - segment.x1).abs() < f32::EPSILON {
+                                vertical
+                            } else if (segment.y0 - segment.y1).abs() < f32::EPSILON {
+                                horizontal
+                            } else {
+                                continue;
+                            };
+                            emit(
+                                budget,
+                                output,
+                                page,
+                                normalized_bounds(segment),
+                                width,
+                                state.dashed,
+                            )?;
+                        }
                     }
+                } else {
+                    segments.clear();
                 }
-                // 矩形の枠線は、可視性と切り抜きを確かめる stroked_rectangles が罫線にする。
                 rectangles.clear();
                 point = None;
                 start = None;
@@ -310,16 +542,27 @@ pub(super) fn append_with_fills(
                         continue;
                     }
                     if let Some((bounds, width)) = thin_rect_to_line(x, y, w, h) {
-                        emit(budget, output, page, bounds, width, false)?;
+                        if !(state.white_fill && confirmed_white(lexer.cursor)) {
+                            emit(budget, output, page, bounds, width, false)?;
+                        }
+                        if budget.is_stopped() {
+                            return None;
+                        }
                     } else {
                         emit_fill(budget, fills, page, [x, y, w, h], state.fill)?;
                     }
                 }
                 if !curved && let Some((bounds, width)) = thin_path_segments_to_line(&segments) {
-                    emit(budget, output, page, bounds, width, false)?;
+                    if !(state.white_fill && confirmed_white(lexer.cursor)) {
+                        emit(budget, output, page, bounds, width, false)?;
+                    }
+                    if budget.is_stopped() {
+                        return None;
+                    }
                 }
                 segments.clear();
                 point = None;
+                start = None;
                 curved = false;
             }
             b"n" => {
@@ -334,6 +577,8 @@ pub(super) fn append_with_fills(
             _ => {}
         }
         count = 0;
+        dash_operand = None;
+        name_operand = None;
     }
     Some(())
 }

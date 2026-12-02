@@ -6,6 +6,9 @@ use crate::{
     text,
 };
 
+#[path = "standard_bold_widths.rs"]
+mod standard_bold_widths;
+
 #[cfg(test)]
 #[path = "font_name_allocation_tests.rs"]
 mod name_allocation_tests;
@@ -13,6 +16,10 @@ mod name_allocation_tests;
 #[cfg(test)]
 #[path = "font_owned_allocation_tests.rs"]
 mod owned_allocation_tests;
+
+#[cfg(test)]
+#[path = "bold_standard_metrics_tests.rs"]
+mod bold_standard_metrics_tests;
 
 /// 現在対応する標準 Font の幅表。
 #[derive(Debug, Clone, Copy)]
@@ -24,11 +31,18 @@ enum Standard {
         /// StandardEncoding の左右引用符を使うか。
         standard_encoding: bool,
     },
+    /// Helvetica-Bold/BoldOblique固有の幅。通常体の幅表を流用しない。
+    HelveticaBold {
+        /// StandardEncodingの左右引用符を使うか。
+        standard_encoding: bool,
+    },
 }
 
 /// 局所 Font resource の glyph 幅。未対応 Font は推定へ戻す。
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Metrics {
+    /// FontDescriptorに直接確認したweight。幅表がなくても保持する。
+    weight: Option<u16>,
     /// FirstChar/Widths と MissingWidth から作る最大256 glyph の幅。
     widths: Option<Box<[f32; 256]>>,
     /// Widths がないときの標準 Font。
@@ -49,6 +63,8 @@ pub(crate) struct Layout {
     pub(crate) right: f32,
     /// 次の glyph 原点までの移動量。
     pub(crate) advance: f32,
+    /// 幅表が受理した符号付きglyphの件数。
+    pub(crate) glyph_count: usize,
 }
 
 impl Layout {
@@ -62,9 +78,11 @@ impl Layout {
             left: f32::INFINITY,
             right: f32::NEG_INFINITY,
             advance: 0.,
+            glyph_count: 0,
         };
         for glyph in glyphs {
             let (width, space) = glyph?;
+            layout.glyph_count += 1;
             let end = layout.advance + width;
             layout.left = layout.left.min(layout.advance.min(end));
             layout.right = layout.right.max(layout.advance.max(end));
@@ -89,11 +107,17 @@ impl Layout {
             left: 0.,
             right: width,
             advance: width,
+            glyph_count: count,
         })
     }
 }
 
 impl Metrics {
+    /// 確認済みの属性を返し、未確認の重さを補わない。
+    pub(crate) fn font_weight(&self) -> Option<u16> {
+        self.weight
+    }
+
     /// 復号済みbyte列から一つのencoded glyphと幅・word spacing判定を読む。
     pub(crate) fn next_glyph<'a>(
         &self,
@@ -114,6 +138,9 @@ impl Metrics {
                     222.
                 }
                 Standard::Helvetica { .. } => f32::from(helvetica_glyph_width(char::from(code))?),
+                Standard::HelveticaBold { standard_encoding } => {
+                    f32::from(standard_bold_widths::width(code, standard_encoding)?)
+                }
             },
         };
         let bytes = &remaining[..1];
@@ -147,6 +174,12 @@ impl Metrics {
             .and_then(|value| resolver.resolve(value))
             .map(|(value, _)| value);
         metrics.type3 = subtype.is_some_and(|v| metadata::is_name(v, b"Type3"));
+        metrics.weight = crate::font_weight::read(
+            &mut resolver,
+            dictionary,
+            subtype.is_some_and(|v| metadata::is_name(v, b"Type0")),
+            budget,
+        );
         if subtype.is_some_and(|v| metadata::is_name(v, b"Type0")) {
             metrics.cid = crate::cid_widths::Metrics::read_with_source(
                 &mut resolver,
@@ -196,6 +229,8 @@ impl Metrics {
                     }
                     "Helvetica" | "Helvetica-Oblique" => standard_encoding
                         .map(|standard_encoding| Standard::Helvetica { standard_encoding }),
+                    "Helvetica-Bold" | "Helvetica-BoldOblique" => standard_encoding
+                        .map(|standard_encoding| Standard::HelveticaBold { standard_encoding }),
                     _ => None,
                 });
         }
@@ -351,4 +386,9 @@ pub(crate) fn helvetica_glyph_width(ch: char) -> Option<u16> {
         '|' => 260,
         _ => return None,
     })
+}
+
+/// Helvetica-BoldのWinAnsi ASCII幅を返す。
+pub(crate) fn helvetica_bold_glyph_width(ch: char) -> Option<u16> {
+    standard_bold_widths::width(u8::try_from(ch).ok()?, false)
 }

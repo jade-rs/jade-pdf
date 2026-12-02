@@ -33,11 +33,14 @@ mod reconcile_budget_tests;
 mod reconciliation;
 use reconciliation::reconcile as reconcile_pdfium_characters;
 
+#[path = "pdfium_chart_labels.rs"]
+mod chart_labels;
+
 use crate::{
     decode::DecodeBudget,
     limits::{ParseLimits, check_limit},
     model::{ParseError, ParsedDocument, ParsedPage, ParsedTextElement},
-    parser::parse_pdf_bytes_pure_with_budget,
+    parser::{normalize_native_page_text, parse_pdf_bytes_with_viewports},
 };
 
 /// Pdfium を必須バックエンドとして PDF ファイルを解析する。
@@ -45,23 +48,22 @@ use crate::{
 /// Pdfium が使えない場合は pure Rust 実装へフォールバックせず、呼び出し元へ
 /// `ParseError::Pdfium` を返す。既存 pure Rust parser は graphics/image など
 /// Pdfium IR へ未移植の構造情報を合成する目的でだけ利用する。
-pub(crate) fn parse_pdf(
+pub(crate) fn parse_pdf_with_source_spacing(
     path: &Path,
     bytes: &[u8],
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
-) -> Result<ParsedDocument, ParseError> {
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
     let original_length = bytes.len();
-    let initial =
-        parse_pdf_bytes_pure_with_budget(path.to_path_buf(), bytes, limits, decode_budget);
+    let initial = parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget);
     let normalized = if matches!(&initial, Err(ParseError::UnsupportedEncryption { .. })) {
         Some(encryption::normalize(path, bytes, limits, decode_budget)?)
     } else {
         None
     };
     let bytes = normalized.as_deref().unwrap_or(bytes);
-    let mut parsed = if normalized.is_some() {
-        parse_pdf_bytes_pure_with_budget(path.to_path_buf(), bytes, limits, decode_budget)?
+    let (mut parsed, viewports, mut spacing) = if normalized.is_some() {
+        parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget)?
     } else {
         initial?
     };
@@ -69,31 +71,66 @@ pub(crate) fn parse_pdf(
     let needs_text = needs_pdfium_text_extraction(decode_budget, bytes, &parsed);
     decode_budget.check()?;
     if !needs_text {
-        return Ok(parsed);
+        crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;
+        return Ok((parsed, spacing));
     }
-    let tags = if !decode_budget.is_pdf20()
-        && parsed.quality.issues.iter().any(|issue| {
-            matches!(
-                issue,
-                crate::QualityIssue::UnsupportedFont {
-                    reason: crate::UnsupportedFontReason::Type3,
-                    ..
-                }
-            )
-        }) {
-        let result = crate::pdfium_font_tags::Tagged::prepare(decode_budget, bytes);
+    let needs_rule_ownership = !spacing.type3_rules.is_empty();
+    let needs_type3 = needs_rule_ownership
+        || !decode_budget.is_pdf20()
+            && parsed.quality.issues.iter().any(|issue| {
+                matches!(
+                    issue,
+                    crate::QualityIssue::UnsupportedFont {
+                        reason: crate::UnsupportedFontReason::Type3,
+                        ..
+                    }
+                )
+            });
+    // 共有済みの構造metadataを使い、PDF nameのescapeを正規化コピーなしで確認する。
+    let needs_weights = !decode_budget.is_pdf20()
+        && crate::pdfium_subset_weight::has_stream_name(decode_budget, bytes);
+    let mut tags = if needs_weights || needs_type3 {
+        let result = crate::pdfium_font_tags::Tagged::prepare(
+            decode_budget,
+            bytes,
+            needs_weights,
+            needs_type3,
+            needs_rule_ownership,
+        );
         decode_budget.check()?;
-        result.ok_or_else(|| pdfium_error(path, "Type3 font tagging failed"))?
+        result.ok_or_else(|| {
+            let message = if needs_weights {
+                "subset font tagging failed"
+            } else {
+                "Type3 font tagging failed"
+            };
+            pdfium_error(path, message)
+        })?
     } else {
         crate::pdfium_font_tags::Tagged::default()
     };
+    decode_budget.check()?;
+    let pdfium = library::bind(path)?;
+    if tags.has_weights() && !tags.confirm_embedded(decode_budget, &pdfium, limits.max_pages)? {
+        tags = if needs_type3 {
+            let result = crate::pdfium_font_tags::Tagged::prepare(
+                decode_budget,
+                bytes,
+                false,
+                true,
+                needs_rule_ownership,
+            );
+            decode_budget.check()?;
+            result.ok_or_else(|| pdfium_error(path, "Type3 font tagging failed"))?
+        } else {
+            crate::pdfium_font_tags::Tagged::default()
+        };
+    }
     let native_bytes = if tags.bytes.is_empty() {
         bytes
     } else {
         &tags.bytes
     };
-    decode_budget.check()?;
-    let pdfium = library::bind(path)?;
     decode_budget.check()?;
     let document = pdfium
         .load_pdf_from_byte_slice(native_bytes, None)
@@ -107,7 +144,9 @@ pub(crate) fn parse_pdf(
         limits.max_pages as u64,
     )?;
     let mut pdfium_pages = pages::reserve(decode_budget, document.pages().len() as usize)?;
-    let mut text_elements = Vec::new();
+    let mut text_elements = crate::text_result_storage::PageChunks::default();
+    // Unicode の対応が無い字の文字コードは、文書全体で一度だけ集める。
+    let raw_cids = crate::pdfium_raw_cid::collect(decode_budget, pdfium.bindings(), native_bytes)?;
     let mut text_preview = String::new();
     for (page_number, page) in document.pages().iter().enumerate() {
         decode_budget.check()?;
@@ -128,73 +167,121 @@ pub(crate) fn parse_pdf(
         crate::pdfium_visible_text::suppress_hidden(decode_budget, path, page.objects(), &tags, 0)?;
         let page_text = page.text().map_err(|err| pdfium_error(path, err))?;
         let characters = crate::pdfium_text::characters(decode_budget, &page_text)?;
-        let excluded = crate::pdfium_clip::excluded(decode_budget, page.objects(), &page_text)?;
-        if crate::pdfium_visible_text::has_hidden(&characters, &tags)
-            || !tags.bytes.is_empty()
-            || excluded.iter().any(|excluded| *excluded)
-        {
-            let (preview, elements) = crate::pdfium_visible_text::extract(
-                decode_budget,
-                path,
-                page_number,
-                &characters,
-                &tags,
-                &excluded,
-            )?;
-            append_text_preview(decode_budget, &mut text_preview, &preview);
-            decode_budget.check()?;
-            crate::text_result_storage::append(decode_budget, &mut text_elements, elements);
-            decode_budget.check()?;
-        } else {
-            let mut preview = page_text.all();
-            crate::pdfium_printed_hyphens::page(decode_budget, path, &mut preview, &characters)?;
-            append_text_preview(decode_budget, &mut text_preview, &preview);
-            decode_budget.check()?;
-            let mut elements = crate::pdfium_text::extract(
-                decode_budget,
-                path,
-                page_number,
-                &page_text,
-                &characters,
-            )?;
-            // 回転したページなどで segment の本文と矩形の対応が崩れたものを、矩形の中の字から組み直す。
-            elements = crate::pdfium_text::split_recovered_at_wide_gaps(elements, &characters);
-            if !crate::pdfium_text::matches_preview(decode_budget, &elements, &preview)?
-                && crate::pdfium_text::index_preserves_controls(decode_budget, path, &characters)?
+        let mut excluded = crate::pdfium_clip::excluded(decode_budget, page.objects(), &page_text)?;
+        crate::pdfium_visible_text::exclude_type3_rules(
+            decode_budget,
+            page_number,
+            &characters,
+            &tags,
+            &spacing.type3_rules,
+            &mut excluded,
+        )?;
+        let preview_prefix_length = text_preview.len();
+        let (mut preview, mut elements) =
+            if crate::pdfium_visible_text::has_hidden(&characters, &tags)
+                || !decode_budget.is_pdf20() && tags.has_type3()
+                || excluded.iter().any(|excluded| *excluded)
             {
-                let (_, indexed) = crate::pdfium_visible_text::extract_recovery_spans(
+                let (preview, elements) = crate::pdfium_visible_text::extract(
                     decode_budget,
                     path,
                     page_number,
                     &characters,
                     &tags,
-                    &elements,
+                    &excluded,
                 )?;
-                if crate::pdfium_text::matches_preview(decode_budget, &indexed, &preview)? {
-                    elements = crate::pdfium_text::join_vertical_characters(
-                        crate::pdfium_text::split_recovered_at_wide_gaps(indexed, &characters),
-                    );
+                append_text_preview(decode_budget, &mut text_preview, &preview);
+                decode_budget.check()?;
+                (preview, elements)
+            } else {
+                // 矩形文字取得は回転前のページ座標を使う。表示幅と高さで照合すると、
+                // 直角回転した長方形ページで本文が欠けて文字indexによる重複回復を妨げる。
+                let mut preview = if matches!(rotation, 90 | 270) {
+                    page.boundaries().bounding().map_or_else(
+                        |_| page_text.all(),
+                        |boundary| page_text.inside_rect(boundary.bounds),
+                    )
+                } else {
+                    page_text.all()
+                };
+                crate::pdfium_printed_hyphens::page(
+                    decode_budget,
+                    path,
+                    &mut preview,
+                    &characters,
+                )?;
+                append_text_preview(decode_budget, &mut text_preview, &preview);
+                decode_budget.check()?;
+                let mut elements = crate::pdfium_text::extract_tagged(
+                    decode_budget,
+                    path,
+                    page_number,
+                    &page_text,
+                    &characters,
+                    &tags,
+                )?;
+                // 回転したページなどで segment の本文と矩形の対応が崩れたものを、矩形の中の字から
+                // 組み直す。
+                elements = crate::pdfium_text::split_recovered_at_wide_gaps(elements, &characters);
+                if !crate::pdfium_text::matches_preview(decode_budget, &elements, &preview)?
+                    && crate::pdfium_text::index_preserves_controls(
+                        decode_budget,
+                        path,
+                        &characters,
+                    )?
+                {
+                    let (_, indexed) = crate::pdfium_visible_text::extract_recovery_spans(
+                        decode_budget,
+                        path,
+                        page_number,
+                        &characters,
+                        &tags,
+                        &elements,
+                    )?;
+                    if crate::pdfium_text::matches_preview(decode_budget, &indexed, &preview)? {
+                        elements = crate::pdfium_text::join_vertical_characters(
+                            crate::pdfium_text::split_recovered_at_wide_gaps(indexed, &characters),
+                        );
+                    }
                 }
-            }
-            crate::text_result_storage::append(decode_budget, &mut text_elements, elements);
-            decode_budget.check()?;
+                (preview, elements)
+            };
+        let recovery = crate::pdfium_overprint_page::Context {
+            budget: decode_budget,
+            sdk: &pdfium,
+            bytes: native_bytes,
+            tags: &tags,
+            path,
+            page: page_number,
+        };
+        if let Some(recovered) =
+            recovery.recover(&page, &characters, &excluded, &preview, &elements)?
+        {
+            preview = recovered.preview;
+            elements = recovered.elements;
+            text_preview.truncate(preview_prefix_length);
+            append_text_preview(decode_budget, &mut text_preview, &preview);
         }
         decode_budget.check()?;
+        // Unicode の対応が無く Pdfium が文字コードをそのまま返した字は、文字矩形と同じユーザー空間の
+        // うちに私用面へ移す。
+        crate::pdfium_raw_cid::tag_elements(&raw_cids, &mut elements);
+        normalize_native_page_text(&viewports, page_number, &mut elements);
+        if text_elements.push(decode_budget, elements).is_none() {
+            decode_budget.check()?;
+            return Err(pdfium_error(path, "text aggregation failed"));
+        }
     }
 
-    // Unicode の対応が無く Pdfium が文字コードをそのまま返した字は、文字矩形と同じユーザー空間の
-    // うちに私用面へ移す。
-    crate::pdfium_raw_cid::tag(
+    let collected = text_elements.finish(decode_budget);
+    decode_budget.check()?;
+    let collected = collected.ok_or_else(|| pdfium_error(path, "text aggregation failed"))?;
+    let text_elements = chart_labels::restore(
         decode_budget,
-        pdfium.bindings(),
-        native_bytes,
-        &mut text_elements,
+        &parsed.text_elements,
+        &spacing.chart_label_groups,
+        collected,
     )?;
-    decode_budget.check()?;
-    // Pdfiumの文字矩形は回転前のユーザー空間なので、pure Rust抽出の罫線・画像と同じ
-    // CropBox原点・表示回転の座標へ揃えてから合成する。
-    crate::parser::normalize_text_elements_to_display(decode_budget, bytes, &mut text_elements);
-    decode_budget.check()?;
     parsed.page_count = document.pages().len() as usize;
     parsed.pages = pages::merge(decode_budget, &parsed.pages, pdfium_pages)?;
     let normalized = normalize_pdfium_text_preview(decode_budget, &text_preview);
@@ -202,7 +289,19 @@ pub(crate) fn parse_pdf(
     let normalized = normalized.ok_or_else(|| pdfium_error(path, "preview allocation failed"))?;
     apply_pdfium_text(decode_budget, &mut parsed, normalized, text_elements)?;
     decode_budget.check()?;
-    Ok(parsed)
+    crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;
+    Ok((parsed, spacing))
+}
+
+/// 既存のnative parser回帰は、変換用字間を有効にせずに確認する。
+#[cfg(test)]
+pub(crate) fn parse_pdf(
+    path: &Path,
+    bytes: &[u8],
+    limits: &ParseLimits,
+    decode_budget: &DecodeBudget,
+) -> Result<ParsedDocument, ParseError> {
+    parse_pdf_with_source_spacing(path, bytes, limits, decode_budget).map(|(parsed, _)| parsed)
 }
 
 /// Pdfiumの文字抽出結果をpure Rust parserのIRへ反映する。
@@ -359,6 +458,7 @@ mod tests {
     #[test]
     fn pdfium_text_replaces_readable_but_wrong_pure_text() {
         let mut parsed = ParsedDocument {
+            source_diagonals: Vec::new(),
             quality: Default::default(),
             path: "libreoffice.pdf".into(),
             byte_len: 0,
@@ -531,6 +631,7 @@ mod tests {
     #[test]
     fn text_elements_have_invalid_geometry_detects_out_of_page_elements() {
         let parsed = ParsedDocument {
+            source_diagonals: Vec::new(),
             quality: Default::default(),
             path: "broken.pdf".into(),
             byte_len: 0,
@@ -546,6 +647,9 @@ mod tests {
             graphics: Vec::new(),
             fills: Vec::new(),
             text_elements: vec![ParsedTextElement {
+                source_background: None,
+                fill_stroke_width: None,
+                font_weight: None,
                 baseline_y: None,
                 page: 3,
                 bounds: ParsedBounds {
@@ -595,6 +699,9 @@ mod tests {
     /// テスト用の座標付き文字要素を作る。
     fn text_element(text: &str) -> ParsedTextElement {
         ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

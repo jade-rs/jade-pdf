@@ -12,7 +12,7 @@ use std::os::raw::c_double;
 
 /// Unicode の対応が無いと Pdfium が判定した 1 字。
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct RawChar {
+pub(crate) struct RawChar {
     /// 0 始まりのページ番号。
     page: usize,
     /// Pdfium が返した字（文字コードそのもの）。
@@ -21,20 +21,8 @@ struct RawChar {
     center: (f32, f32),
 }
 
-/// Unicode の対応が無い字を集め、その位置にある要素の字を私用面へ移す。
-pub(crate) fn tag(
-    budget: &DecodeBudget,
-    bindings: &dyn PdfiumLibraryBindings,
-    bytes: &[u8],
-    text_elements: &mut [ParsedTextElement],
-) -> Result<(), ParseError> {
-    let raw = collect(budget, bindings, bytes)?;
-    tag_elements(&raw, text_elements);
-    Ok(())
-}
-
 /// 文書を別に開き、各ページの Unicode の対応が無い字を集める。開けないときは何も集めない。
-fn collect(
+pub(crate) fn collect(
     budget: &DecodeBudget,
     bindings: &dyn PdfiumLibraryBindings,
     bytes: &[u8],
@@ -107,7 +95,8 @@ fn is_taggable(ch: char) -> bool {
 }
 
 /// 要素の矩形の中に、同じ字で Unicode の対応が無い字があれば、その字を私用面へ移す。
-fn tag_elements(raw: &[RawChar], text_elements: &mut [ParsedTextElement]) {
+/// 集めた字の位置にある要素の字を私用面へ移す（Pdfium のユーザー空間で照合する）。
+pub(crate) fn tag_elements(raw: &[RawChar], text_elements: &mut [ParsedTextElement]) {
     const SLACK_PT: f32 = 1.0;
     if raw.is_empty() {
         return;
@@ -172,6 +161,9 @@ mod tests {
             font_name: None,
             fill_color: None,
             text: text.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
         }
     }
 

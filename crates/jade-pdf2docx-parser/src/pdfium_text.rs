@@ -2,6 +2,9 @@
 use crate::{ParseError, ParsedBounds, ParsedTextElement, decode::DecodeBudget};
 use pdfium_render::prelude::*;
 
+#[path = "pdfium_font_weight_index.rs"]
+mod font_weights;
+
 #[cfg(test)]
 #[path = "pdfium_text_budget_tests.rs"]
 pub(crate) mod budget_tests;
@@ -29,6 +32,7 @@ pub(crate) fn characters<'a>(
 }
 
 /// segment本文と先頭文字の幾何/styleを、共有indexと予算付き保存でIRへ変換する。
+#[cfg(test)]
 pub(crate) fn extract(
     budget: &DecodeBudget,
     path: &std::path::Path,
@@ -36,7 +40,27 @@ pub(crate) fn extract(
     page_text: &PdfPageText<'_>,
     characters: &PdfPageTextChars<'_>,
 ) -> Result<Vec<ParsedTextElement>, ParseError> {
+    extract_tagged(
+        budget,
+        path,
+        page_number,
+        page_text,
+        characters,
+        &crate::pdfium_font_tags::Tagged::default(),
+    )
+}
+
+/// 通常のsegment抽出を保ち、確認済みのsource名と一様なweightだけを追加する。
+pub(crate) fn extract_tagged(
+    budget: &DecodeBudget,
+    path: &std::path::Path,
+    page_number: usize,
+    page_text: &PdfPageText<'_>,
+    characters: &PdfPageTextChars<'_>,
+    tags: &crate::pdfium_font_tags::Tagged,
+) -> Result<Vec<ParsedTextElement>, ParseError> {
     crate::metadata_workspace::ensure_active(budget)?;
+    let weights = font_weights::Index::new(budget, characters, tags)?;
     let mut elements = Vec::new();
     // segment を分ける際に使う、ページの全文字の矩形の中心（文字の index 順）。
     let centers = characters
@@ -86,6 +110,9 @@ pub(crate) fn extract(
                         font_name,
                         fill_color,
                         text,
+                        source_background: None,
+                        fill_stroke_width: None,
+                        font_weight: weights.weight(budget, segment.bounds())?,
                     },
                 )?;
             }
@@ -103,7 +130,7 @@ pub(crate) fn extract(
             font_size = effective_font_size(&first);
             baseline_y = horizontal_baseline(&first);
             let name = first.font_name();
-            font_name = copy(budget, (!name.is_empty()).then_some(name.as_str()))?;
+            font_name = copy(budget, tags.original_name(&name))?;
             let color = first.fill_color().ok().map(|color| color.to_hex());
             fill_color = copy(budget, color.as_deref())?;
         }
@@ -112,6 +139,9 @@ pub(crate) fn extract(
             budget,
             &mut elements,
             ParsedTextElement {
+                source_background: None,
+                fill_stroke_width: None,
+                font_weight: weights.weight(budget, segment.bounds())?,
                 baseline_y,
                 page: page_number,
                 bounds,
@@ -330,6 +360,9 @@ pub(crate) fn split_recovered_at_wide_gaps(
                             font_name: piece.font_name.or_else(|| element.font_name.clone()),
                             fill_color: piece.fill_color.or_else(|| element.fill_color.clone()),
                             text,
+                            source_background: element.source_background,
+                            fill_stroke_width: element.fill_stroke_width,
+                            font_weight: element.font_weight,
                         })
                     }),
             );
@@ -347,6 +380,9 @@ pub(crate) fn split_recovered_at_wide_gaps(
                     font_name: piece.font_name.or_else(|| element.font_name.clone()),
                     fill_color: piece.fill_color.or_else(|| element.fill_color.clone()),
                     text,
+                    source_background: element.source_background,
+                    fill_stroke_width: element.fill_stroke_width,
+                    font_weight: element.font_weight,
                 })
             })),
             None => out.push(element),
@@ -666,7 +702,10 @@ pub(crate) fn effective_font_size(character: &PdfPageTextChar<'_>) -> f32 {
 }
 
 /// 本文・属性の保存コピーを予約し、容量不足を公開エラーへ伝播する。
-fn copy(budget: &DecodeBudget, source: Option<&str>) -> Result<Option<String>, ParseError> {
+pub(crate) fn copy(
+    budget: &DecodeBudget,
+    source: Option<&str>,
+) -> Result<Option<String>, ParseError> {
     crate::metadata_workspace::ensure_active(budget)?;
     let result = crate::text_result_storage::copy(budget, source);
     budget.check()?;

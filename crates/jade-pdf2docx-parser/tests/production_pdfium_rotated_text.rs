@@ -7,12 +7,12 @@ mod support;
 use support::paths::temp_file_path;
 
 /// 正確な xref を持つ、回転ページ 1 枚の PDF を作る。
-fn rotated_page_pdf(rotation: i32, content: &str) -> Vec<u8> {
+fn rotated_page_pdf(rotation: i32, crop: &str, content: &str) -> Vec<u8> {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_owned(),
         format!(
-            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Rotate {rotation} /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] {crop} /Rotate {rotation} /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
         ),
         format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -55,7 +55,7 @@ fn parse_native(name: &str, bytes: &[u8]) -> Vec<ParsedTextElement> {
 /// 表示座標で横長の行として、pure Rust 抽出と同じ位置に置かれる。
 #[test]
 fn native_text_on_rotated_page_uses_display_coordinates() {
-    let bytes = rotated_page_pdf(270, ROTATED_CONTENT);
+    let bytes = rotated_page_pdf(270, "", ROTATED_CONTENT);
     let pure = parse_pdf_bytes("rotated-pure.pdf", &bytes).expect("pure parse");
     let native = parse_native("rotated_native_text", &bytes);
 
@@ -94,7 +94,7 @@ fn native_text_on_rotated_page_uses_display_coordinates() {
 /// 回転した文字行列でも font size を 0 にしない。
 #[test]
 fn native_text_on_rotated_page_keeps_font_size() {
-    let bytes = rotated_page_pdf(270, ROTATED_CONTENT);
+    let bytes = rotated_page_pdf(270, "", ROTATED_CONTENT);
     let native = parse_native("rotated_native_font_size", &bytes);
     let text = native
         .iter()
@@ -104,5 +104,30 @@ fn native_text_on_rotated_page_keeps_font_size() {
         (text.font_size - 12.0).abs() < 1.0,
         "font size must stay 12pt, got {}",
         text.font_size
+    );
+}
+
+/// 原点がずれたCropBoxでもnativeの座標と縦方向の拡大率を保つ。
+#[test]
+fn native_text_on_rotated_cropped_page_keeps_display_origin_and_scale() {
+    let content = ROTATED_CONTENT.replace("0 -1 1 0", "0 -1 1.5 0");
+    let bytes = rotated_page_pdf(270, "/CropBox [20 100 180 270]", &content);
+    let pure = parse_pdf_bytes("rotated-cropped-pure.pdf", &bytes).expect("pure parse");
+    let native = parse_native("rotated_cropped_native", &bytes);
+    let original = pure
+        .text_elements
+        .iter()
+        .find(|text| text.text.contains("HELLO"))
+        .expect("pure text");
+    let rotated = native
+        .iter()
+        .find(|text| text.text.contains("HELLO"))
+        .expect("native text");
+    assert!((rotated.bounds.x0 - original.bounds.x0).abs() < 6.0);
+    assert!((rotated.bounds.y0 - original.bounds.y0).abs() < 6.0);
+    assert!(
+        (rotated.font_size - 18.0).abs() < 1.0,
+        "the 1.5× font size must stay 18pt, got {}",
+        rotated.font_size
     );
 }

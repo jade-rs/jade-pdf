@@ -7,6 +7,7 @@ import hashlib
 import json
 from pathlib import Path
 import sys
+import time
 import urllib.error
 import urllib.request
 
@@ -30,17 +31,24 @@ def fetch(entry, destination, offline=False):
         raise ValueError(f"{path}: checksum mismatch; remove the corrupt cache and retry")
     if offline:
         raise FileNotFoundError(f"{path}: missing in offline mode")
-    request = urllib.request.Request(
-        entry["url"], headers={"User-Agent": "jade-pdf-corpus/1"}
-    )
-    for attempt in range(2):
+    primary = entry["url"]
+    mirror = entry.get("mirror_url")
+    attempts = (primary, mirror, primary, mirror) if mirror else (primary, primary)
+    for attempt, url in enumerate(attempts, start=1):
+        request = urllib.request.Request(url, headers={"User-Agent": "jade-pdf-corpus/1"})
         try:
             with urllib.request.urlopen(request, timeout=45) as response:
                 data = response.read(MAX_BYTES + 1)
             break
-        except (TimeoutError, urllib.error.URLError) as error:
+        except urllib.error.HTTPError as error:
+            if attempt == len(attempts) or error.code != 503:
+                raise
+            if error.fp is not None:
+                error.close()
+            time.sleep(1)
+        except (TimeoutError, ConnectionResetError, urllib.error.URLError) as error:
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
-            if attempt == 1 or not isinstance(reason, TimeoutError):
+            if attempt == len(attempts) or not isinstance(reason, (TimeoutError, ConnectionResetError)):
                 raise
     if len(data) > MAX_BYTES or not valid(data):
         raise ValueError(f"{entry['id']}: unexpected PDF size or SHA-256; source may have changed")
@@ -75,14 +83,14 @@ def main():
     failures = []
     with ThreadPoolExecutor(max_workers=4) as pool:
         futures = [
-            pool.submit(fetch, entry, args.destination, args.offline)
+            (entry["id"], pool.submit(fetch, entry, args.destination, args.offline))
             for entry in sources(manifest)
         ]
-        for future in futures:
+        for identifier, future in futures:
             try:
                 print(future.result(), flush=True)
             except Exception as error:
-                failures.append(str(error))
+                failures.append(f"{identifier}: {error}")
     for failure in failures:
         print(failure, file=sys.stderr)
     return bool(failures)

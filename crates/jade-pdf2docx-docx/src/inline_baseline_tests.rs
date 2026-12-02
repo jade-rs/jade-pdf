@@ -14,6 +14,9 @@ fn formula_source() -> ParsedDocument {
     ]
     .into_iter()
     .map(|(text, left, right, baseline, size)| ParsedTextElement {
+        source_background: None,
+        fill_stroke_width: None,
+        font_weight: None,
         baseline_y: Some(baseline),
         page: 0,
         bounds: ParsedBounds {
@@ -314,7 +317,9 @@ fn adjacent_unknown_anchor_still_blocks_a_guessed_offset() {
 fn file_output_compiles_the_same_source_offset_as_bytes() {
     use std::io::Read;
     let mut parsed = formula_source();
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &None, &[]).unwrap();
+    let docx =
+        build_structured_docx_from_owned_images(&mut parsed, &None, &[], &Default::default())
+            .unwrap();
     let file = package::pack_docx_to_file(docx, &[]).unwrap();
     let mut archive = zip::ZipArchive::new(file).unwrap();
     let mut xml = String::new();

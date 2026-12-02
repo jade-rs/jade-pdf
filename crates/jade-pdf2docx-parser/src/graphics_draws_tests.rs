@@ -50,12 +50,15 @@ fn filled_rectangles_keep_their_color() {
     let budget = DecodeBudget::new(&ParseLimits::default());
     let mut output = Vec::new();
     let mut fills = Vec::new();
-    append_with_fills(
+    append_filtered(
         &budget,
         0,
         b"0.85 g 10 20 30 40 re f 1 1 1 rg 0 0 50 50 re f 1 0 0 rg 0 0 50 0.5 re f",
         &mut output,
         &mut fills,
+        |_| false,
+        || false,
+        |_, _| None,
     )
     .expect("append");
     assert_eq!(fills.len(), 1);

@@ -8,6 +8,17 @@ use std::io::{Cursor, Read};
 
 /// Standard14の実em dashをWinAnsiのoctalで描き、外部fontなしで複数ページの所有PDFを作る。
 fn source(numbers: &[u32], size: u16, y: u16, shift: i16) -> Vec<u8> {
+    source_with_page_content(numbers, |i, number| {
+        let width = f64::from(size) * (2. + 0.278 * 2. + number.to_string().len() as f64 * 0.556);
+        let x = 306. + f64::from(shift) + if i % 2 == 0 { 0. } else { 7. } - width / 2.;
+        format!(
+            "BT /F1 12 Tf 72 700 Td (Body{i}) Tj ET BT /F1 {size} Tf {x:.5} {y} Td (\\227 {number} \\227) Tj ET"
+        )
+    })
+}
+
+/// 原本の各ページで任意の行と配置を検証できる所有PDFを作る。
+fn source_with_page_content(numbers: &[u32], content: impl Fn(usize, u32) -> String) -> Vec<u8> {
     let font_id = 3 + numbers.len() * 2;
     let kids = (0..numbers.len())
         .map(|i| format!("{} 0 R", 3 + i * 2))
@@ -19,11 +30,7 @@ fn source(numbers: &[u32], size: u16, y: u16, shift: i16) -> Vec<u8> {
     ];
     for (i, number) in numbers.iter().enumerate() {
         let content_id = 4 + i * 2;
-        let width = f64::from(size) * (2. + 0.278 * 2. + number.to_string().len() as f64 * 0.556);
-        let x = 306. + f64::from(shift) + if i % 2 == 0 { 0. } else { 7. } - width / 2.;
-        let content = format!(
-            "BT /F1 12 Tf 72 700 Td (Body{i}) Tj ET BT /F1 {size} Tf {x:.5} {y} Td (\\227 {number} \\227) Tj ET"
-        );
+        let content = content(i, *number);
         objects.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 {font_id} 0 R >> >> /Contents {content_id} 0 R >>"));
         objects.push(format!(
             "<< /Length {} >>\nstream\n{content}\nendstream",
@@ -32,9 +39,7 @@ fn source(numbers: &[u32], size: u16, y: u16, shift: i16) -> Vec<u8> {
     }
     // 非ASCIIのfont fallbackとfooter判定を混同せず、描画する全codeのUnicodeを明示する。
     objects.push(format!("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding /ToUnicode {} 0 R >>",font_id+1));
-    let mut codes = vec![0x20u8, b'B', b'o', b'd', b'y', 0x97];
-    codes.extend(b'0'..=b'9');
-    codes.sort();
+    let codes = (0x20u8..=0x7e).chain([0x97]).collect::<Vec<_>>();
     let mappings = codes
         .iter()
         .map(|c| {
@@ -138,8 +143,13 @@ fn package(numbers: &[u32], size: u16, y: u16, shift: i16) -> (String, Vec<Strin
             "owned source footer must have verified literal Unicode before DOCX: {original:?}"
         );
     }
+    package_from_pdf(&input)
+}
+
+/// PDFを変換し、本文と各sectionが実際に参照するfooter partを拾う。
+fn package_from_pdf(input: &[u8]) -> (String, Vec<String>) {
     let bytes =
-        convert_minimum_pdf_bytes_to_docx_bytes("owned-numbered-footers.pdf", &input).unwrap();
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-numbered-footers.pdf", input).unwrap();
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut document = String::new();
     zip.by_name("word/document.xml")
@@ -227,6 +237,72 @@ fn assert_numbered_footers(numbers: &[u32], size: u16, y: u16, shift: i16) {
 #[test]
 fn consecutive_decorated_source_page_numbers_become_footers_without_text_loss() {
     assert_numbered_footers(&[15, 16], 10, 20, 0);
+}
+
+/// 同じxに反復する末尾の注記と日付、右端の原本番号を持つ所有PDFを作る。
+fn report_source(numbers: &[u32]) -> Vec<u8> {
+    source_with_page_content(numbers, |i, number| {
+        let (notice_y, lower_y, date_x, number_x) = if i == 1 {
+            (37., 27., 36.6, 536.5)
+        } else {
+            (39., 29., 36., 536.)
+        };
+        format!(
+            "BT /F1 12 Tf 36 700 Td (Body{i}) Tj ET \
+             BT /F1 10 Tf 36 90 Td (Repeated body label) Tj ET \
+             BT /F1 8 Tf 36 {notice_y} Td (This notice describes the status of this sample report.) Tj ET \
+             BT /F1 8 Tf {date_x} {lower_y} Td (Report data recorded on Monday) Tj ET \
+             BT /F1 8 Tf {number_x} {lower_y} Td (page {number} of 4) Tj ET"
+        )
+    })
+}
+
+/// 末尾で反復する注記・日付・各ページの番号を、原本どおり編集可能な二行で保持する。
+#[test]
+fn report_notice_and_number_share_the_source_footer() {
+    let input = report_source(&[1, 2, 3, 4]);
+    let (document, footers) = package_from_pdf(&input);
+    assert_eq!(
+        footers.len(),
+        4,
+        "each source page must link to the footer with its own literal number"
+    );
+    let body = texts(&document);
+    assert_eq!(body.matches("Repeated body label").count(), 4);
+    assert!(!body.contains("This notice"));
+    assert!(!body.contains("Report data recorded on Monday"));
+    for (i, footer) in footers.iter().enumerate() {
+        let label = format!("page {} of 4", i + 1);
+        assert!(!body.contains(&label));
+        assert!(body.contains(&format!("Body{i}")));
+        assert_eq!(
+            texts(footer),
+            format!(
+                "This notice describes the status of this sample report.Report data recorded on Monday{label}"
+            )
+        );
+        assert_eq!(attributes(footer, b"w:p").len(), 2);
+        assert!(
+            attributes(footer, b"w:tab")
+                .iter()
+                .any(|tab| tab.get("w:val").is_some())
+        );
+    }
+}
+
+/// 第四ページの根拠が欠ける場合、見た目がそろう注記も番号も従来どおり本文に残す。
+#[test]
+fn inconsistent_report_number_keeps_footer_candidates_in_body() {
+    let (document, footers) = package_from_pdf(&report_source(&[1, 2, 3, 3]));
+    assert_eq!(footers.len(), 4);
+    assert!(
+        footers
+            .iter()
+            .all(|footer| texts(footer) == "Report data recorded on Monday")
+    );
+    let body = texts(&document);
+    assert_eq!(body.matches("This notice describes").count(), 4);
+    assert_eq!(body.matches("page 3 of 4").count(), 2);
 }
 
 /// 連番の根拠がない数値や本文領域の行は、そのまま本文へ残す。

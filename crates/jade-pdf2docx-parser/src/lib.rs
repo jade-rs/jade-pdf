@@ -13,6 +13,7 @@ mod font_metrics_cache;
 mod font_references;
 mod font_repair;
 mod font_validation;
+mod font_weight;
 mod font_widths;
 mod form_attributes;
 mod form_clip;
@@ -50,6 +51,8 @@ mod metadata_source;
 mod metadata_validation_tests;
 mod metadata_workspace;
 mod model;
+mod named_font_encoding;
+mod numeric_tj_gap;
 mod object_bytes;
 mod object_index;
 #[cfg(test)]
@@ -60,8 +63,11 @@ mod page_contents;
 mod page_geometry_diagnostics;
 mod page_resources;
 mod page_tree;
+mod pagination_footers;
 mod parser;
 mod pdf_binary_string;
+#[path = "type1_outline_pdf_encodings.rs"]
+mod pdf_font_encodings;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_backend;
 #[cfg(not(target_arch = "wasm32"))]
@@ -71,16 +77,28 @@ mod pdfium_clip_overlap;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_font_tags;
 #[cfg(not(target_arch = "wasm32"))]
+mod pdfium_overprint_groups;
+#[cfg(not(target_arch = "wasm32"))]
+mod pdfium_overprint_page;
+#[cfg(not(target_arch = "wasm32"))]
 mod pdfium_printed_hyphens;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_raw_cid;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod pdfium_subset_native_tests;
+#[cfg(not(target_arch = "wasm32"))]
+mod pdfium_subset_weight;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_text;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_visible_text;
 mod quality;
+mod registered_cid;
 mod resource_cache;
 mod resource_resolver;
+mod source_character_spacing;
+mod source_chart_grids;
+mod source_widget_text;
 mod stream_index;
 mod structure;
 mod syntax;
@@ -93,10 +111,13 @@ mod text_baseline;
 mod text_clipping;
 mod text_draws;
 mod text_geometry;
+mod text_overprint;
 mod text_rendering;
 mod text_result_storage;
+mod text_stroke_paint;
 mod text_word_gap;
 mod tounicode_cache;
+mod truetype_winansi;
 #[cfg(test)]
 #[path = "type1_cluster_embedding_tests.rs"]
 mod type1_cluster_embedding_tests;
@@ -114,15 +135,26 @@ pub use cancellation::ParseCancellation;
 pub use limits::ParseLimits;
 pub use model::{
     ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedFillElement,
-    ParsedGraphicElement, ParsedImageElement, ParsedPage, ParsedTextElement, PdfVersion,
+    ParsedGraphicElement, ParsedImageElement, ParsedPage, ParsedSourceDiagonal,
+    ParsedTextBackground, ParsedTextElement, PdfVersion,
 };
 /// ToUnicode の無い Identity 符号化の CID フォントの字を移す私用面の先頭（U+F0000 + CID）。
 pub const RAW_CID_BASE: u32 = 0xF0000;
 pub use parser::{
-    parse_pdf, parse_pdf_bytes, parse_pdf_bytes_with_limits, parse_pdf_bytes_with_options,
-    parse_pdf_with_limits, parse_pdf_with_options, png_is_blank_white,
+    parse_pdf, parse_pdf_bytes, parse_pdf_bytes_for_word, parse_pdf_bytes_for_word_with_spacing,
+    parse_pdf_bytes_with_limits, parse_pdf_bytes_with_options, parse_pdf_for_word,
+    parse_pdf_for_word_with_spacing, parse_pdf_with_limits, parse_pdf_with_options,
+    png_is_blank_white,
 };
 pub use quality::{
     ImageReplacementReason, ParseOptions, QualityIssue, QualityReport, UnsupportedFontReason,
     UnsupportedXObjectReason, image_requires_ocr, text_is_visible,
+};
+pub use source_character_spacing::{
+    SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
+};
+
+pub use parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
+pub use source_chart_grids::{
+    SourceChartGrid, SourceChartGridPlan, paired_chart_grids, source_chart_grid_plan,
 };

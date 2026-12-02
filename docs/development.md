@@ -17,6 +17,20 @@
 
 開発方針は [AGENTS.md](../AGENTS.md) を参照してください。
 
+## Word出力用の画像抽出
+
+`parse_pdf_for_word` と `parse_pdf_bytes_for_word` は、可視本文のあるページで、他の描画より先に紙全域へ描いた完全に白く不透明な画像を省きます。ページの描画順と色を確認できた画像に適用し、通常の `parse_pdf_with_options` と `parse_pdf_bytes_with_options` では画像も抽出します。
+
+## Word出力用の原本字間
+
+`parse_pdf_for_word_with_spacing` と `parse_pdf_bytes_for_word_with_spacing` は、既存のWord向け解析結果と、水平和文の確認済み字間を返します。`SourceCharacterSpacing::get` は同じ本文・座標・fontを持つ文字要素から符号付きtwip値を取得します。DOCXの水平本文に、原本が全角送りに適用した一様な `Tc` を編集可能なrun字間として保持します。
+
+個別の `TJ` 位置補正がある文字列、元の文字と座標を照合できない文字、合成したOCR文字は従来の出力を使います。
+
+## Word出力用の本文罫線
+
+`SourceCharacterSpacing::body_rules` は、単一ページの原本で色、線幅、端点、可視範囲を確認した独立実線の候補を描画順で返します。変換時は、表・画像・段組みを含まない水平本文の行間に収まる線を、編集可能な用紙固定のDrawingML図形に変換します。
+
 ## ビルド・テスト
 
 Rust stable（rustfmt・Clippy）とPython 3.11以上を使用します。以下はリポジトリのルートで実行します。

@@ -14,6 +14,9 @@ fn title_and_running_headers() -> ParsedDocument {
     for page in 0..3 {
         let (size, top) = if page == 0 { (18., 712.) } else { (9., 752.) };
         parsed.text_elements.push(ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
             page,
             baseline_y: Some(top - size),
             bounds: ParsedBounds {
@@ -33,7 +36,9 @@ fn title_and_running_headers() -> ParsedDocument {
 
 /// 実際のpackageを開き、本文と見出しpartを検証可能な文字列にする。
 fn parts(mut parsed: ParsedDocument) -> BTreeMap<String, String> {
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &None, &[]).unwrap();
+    let docx =
+        build_structured_docx_from_owned_images(&mut parsed, &None, &[], &Default::default())
+            .unwrap();
     let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let names: Vec<_> = zip

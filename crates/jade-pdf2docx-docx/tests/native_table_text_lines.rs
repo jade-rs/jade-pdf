@@ -21,12 +21,17 @@ fn source_with_padding(gap: u32, second_size: u32, prefix: &str, suffix: &str) -
 
 /// 描画命令列から、正式xrefと一つのHelvetica resourceを持つ所有PDFを作る。
 fn owned_pdf_content(content: &str) -> Vec<u8> {
+    owned_pdf_content_with_font(content, "Helvetica")
+}
+
+/// 既知のPDF標準fontを選び、字幅を比較できる原本を作る。
+fn owned_pdf_content_with_font(content: &str, font: &str) -> Vec<u8> {
     let objects = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".to_string(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_string(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>"),
     ];
     let mut bytes = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -113,6 +118,56 @@ fn paragraphs(xml: &str) -> Vec<(String, u32, u32, Vec<u32>)> {
     out
 }
 
+/// 原本罫線表の上に二つの異なるem高の段落を配置する。
+fn leading_table_source(caption_baseline: f32) -> Vec<u8> {
+    owned_pdf_content(&format!(
+        concat!(
+            "1 w 72.25 600.25 m 272.25 600.25 l S 72.25 650.25 m 272.25 650.25 l S ",
+            "72.25 700.25 m 272.25 700.25 l S 72.25 600.25 m 72.25 700.25 l S ",
+            "172.25 600.25 m 172.25 700.25 l S 272.25 600.25 m 272.25 700.25 l S ",
+            "BT /F1 20 Tf 82 744 Td (Heading) Tj ET BT /F1 14 Tf 82 {} Td (Caption) Tj ET ",
+            "BT /F1 10 Tf 82 675 Td (One) Tj ET BT /F1 10 Tf 182 675 Td (Two) Tj ET ",
+            "BT /F1 10 Tf 82 625 Td (Three) Tj ET BT /F1 10 Tf 182 625 Td (Four) Tj ET",
+        ),
+        caption_baseline
+    ))
+}
+
+/// 表の上にある原本基線を保ち、二段落と表を合わせた全体高を変えない。
+#[test]
+fn leading_exact_line_baselines_keep_the_table_anchor() {
+    let source = leading_table_source(722.);
+    let bytes = convert_minimum_pdf_bytes_to_docx_bytes("owned-table-lead.pdf", &source).unwrap();
+    let xml = document_xml(bytes);
+    let (leading, _) = xml.split_once("<w:tbl>").unwrap();
+    assert_eq!(
+        paragraphs(leading),
+        [
+            ("Heading".into(), 400, 80, vec![40]),
+            ("Caption".into(), 280, 136, vec![28]),
+        ]
+    );
+    assert!(leading.contains(r#"<w:spacing w:before="136" w:after="379" w:line="280""#));
+}
+
+/// 表直前の余白が足りない場合は、一部の段落だけを移動しない。
+#[test]
+fn leading_exact_line_baselines_need_room_above_the_table() {
+    let source = leading_table_source(701.25);
+    let bytes =
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-tight-table-lead.pdf", &source).unwrap();
+    let xml = document_xml(bytes);
+    let (leading, _) = xml.split_once("<w:tbl>").unwrap();
+    assert_eq!(
+        paragraphs(leading),
+        [
+            ("Heading".into(), 400, 0, vec![40]),
+            ("Caption".into(), 280, 575, vec![28]),
+        ]
+    );
+    assert!(leading.contains(r#"<w:spacing w:before="575" w:after="20" w:line="280""#));
+}
+
 /// 原本二行を二段落に保ち、セル全体の共通fontへ均さない。
 #[test]
 fn authored_cell_lines_and_font_sizes_remain_distinct() {
@@ -125,6 +180,39 @@ fn authored_cell_lines_and_font_sizes_remain_distinct() {
     assert_eq!(p[1].3, [28]);
 }
 
+/// 確認済み罫線セルでは、中央から離れた一行の原本余白を保持する。
+#[test]
+fn single_line_cells_retain_verified_vertical_offsets() {
+    let source = owned_pdf_content(concat!(
+        "1 w 72.2 600.2 m 272.2 600.2 l S 72.2 650.2 m 272.2 650.2 l S ",
+        "72.2 700.2 m 272.2 700.2 l S 72.2 600.2 m 72.2 700.2 l S ",
+        "172.2 600.2 m 172.2 700.2 l S 272.2 600.2 m 272.2 700.2 l S ",
+        "BT /F1 10 Tf 82 689.2 Td (Early) Tj ET BT /F1 10 Tf 182 675.2 Td (Centered) Tj ET ",
+        "BT /F1 10 Tf 82 607.2 Td (Late) Tj ET BT /F1 10 Tf 182 625.2 Td (Control) Tj ET",
+    ));
+    let bytes =
+        convert_minimum_pdf_bytes_to_docx_bytes("owned-cell-positions.pdf", &source).unwrap();
+    let xml = document_xml(bytes);
+    let cells: Vec<_> = xml
+        .split("<w:tc>")
+        .skip(1)
+        .map(|part| part.split_once("</w:tc>").unwrap().0)
+        .collect();
+    assert_eq!(cells.len(), 4);
+    for (cell, text, align, before) in [
+        (cells[0], "Early", "top", 20),
+        (cells[1], "Centered", "center", 0),
+        (cells[2], "Late", "top", 660),
+        (cells[3], "Control", "center", 0),
+    ] {
+        assert!(
+            cell.contains(&format!("<w:vAlign w:val=\"{align}\"")),
+            "{cell}"
+        );
+        assert_eq!(paragraphs(cell), [(text.to_owned(), 200, before, vec![20])]);
+    }
+}
+
 /// 行頭空白をtrimしても描画原点だけが残り、文字を左へ移動させてはならない。
 #[test]
 fn authored_cell_edge_spaces_are_not_trimmed() {
@@ -132,6 +220,32 @@ fn authored_cell_edge_spaces_are_not_trimmed() {
         24, 10, "    ", "  ",
     )));
     assert_eq!(p[0].0, "    Alpha  ");
+}
+
+/// 複数行セルと同じ原本行にある単一行セルは、共通する段落基線を保つ。
+#[test]
+fn single_line_cell_keeps_its_shared_source_baseline() {
+    let aligned = source(24, 10);
+    let staggered = String::from_utf8(aligned.clone())
+        .unwrap()
+        .replace("182 680 Td", "182 674 Td");
+    for (source, shared) in [(aligned.as_slice(), true), (staggered.as_bytes(), false)] {
+        let bytes =
+            convert_minimum_pdf_bytes_to_docx_bytes("owned-mixed-cell-lines.pdf", source).unwrap();
+        let xml = document_xml(bytes);
+        let control = xml
+            .split("<w:tc>")
+            .nth(2)
+            .unwrap()
+            .split("</w:tc>")
+            .next()
+            .unwrap();
+        let line = &paragraphs(control)[0];
+        assert_eq!(line.0, "Control");
+        assert_eq!(line.1, 200);
+        assert_eq!(line.2, if shared { 200 } else { 0 });
+        assert_eq!(control.contains(r#"<w:vAlign w:val="top""#), shared);
+    }
 }
 
 proptest! {
@@ -226,6 +340,26 @@ fn cell_line_boxes_exceeding_source_height_keep_legacy_layout() {
     let p = paragraphs(&first_cell_from_source(&overfull_cell_source(6, 14)));
     assert_eq!(p.len(), 1);
     assert_eq!(p[0].0, "Alpha Beta");
+}
+
+/// セル内の二つの基線が確認でき、前余白を1pt詰めれば二行をそのまま編集できる。
+#[test]
+fn tight_cell_preserves_distinct_source_lines() {
+    let source = overfull_cell_source(10, 11);
+    assert_eq!(row_heights(&source), [600]);
+    assert_eq!(
+        paragraphs(&first_cell_from_source(&source)),
+        [
+            ("Alpha".into(), 200, 180, vec![20]),
+            ("Beta".into(), 220, 0, vec![22]),
+        ]
+    );
+
+    let over_limit = overfull_cell_source(10, 12);
+    assert_eq!(
+        paragraphs(&first_cell_from_source(&over_limit)),
+        [("Alpha Beta".into(), 240, 0, vec![20, 24])]
+    );
 }
 
 /// 行boxが収まらず旧配置へ戻っても、照合済みの原本runの文字サイズを失わない。
@@ -466,6 +600,43 @@ fn underlined_run_texts(xml: &str) -> Vec<String> {
             }
             Event::Eof => return out,
             _ => {}
+        }
+    }
+}
+
+/// 原本の等幅文字が一行で収まるよう、列幅を変えず実測した横倍率を残す。
+#[test]
+fn courier_cell_preserves_scaled_source_advance() {
+    for (width, scale) in [(45, 80), (65, 80), (55, 100), (63, 110)] {
+        let edge = 20 + width;
+        let other = edge + 5;
+        let content = format!(
+            concat!(
+                "0.5 w 20 120 m 140 120 l S 20 140 m 140 140 l S 20 160 m 140 160 l S ",
+                "20 120 m 20 160 l S {0} 120 m {0} 160 l S 140 120 m 140 160 l S ",
+                "BT /F1 10 Tf 21 146 Td {2} Tz (ABCDEFGHI) Tj ET ",
+                "BT /F1 10 Tf {1} 146 Td 100 Tz (Control) Tj ET ",
+                "BT /F1 10 Tf 25 126 Td (Short) Tj ET BT /F1 10 Tf {1} 126 Td (Next) Tj ET"
+            ),
+            edge, other, scale
+        );
+        let source = owned_pdf_content_with_font(&content, "Courier");
+        let bytes =
+            convert_minimum_pdf_bytes_to_docx_bytes("owned-scaled-cell.pdf", &source).unwrap();
+        let xml = document_xml(bytes);
+        assert_eq!(xml.matches("<w:tr>").count(), 2);
+        let cell = xml
+            .split("<w:tc>")
+            .nth(1)
+            .unwrap()
+            .split_once("</w:tc>")
+            .unwrap()
+            .0;
+        assert!(cell.contains(&format!(r#"<w:tcW w:w="{}" w:type="dxa""#, width * 20)));
+        assert_eq!(paragraphs(cell)[0].0, "ABCDEFGHI");
+        assert_eq!(xml.matches("<w:w ").count(), usize::from(scale != 100));
+        if scale != 100 {
+            assert!(cell.contains(&format!(r#"<w:w w:val="{scale}""#)));
         }
     }
 }

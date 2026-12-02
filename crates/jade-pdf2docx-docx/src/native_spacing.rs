@@ -1,9 +1,32 @@
 //! 可視本文の間に独立して描かれた空白を、行復元とOCR照合で共有する。
 use super::*;
 
+/// 行の空白復元へ渡す候補をページごとの原本描画順で保持する。
+#[derive(Default)]
+pub(super) struct PageSpaces<'a> {
+    /// 各ページで独立して描かれた可視空白。
+    pages: BTreeMap<usize, Vec<&'a ParsedTextElement>>,
+}
+
+impl<'a> PageSpaces<'a> {
+    /// 文書を一度走査し、空白だけを複製せず登録する。
+    pub(super) fn new(elements: &'a [ParsedTextElement]) -> Self {
+        let mut pages = BTreeMap::<_, Vec<_>>::new();
+        for element in elements.iter().filter(|element| is_space(element)) {
+            pages.entry(element.page).or_default().push(element);
+        }
+        Self { pages }
+    }
+
+    /// 指定ページに属する候補だけを返す。
+    pub(super) fn for_page(&self, page: usize) -> &[&'a ParsedTextElement] {
+        self.pages.get(&page).map_or(&[], Vec::as_slice)
+    }
+}
+
 /// 同一baselineの本文断片に挟まれ、連続する空白だけを行へ戻す。
 pub(super) fn with_interior_spaces<'a>(
-    elements: &'a [ParsedTextElement],
+    elements: impl IntoIterator<Item = &'a ParsedTextElement>,
     mut row: Vec<&'a ParsedTextElement>,
 ) -> Vec<&'a ParsedTextElement> {
     if row.len() < 2 {
@@ -32,7 +55,7 @@ pub(super) fn with_interior_spaces<'a>(
         Vec::new()
     };
     local.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
-    row.extend(elements.iter().filter(|text| {
+    row.extend(elements.into_iter().filter(|text| {
         let b = text.bounds;
         let baseline = native_baseline::line_y(text);
         text.page == page
@@ -48,6 +71,7 @@ pub(super) fn with_interior_spaces<'a>(
                 || matches_adjacent_baseline(&local, text))
     }));
     row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+    let algorithm = algorithm_comment_tabs::has_step_and_comment(&row);
     let mut kept = Vec::with_capacity(row.len());
     let mut index = 0;
     while index < row.len() {
@@ -60,23 +84,55 @@ pub(super) fn with_interior_spaces<'a>(
         while index < row.len() && is_space(row[index]) {
             index += 1;
         }
-        if start > 0
-            && index < row.len()
-            && row[start - 1..=index].windows(2).all(|pair| {
-                let gap = pair[1].bounds.x0 - pair[0].bounds.x1;
-                let Some(left_height) = spacing_height(pair[0]) else {
-                    return false;
-                };
-                let Some(right_height) = spacing_height(pair[1]) else {
-                    return false;
-                };
-                gap >= 0.0 && gap <= left_height.min(right_height) * 0.8
-            })
-        {
+        if start == 0 || index == row.len() {
+            continue;
+        }
+        let between_words = &row[start - 1..=index];
+        if between_words.windows(2).all(|pair| {
+            let gap = pair[1].bounds.x0 - pair[0].bounds.x1;
+            let Some(left_height) = spacing_height(pair[0]) else {
+                return false;
+            };
+            let Some(right_height) = spacing_height(pair[1]) else {
+                return false;
+            };
+            gap >= 0.0 && gap <= left_height.min(right_height) * 0.8
+        }) || matches!(
+            between_words,
+            [left, space, right] if algorithm && has_measured_word_gap(left, space, right)
+        ) {
             kept.extend_from_slice(&row[start..index]);
         }
     }
     kept
+}
+
+/// 文字原点が確定し、空白の推定advanceだけが次の文字と重なる場合を判定する。
+fn has_measured_word_gap(
+    left: &ParsedTextElement,
+    space: &ParsedTextElement,
+    right: &ParsedTextElement,
+) -> bool {
+    let Some(em) = spacing_height(space) else {
+        return false;
+    };
+    let Some(baseline) = space.baseline_y else {
+        return false;
+    };
+    let bounds = space.bounds;
+    space.text == " "
+        && baseline == bounds.y0
+        && (bounds.y1 - bounds.y0 - em).abs() <= 0.02
+        && (bounds.x1 - bounds.x0 - em * 0.5).abs() <= 0.02
+        && (bounds.x0 - left.bounds.x1).abs() <= 0.05
+        && !left.text.ends_with(char::is_whitespace)
+        && !right.text.starts_with(char::is_whitespace)
+        && right.bounds.x0 - bounds.x0 >= em * 0.18
+        && right.bounds.x0 < bounds.x1
+        && bounds.x1 <= right.bounds.x1
+        && [left, right]
+            .iter()
+            .all(|text| text.baseline_y.is_some_and(|y| (y - baseline).abs() <= 0.5))
 }
 
 /// 添字で行全体の縦範囲が広い場合も、直近の字に沿う実空白だけを二分探索で確認する。
@@ -100,7 +156,7 @@ fn spacing_height(text: &ParsedTextElement) -> Option<f32> {
 }
 
 /// 制御文字や空文字を含まない、表示上の空白だけの断片か判定する。
-fn is_space(text: &ParsedTextElement) -> bool {
+pub(super) fn is_space(text: &ParsedTextElement) -> bool {
     !text.text.is_empty()
         && text
             .text
@@ -113,9 +169,30 @@ mod tests {
     use super::*;
     use proptest::prelude::*;
 
+    /// 罫線表の行を処理するたびに他ページや可視文字を調べず、元の描画順を保つ。
+    #[test]
+    fn page_lookup_keeps_only_visible_spaces_in_source_order() {
+        let mut other = fragment(" ", 10., 2.);
+        other.page = 7;
+        let elements = [
+            other,
+            fragment(" ", 24., 2.),
+            fragment("Visible", 10., 10.),
+            fragment("\t", 9., 2.),
+            fragment("\u{3000}", 13., 2.),
+        ];
+        let spaces = PageSpaces::new(&elements);
+        assert_eq!(spaces.for_page(0), [&elements[1], &elements[4]]);
+        assert_eq!(spaces.for_page(7), [&elements[0]]);
+        assert!(spaces.for_page(8).is_empty());
+    }
+
     /// 検証用に正立した文字矩形を作る。
     fn fragment(text: &str, x: f32, width: f32) -> ParsedTextElement {
         ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -200,6 +277,42 @@ mod tests {
             "a b"
         );
     }
+
+    /// 次の文字を明示移動したPDFで、実際の単語間隔がある単独の空白を保つ。
+    #[test]
+    fn estimated_space_advance_preserves_a_measured_word_gap() {
+        let mut step = fragment("3:", 0.0, 7.0);
+        let mut left = fragment("alpha", 10.0, 6.0);
+        let mut space = fragment(" ", 16.0, 6.0);
+        let mut right = fragment("beta", 18.7, 7.0);
+        let mut comment = fragment("▷ note", 45.0, 20.0);
+        for item in [&mut step, &mut left, &mut space, &mut right, &mut comment] {
+            item.baseline_y = Some(10.0);
+        }
+        let restored = |space, right, is_algorithm| {
+            let row = if is_algorithm {
+                vec![&step, &left, right, &comment]
+            } else {
+                vec![&left, right]
+            };
+            with_interior_spaces([space], row)
+                .into_iter()
+                .map(|element| element.text.as_str())
+                .collect::<String>()
+        };
+        assert_eq!(restored(&space, &right, true), "3:alpha beta▷ note");
+        assert_eq!(restored(&space, &right, false), "alphabeta");
+
+        let mut narrow = right.clone();
+        narrow.bounds.x0 = 16.6;
+        assert_eq!(restored(&space, &narrow, true), "3:alphabeta▷ note");
+        let other_baseline = ParsedTextElement {
+            baseline_y: Some(11.0),
+            ..space.clone()
+        };
+        assert_eq!(restored(&other_baseline, &right, true), "3:alphabeta▷ note");
+    }
+
     /// 無効なfont高を可視の空白へ昇格させず、元の本文断片を保つ。
     #[test]
     fn invalid_space_font_size_does_not_invent_a_separator() {

@@ -11,6 +11,16 @@ mod allocation;
 
 /// Option を返す既存 extractor に、上限超過と検査済み境界を共有する解析ローカルの状態。
 pub(crate) struct DecodeBudget {
+    /// Wordへ書き出す場合に、通常の白い紙と同じ画像を省けるか。
+    pub(crate) omit_white_page_images: bool,
+    /// Word本文へ、表示されるtext widgetの値を復元するか。
+    pub(crate) capture_widget_text: bool,
+    /// Word向け出力で確認済みの原本字間を別に収集するか。
+    pub(crate) capture_character_spacing: bool,
+    /// Word向けのbyte出力で、原本の同一文字の反復描画を一つの本文へ戻す。
+    pub(crate) collapse_repeated_text_paint: bool,
+    /// ファイルの本文をPdfiumで確定する既存経路か。
+    pub(crate) uses_pdfium_text: bool,
     /// 解析中の既存停止点で検査する、clone間で共有した停止要求。
     cancellation: Option<crate::ParseCancellation>,
     /// 実効バージョンがPDF 2.0以降かを抽出・診断へ共有する。
@@ -91,6 +101,8 @@ pub(crate) struct DecodeBudget {
     failure: RefCell<Option<ParseError>>,
     /// 検査済み page tree の Page object 番号を Kids 順で共有する。
     pages: RefCell<Option<Vec<crate::page_attributes::Page>>>,
+    /// 本文の抽出・照合後に合流する、検証済みのWidget文字。
+    widget_text: RefCell<Vec<crate::source_widget_text::Widget>>,
     /// Rootのない互換ページの検証済み表示情報を抽出へ共有する。
     legacy_geometry: RefCell<Option<Vec<crate::legacy_page_geometry_validation::Geometry>>>,
     /// 検査済みの元文書に限る完成 CMap の共有索引。
@@ -99,6 +111,8 @@ pub(crate) struct DecodeBudget {
     type1: RefCell<crate::resource_cache::Cache<(u16, crate::text::Type1Mapping)>>,
     /// 同じ検証済み文書の生成fontと、局所resourceが共有するcode別の出力先。
     type1_output: RefCell<crate::parser::type1_fonts::Cache>,
+    /// Word向けの短い派生名を別の完全指紋へ割り当てないための文書内索引。
+    type1_aliases: RefCell<crate::type1_outline::Aliases>,
 }
 
 impl Default for DecodeBudget {
@@ -112,6 +126,11 @@ impl DecodeBudget {
     /// 呼び出し元の解析上限から空の予算を作る。
     pub(crate) fn new(limits: &ParseLimits) -> Self {
         Self {
+            omit_white_page_images: false,
+            capture_widget_text: false,
+            capture_character_spacing: false,
+            collapse_repeated_text_paint: false,
+            uses_pdfium_text: false,
             cancellation: None,
             pdf20: Cell::new(false),
             ccitt_repaired_rows: Cell::new(0),
@@ -152,10 +171,12 @@ impl DecodeBudget {
             streams: RefCell::new(None),
             xref: RefCell::new(None),
             pages: RefCell::new(None),
+            widget_text: RefCell::new(Vec::new()),
             legacy_geometry: RefCell::new(None),
             cmaps: RefCell::new(Default::default()),
             type1: RefCell::new(Default::default()),
             type1_output: RefCell::new(Default::default()),
+            type1_aliases: RefCell::new(Default::default()),
         }
     }
 
@@ -205,6 +226,7 @@ impl DecodeBudget {
         *self.cmaps.borrow_mut() = Default::default();
         *self.type1.borrow_mut() = Default::default();
         *self.type1_output.borrow_mut() = Default::default();
+        *self.type1_aliases.borrow_mut() = Default::default();
         let Some(mut index) = crate::stream_index::StreamIndex::new(self, bytes, streams) else {
             return;
         };
@@ -236,6 +258,11 @@ impl DecodeBudget {
         access: impl FnOnce(&mut crate::parser::type1_fonts::Cache) -> T,
     ) -> T {
         access(&mut self.type1_output.borrow_mut())
+    }
+
+    /// 元の完全指紋から、同じ文書内で衝突しないWordの派生font名を取得する。
+    pub(crate) fn type1_alias(&self, digest: [u8; 32]) -> Option<String> {
+        self.type1_aliases.borrow_mut().name(self, digest)
     }
 
     /// 生成fontも既存fontと同じ件数上限へ数え、超過時は部分文書を公開しない。
@@ -315,6 +342,16 @@ impl DecodeBudget {
     /// 検査済み page tree の順序を保存する。
     pub(crate) fn cache_pages(&self, pages: Option<Vec<crate::page_attributes::Page>>) {
         *self.pages.borrow_mut() = pages;
+    }
+
+    /// 解析に成功したページのWidget文字を一時保管する。
+    pub(crate) fn stage_widget_text(&self, widgets: Vec<crate::source_widget_text::Widget>) {
+        self.widget_text.replace(widgets);
+    }
+
+    /// PDFiumによる本文差し替え後も、Widget文字の所有権を一度だけ引き継ぐ。
+    pub(crate) fn take_widget_text(&self) -> Vec<crate::source_widget_text::Widget> {
+        self.widget_text.take()
     }
 
     /// 互換ページの幾何属性を所有権の移動だけで共有する。
@@ -433,14 +470,21 @@ impl DecodeBudget {
 
     /// Resource の位置を合成本文へ対応させ、ページ順の配列を累積予約する。
     pub(crate) fn page_resources<'a>(&self, source: &'a [u8]) -> Option<Vec<Option<&'a [u8]>>> {
+        self.pages.borrow().as_ref()?;
+        self.page_resources_from_objects(&crate::object_index::build(self, source)?)
+    }
+
+    /// 既存の object 索引を再利用して有効なページResourceを借用する。
+    pub(crate) fn page_resources_from_objects<'a>(
+        &self,
+        objects: &crate::object_index::Objects<'a>,
+    ) -> Option<Vec<Option<&'a [u8]>>> {
         let pages = self.pages.borrow();
         let pages = pages.as_ref()?;
-        let objects = crate::object_index::build(self, source)?;
         let mut resources = self.metadata_vector(pages.len())?;
         resources.extend(pages.iter().map(|page| {
-            page.resources.and_then(|location| {
-                crate::page_attributes::resource_dictionary(&objects, location)
-            })
+            page.resources
+                .and_then(|location| crate::page_attributes::resource_dictionary(objects, location))
         }));
         Some(resources)
     }
@@ -589,6 +633,14 @@ impl DecodeBudget {
         if !self.is_stopped() {
             self.stopped.set(true);
             *self.failure.borrow_mut() = Some(ParseError::InvalidToUnicode { reason });
+        }
+    }
+
+    /// 登録済みcollectionで復号不能なCIDは部分本文を公開せず、最初の失敗を保持する。
+    pub(crate) fn invalid_registered_cid(&self, reason: &'static str) {
+        if !self.is_stopped() {
+            self.stopped.set(true);
+            *self.failure.borrow_mut() = Some(ParseError::InvalidRegisteredCid { reason });
         }
     }
 

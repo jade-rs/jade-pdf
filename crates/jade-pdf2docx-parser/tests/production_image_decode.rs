@@ -13,7 +13,7 @@ fn decode_preserves_pixels_and_text() {
             "/ColorSpace /DeviceGray /Filter /FlateDecode /Decode 8 0 R",
             vec![0, 85],
             "",
-            vec![0, 255, 255, 255, 170, 170, 170],
+            vec![0, 255, 170],
         ),
         (
             "/ColorSpace /DeviceRGB /Filter /FlateDecode /Decode [1 0 1 0 1 0]",

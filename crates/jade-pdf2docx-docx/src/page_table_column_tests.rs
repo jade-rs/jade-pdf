@@ -24,7 +24,10 @@ fn positioned_table(page: usize) -> PositionedTable {
         embedded_face: None,
         font_size: Some(11.),
         column_widths_twips: vec![2000; 2],
+        source_rule_grid: None,
         row_heights_twips: vec![600.; 2],
+        legacy_source_grid_row_heights: None,
+        source_row_heights_twips: None,
         table: OcrTable::new(
             (0..2)
                 .map(|row| {
@@ -36,16 +39,11 @@ fn positioned_table(page: usize) -> PositionedTable {
         ),
         cell_underlines: vec![vec![false; 2]; 2],
         cell_alignments: vec![vec![ParagraphAlignment::Left; 2]; 2],
+        plain_source_grid: false,
+        row_heights_are_minimums: false,
         docx_table: None,
         native_cells: vec![vec![None; 2]; 2],
-        cell_vertical_alignments: Vec::new(),
-        row_heights_pt: Vec::new(),
-        row_line_counts: Vec::new(),
-        cell_padding_pt: None,
-        cell_font_sizes: Vec::new(),
-        cell_tab_stops: Vec::new(),
-        cell_fragments: Vec::new(),
-        cell_shading: Vec::new(),
+        source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
     }
 }
@@ -62,7 +60,9 @@ fn table_and_columns(table_page: usize) -> String {
 /// 本文がない表・画像ページも、同じ本番構築・ZIP経路で検証する。
 fn packaged(mut parsed: ParsedDocument, tables: &[PositionedTable]) -> String {
     let summary = tables.first().map(|table| table.table.clone());
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &summary, tables).unwrap();
+    let docx =
+        build_structured_docx_from_owned_images(&mut parsed, &summary, tables, &Default::default())
+            .unwrap();
     let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
     document_xml(bytes)
 }
@@ -74,7 +74,13 @@ fn inferred_table_summary_preserves_other_pages_columns() {
     parsed.text_elements.retain(|text| text.page != 0);
     let table = positioned_table(0);
     let summary = Some(table.table.clone());
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &summary, &[table]).unwrap();
+    let docx = build_structured_docx_from_owned_images(
+        &mut parsed,
+        &summary,
+        &[table],
+        &Default::default(),
+    )
+    .unwrap();
     let xml = document_xml(pack_docx_to_bytes(docx, &[]).unwrap());
     let sections = sections(&xml);
     assert_eq!(
@@ -226,7 +232,9 @@ fn header_only_first_page() -> ParsedDocument {
 #[test]
 fn header_only_page_keeps_source_boundary_before_later_columns() {
     let mut parsed = header_only_first_page();
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &None, &[]).unwrap();
+    let docx =
+        build_structured_docx_from_owned_images(&mut parsed, &None, &[], &Default::default())
+            .unwrap();
     let bytes = pack_docx_to_bytes(docx, &[]);
     assert!(
         bytes.is_ok(),
@@ -323,20 +331,68 @@ fn table_inside_a_larger_table_is_dropped() {
     );
 }
 
-/// 子表は、実際の行の高さで分けた親表の行の 1 つにだけ入る（等分の行境界で二つの行に入らない）。
+/// 表の上端がずれていても、両側を覆う原本の段境界があれば左段を先に読み出す。
 #[test]
-fn nested_table_goes_to_the_row_of_its_center_by_real_row_heights() {
-    let mut parent = positioned_table(0);
-    // 上の行は 10pt、下の行は 50pt（範囲は y 500〜560）。
-    parent.row_heights_pt = vec![10., 50.];
-    let mut child = positioned_table(0);
-    child.bounds = ParsedBounds {
-        x0: 50.,
-        y0: 505.,
-        x1: 140.,
-        y1: 545.,
+fn staggered_tables_follow_a_verified_column_rule() {
+    let mut parsed = source(2, &[]);
+    parsed.text_elements.clear();
+    let mut left = positioned_table(0);
+    left.table = OcrTable::new(vec![
+        vec!["LEFT FIRST".into(), "Left 2".into()],
+        vec!["Left 3".into(), "Left 4".into()],
+    ]);
+    let mut right = positioned_table(0);
+    right.bounds = ParsedBounds {
+        x0: 320.,
+        y0: 540.,
+        x1: 520.,
+        y1: 600.,
     };
-    parent.nested_tables = vec![child];
-    assert!(nested_tables_for_cell(&parent, 0, 0, 1).is_empty());
-    assert_eq!(nested_tables_for_cell(&parent, 1, 0, 1).len(), 1);
+    right.table = OcrTable::new(vec![
+        vec!["RIGHT FIRST".into(), "Right 2".into()],
+        vec!["Right 3".into(), "Right 4".into()],
+    ]);
+    let tables = [right, left];
+    for table in &tables {
+        let ParsedBounds { x0, y0, x1, y1 } = table.bounds;
+        for (x0, y0, x1, y1) in [
+            (x0, y0, x1, y0),
+            (x0, y1, x1, y1),
+            (x0, y0, x0, y1),
+            (x1, y0, x1, y1),
+        ] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds { x0, y0, x1, y1 },
+                stroke_width: 0.5,
+                dashed: false,
+            });
+        }
+    }
+    let xml = packaged(parsed.clone(), &tables);
+    assert!(xml.find("RIGHT FIRST").unwrap() < xml.find("LEFT FIRST").unwrap());
+    assert!(!xml.contains("<w:tblpPr"));
+
+    parsed.graphics.push(ParsedGraphicElement {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 285.,
+            y0: 480.,
+            x1: 285.,
+            y1: 630.,
+        },
+        stroke_width: 0.5,
+        dashed: false,
+    });
+    let height = parsed.pages[0].height;
+    let xml = packaged(parsed, &tables);
+    assert_eq!(xml.matches("<w:tbl>").count(), 2);
+    assert!(xml.find("LEFT FIRST").unwrap() < xml.find("RIGHT FIRST").unwrap());
+    assert_eq!(xml.matches("<w:tblpPr").count(), 2);
+    for table in &tables {
+        let x = table.bounds.x0 * 20.;
+        let y = (height - table.bounds.y1) * 20.;
+        assert!(xml.contains(&format!(r#"w:tblpX="{x:.0}""#)));
+        assert!(xml.contains(&format!(r#"w:tblpY="{y:.0}""#)));
+    }
 }

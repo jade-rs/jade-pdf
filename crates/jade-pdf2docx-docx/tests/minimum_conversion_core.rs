@@ -536,6 +536,130 @@ fn byte_conversion_infers_table_when_outer_border_is_missing() {
     let _ = fs::remove_file(output_docx);
 }
 
+/// 上罫線がなくても、側枠内の先頭行を編集可能な表に残す。
+/// 上罫線がなく、左端のセルが縦結合する表の先頭行も編集可能なセルに残す。
+#[test]
+fn byte_conversion_keeps_the_top_row_in_a_side_framed_table() {
+    let content = b"
+        0.36 w
+        83 359 m 83 549 l S 115 359 m 115 549 l S 411 359 m 411 549 l S
+        83 359 m 411 359 l S
+        115 377 m 411 377 l S 115 421 m 411 421 l S 115 439 m 411 439 l S
+        115 482 m 411 482 l S 115 500 m 411 500 l S
+        BT /F1 10 Tf 1 0 0 1 89 453 Tm (Group) Tj ET
+        BT /F1 10 Tf 1 0 0 1 126 525 Tm (Top label) Tj ET
+        BT /F1 10 Tf 1 0 0 1 195 525 Tm (Top value) Tj ET
+        BT /F1 10 Tf 1 0 0 1 126 487 Tm (Label B) Tj ET
+        BT /F1 10 Tf 1 0 0 1 195 487 Tm (Value B) Tj ET
+        BT /F1 10 Tf 1 0 0 1 126 455 Tm (Label C) Tj ET
+        BT /F1 10 Tf 1 0 0 1 195 455 Tm (Value C) Tj ET
+        BT /F1 10 Tf 1 0 0 1 126 425 Tm (Label D) Tj ET
+        BT /F1 10 Tf 1 0 0 1 195 425 Tm (Value D) Tj ET
+        BT /F1 10 Tf 1 0 0 1 126 396 Tm (Label E) Tj ET
+        BT /F1 10 Tf 1 0 0 1 195 396 Tm (Value E) Tj ET
+        BT /F1 10 Tf 1 0 0 1 126 364 Tm (Label F) Tj ET
+        BT /F1 10 Tf 1 0 0 1 195 364 Tm (Value F) Tj ET
+    ";
+    let pdf_bytes = flate_pdf_with_page_contents_base_fonts_and_page_sizes(
+        &[content],
+        &[("F1", "Helvetica")],
+        &[(612, 792)],
+    );
+    let docx_bytes = convert_minimum_pdf_bytes_to_docx_bytes("side-framed-table.pdf", &pdf_bytes)
+        .expect("byte conversion must succeed");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    let table_xml = xml
+        .split_once("<w:tbl>")
+        .expect("expected an editable table")
+        .1
+        .split_once("</w:tbl>")
+        .unwrap()
+        .0;
+    let mut rows = table_xml.split("<w:tr>").skip(1);
+    let first_row = rows.next().expect("expected a top row");
+    let cells: Vec<_> = first_row.split("<w:tc>").skip(1).collect();
+    assert_eq!(cells.len(), 2, "{first_row}");
+    assert!(
+        cells[0].contains(r#"<w:vMerge w:val="restart""#),
+        "{first_row}"
+    );
+    assert!(cells[1].contains("Top label"), "{first_row}");
+    assert!(cells[1].contains("Top value"), "{first_row}");
+    assert!(cells[1].contains(r#"<w:top w:val="nil""#), "{first_row}");
+    assert_eq!(rows.count(), 5);
+}
+
+/// 両端が開いた表は縦罫線の端で行を区切り、原本にない上下の横罫線を足さない。
+#[test]
+fn byte_conversion_keeps_both_open_horizontal_table_edges() {
+    let content = b"
+        0.5 w 20 60 m 20 160 l S 120 60 m 120 160 l S 220 60 m 220 160 l S
+        20 110 m 220 110 l S
+        BT /F1 10 Tf 1 0 0 1 25 140 Tm (A1) Tj ET
+        BT /F1 10 Tf 1 0 0 1 125 140 Tm (B1) Tj ET
+        BT /F1 10 Tf 1 0 0 1 25 80 Tm (A2) Tj ET
+        BT /F1 10 Tf 1 0 0 1 125 80 Tm (B2) Tj ET
+    ";
+    let pdf_bytes = flate_pdf_with_page_contents_base_fonts_and_page_sizes(
+        &[content],
+        &[("F1", "Helvetica")],
+        &[(300, 200)],
+    );
+    let docx_bytes = convert_minimum_pdf_bytes_to_docx_bytes("open-table-edges.pdf", &pdf_bytes)
+        .expect("byte conversion must succeed");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    assert_eq!(xml.matches("<w:tbl>").count(), 1);
+    let rows: Vec<_> = xml
+        .split("<w:tr>")
+        .skip(1)
+        .map(|row| row.split_once("</w:tr>").unwrap().0)
+        .collect();
+    assert_eq!(rows.len(), 2);
+    for (row, expected_text) in rows.iter().zip([["A1", "B1"], ["A2", "B2"]]) {
+        let cells: Vec<_> = row.split("<w:tc>").skip(1).collect();
+        assert_eq!(cells.len(), 2);
+        for (cell, label) in cells.iter().zip(expected_text) {
+            assert!(cell.contains(&format!(">{label}<")), "{cell}");
+        }
+    }
+    assert_eq!(
+        rows[0].matches(r#"<w:top w:val="nil""#).count(),
+        2,
+        "{}",
+        rows[0]
+    );
+    assert_eq!(
+        rows[0].matches(r#"<w:bottom w:val="single""#).count(),
+        2,
+        "{}",
+        rows[0]
+    );
+    assert_eq!(
+        rows[1].matches(r#"<w:top w:val="single""#).count(),
+        2,
+        "{}",
+        rows[1]
+    );
+    assert_eq!(
+        rows[1].matches(r#"<w:bottom w:val="nil""#).count(),
+        2,
+        "{}",
+        rows[1]
+    );
+}
+
 #[test]
 fn byte_conversion_infers_table_from_nearly_axis_aligned_thin_rules() {
     let content = [
@@ -1127,7 +1251,7 @@ fn byte_conversion_decodes_ccitt_group3_byte_aligned_eol_image_xobject_as_png() 
     assert_eq!(u32::from_be_bytes(media[16..20].try_into().unwrap()), 8);
     assert_eq!(u32::from_be_bytes(media[20..24].try_into().unwrap()), 2);
     assert!(
-        png_rgb_has_non_white_pixel(&media),
+        png_has_non_white_pixel(&media),
         "byte-aligned CCITT Group3 stream must preserve black pixels"
     );
 
@@ -1160,7 +1284,7 @@ fn byte_conversion_replaces_unsupported_ccitt_mixed_mode_with_white_image() {
     assert_eq!(u32::from_be_bytes(media[16..20].try_into().unwrap()), 8);
     assert_eq!(u32::from_be_bytes(media[20..24].try_into().unwrap()), 2);
     assert!(
-        !png_rgb_has_non_white_pixel(&media),
+        !png_has_non_white_pixel(&media),
         "unsupported mixed CCITT data must not be decoded as Group 4"
     );
 
@@ -1233,6 +1357,80 @@ fn byte_conversion_ignores_pdf_footer_page_numbers() {
     );
 
     let _ = fs::remove_file(output_docx);
+}
+
+/// 座標が同じでも、Pagination Footerと宣言された出現だけを本文から移す。
+#[test]
+fn byte_conversion_keeps_tagged_roman_number_in_source_page_footer() {
+    let tagged = b"BT /F1 10 Tf 1 0 0 1 20 150 Tm (Front matter) Tj ET
+        /Artifact << /Type /Pagination /Subtype /Footer /Attached [/Bottom] /BBox [141 11 159 23] >> BDC
+        /Span BMC BT /F1 10 Tf 1 0 0 1 147 12 Tm (iv) Tj ET EMC EMC";
+    let untagged = b"BT /F1 10 Tf 1 0 0 1 20 150 Tm (Main matter) Tj ET
+        BT /F1 10 Tf 1 0 0 1 147 12 Tm (v) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[tagged, untagged]);
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("tagged-pagination.pdf", &pdf).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx)).unwrap();
+    let mut part = |name: &str| {
+        let mut xml = String::new();
+        archive
+            .by_name(name)
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        xml
+    };
+    let body = part("word/document.xml");
+    assert!(body.contains("Front matter") && body.contains("Main matter"));
+    assert!(body.contains(">v</w:t>"));
+    assert!(
+        !body.contains(">iv</w:t>"),
+        "tagged footer was left in body"
+    );
+    let refs = body
+        .split("<w:footerReference ")
+        .skip(1)
+        .map(|entry| {
+            entry
+                .split_once("r:id=\"")
+                .unwrap()
+                .1
+                .split('"')
+                .next()
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(refs.len(), 2);
+    let relationships = part("word/_rels/document.xml.rels");
+    let mut reader = quick_xml::Reader::from_str(&relationships);
+    let mut targets = std::collections::BTreeMap::new();
+    loop {
+        match reader.read_event().unwrap() {
+            quick_xml::events::Event::Empty(element)
+                if element.name().as_ref() == b"Relationship" =>
+            {
+                let id = element
+                    .try_get_attribute("Id")
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .into_owned();
+                let target = element
+                    .try_get_attribute("Target")
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .into_owned();
+                targets.insert(id, String::from_utf8(target).unwrap());
+            }
+            quick_xml::events::Event::Eof => break,
+            _ => {}
+        }
+    }
+    let tagged_footer = part(&format!("word/{}", targets[refs[0].as_bytes()]));
+    let untagged_footer = part(&format!("word/{}", targets[refs[1].as_bytes()]));
+    assert!(tagged_footer.contains(">iv</w:t>"));
+    assert!(!untagged_footer.contains("<w:t "));
+    assert!(untagged_footer.contains("w:line=\"1\""));
 }
 
 #[test]
@@ -1427,8 +1625,12 @@ fn byte_conversion_keeps_full_width_heading_before_two_column_body() {
         document_xml.contains(r#"<w:cols w:space="425" w:num="1" />"#),
         "heading section must remain single-column: {document_xml}"
     );
+    let body_section = document_xml.rsplit_once("<w:sectPr>").unwrap().1;
+    let (properties, _) = body_section.split_once("</w:sectPr>").unwrap();
+    let continuous = properties.find(r#"<w:type w:val="continuous" />"#);
+    let columns = properties.find(r#"<w:cols w:space="425" w:num="2" />"#);
     assert!(
-        document_xml.contains(r#"<w:cols w:space="425" w:num="2" /><w:type w:val="continuous" />"#),
+        matches!((continuous, columns), (Some(a), Some(b)) if a < b),
         "body section must switch continuously into two real DOCX columns: {document_xml}"
     );
     assert_eq!(
@@ -1895,9 +2097,8 @@ fn byte_conversion_preserves_pdf_alignment_and_table_width_in_docx_properties() 
         "positioned PDF table widths must not be changed by DOCX autofit: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(
-            r#"<w:tblGrid><w:gridCol w:w="2000" w:type="dxa" /><w:gridCol w:w="2000" w:type="dxa" /></w:tblGrid>"#
-        ),
+        doc_xml
+            .contains(r#"<w:tblGrid><w:gridCol w:w="2000"/><w:gridCol w:w="2000"/></w:tblGrid>"#),
         "two 100pt PDF columns must become an explicit 2000twip DOCX table grid: {doc_xml}"
     );
     assert!(
@@ -2227,6 +2428,107 @@ fn byte_conversion_preserves_mixed_pdf_page_sizes_in_docx_sections() {
     let _ = fs::remove_file(output_docx);
 }
 
+/// ページ末尾の表は、Wordが外側に描く下罫線とsection終端段落の高さを確保する。
+#[test]
+fn byte_conversion_reserves_page_edge_space_for_a_ruled_table() {
+    let table = "0 32 m 60 32 l S 0 16 m 60 16 l S 0 0 m 60 0 l S
+        0 0 m 0 32 l S 30 0 m 30 32 l S 60 0 m 60 32 l S
+        BT /F1 7 Tf 1 0 0 1 5 21 Tm (Top A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 21 Tm (Top B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 5 5 Tm (End A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 5 Tm (End B) Tj ET";
+    let next = b"BT /F1 11 Tf 1 0 0 1 20 140 Tm (Next source page) Tj ET";
+    let compact = table
+        .replace("0 16 m 60 16 l S", "0 8 m 60 8 l S")
+        .replace("5 5 Tm (End", "5 0.5 Tm (End");
+    let thick_bottom = table.replace("0 0 m 60 0 l S", "2 w 0 0 m 60 0 l S 1 w");
+    for (body, offset, stroke, section, expected, top) in [
+        (table, 0.0, 1.0, None, [320, 300], None),
+        (table, 0.5, 1.0, None, [320, 310], None),
+        (table, 2.0, 1.0, None, [320, 320], None),
+        (table, 0.0, 0.25, None, [320, 320], None),
+        (table, 0.0, 1.0, Some((300, 200)), [320, 280], None),
+        (table, 0.0, 1.0, Some((280, 240)), [320, 280], None),
+        (&compact, 0.0, 1.0, None, [480, 160], Some(3340)),
+        (&compact, 0.0, 1.0, Some((300, 200)), [480, 160], Some(3320)),
+        (&thick_bottom, 0.0, 1.0, None, [320, 280], None),
+        (&thick_bottom, 1.5, 1.0, None, [320, 310], None),
+    ] {
+        let input = format!("1 0 0 1 0 {offset} cm {stroke} w {body}");
+        let pdf = if let Some(next_size) = section {
+            flate_pdf_with_page_contents_base_fonts_and_page_sizes(
+                &[input.as_bytes(), next],
+                &[("F1", "Helvetica")],
+                &[(300, 200), next_size],
+            )
+        } else {
+            flate_pdf_with_page_contents(&[input.as_bytes()])
+        };
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("table-at-edge.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_edge_table", "docx");
+        fs::write(&output, docx).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+        let grid = xml
+            .split_once("<w:tbl>")
+            .unwrap()
+            .1
+            .split_once("</w:tbl>")
+            .unwrap()
+            .0;
+        let heights = grid
+            .match_indices("<w:trHeight ")
+            .map(|(start, _)| grid[start..].split_once("/>").unwrap().0.trim_end())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            heights,
+            expected.map(|height| format!("<w:trHeight w:val=\"{height}\" w:hRule=\"exact\"")),
+            "reserve the deficit only in the last row for offset={offset}, stroke={stroke}, section={section:?}"
+        );
+        assert!(grid.contains(">End A</w:t>") && grid.contains(">End B</w:t>"));
+        if let Some(top) = top {
+            assert!(
+                xml.contains(&format!("<w:pgMar w:top=\"{top}\"")),
+                "a tight final row keeps its height and borrows 1pt of empty top margin"
+            );
+        }
+        if section.is_some() {
+            assert!(xml.contains(">Next source page</w:t>"));
+            assert_eq!(xml.matches("<w:sectPr>").count(), 2);
+        }
+    }
+}
+
+/// 原本一行の字面を、Wordが水平に予約する罫線幅の内側へ納める。
+#[test]
+fn byte_conversion_keeps_a_source_line_inside_the_cell_rules() {
+    let content = b"0 32 m 60 32 l S 0 16 m 60 16 l S 0 0 m 60 0 l S
+        0 0 m 0 32 l S 30 0 m 30 32 l S 60 0 m 60 32 l S
+        BT /F1 7 Tf 1 0 0 1 5 21 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 21 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 5 5 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 35 5 Tm (D) Tj ET";
+    for (stroke, detail_indent) in [(&b""[..], 89), (b"0.25 w\n", 100)] {
+        let mut input = stroke.to_vec();
+        input.extend_from_slice(content);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("edge-fit.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_ink_at_rule", "docx");
+        fs::write(&output, docx).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+        for (text, indent) in [("Detail A", detail_indent), ("B", 100)] {
+            let at = xml.find(&format!(">{text}</w:t>")).unwrap();
+            let paragraph = xml[..at].rsplit_once("<w:p ").unwrap().1;
+            assert!(
+                paragraph.contains(&format!("w:left=\"{indent}\"")),
+                "{text}: {paragraph}"
+            );
+        }
+        assert_eq!(xml.matches("<w:gridCol w:w=\"600\"").count(), 2);
+    }
+}
+
 /// PDF の直角 page rotation を DOCX の表示ページ寸法と向きへ反映する。
 #[test]
 fn byte_conversion_applies_right_angle_pdf_page_rotations_to_docx_page_size() {
@@ -2496,6 +2798,7 @@ fn byte_conversion_preserves_wide_single_column_rule_boxes_as_tables() {
 #[test]
 fn inferred_table_assigns_text_elements_to_cells() {
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "synthetic.pdf".into(),
         byte_len: 0,
@@ -2542,6 +2845,7 @@ fn inferred_table_assigns_text_elements_to_cells() {
 #[test]
 fn inferred_table_exposes_spans_from_missing_graphic_rules() {
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "synthetic.pdf".into(),
         byte_len: 0,
@@ -2560,6 +2864,7 @@ fn inferred_table_exposes_spans_from_missing_graphic_rules() {
             horizontal(100.0),
             vertical(0.0),
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 80.0,
@@ -2568,7 +2873,6 @@ fn inferred_table_exposes_spans_from_missing_graphic_rules() {
                     y1: 50.0,
                 },
                 stroke_width: 0.5,
-                dashed: false,
             },
             vertical(160.0),
         ],
@@ -2596,6 +2900,7 @@ fn inferred_table_exposes_spans_from_missing_graphic_rules() {
 #[test]
 fn inferred_table_keeps_non_empty_cells_split_when_middle_rule_is_missing() {
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "synthetic.pdf".into(),
         byte_len: 0,
@@ -2614,6 +2919,7 @@ fn inferred_table_keeps_non_empty_cells_split_when_middle_rule_is_missing() {
             horizontal(100.0),
             vertical(0.0),
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 80.0,
@@ -2622,7 +2928,6 @@ fn inferred_table_keeps_non_empty_cells_split_when_middle_rule_is_missing() {
                     y1: 50.0,
                 },
                 stroke_width: 0.5,
-                dashed: false,
             },
             vertical(160.0),
         ],
@@ -2651,6 +2956,7 @@ fn inferred_table_keeps_non_empty_cells_split_when_middle_rule_is_missing() {
 #[test]
 fn inferred_table_keeps_cells_split_when_vertical_rule_stops_near_row_boundary() {
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "synthetic.pdf".into(),
         byte_len: 0,
@@ -2669,6 +2975,7 @@ fn inferred_table_keeps_cells_split_when_vertical_rule_stops_near_row_boundary()
             horizontal(100.0),
             vertical(0.0),
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 80.0,
@@ -2677,9 +2984,9 @@ fn inferred_table_keeps_cells_split_when_vertical_rule_stops_near_row_boundary()
                     y1: 48.0,
                 },
                 stroke_width: 0.5,
-                dashed: false,
             },
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 80.0,
@@ -2688,7 +2995,6 @@ fn inferred_table_keeps_cells_split_when_vertical_rule_stops_near_row_boundary()
                     y1: 100.0,
                 },
                 stroke_width: 0.5,
-                dashed: false,
             },
             vertical(160.0),
         ],
@@ -2756,12 +3062,278 @@ fn byte_conversion_preserves_nested_tables_inside_outer_cells() {
         doc_xml.contains(">Right note</w:t>") && doc_xml.contains(">R1</w:t>"),
         "right inner table text must be preserved inside the outer right cell: {doc_xml}"
     );
+    for caption in [">Left note</w:t>", ">Right note</w:t>"] {
+        let outer_cell = doc_xml
+            .split("<w:tc>")
+            .find(|cell| cell.contains(caption))
+            .expect("outer cell containing the caption");
+        let cell_properties = outer_cell.split("</w:tcPr>").next().unwrap();
+        assert!(
+            cell_properties.contains("<w:vAlign w:val=\"top\""),
+            "the outer cell containing {caption} must be top-aligned: {cell_properties}"
+        );
+    }
     assert!(
         !doc_xml.contains("</w:tbl></w:tc>"),
         "Word repairs DOCX cells that end immediately after a nested table; emit a trailing paragraph after nested tables: {doc_xml}"
     );
 
     let _ = fs::remove_file(output_docx);
+}
+
+/// 幅と高さが不均等でも、子表は原本の右下セルだけに出力する。
+#[test]
+fn byte_conversion_uses_unequal_parent_grid_for_nested_table() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 140 Tm (Body Right) Tj ET
+        100 136 m 160 136 l S 100 120 m 160 120 l S 100 104 m 160 104 l S
+        100 104 m 100 136 l S 130 104 m 130 136 l S 160 104 m 160 136 l S
+        BT /F1 7 Tf 1 0 0 1 105 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
+    for (draw_state, stroke, expected_underline, source_heights, child_rows) in [
+        (&b""[..], &b""[..], false, &[780, 2960][..], 2),
+        (b"", b"104 138 m 142 138 l S", true, &[780, 2960], 2),
+        (b"", b"0.25 w 100 137 m 160 137 l S", true, &[780, 2960], 2),
+        (b"", b"0.25 w 102 137 m 158 137 l S", true, &[780, 2960], 2),
+        (b"0.5 w 1 0 0 1.002 0 0 cm\n", b"", false, &[792, 2986], 2),
+        (b"", b"0 150.25 m 300 150.25 l S", false, &[], 2),
+        (
+            b"",
+            b"100 137 m 160 137 l S 100 104 m 100 137 l S 130 104 m 130 137 l S 160 104 m 160 137 l S",
+            false,
+            &[780, 2960],
+            3,
+        ),
+        (
+            b"",
+            b"100 137 m 160 137 l S 100 104 m 100 137 l S 130 104 m 130 137 l S 160 104 m 160 137 l S
+                0.25 w 100 138 m 160 138 l S",
+            true,
+            &[780, 2960],
+            3,
+        ),
+    ] {
+        let mut input = draw_state.to_vec();
+        input.extend_from_slice(content);
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(stroke);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
+        let docx = convert_minimum_pdf_bytes_to_docx_bytes("unequal-nested.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_unequal_nested", "docx");
+        fs::write(&output, docx).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+
+        assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+        assert_eq!(xml.matches(">Detail A</w:t>").count(), 1, "extra stroke: {} {xml}", String::from_utf8_lossy(stroke));
+        let owner = xml
+            .find(">Body Right</w:t>")
+            .unwrap_or_else(|| panic!("missing parent caption: {xml}"));
+        let child = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
+        assert!(
+            owner < child && !xml[owner..child].contains("</w:tc>"),
+            "child must follow the caption in the real bottom-right cell: {xml}"
+        );
+        let parent_rows = xml[..child]
+            .match_indices("<w:trHeight ")
+            .map(|(start, _)| xml[start..].split_once("/>").unwrap().0.trim_end())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            parent_rows,
+            source_heights
+                .iter()
+                .map(|height| format!("<w:trHeight w:val=\"{height}\" w:hRule=\"atLeast\""))
+                .collect::<Vec<_>>(),
+            "only unambiguous source rules provide minimum heights for parent rows (extra stroke: {})",
+            String::from_utf8_lossy(stroke)
+        );
+        let child_xml = xml[child..].split_once("</w:tbl>").unwrap().0;
+        assert!(
+            child_xml.contains("<w:top w:val=\"single\""),
+            "the child keeps its top cell border: {child_xml}"
+        );
+        assert!(
+            child_xml.contains("w:hRule=\"exact\"") && !child_xml.contains("w:hRule=\"atLeast\""),
+            "leaf rows keep their existing exact height rule: {child_xml}"
+        );
+        assert_eq!(
+            child_xml.matches("<w:tr>").count(),
+            child_rows,
+            "only the source row boundaries belong to the child grid (extra stroke: {})",
+            String::from_utf8_lossy(stroke)
+        );
+        assert!(!xml.contains("</w:tbl></w:tc>"), "{xml}");
+        if draw_state.is_empty() && stroke.is_empty() {
+            for text in [">Body Left</w:t>", ">Body Right</w:t>"] {
+                let at = xml.find(text).unwrap();
+                let paragraph = xml[..at].rsplit_once("<w:p ").unwrap().1;
+                assert!(
+                    paragraph.contains("w:before=\"40\"") && paragraph.contains("w:line=\"160\""),
+                    "the caption and its sibling keep the source line offset: {paragraph}"
+                );
+            }
+        }
+        let run = xml[..owner].rsplit_once("<w:r>").unwrap().1;
+        assert_eq!(
+            run.contains("<w:u "),
+            expected_underline,
+            "only the independent stroke underlines the caption: {run}"
+        );
+    }
+}
+
+/// 子表と同じ高さにある親セル本文は、編集可能な子表の元の右隣へ保つ。
+#[test]
+fn byte_conversion_keeps_parent_text_beside_child_rows() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 175 125 Tm (Body Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 175 109 Tm (B) Tj ET
+        100 136 m 160 136 l S 100 120 m 160 120 l S 100 104 m 160 104 l S
+        100 104 m 100 136 l S 130 104 m 130 136 l S 160 104 m 160 136 l S
+        BT /F1 7 Tf 1 0 0 1 105 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 105 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 135 109 Tm (D) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[content]);
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("beside-nested.pdf", &pdf).unwrap();
+    let output = temp_file_path("minimum_conversion_beside_nested", "docx");
+    fs::write(&output, docx).unwrap();
+    let xml = read_document_xml(&output);
+    let _ = fs::remove_file(output);
+
+    assert_eq!(
+        xml.matches("<w:tbl>").count(),
+        3,
+        "parent, borderless layout, and editable child"
+    );
+    let layout = xml.match_indices("<w:tbl>").nth(1).unwrap().0;
+    let child = xml.match_indices("<w:tbl>").nth(2).unwrap().0;
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"200\""),
+        "the 10pt left offset is a spacer column"
+    );
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"1200\""),
+        "the child keeps its 60pt width"
+    );
+    assert!(
+        xml[layout..child].contains("<w:gridCol w:w=\"2800\""),
+        "the sibling gets the remaining column"
+    );
+    let (child_xml, after_child) = xml[child..].split_once("</w:tbl>").unwrap();
+    assert_eq!(
+        child_xml.matches(">Detail A</w:t>").count(),
+        1,
+        "{child_xml}"
+    );
+    assert_eq!(child_xml.matches(">B</w:t>").count(), 1, "{child_xml}");
+    let sibling = after_child.split_once("</w:tbl>").unwrap().0;
+    assert!(
+        sibling.contains("w:left=\"300\""),
+        "text is inset 15pt from the right lane's origin"
+    );
+    assert!(
+        sibling.contains(">Body Right</w:t>") && sibling.contains(">B</w:t>"),
+        "keep both source lines: {sibling}"
+    );
+}
+
+/// 子表の両側と上下の文字を保ち、原本行境界を確認できない時も本文を残す。
+#[test]
+fn byte_conversion_keeps_text_on_both_sides_of_a_child_table() {
+    let content = b"0 190 m 300 190 l S 0 150 m 300 150 l S 0 0 m 300 0 l S
+        0 0 m 0 190 l S 90 0 m 90 190 l S 300 0 m 300 190 l S
+        BT /F1 10 Tf 1 0 0 1 12 170 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 170 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 140 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 140 Tm (Upper note) Tj ET
+        BT /F1 8 Tf 1 0 0 1 100 125 Tm (Left note) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 125 Tm (Body Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 226 109 Tm (B) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 85 Tm (Lower note) Tj ET
+        155 136 m 215 136 l S 155 120 m 215 120 l S 155 104 m 215 104 l S
+        155 104 m 155 136 l S 185 104 m 185 136 l S 215 104 m 215 136 l S
+        BT /F1 7 Tf 1 0 0 1 160 125 Tm (Detail A) Tj ET
+        BT /F1 7 Tf 1 0 0 1 190 125 Tm (B) Tj ET
+        BT /F1 7 Tf 1 0 0 1 160 109 Tm (C) Tj ET
+        BT /F1 7 Tf 1 0 0 1 190 109 Tm (D) Tj ET";
+    for (extra, positioned) in [(&b""[..], true), (b"0 150.25 m 300 150.25 l S", false)] {
+        let mut input = content.to_vec();
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(extra);
+        let pdf = flate_pdf_with_page_contents(&[&input]);
+        let bytes = convert_minimum_pdf_bytes_to_docx_bytes("around-child.pdf", &pdf).unwrap();
+        let output = temp_file_path("minimum_conversion_both_sides_nested", "docx");
+        fs::write(&output, bytes).unwrap();
+        let xml = read_document_xml(&output);
+        let _ = fs::remove_file(output);
+
+        let tables = xml
+            .match_indices("<w:tbl>")
+            .map(|(at, _)| at)
+            .collect::<Vec<_>>();
+        assert_eq!(tables.len(), if positioned { 3 } else { 2 }, "{xml}");
+        let child = *tables.last().unwrap();
+        let (grid, after) = xml[child..].split_once("</w:tbl>").unwrap();
+        assert_eq!(grid.matches(">Detail A</w:t>").count(), 1);
+        assert_eq!(grid.matches(">B</w:t>").count(), 1);
+        if positioned {
+            let wrapper = &xml[tables[1]..child];
+            assert!(wrapper.contains(">Left note</w:t>") && wrapper.contains("w:left=\"200\""));
+            assert!(
+                wrapper.contains("<w:gridCol w:w=\"1300\"")
+                    && wrapper.contains("<w:gridCol w:w=\"1700\"")
+            );
+            let (right, tail) = after.split_once("</w:tbl>").unwrap();
+            assert!(right.contains(">Body Right</w:t>") && right.contains(">B</w:t>"));
+            assert!(right.contains("w:left=\"220\""));
+            assert!(xml[..tables[1]].contains(">Upper note</w:t>"));
+            assert!(tail.contains(">Lower note</w:t>"));
+        } else {
+            assert!(xml[..child].contains(">Upper note Left note Body Right B Lower note</w:t>"));
+        }
+    }
+}
+
+/// 子表の上と下の本文を、そのセル内で原本と同じ順序に保つ。
+#[test]
+fn byte_conversion_orders_outer_cell_text_around_a_nested_table() {
+    let content = b"0 180 m 280 180 l S 0 100 m 280 100 l S 0 0 m 280 0 l S
+        0 0 m 0 180 l S 140 0 m 140 180 l S 280 0 m 280 180 l S
+        BT /F1 10 Tf 1 0 0 1 52 150 Tm (Before) Tj ET
+        BT /F1 10 Tf 1 0 0 1 192 150 Tm (After) Tj ET
+        BT /F1 10 Tf 1 0 0 1 12 84 Tm (Left note) Tj ET
+        BT /F1 10 Tf 1 0 0 1 152 84 Tm (Right note) Tj ET
+        10 74 m 130 74 l S 10 52 m 130 52 l S 10 30 m 130 30 l S
+        10 30 m 10 74 l S 70 30 m 70 74 l S 130 30 m 130 74 l S
+        BT /F1 10 Tf 1 0 0 1 22 60 Tm (L1) Tj ET
+        BT /F1 10 Tf 1 0 0 1 82 60 Tm (L2) Tj ET
+        BT /F1 10 Tf 1 0 0 1 12 12 Tm (Below) Tj ET
+        150 74 m 270 74 l S 150 52 m 270 52 l S 150 30 m 270 30 l S
+        150 30 m 150 74 l S 210 30 m 210 74 l S 270 30 m 270 74 l S
+        BT /F1 10 Tf 1 0 0 1 162 60 Tm (R1) Tj ET
+        BT /F1 10 Tf 1 0 0 1 222 60 Tm (R2) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[content]);
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("nested-order.pdf", &pdf).unwrap();
+    let output = temp_file_path("minimum_conversion_nested_order", "docx");
+    fs::write(&output, docx).unwrap();
+    let xml = read_document_xml(&output);
+    let _ = fs::remove_file(output);
+    assert_eq!(xml.matches("L1</w:t>").count(), 1, "{xml}");
+    let above = xml.find("Left note").expect("caption");
+    let table = xml.find(">L1</w:t>").expect("nested table content");
+    let below = xml.find(">Below</w:t>").expect("paragraph below the table");
+    assert!(above < table && table < below, "{xml}");
 }
 
 /// 装飾線がある長文ページも、列位置の反復だけで巨大な表にしない。
@@ -2777,6 +3349,7 @@ fn dense_article_with_a_decorative_line_is_not_a_text_grid_table() {
         })
         .collect();
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "article.pdf".into(),
         byte_len: 0,
@@ -2802,6 +3375,7 @@ fn dense_article_with_a_decorative_line_is_not_a_text_grid_table() {
 #[test]
 fn inferred_table_exposes_rowspans_from_missing_horizontal_rules() {
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "synthetic.pdf".into(),
         byte_len: 0,
@@ -2817,6 +3391,7 @@ fn inferred_table_exposes_rowspans_from_missing_horizontal_rules() {
         graphics: vec![
             horizontal(0.0),
             ParsedGraphicElement {
+                dashed: false,
                 page: 0,
                 bounds: ParsedBounds {
                     x0: 80.0,
@@ -2825,7 +3400,6 @@ fn inferred_table_exposes_rowspans_from_missing_horizontal_rules() {
                     y1: 50.0,
                 },
                 stroke_width: 0.5,
-                dashed: false,
             },
             horizontal(100.0),
             vertical(0.0),
@@ -2868,6 +3442,7 @@ fn inferred_table_uses_one_page_grid_without_mixing_other_pages() {
         graphic.page = 1;
     }
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "synthetic.pdf".into(),
         byte_len: 0,
@@ -2917,6 +3492,7 @@ fn inferred_table_uses_one_page_grid_without_mixing_other_pages() {
 #[test]
 fn inferred_table_falls_back_to_repeated_text_columns_when_grid_lines_are_missing() {
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "synthetic.pdf".into(),
         byte_len: 0,
@@ -3718,6 +4294,7 @@ fn flate_pdf_with_page_contents_base_fonts_page_sizes_rotations_and_crop_boxes(
 
 fn horizontal(y: f32) -> ParsedGraphicElement {
     ParsedGraphicElement {
+        dashed: false,
         page: 0,
         bounds: ParsedBounds {
             x0: 0.0,
@@ -3726,12 +4303,12 @@ fn horizontal(y: f32) -> ParsedGraphicElement {
             y1: y,
         },
         stroke_width: 0.5,
-        dashed: false,
     }
 }
 
 fn vertical(x: f32) -> ParsedGraphicElement {
     ParsedGraphicElement {
+        dashed: false,
         page: 0,
         bounds: ParsedBounds {
             x0: x,
@@ -3740,7 +4317,6 @@ fn vertical(x: f32) -> ParsedGraphicElement {
             y1: 100.0,
         },
         stroke_width: 0.5,
-        dashed: false,
     }
 }
 
@@ -3750,6 +4326,9 @@ fn text_element(x: f32, y: f32, value: &str) -> ParsedTextElement {
 
 fn text_element_on_page(page: usize, x: f32, y: f32, value: &str) -> ParsedTextElement {
     ParsedTextElement {
+        source_background: None,
+        fill_stroke_width: None,
+        font_weight: None,
         baseline_y: None,
         page,
         bounds: ParsedBounds {
@@ -3789,6 +4368,7 @@ fn parsed_document_for_auto_ocr(
     text_preview: String,
 ) -> ParsedDocument {
     ParsedDocument {
+        source_diagonals: Vec::new(),
         quality: Default::default(),
         path: "auto-ocr.pdf".into(),
         byte_len: 1,
@@ -3812,14 +4392,14 @@ fn parsed_document_for_auto_ocr(
     }
 }
 
-fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
+fn png_has_non_white_pixel(bytes: &[u8]) -> bool {
     if bytes.len() < 33 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
         return false;
     }
     let mut cursor = 8usize;
     let mut width = 0u32;
     let mut height = 0u32;
-    let mut color_type = 0u8;
+    let mut color_type = None;
     let mut idat = Vec::new();
     while cursor + 8 <= bytes.len() {
         let length = u32::from_be_bytes(bytes[cursor..cursor + 4].try_into().unwrap()) as usize;
@@ -3837,7 +4417,7 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
                 width = u32::from_be_bytes(bytes[data_start..data_start + 4].try_into().unwrap());
                 height =
                     u32::from_be_bytes(bytes[data_start + 4..data_start + 8].try_into().unwrap());
-                color_type = bytes[data_start + 9];
+                color_type = Some(bytes[data_start + 9]);
             }
             b"IDAT" => idat.extend_from_slice(&bytes[data_start..data_end]),
             b"IEND" => break,
@@ -3846,8 +4426,9 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
         cursor = data_end + 4;
     }
     let channels = match color_type {
-        2 => 3usize,
-        6 => 4usize,
+        Some(0) => 1usize,
+        Some(2) => 3usize,
+        Some(6) => 4usize,
         _ => return false,
     };
     let row_len = width as usize * channels;
@@ -3865,7 +4446,7 @@ fn png_rgb_has_non_white_pixel(bytes: &[u8]) -> bool {
             &scanlines[start + 1..start + 1 + row_len.min(scanlines.len() - start - 1)];
         if row_pixels
             .chunks_exact(channels)
-            .any(|pixel| pixel[0] != 255 || pixel[1] != 255 || pixel[2] != 255)
+            .any(|pixel| pixel.iter().take(3).any(|&sample| sample != 255))
         {
             return true;
         }

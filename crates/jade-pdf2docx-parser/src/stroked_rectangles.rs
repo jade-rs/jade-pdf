@@ -10,9 +10,19 @@ use crate::{
 };
 use std::borrow::Cow;
 #[path = "rectangle_paint.rs"]
-mod paint;
+pub(super) mod paint;
 #[path = "rectangle_resources.rs"]
-mod resources;
+pub(super) mod resources;
+
+/// 描画時のCTMが、横線と縦線の法線方向に作る線幅を返す。
+pub(super) fn axis_stroke_widths(width: f32, matrix: [f32; 6]) -> (f32, f32) {
+    let [a, b, c, d, _, _] = matrix;
+    if b == 0. && c == 0. {
+        (width * d.abs(), width * a.abs())
+    } else {
+        (width * b.hypot(d), width * a.hypot(c))
+    }
+}
 
 /// q/Qで復元する長方形の描画状態。path自体は退避しない。
 #[derive(Clone, Copy)]
@@ -26,7 +36,7 @@ struct State {
 }
 
 /// 描画では未完operandを文字抽出用の回復位置へ戻さず、偽命令の実行を止める。
-fn drawing_operand<'a>(
+pub(super) fn drawing_operand<'a>(
     lexer: &mut Lexer<'a>,
     token: Token<'a>,
     start: usize,
@@ -72,7 +82,7 @@ fn has_rectangle(budget: &DecodeBudget, content: &[u8]) -> bool {
 }
 
 /// 任意の軸平行変換・反転・90度回転でも、外接矩形ではなく元の四辺を使う。
-fn rectangle(matrix: [f32; 6], values: [f32; 4]) -> Option<ParsedBounds> {
+pub(super) fn rectangle(matrix: [f32; 6], values: [f32; 4]) -> Option<ParsedBounds> {
     if !matrix.iter().chain(&values).all(|v| v.is_finite())
         || !((matrix[1] == 0. && matrix[2] == 0. && matrix[0] != 0. && matrix[3] != 0.)
             || (matrix[0] == 0. && matrix[3] == 0. && matrix[1] != 0. && matrix[2] != 0.))
@@ -122,8 +132,7 @@ fn emit(
     clip: Option<&crate::form_clip::Clip>,
     page_clip: &crate::form_clip::Clip,
 ) -> Option<()> {
-    let horizontal = state.width * state.matrix[1].hypot(state.matrix[3]);
-    let vertical = state.width * state.matrix[0].hypot(state.matrix[2]);
+    let (horizontal, vertical) = axis_stroke_widths(state.width, state.matrix);
     if ![horizontal, vertical]
         .iter()
         .all(|v| v.is_finite() && *v > 0.)
@@ -181,10 +190,10 @@ fn emit(
                 budget,
                 output,
                 ParsedGraphicElement {
+                    dashed: false,
                     page,
                     bounds,
                     stroke_width: width,
-                    dashed: false,
                 },
             )?;
         }
@@ -242,7 +251,7 @@ fn scan<'a>(
             }
             continue;
         };
-        if let Some(value) = crate::page_attributes::number_value(word) {
+        if let Some(value) = crate::syntax::number_word(word) {
             if count < args.len() {
                 args[count] = Operand::Number(value);
                 count += 1;
@@ -315,15 +324,20 @@ fn scan<'a>(
             (b"gs", _) => state.paint.state(None),
             _ => {}
         }
+        if let (b"gs", [Operand::Name(name)]) = (word, &args[..count])
+            && let Some(width) = resources::resolved_width(resolver, page_resources, name)
+        {
+            state.width = width;
+        }
         count = 0;
     }
     Some(())
 }
 
 /// 一ページのContentsを、境界の字句を変えずに連続する本文へ組み立てる。
-fn joined<'a>(
+pub(super) fn joined<'a, T: AsRef<[u8]>>(
     budget: &DecodeBudget,
-    streams: &'a [(usize, Vec<u8>)],
+    streams: &'a [(usize, T)],
     start: usize,
 ) -> Option<(usize, Cow<'a, [u8]>, usize)> {
     if budget.is_stopped() {
@@ -337,14 +351,14 @@ fn joined<'a>(
             .count();
     let group = &streams[start..end];
     let content = if group.len() == 1 {
-        Cow::Borrowed(group[0].1.as_slice())
+        Cow::Borrowed(group[0].1.as_ref())
     } else {
         let total = group
             .iter()
-            .try_fold(0_usize, |n, (_, s)| n.checked_add(s.len()))?;
+            .try_fold(0_usize, |n, (_, s)| n.checked_add(s.as_ref().len()))?;
         let mut bytes = budget.metadata_vector(total)?;
         for (_, chunk) in group {
-            bytes.extend_from_slice(chunk);
+            bytes.extend_from_slice(chunk.as_ref());
         }
         Cow::Owned(bytes)
     };

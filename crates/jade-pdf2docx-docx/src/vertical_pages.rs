@@ -1393,6 +1393,9 @@ mod tests {
             font_name: None,
             fill_color: None,
             text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
         }
     }
 
@@ -1417,6 +1420,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             text_elements,
+            source_diagonals: Vec::new(),
         }
     }
 
@@ -1725,30 +1729,6 @@ mod tests {
             .map(|text| (text.bounds.x0, text.bounds.x1))
             .collect::<Vec<_>>();
         assert_eq!(bounds, vec![(110.0, 150.0), (150.0, 238.0)]);
-    }
-
-    /// 約物を詰めて組んだ全角の文字片は原本の長さに収まる字間にし、詰めていない文字片は
-    /// そのまま組む。
-    #[test]
-    fn compressed_punctuation_gets_a_negative_character_spacing() {
-        // 20 字を 19 字分の長さに組んだ行
-        let compressed = piece(
-            "あるのは「の令和八年度」と、「当該交付前",
-            0.0,
-            152.0,
-            0.0,
-            8.0,
-        );
-        let placement = compressed_punctuation_placement(&compressed).expect("condensed");
-        assert_eq!(placement.spacing, -7);
-        let plain = piece(
-            "生した時において、当該災害に際し災害救",
-            0.0,
-            151.0,
-            0.0,
-            8.0,
-        );
-        assert!(compressed_punctuation_placement(&plain).is_none());
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。

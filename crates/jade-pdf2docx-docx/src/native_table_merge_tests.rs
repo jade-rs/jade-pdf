@@ -9,6 +9,9 @@ fn source() -> (
 ) {
     let texts = vec![
         ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
             page: 0,
             text: "TOP".into(),
             font_name: Some("Helvetica-Bold".into()),
@@ -23,6 +26,9 @@ fn source() -> (
             },
         },
         ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
             page: 0,
             text: "lower".into(),
             font_name: Some("Courier".into()),
@@ -41,7 +47,6 @@ fn source() -> (
         text: text.into(),
         underlined: false,
         alignment: ParagraphAlignment::Left,
-        vertical_alignment: None,
         grid_span: 1,
         vertical_merge: Some(merge),
         width_twips: None,
@@ -55,6 +60,7 @@ fn source() -> (
     };
     let grouped = vec![vec![vec![texts[0].clone()]], vec![vec![texts[1].clone()]]];
     let parsed = ParsedDocument {
+        source_diagonals: Vec::new(),
         path: "owned-native-vertical-merge.pdf".into(),
         byte_len: 1,
         header: "%PDF-1.7".into(),
@@ -102,7 +108,7 @@ fn restart_cell_retains_all_source_rows_and_run_styles() {
     );
     assert!(result[1][0].is_none());
     let paragraph =
-        table_cell(root).expect("the original two line boxes fit the merged source height");
+        table_cell(root, None).expect("the original two line boxes fit the merged source height");
     use docx_rs::BuildXML;
     let xml = String::from_utf8(paragraph.build()).unwrap();
     assert!(xml.contains("w:sz w:val=\"26\"") && xml.contains("w:sz w:val=\"18\""));

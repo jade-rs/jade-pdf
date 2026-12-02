@@ -1,12 +1,41 @@
 //! pure/native文字対応の索引・文字配列・結果コピーを累積予算へ予約する。
 use crate::{ParsedTextElement, QualityReport, decode::DecodeBudget, metadata_map::Map};
 
+#[cfg(test)]
+#[path = "pdfium_reconcile_source_tests.rs"]
+mod source_tests;
+
+#[path = "pdfium_reconcile_mapping.rs"]
+mod mapping;
+#[path = "pdfium_reconcile_order.rs"]
+mod order;
+#[path = "pdfium_reconcile_rows.rs"]
+mod rows;
+#[path = "pdfium_reconcile_spaces.rs"]
+mod spaces;
+
 /// 一つのページでnative文字とpure文字数・対応位置を共有する。
 struct Page {
     /// 非空白native文字の必要件数。
     native_count: usize,
     /// pure要素に含まれる非空白文字数。
     pure_count: usize,
+    /// source selectorを除いた非空白scalar数。
+    pure_base_count: usize,
+    /// selectorが同じspan内のbase文字へ一対一で続いているか。
+    valid_variations: bool,
+    /// 生成fontがあるページでは、未検証のselector省略対応を採用しない。
+    generated_font: bool,
+    /// nativeが省いたselectorだけをsourceから保持するか。
+    preserve_variations: bool,
+    /// sourceのbase文字とnativeがページ全体で同順に一致したか。
+    unicode_agrees: bool,
+    /// 予約前に数えたSDKの語間件数。
+    space_count: usize,
+    /// SDKの語間を二回の走査で検出する状態。
+    space_state: spaces::State,
+    /// nativeの非空白位置で整列した語間境界。
+    spaces: Vec<usize>,
     /// 空白だけのpureページも存在を区別する。
     pure_seen: bool,
     /// 件数検証後に確保するnative文字配列。
@@ -19,13 +48,22 @@ struct Page {
     compatible: bool,
     /// 対応しないページのnative要素位置。
     fallback: Vec<usize>,
+    /// 描画順とSDK順の違いを、同一位置にある同一文字片の組として確認したか。
+    source_order_confirmed: bool,
+    /// 文字片の位置と内容を別々に確認できた、手順行の非空白文字範囲。
+    confirmed_rows: Vec<std::ops::Range<usize>>,
+    /// native側の空白以外を含む文字片数。
+    native_spans: usize,
+    /// pure側の空白以外を含む文字片数。
+    pure_spans: usize,
     /// fallbackページの二重出力を防ぐ。
     emitted: bool,
     /// Formのあるページでは異なる抽出順への置換を拒否する。
     form_page: bool,
 }
 
-/// 対応するページだけpureの幾何/style/空白を保持し、他はnative要素を使う。
+/// 対応するページのsource属性・明示空白を保持し、一致を確認したSDK語間もspan内へ戻す。
+/// selectorの省略はbase文字の完全一致で検証し、他の不一致ページはnative要素を使う。
 /// 不一致はNone、容量不足もNoneで返し、共有予算へ保存した失敗を呼び出し元が検査する。
 pub(super) fn reconcile(
     budget: &DecodeBudget,
@@ -50,12 +88,24 @@ pub(super) fn reconcile(
             crate::metadata_workspace::try_push(budget, &mut pages, Page {
                 native_count: 0,
                 pure_count: 0,
+                pure_base_count: 0,
+                valid_variations: true,
+                generated_font: false,
+                preserve_variations: false,
+                unicode_agrees: true,
+                space_count: 0,
+                space_state: Default::default(),
+                spaces: Vec::new(),
                 pure_seen: false,
                 characters: Vec::new(),
                 offset: 0,
                 native_elements: 0,
                 compatible: false,
                 fallback: Vec::new(),
+                source_order_confirmed: false,
+                confirmed_rows: Vec::new(),
+                native_spans: 0,
+                pure_spans: 0,
                 emitted: false,
                 form_page: quality.issues.iter().any(|issue| matches!(issue,
                     crate::QualityIssue::UnsupportedXObject { page, reason: crate::UnsupportedXObjectReason::Form, .. }
@@ -64,9 +114,9 @@ pub(super) fn reconcile(
             slot
         };
         pages[slot].native_elements = pages[slot].native_elements.checked_add(1)?;
-        pages[slot].native_count = pages[slot]
-            .native_count
-            .checked_add(nonspace_count(&element.text))?;
+        let count = nonspace_count(&element.text);
+        pages[slot].native_spans += usize::from(count > 0);
+        pages[slot].native_count = pages[slot].native_count.checked_add(count)?;
     }
     for element in pure_elements {
         if budget.is_stopped() {
@@ -76,12 +126,23 @@ pub(super) fn reconcile(
             continue;
         };
         pages[slot].pure_seen = true;
-        pages[slot].pure_count = pages[slot]
-            .pure_count
-            .checked_add(nonspace_count(&element.text))?;
+        let count = nonspace_count(&element.text);
+        pages[slot].pure_spans += usize::from(count > 0);
+        pages[slot].pure_count = pages[slot].pure_count.checked_add(count)?;
+        pages[slot].pure_base_count = pages[slot]
+            .pure_base_count
+            .checked_add(aligned_count(&element.text, true))?;
+        pages[slot].valid_variations &= valid_variations(&element.text);
+        pages[slot].generated_font |= generated_font(element);
     }
     for page in &mut pages {
-        page.compatible = page.pure_seen && page.native_count == page.pure_count;
+        page.preserve_variations = page.pure_seen
+            && page.pure_count > page.pure_base_count
+            && page.native_count == page.pure_base_count
+            && page.valid_variations
+            && !page.generated_font;
+        page.compatible =
+            page.pure_seen && (page.native_count == page.pure_count || page.preserve_variations);
         if page.compatible {
             page.characters = budget.metadata_vector(page.native_count)?;
         }
@@ -106,20 +167,18 @@ pub(super) fn reconcile(
         if !page.compatible {
             continue;
         }
-        let length = nonspace_count(&element.text);
+        let length = aligned_count(&element.text, page.preserve_variations);
         let end = page.offset.checked_add(length)?;
         let mapped = page.characters.get(page.offset..end)?;
-        if (page.form_page
-            || element
-                .font_name
-                .as_deref()
-                .is_some_and(|name| name.starts_with("JadeT1-")))
-            && !element
-                .text
-                .chars()
-                .filter(|ch| !ch.is_whitespace())
-                .eq(mapped.iter().copied())
-        {
+        let agrees = element
+            .text
+            .chars()
+            .filter(|ch| {
+                !(ch.is_whitespace() || page.preserve_variations && variation_selector(*ch))
+            })
+            .eq(mapped.iter().copied());
+        page.unicode_agrees &= agrees;
+        if (page.preserve_variations || page.form_page || generated_font(element)) && !agrees {
             page.compatible = false;
         }
         page.offset = end;
@@ -127,6 +186,9 @@ pub(super) fn reconcile(
     if !pages.iter().any(|page| page.compatible) {
         return None;
     }
+    order::confirm(budget, pure_elements, native_elements, &index, &mut pages)?;
+    rows::confirm(budget, pure_elements, native_elements, &index, &mut pages)?;
+    spaces::gather(budget, native_elements, &index, &mut pages)?;
     let mut capacity = pure_elements
         .iter()
         .filter(|element| {
@@ -158,12 +220,38 @@ pub(super) fn reconcile(
             emit_fallback(budget, page, native_elements, &mut output)?;
             continue;
         }
+        if page.source_order_confirmed {
+            output.push(copy_element(budget, element, true)?);
+            continue;
+        }
+        let row = page
+            .confirmed_rows
+            .partition_point(|row| row.end <= page.offset);
+        if page
+            .confirmed_rows
+            .get(row)
+            .is_some_and(|row| row.contains(&page.offset))
+        {
+            output.push(copy_element(budget, element, true)?);
+            page.offset += nonspace_count(&element.text);
+            continue;
+        }
         let remaining = &page.characters[page.offset..];
-        let text = replacement(budget, &element.text, remaining, false)?;
+        let text = mapping::Mapping {
+            native: remaining,
+            preserve_variations: page.preserve_variations,
+            spaces: if generated_font(element) {
+                &[]
+            } else {
+                &page.spaces
+            },
+            offset: page.offset,
+        }
+        .replacement(budget, &element.text)?;
         let mut copied = copy_element(budget, element, false)?;
         copied.text = text;
         output.push(copied);
-        page.offset += nonspace_count(&element.text);
+        page.offset += aligned_count(&element.text, page.preserve_variations);
     }
     // pure側にないnativeページも落とさず、nativeの出現順で追加する。
     for element in native_elements {
@@ -199,6 +287,9 @@ fn copy_element(
     text: bool,
 ) -> Option<ParsedTextElement> {
     Some(ParsedTextElement {
+        source_background: element.source_background,
+        fill_stroke_width: element.fill_stroke_width,
+        font_weight: element.font_weight,
         baseline_y: element.baseline_y,
         page: element.page,
         bounds: element.bounds,
@@ -218,36 +309,69 @@ fn nonspace_count(text: &str) -> usize {
     text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
 
-/// Unicode置換後の正確なUTF-8容量を先に予約し、動的拡張を避ける。
-fn replacement(
-    budget: &DecodeBudget,
-    pure: &str,
-    native: &[char],
-    form_page: bool,
-) -> Option<String> {
-    let mut characters = native.iter().copied();
-    let mut capacity = 0usize;
-    for ch in pure.chars() {
-        let mapped = if ch.is_whitespace() {
-            ch
-        } else {
-            characters.next()?
-        };
-        if form_page && ch != mapped {
-            return None;
+/// source fontが個別の符号化glyphを所有し、Unicodeの追加を許さないか返す。
+fn generated_font(element: &ParsedTextElement) -> bool {
+    element
+        .font_name
+        .as_deref()
+        .is_some_and(|name| name.starts_with("JadeT1-"))
+}
+
+/// Unicodeの標準・補助variation selectorを識別する。
+fn variation_selector(scalar: char) -> bool {
+    matches!(scalar, '\u{fe00}'..='\u{fe0f}' | '\u{e0100}'..='\u{e01ef}')
+}
+
+/// nativeが省いたselectorを除き、一対一で対応する文字数を返す。
+fn aligned_count(text: &str, omit_selectors: bool) -> usize {
+    text.chars()
+        .filter(|ch| !(ch.is_whitespace() || omit_selectors && variation_selector(*ch)))
+        .count()
+}
+
+/// leading・連続・空白直後のselectorを、同じglyphのvariationと推測しない。
+fn valid_variations(text: &str) -> bool {
+    let mut previous = None;
+    for scalar in text.chars() {
+        if variation_selector(scalar)
+            && !previous.is_some_and(|ch: char| {
+                !ch.is_whitespace() && !ch.is_control() && !variation_selector(ch)
+            })
+        {
+            return false;
         }
-        capacity = capacity.checked_add(mapped.len_utf8())?;
+        previous = Some(scalar);
     }
-    let mut output = budget.metadata_vector(capacity)?;
-    let mut characters = native.iter().copied();
-    for ch in pure.chars() {
-        let mapped = if ch.is_whitespace() {
-            ch
-        } else {
-            characters.next()?
+    true
+}
+
+#[cfg(test)]
+mod source_weight_tests {
+    use super::*;
+    /// 確認済みsourceの複製では、新しい属性も文字・位置とともに失わない。
+    #[test]
+    fn budgeted_copy_preserves_source_font_weight() {
+        let source = ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: Some(700),
+            baseline_y: Some(700.),
+            page: 0,
+            bounds: crate::ParsedBounds {
+                x0: 72.,
+                y0: 700.,
+                x1: 100.,
+                y1: 712.,
+            },
+            font_size: 12.,
+            font_name: Some("Vendor-Regular".into()),
+            fill_color: Some("123456".into()),
+            text: "Weight".into(),
         };
-        let mut utf8 = [0; 4];
-        output.extend_from_slice(mapped.encode_utf8(&mut utf8).as_bytes());
+        let budget = DecodeBudget::default();
+        assert_eq!(copy_element(&budget, &source, true), Some(source.clone()));
+        let mut without_text = source.clone();
+        without_text.text.clear();
+        assert_eq!(copy_element(&budget, &source, false), Some(without_text));
     }
-    String::from_utf8(output).ok()
 }

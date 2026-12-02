@@ -402,7 +402,10 @@ try {
         const old=await load(gold.old_id),next=await load(gold.new_id);
         return {diff:JSON.parse(window.jadeProbe.compare(old,next)),old_layer:JSON.parse(window.jadeProbe.layer(old,gold.old_page)),new_layer:JSON.parse(window.jadeProbe.layer(next,gold.new_page))};
       },gold);
-      const checks={native:checkScalarRevision(root,gold,native),WASM:checkScalarRevision(root,gold,wasm)};
+      const checks={
+        native:checkScalarRevision(root,gold,native,'native'),
+        WASM:checkScalarRevision(root,gold,wasm,'WASM'),
+      };
       const row={id,passed:checks.native.passed&&checks.WASM.passed,checks};results.push(row);
       console.log((row.passed?'PASS ':'FAIL ')+id);
     } catch(error) {results.push({id,passed:false,error:String(error)});console.log('FAIL '+id+' '+error);}
@@ -876,6 +879,7 @@ try {
     scalar_revision_checker_sha256:createHash('sha256').update(await fs.readFile(path.join(root,'tools/scalar_revision_gold.py'))).digest('hex'),
     scalar_revision_audit_sha256:createHash('sha256').update(await fs.readFile(path.join(root,'tools/audit_scalar_revision.py'))).digest('hex'),
     scalar_revision_bridge_sha256:createHash('sha256').update(await fs.readFile(path.join(root,'tools/wasm-smoke/scalar_revision.mjs'))).digest('hex'),
+    revision_pairs_sha256:createHash('sha256').update(await fs.readFile(path.join(root,'tools/wasm-smoke/revision_pairs.mjs'))).digest('hex'),
     page_revision_checker_sha256:createHash('sha256').update(await fs.readFile(path.join(root,'tools/page_revision_gold.py'))).digest('hex'),
     page_region_checker_sha256:createHash('sha256').update(await fs.readFile(path.join(root,'tools/page_region_gold.py'))).digest('hex'),
     page_revision_audit_sha256:createHash('sha256').update(await fs.readFile(path.join(root,'tools/audit_page_revision.py'))).digest('hex'),

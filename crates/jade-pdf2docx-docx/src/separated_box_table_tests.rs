@@ -41,6 +41,7 @@ fn boxed_source(
                 (left + width, y, left + width, y + 24.),
             ] {
                 parsed.graphics.push(ParsedGraphicElement {
+                    dashed: false,
                     page: 0,
                     bounds: ParsedBounds {
                         x0: a,
@@ -49,7 +50,6 @@ fn boxed_source(
                         y1: d,
                     },
                     stroke_width: 0.5,
-                    dashed: false,
                 });
             }
         }
@@ -70,6 +70,9 @@ fn boxed_source(
                 )
             };
             parsed.text_elements.push(ParsedTextElement {
+                source_background: None,
+                fill_stroke_width: None,
+                font_weight: None,
                 page: 0,
                 text,
                 font_name: Some("Helvetica".into()),
@@ -85,6 +88,9 @@ fn boxed_source(
             });
         }
         parsed.text_elements.push(ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
             page: 0,
             text: (row + 3).to_string(),
             font_name: Some("Helvetica".into()),
@@ -183,7 +189,13 @@ fn separated_box_columns_keep_their_source_rows_and_empty_cell() {
     let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
     let mut parsed = parsed;
     let summary = tables.first().map(|table| table.table.clone());
-    let docx = build_structured_docx_from_owned_images(&mut parsed, &summary, &tables).unwrap();
+    let docx = build_structured_docx_from_owned_images(
+        &mut parsed,
+        &summary,
+        &tables,
+        &Default::default(),
+    )
+    .unwrap();
     let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
     let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
     let mut xml = String::new();

@@ -176,11 +176,11 @@ fn complete_ccitt_rows_preserve_pixels_and_require_text_verification() {
                 rows as u32
             );
             let raw = pixels(image);
-            assert_eq!(raw.len(), rows * 10);
+            assert_eq!(raw.len(), rows * 4);
             for row in 0..rows {
                 let gray = if row % 2 == 0 { 0 } else { 255 };
-                assert_eq!(raw[row * 10], 0);
-                assert_eq!(raw[row * 10 + 1..row * 10 + 10], [gray; 9]);
+                assert_eq!(raw[row * 4], 0);
+                assert_eq!(raw[row * 4 + 1..row * 4 + 4], [gray; 3]);
             }
         }
     }

@@ -78,7 +78,8 @@ fn convert(
     }
     let mut parsing = options.clone();
     parsing.strict = false;
-    let mut parsed = parse_pdf_with_options(&request.input_pdf_path, &parsing)?;
+    let (mut parsed, character_spacing) =
+        parse_pdf_for_word_with_spacing(&request.input_pdf_path, &parsing)?;
     word_page_fit::assess(&mut parsed, false)?;
     let pages: BTreeSet<_> = parsed
         .quality
@@ -195,8 +196,14 @@ fn convert(
     parsed.quality = unresolved;
     let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
     conversion_control::check(options)?;
-    let mut docx =
-        build_structured_docx_with_page_ocr(&parsed, &None, &tables, &recognized, &region_lines)?;
+    let mut docx = build_structured_docx_with_page_ocr(
+        &parsed,
+        &None,
+        &tables,
+        &recognized,
+        &region_lines,
+        &character_spacing,
+    )?;
     if !request.clean_output {
         docx.docx = docx.docx.add_paragraph(
             Paragraph::new().add_run(text_run(format!("source: {}", parsed.path.display()))),

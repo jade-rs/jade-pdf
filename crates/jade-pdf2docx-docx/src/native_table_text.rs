@@ -1,9 +1,84 @@
 //! 原本gridへ割り当てた本文を、セルごとの表示行とstyle付き段落へ戻す。
+use std::cell::OnceCell;
+
 use super::*;
+
+#[path = "nested_table_side_by_side.rs"]
+pub(super) mod side_by_side;
+
+#[cfg(test)]
+thread_local! {
+    /// 罫線表を比較する際に、文書全体の空白font名を選んだ回数。
+    static SPACE_FAMILY_SELECTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// 表候補のページ選択で読み取った原本文字要素数。
+    pub(super) static TABLE_TEXT_SOURCE_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// 同じ文書の表候補で、原本文字・空白候補・空白用フォント名を共有する。
+pub(super) struct TableTextSource<'a> {
+    /// セルの配置と書式を取り出す原本。
+    pub(super) parsed: &'a ParsedDocument,
+    /// 罫線表と反復列の候補が共有する、ページ別の原本罫線。
+    pub(super) rules: table_rule_topology::PageRules<'a>,
+    /// 罫線表と反復列の候補が共有する、描画順で索引化した原本文字。
+    nonempty_by_page: OnceCell<BTreeMap<usize, Vec<&'a ParsedTextElement>>>,
+    /// 描画順を維持したページごとの空白候補。
+    spaces: native_spacing::PageSpaces<'a>,
+    /// セル復元が必要になった時点で選ぶ、文書全体で衝突しないフォント名。
+    space_family: OnceCell<String>,
+}
+
+impl<'a> TableTextSource<'a> {
+    /// 罫線候補を含む原本の空白を、ページごとに一度だけ索引化する。
+    pub(super) fn new(parsed: &'a ParsedDocument) -> Self {
+        let spaces = if parsed.graphics.is_empty() {
+            native_spacing::PageSpaces::default()
+        } else {
+            native_spacing::PageSpaces::new(&parsed.text_elements)
+        };
+        Self {
+            parsed,
+            rules: table_rule_topology::PageRules::new(parsed),
+            nonempty_by_page: OnceCell::new(),
+            spaces,
+            space_family: OnceCell::new(),
+        }
+    }
+
+    /// 原本の描画順で、指定ページの空でない文字を返す。
+    pub(super) fn nonempty_texts(
+        &self,
+        page: usize,
+    ) -> impl Iterator<Item = &'a ParsedTextElement> + '_ {
+        let by_page = self.nonempty_by_page.get_or_init(|| {
+            let mut by_page = BTreeMap::<usize, Vec<_>>::new();
+            for text in &self.parsed.text_elements {
+                #[cfg(test)]
+                TABLE_TEXT_SOURCE_VISITS.with(|visits| visits.set(visits.get() + 1));
+                if !text.text.trim().is_empty() {
+                    by_page.entry(text.page).or_default().push(text);
+                }
+            }
+            by_page
+        });
+        by_page.get(&page).into_iter().flatten().copied()
+    }
+
+    /// 原本のフォント名と照合し、すべての表候補に同じ空白用フォント名を返す。
+    fn space_family(&self) -> &str {
+        self.space_family.get_or_init(|| {
+            #[cfg(test)]
+            SPACE_FAMILY_SELECTIONS.with(|count| count.set(count.get() + 1));
+            layout_space::family(&self.parsed.embedded_fonts, &self.parsed.text_elements)
+        })
+    }
+}
 
 /// 結合後の一セルについて、原本の原点と表示行を保持する。
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct Cell {
+    /// 原本文字の背後の確認済み塗りがセル全体を覆う場合だけ保持するRGB。
+    background: Option<[u8; 3]>,
     /// セル左端のPDF座標。
     left: f32,
     /// セル右端。原本の文字が越える場合は一行の水平原点を補正しない。
@@ -18,9 +93,180 @@ pub(super) struct Cell {
     single_line_runs: Vec<StructuredTextRun>,
     /// 複数行の配置が収まらない場合も、旧本文と完全一致するrunの書式は保持する。
     fallback_runs: Vec<StructuredTextRun>,
+    /// 原本の数値群で確認した右寄せ。分割済みなら一行でも元の上端と余白を使う。
+    logical_row_right_anchor: Option<bool>,
+    /// セル左端に対する、表示行ごとに確認済みのタブ位置。
+    source_tabs: Option<source_cell_tab_stops::CellTabs>,
+    /// 原本の右辺近くに収まる、代替fontを使う混植一行の前進幅。
+    fitted_source_width: Option<usize>,
 }
 
-/// gridの表示順と結合セル範囲に従い、本文の欠落がないセルだけを復元する。
+/// 子表の上下で位置を確認した親セル本文を分ける。
+/// 子表と重なる文字は、子表の本文とすべて照合できた場合だけ子表へ委譲する。
+pub(super) fn paragraphs_around_nested_table(
+    cell: &Cell,
+    child: &PositionedTable,
+    position_to_source: bool,
+) -> Option<(Vec<Paragraph>, Vec<Paragraph>)> {
+    let child_bounds = normalized_bounds(child.bounds);
+    let mut above = Vec::new();
+    let mut inside = String::new();
+    let mut below = Vec::new();
+    for line in &cell.lines {
+        let line_bottom = line.top_y - structured_line_max_font_size(line);
+        if line_bottom >= child_bounds.y1 - 1.0 {
+            above.push(line);
+        } else if line.top_y <= child_bounds.y0 + 1.0 {
+            below.push(line);
+        } else if line.left_x >= child_bounds.x0 - 1.0
+            && line.right_x <= child_bounds.x1 + 1.0
+            && line.top_y <= child_bounds.y1 + 1.0
+            && line_bottom >= child_bounds.y0 - 1.0
+        {
+            inside.push_str(&line.text);
+        } else {
+            return None;
+        }
+    }
+    if !nested_text_matches(child, &inside) {
+        return None;
+    }
+    let positioned = positioned_table_layout_bounds(child);
+    if position_to_source
+        && positioned.y1 <= cell.top + 1.0
+        && positioned.y0 >= cell.bottom - 1.0
+        && let (Some(above), Some(below)) = (
+            positioned_caption_paragraphs(&above, cell.left, cell.top, Some(positioned.y1)),
+            positioned_caption_paragraphs(&below, cell.left, positioned.y0, None),
+        )
+    {
+        return Some((above, below));
+    }
+    let paragraphs = |lines: Vec<&StructuredTextLine>| {
+        lines
+            .into_iter()
+            .map(|line| {
+                paragraph_from_structured_line(line, cell.left, None, None)
+                    .line_spacing(LineSpacing::new().before(0).after(0))
+            })
+            .collect()
+    };
+    Some((paragraphs(above), paragraphs(below)))
+}
+
+/// 子表へ委譲する文字が子表の全文と過不足なく一致するかを確認する。
+fn nested_text_matches(child: &PositionedTable, actual: &str) -> bool {
+    let expected: String = child
+        .table
+        .rows
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .collect();
+    characters(actual) == characters(&expected)
+}
+
+/// 字面位置を確定できるrunだけを子表との照合に使う。
+fn source_run_bounds(run: &StructuredTextRun) -> Option<ParsedBounds> {
+    let raw = run.style.source_bounds?;
+    [raw.x0, raw.x1, raw.y0, raw.y1]
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| normalized_bounds(raw))
+}
+
+/// 同じ高さに並ぶ文字でも、原本の文字矩形と子表の全本文を照合して所有を分ける。
+pub(super) fn text_outside_nested_tables(
+    cell: &Cell,
+    children: &[&PositionedTable],
+) -> Option<String> {
+    let runs = cell.single_line_runs.iter().chain(&cell.fallback_runs);
+    if runs.clone().next().is_none() {
+        return None;
+    }
+    let bounds = children
+        .iter()
+        .map(|table| normalized_bounds(positioned_table_layout_bounds(table)))
+        .collect::<Vec<_>>();
+    let mut inside = vec![String::new(); children.len()];
+    let mut outside = String::new();
+    for run in runs {
+        let text = source_run_bounds(run)?;
+        let mut owner = None;
+        for (index, child) in bounds.iter().enumerate() {
+            if text.x0 >= child.x0 - 1.
+                && text.x1 <= child.x1 + 1.
+                && text.y0 >= child.y0 - 1.
+                && text.y1 <= child.y1 + 1.
+            {
+                if owner.replace(index).is_some() {
+                    return None;
+                }
+            } else if text.x0 < child.x1
+                && text.x1 > child.x0
+                && text.y0 < child.y1
+                && text.y1 > child.y0
+            {
+                return None;
+            }
+        }
+        owner
+            .map_or(&mut outside, |index| &mut inside[index])
+            .push_str(&run.text);
+    }
+    children
+        .iter()
+        .zip(&inside)
+        .all(|(child, actual)| nested_text_matches(child, actual))
+        .then_some(outside)
+}
+
+/// 親表・子表の原点からの余白を段落で保持し、表示行の文字を増やさない。
+fn positioned_caption_paragraphs(
+    lines: &[&StructuredTextLine],
+    left: f32,
+    start: f32,
+    next: Option<f32>,
+) -> Option<Vec<Paragraph>> {
+    let gap =
+        |upper: f32, lower: f32| u32::try_from(pdf_points_to_twips((upper - lower).max(0.0))?).ok();
+    if lines.is_empty() {
+        let mut paragraphs = Vec::new();
+        if let Some(end) = next {
+            let height = gap(start, end)?;
+            if height > 0 {
+                let spacing = native_line_pitch::spacing_twips(i32::try_from(height).ok()?, 0, 0)?;
+                paragraphs.push(Paragraph::new().size(1).line_spacing(spacing));
+            }
+        }
+        return Some(paragraphs);
+    }
+    let mut origin = start;
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| {
+            let before = gap(origin, line.top_y)?;
+            let height = structured_line_max_font_size(line);
+            origin = line.top_y - height;
+            let after = if index + 1 == lines.len() {
+                next.map_or(Some(0), |end| gap(origin, end))?
+            } else {
+                0
+            };
+            let spacing = native_line_pitch::spacing(height, before, after)?;
+            Some(paragraph_from_structured_line(line, left, None, None).line_spacing(spacing))
+        })
+        .collect()
+}
+
+/// 子表のインデントを親セル左端から計算する。
+pub(super) fn left(cell: &Cell) -> f32 {
+    cell.left
+}
+
+/// 従来の整数gridを用いるprivate結合回帰の入口を保持する。
+#[cfg(test)]
 pub(super) fn cells(
     parsed: &ParsedDocument,
     xs: &[i32],
@@ -28,35 +274,149 @@ pub(super) fn cells(
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
-    cells_impl(parsed, xs, ys, texts, model, false)
+    let source = TableTextSource::new(parsed);
+    let graphics = projected_graphics_for_cells(&source, texts);
+    let rules = body_table_rules::TableRules::new(&graphics, &[]);
+    cells_with_geometry(&source, &rules, xs, ys, texts, model, None)
+}
+
+/// セル所有は既存整数gridで固定し、確認済み原本境界だけを行内配置へ渡す。
+pub(super) fn cells_with_geometry(
+    source: &TableTextSource<'_>,
+    rules: &body_table_rules::TableRules<'_>,
+    xs: &[i32],
+    ys: &[i32],
+    texts: &[Vec<Vec<ParsedTextElement>>],
+    model: &DocxTableModel,
+    geometry: Option<&fractional_table_rules::Grid>,
+) -> Vec<Vec<Option<Cell>>> {
+    cells_impl(
+        source,
+        rules,
+        xs,
+        ys,
+        texts,
+        model,
+        GridKind::Ruled(geometry),
+    )
+}
+
+/// 全非空セルの本文とfontを確認し、未確認の代替字幅を原本の狭い寸法へ押し込まない。
+pub(super) fn fractional_geometry_is_safe(
+    cells: &[Vec<Option<Cell>>],
+    model: &DocxTableModel,
+) -> bool {
+    cells.len() == model.rows.len()
+        && cells.iter().zip(&model.rows).all(|(cells, row)| {
+            cells.len() == row.len()
+                && cells.iter().zip(row).all(|(cell, source)| {
+                    if source.text.trim().is_empty()
+                        || source.vertical_merge == Some(DocxVerticalMerge::Continue)
+                    {
+                        return true;
+                    }
+                    let Some(cell) = cell else { return false };
+                    !cell.lines.is_empty()
+                        && line_spacings(cell)
+                            .is_some_and(|mut spacings| spacings.all(|s| s.is_some()))
+                        && cell.lines.iter().all(|line| {
+                            line.runs.iter().all(|run| {
+                                run.text.trim().is_empty()
+                                    || (run.style.font_embedded
+                                        && run.style.embedded_face.is_some())
+                                    || compatible_ascii_metrics(run, line, cell)
+                            })
+                        })
+                })
+        })
+}
+
+/// Standard14 Helveticaの単純ASCII・無変換の文字高だけを既知の代替経路として許す。
+fn compatible_ascii_metrics(
+    run: &StructuredTextRun,
+    line: &StructuredTextLine,
+    cell: &Cell,
+) -> bool {
+    run.style.font_name.as_deref() == Some("Helvetica")
+        && untransformed_ascii(run)
+        && line.left_x >= cell.left
+        && line.right_x <= cell.right
+}
+
+/// 既知の代替fontで照合できる、変形なしの単純ASCII字面。
+fn untransformed_ascii(run: &StructuredTextRun) -> bool {
+    let style = &run.style;
+    !style.font_embedded
+        && style.fill_stroke_width.is_none()
+        && style.font_weight.is_none_or(|weight| weight <= 500)
+        && style.font_size.is_finite()
+        && style.font_size > 0.
+        && (style.font_size * 2.).fract() == 0.
+        && run.text.bytes().all(|c| (b' '..=b'~').contains(&c))
 }
 
 /// 全罫線が独立した閉じた枠と確認済みのセルでは、枠を下線とせず小さい添字行を復元する。
 pub(super) fn boxed_cells(
-    parsed: &ParsedDocument,
+    source: &TableTextSource<'_>,
     xs: &[i32],
     ys: &[i32],
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
 ) -> Vec<Vec<Option<Cell>>> {
-    cells_impl(parsed, xs, ys, texts, model, true)
+    let graphics = projected_graphics_for_cells(source, texts);
+    let rules = body_table_rules::TableRules::new(&graphics, &[]);
+    cells_impl(source, &rules, xs, ys, texts, model, GridKind::ClosedBoxes)
+}
+
+/// 罫線候補を直接受け取らない閉枠経路でも、元ページの線幅を維持する。
+fn projected_graphics_for_cells(
+    source: &TableTextSource<'_>,
+    texts: &[Vec<Vec<ParsedTextElement>>],
+) -> Vec<ParsedGraphicElement> {
+    texts
+        .iter()
+        .flatten()
+        .flatten()
+        .next()
+        .map(|text| source.rules.projected(text.page))
+        .unwrap_or_default()
+}
+
+/// 原本の枠の種類と、罫線gridでのみ確認できる端数座標。
+enum GridKind<'a> {
+    /// 共通の罫線を持つgrid。計測できた場合は端数座標を用いる。
+    Ruled(Option<&'a fractional_table_rules::Grid>),
+    /// 独立した閉じた枠の反復。
+    ClosedBoxes,
 }
 
 /// 元のgridに従うセル復元を共有し、添字の復元は呼出側の確認済み範囲に限定する。
 fn cells_impl(
-    parsed: &ParsedDocument,
+    source: &TableTextSource<'_>,
+    rules: &body_table_rules::TableRules<'_>,
     xs: &[i32],
     ys: &[i32],
     texts: &[Vec<Vec<ParsedTextElement>>],
     model: &DocxTableModel,
-    closed_boxes: bool,
+    grid: GridKind<'_>,
 ) -> Vec<Vec<Option<Cell>>> {
-    let family = layout_space::family(&parsed.embedded_fonts, &parsed.text_elements);
+    let (closed_boxes, geometry) = match grid {
+        GridKind::Ruled(geometry) => (false, geometry),
+        GridKind::ClosedBoxes => (true, None),
+    };
+    let parsed = source.parsed;
+    let family = source.space_family();
+    let page = texts
+        .iter()
+        .flatten()
+        .flatten()
+        .next()
+        .map(|text| text.page);
     // 添字復元を許す呼出元は全graphicが閉じた枠と確認済みであり、枠の下辺は文字下線ではない。
     let styling_graphics = if closed_boxes {
         &[][..]
     } else {
-        parsed.graphics.as_slice()
+        &rules.page_underlines
     };
     // 一行・複数行・旧配置のいずれも、確認済みgridと同じ端点・高さの線を文字下線にしない。
     let text_graphics = styling_graphics
@@ -64,6 +424,17 @@ fn cells_impl(
         .filter(|graphic| !is_grid_border(graphic, xs, ys))
         .cloned()
         .collect::<Vec<_>>();
+    let edge_width = rules
+        .all
+        .iter()
+        .filter(|g| {
+            Some(g.page) == page
+                && is_grid_border(g, xs, ys)
+                && g.stroke_width.is_finite()
+                && g.stroke_width > 0.
+        })
+        .map(|g| g.stroke_width)
+        .fold(0., f32::max);
     model
         .rows
         .iter()
@@ -93,10 +464,11 @@ fn cells_impl(
                     let bottom_band = ys
                         .len()
                         .checked_sub(row_index.checked_add(row_span)?.checked_add(1)?)?;
-                    let top = *ys.get(band + 1)? as f32;
-                    let bottom = *ys.get(bottom_band)? as f32;
-                    let left = *xs.get(start)? as f32;
-                    let right = *xs.get(col)? as f32;
+                    let top = geometry.map_or(*ys.get(band + 1)? as f32, |g| g.ys[band + 1]);
+                    let bottom =
+                        geometry.map_or(*ys.get(bottom_band)? as f32, |g| g.ys[bottom_band]);
+                    let left = geometry.map_or(*xs.get(start)? as f32, |g| g.xs[start]);
+                    let right = geometry.map_or(*xs.get(col)? as f32, |g| g.xs[col]);
                     let selected = texts
                         .get(row_index..row_index.checked_add(row_span)?)?
                         .iter()
@@ -106,6 +478,32 @@ fn cells_impl(
                         .iter()
                         .flat_map(|row| row.iter().flatten())
                         .collect::<Vec<_>>();
+                    if cell.text.trim().is_empty() {
+                        let background = source_cell_background::empty_color(
+                            parsed,
+                            page?,
+                            ParsedBounds {
+                                x0: left,
+                                y0: bottom,
+                                x1: right,
+                                y1: top,
+                            },
+                            edge_width,
+                        )?;
+                        return Some(Cell {
+                            background: Some(background),
+                            left,
+                            right,
+                            top,
+                            bottom,
+                            lines: Vec::new(),
+                            single_line_runs: Vec::new(),
+                            fallback_runs: Vec::new(),
+                            logical_row_right_anchor: None,
+                            source_tabs: None,
+                            fitted_source_width: None,
+                        });
+                    }
                     if elements.is_empty() {
                         return None;
                     }
@@ -113,7 +511,26 @@ fn cells_impl(
                     if characters(&original) != characters(&cell.text) {
                         return None;
                     }
+                    let background = source_cell_background::color(
+                        &elements,
+                        ParsedBounds {
+                            x0: left,
+                            y0: bottom,
+                            x1: right,
+                            y1: top,
+                        },
+                        edge_width,
+                    );
                     let rows = source_rows(elements, closed_boxes);
+                    let row_count = rows.len();
+                    let numeric_edges = if !closed_boxes && row_span == 1 && cell.grid_span == 1 {
+                        source_cell_tab_stops::numeric_edges(&rows)
+                    } else {
+                        None
+                    };
+                    let mut numeric_tabs = numeric_edges
+                        .as_ref()
+                        .map(|_| Vec::with_capacity(row_count));
                     // 同じ字形・fontでも別断片の位置を混同せず、確認済み行内の基線差だけを渡す。
                     let offsets = rows
                         .iter()
@@ -122,18 +539,62 @@ fn cells_impl(
                             offset.map(|value| (std::ptr::from_ref(element), value))
                         })
                         .collect::<BTreeMap<_, _>>();
+                    let single_physical_line =
+                        rows.len() == 1 && row_span == 1 && cell.grid_span == 1;
+                    let mut source_tabs = None;
                     let lines = rows
                         .into_iter()
                         .filter_map(|row| {
-                            let mut row =
-                                native_spacing::with_interior_spaces(&parsed.text_elements, row);
+                            let candidates = source.spaces.for_page(row.first()?.page);
+                            let mut row = native_spacing::with_interior_spaces(
+                                candidates.iter().copied(),
+                                row,
+                            );
                             row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
-                            let mut line = source_line(row, &text_graphics, *xs.last()? as f32)?;
+                            let mut line =
+                                source_line(row.clone(), &text_graphics, *xs.last()? as f32)?;
                             line.alignment = ParagraphAlignment::Left;
-                            mark_embedded_fonts_in_line(&mut line, &parsed.embedded_fonts, &family);
+                            mark_embedded_fonts_in_line(&mut line, &parsed.embedded_fonts, family);
+                            if single_physical_line && !closed_boxes {
+                                source_tabs = source_cell_tab_stops::positions(
+                                    &row,
+                                    &line,
+                                    left,
+                                    right,
+                                    &parsed.embedded_fonts,
+                                )
+                                .map(|tabs| {
+                                    source_cell_tab_stops::CellTabs {
+                                        rows: vec![tabs],
+                                        alignment: docx_rs::TabValueType::Left,
+                                    }
+                                });
+                            }
+                            if let Some(edges) = numeric_edges.as_ref()
+                                && let Some(tabs) = numeric_tabs.as_mut()
+                            {
+                                if let Some(positions) = source_cell_tab_stops::numeric_positions(
+                                    &row,
+                                    &line,
+                                    left,
+                                    right,
+                                    &parsed.embedded_fonts,
+                                    edges,
+                                ) {
+                                    tabs.push(positions);
+                                } else {
+                                    numeric_tabs = None;
+                                }
+                            }
                             Some(line)
                         })
                         .collect::<Vec<_>>();
+                    if let Some(rows) = numeric_tabs.filter(|tabs| tabs.len() == row_count) {
+                        source_tabs = Some(source_cell_tab_stops::CellTabs {
+                            rows,
+                            alignment: docx_rs::TabValueType::Right,
+                        });
+                    }
                     (!lines.is_empty()
                         && characters(
                             &lines
@@ -147,6 +608,14 @@ fn cells_impl(
                                 .all(|v| v.is_finite())
                         }))
                     .then(|| Cell {
+                        background,
+                        logical_row_right_anchor: None,
+                        fitted_source_width: if single_physical_line && source_tabs.is_none() {
+                            fitted_mixed_run_width(&lines[0], left, right)
+                        } else {
+                            None
+                        },
+                        source_tabs,
                         left,
                         right,
                         top,
@@ -215,7 +684,7 @@ pub(super) fn source_rows(
 }
 
 /// 既存のセル文字列・断片間空白と完全一致する場合だけ、原本runのstyleを対応させる。
-fn legacy_runs<'a>(
+pub(super) fn legacy_runs<'a>(
     parsed: &ParsedDocument,
     selected: impl IntoIterator<Item = &'a ParsedTextElement>,
     expected: &str,
@@ -224,9 +693,23 @@ fn legacy_runs<'a>(
 ) -> Vec<StructuredTextRun> {
     let mut text = String::new();
     let mut runs = Vec::new();
+    let mut previous = None;
     for element in selected {
         let start = text.len();
-        append_cell_fragment(&mut text, element.text.trim());
+        let fragment = element.text.trim();
+        if expected
+            .get(start..)
+            .is_some_and(|remaining| remaining.starts_with(fragment))
+            && previous.is_some_and(|previous| {
+                table_monospace_spacing::between(previous, element)
+                    == Some(table_monospace_spacing::Spacing::Adjacent)
+            })
+        {
+            text.push_str(fragment);
+        } else {
+            append_cell_fragment(&mut text, fragment);
+        }
+        previous = Some(element);
         if text.len() == start {
             continue;
         }
@@ -251,14 +734,47 @@ fn legacy_runs<'a>(
             runs.push(separator);
             run.text = element.text.trim().to_string();
         }
+        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text);
         runs.push(run);
     }
-    // セル本文の区切り（改行・タブ・空白）は組み方によって違うので、字の並びで照合する。
-    if characters(&text) == characters(expected) {
-        runs
-    } else {
-        Vec::new()
+    if text == expected { runs } else { Vec::new() }
+}
+
+/// 固定幅セルで右の空きが1/4em以下なら、確認済み混植runの原本前進幅を保持する。
+fn fitted_mixed_run_width(line: &StructuredTextLine, left: f32, right: f32) -> Option<usize> {
+    let [run] = line.runs.as_slice() else {
+        return None;
+    };
+    let bounds = run.style.source_bounds?;
+    if run.style.font_embedded
+        || run.style.font_name.is_none()
+        || bounds.x0 != line.left_x
+        || bounds.x1 != line.right_x
+        || bounds.x0 < left
+        || !(0.0..=run.style.font_size * 0.25).contains(&(right - bounds.x1))
+        || run.text.trim() != run.text
+        || !contains_cjk(&run.text)
+        || !run.text.bytes().any(|byte| byte.is_ascii_alphanumeric())
+    {
+        return None;
     }
+    pdf_points_to_twips(bounds.x1 - bounds.x0).filter(|width| *width > 0)
+}
+
+/// 前進幅を確認した一行だけを整形し、その他のrunには既存の書式を使う。
+fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) -> Paragraph {
+    if let (Some(width), [source]) = (fitted_width, runs) {
+        return Paragraph::new().add_run(fitted_cell_run(source, width));
+    }
+    runs.iter()
+        .fold(Paragraph::new(), |p, run| p.add_run(cell_run(run)))
+}
+
+/// 原本で幅を確認したrunを、編集可能な文字とWordの幅指定で表す。
+pub(super) fn fitted_cell_run(source: &StructuredTextRun, width: usize) -> Run {
+    let mut run = docx_run_from_structured_run(source);
+    run.run_property = run.run_property.fit_text(width, None);
+    run
 }
 
 /// 単一行の文字列と配置を保ち、各runのstyleと原本emの行boxを使う。
@@ -272,71 +788,8 @@ pub(super) fn single_line_paragraph(cell: &Cell) -> Option<Paragraph> {
     }
     let spacing = native_line_pitch::spacing(height, 0, 0)?;
     Some(
-        cell.single_line_runs
-            .iter()
-            .fold(Paragraph::new(), |p, run| {
-                p.add_run(docx_run_from_structured_run(run))
-            })
-            .line_spacing(spacing),
+        cell_line_paragraph(&cell.single_line_runs, cell.fitted_source_width).line_spacing(spacing),
     )
-}
-
-/// 原本の表示行が上下に重なっているか（行間が字の大きさより狭い）。
-///
-/// 行が重なるセルは原本の行の配置を写せないので、一段落の写し（fallback）にする。
-/// 重ならない複数行のセルは、行ごとの段落のまま残す。
-pub(super) fn has_overlapping_lines(cell: &Cell) -> bool {
-    // 同じ行が左右に分かれただけの行（左右に重ならない）は重なりとしない。
-    cell.lines.iter().enumerate().any(|(index, line)| {
-        cell.lines.iter().skip(index + 1).any(|other| {
-            let size = line
-                .runs
-                .iter()
-                .chain(other.runs.iter())
-                .map(|run| run.style.font_size)
-                .fold(0.0f32, f32::max);
-            (line.top_y - other.top_y).abs() < 0.9 * size
-                && line.left_x < other.right_x
-                && other.left_x < line.right_x
-        })
-    })
-}
-
-/// 原本の字をそのまま写したセルの本文が、組み直したセル本文と同じ語の並びか。
-///
-/// 字ごとに置いた文字片を写すと語の中に空白が入る（「I t e m」）ので、組み直した本文に
-/// 無い 1 字ずつの語の並びがある場合は、原本の写しを使わない。
-pub(super) fn agrees_with(cell: &Cell, text: &str) -> bool {
-    let native = if !cell.single_line_runs.is_empty() {
-        cell.single_line_runs
-            .iter()
-            .map(|run| run.text.as_str())
-            .collect::<String>()
-    } else if !cell.fallback_runs.is_empty() {
-        cell.fallback_runs
-            .iter()
-            .map(|run| run.text.as_str())
-            .collect::<String>()
-    } else {
-        cell.lines
-            .iter()
-            .map(|line| line.text.as_str())
-            .collect::<Vec<_>>()
-            .join(" ")
-    };
-    // 1 字ずつの語が 3 つ以上続く（字ごとの文字片に空白を補った）写しは使わない。
-    let spaced_glyphs = |value: &str| {
-        let mut run = 0;
-        value.split_whitespace().any(|word| {
-            run = if word.chars().count() == 1 {
-                run + 1
-            } else {
-                0
-            };
-            run >= 3
-        })
-    };
-    !(spaced_glyphs(&native) && !spaced_glyphs(text))
 }
 
 /// 複数行boxの配置が失敗しても、照合済みの旧本文を原本runと最大em高の一段落へ保つ。
@@ -355,9 +808,7 @@ pub(super) fn fallback_paragraph(cell: &Cell) -> Option<Paragraph> {
     Some(
         cell.fallback_runs
             .iter()
-            .fold(Paragraph::new(), |p, run| {
-                p.add_run(docx_run_from_structured_run(run))
-            })
+            .fold(Paragraph::new(), |p, run| p.add_run(cell_run(run)))
             .line_spacing(spacing),
     )
 }
@@ -372,16 +823,18 @@ fn source_line(
     let last = (*row.last()?).text.as_str();
     let prefix = &first[..first.len() - first.trim_start().len()];
     let suffix = &last[last.trim_end().len()..];
-    let mut line = structured_text_line_from_segment(
-        &TextRowSegment {
-            texts: row,
-            split_from_row: false,
-        },
-        graphics,
-        page_width,
-    )?;
+    let segment = TextRowSegment {
+        texts: row,
+        split_from_row: false,
+    };
+    let mut line = structured_text_line_from_segment(&segment, graphics, page_width)?;
     line.runs.first_mut()?.text.insert_str(0, prefix);
     line.runs.last_mut()?.text.push_str(suffix);
+    if line.runs.len() == segment.texts.len() {
+        for (run, source) in line.runs.iter_mut().zip(segment.texts) {
+            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text);
+        }
+    }
     line.text = line.runs.iter().map(|run| run.text.as_str()).collect();
     Some(line)
 }
@@ -395,13 +848,110 @@ fn characters(text: &str) -> BTreeMap<char, usize> {
     counts
 }
 
+/// 同じ物理行にある単一行セルの補正に、実際に配置できる複数行セルを使う。
+pub(super) fn multiline_row_anchor(row: &[Option<Cell>]) -> Option<&Cell> {
+    row.iter().flatten().find(|cell| {
+        cell.lines.len() > 1
+            && line_spacings(cell).is_some_and(|mut spacings| spacings.all(|s| s.is_some()))
+    })
+}
+
+/// 固定高を必要とする子表・結合表や、下罫線が原本ページ下端に近い表を除く。
+pub(super) fn has_room_for_editable_rows(table: &PositionedTable, model: &DocxTableModel) -> bool {
+    if !table.plain_source_grid
+        || !table.nested_tables.is_empty()
+        || table.row_heights_twips.len() != model.rows.len()
+    {
+        return false;
+    }
+    let bottom_rule = model
+        .rows
+        .last()
+        .into_iter()
+        .flatten()
+        .filter_map(|cell| cell.borders)
+        .filter(|borders| borders.bottom)
+        .map(|borders| borders.source_side_sizes[2].unwrap_or(borders.size_eighths_pt))
+        .max()
+        .unwrap_or(0);
+    // 下罫線に加え、次のsectionを始める際の最小行boxも残す。
+    positioned_table_layout_bounds(table).y0 >= bottom_rule as f32 / 8.0 + 1.0
+}
+
+/// 実際に出力する上揃えと段落が、元の高さと罫線の内側に収まる行だけを伸ばせるようにする。
+pub(super) fn can_grow_multiline_row(
+    row: &[DocxTableCellModel],
+    native: &[Option<Cell>],
+    anchor: &Cell,
+    height: f32,
+) -> bool {
+    native.len() == row.len()
+        && row.iter().zip(native).all(|(cell, native)| {
+            if cell.text.trim().is_empty() {
+                return true;
+            }
+            let (Some(native), Some(borders)) = (native, cell.borders) else {
+                return false;
+            };
+            let width = |side: usize| {
+                borders.source_side_sizes[side].unwrap_or(borders.size_eighths_pt) as f32
+            };
+            let inner_height = height - (width(0) + width(2)) * 1.25;
+            (native.lines.len() > 1 || shares_display_line(native, anchor))
+                && fits_height_twips(native, inner_height)
+                && native.lines.iter().all(|line| {
+                    line.left_x >= native.left + width(1) / 8.0
+                        && line.right_x <= native.right - width(3) / 8.0
+                        && line.runs.iter().all(|run| {
+                            run.text.trim().is_empty()
+                                || (run.style.font_embedded && run.style.embedded_face.is_some())
+                                || (matches!(
+                                    run.style.font_name.as_deref(),
+                                    Some("Helvetica" | "Courier")
+                                ) && untransformed_ascii(run))
+                        })
+                })
+        })
+}
+
+/// 同じ行帯内で、単一行の字面とem高が複数行セルの一つの表示行に対応するか照合する。
+fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
+    let [line] = cell.lines.as_slice() else {
+        return false;
+    };
+    let line_height = structured_line_max_font_size(line);
+    !cell.single_line_runs.is_empty()
+        && cell.top == anchor.top
+        && cell.bottom == anchor.bottom
+        && line.top_y <= cell.top
+        && line.left_x >= cell.left
+        && line.right_x <= cell.right
+        && anchor.lines.iter().any(|other| {
+            (line.top_y - other.top_y).abs() <= 0.25
+                && line_height == structured_line_max_font_size(other)
+        })
+}
+
 /// セル既定の余白と中央寄せを重ねず、原本の各表示行を編集可能な段落にする。
-pub(super) fn table_cell(cell: &Cell) -> Option<TableCell> {
-    if cell.lines.len() < 2 {
+pub(super) fn table_cell(cell: &Cell, row_anchor: Option<&Cell>) -> Option<TableCell> {
+    if cell.lines.is_empty()
+        || (cell.lines.len() < 2
+            && cell.logical_row_right_anchor.is_none()
+            && cell.source_tabs.is_none()
+            && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor)))
+    {
         return None;
     }
-    let capacity = u64::try_from(pdf_points_to_twips(cell.top - cell.bottom)?).ok()?;
-    let mut rounding = cell_line_rounding::Accumulator::default();
+    let spacings = line_spacings(cell)?;
+    positioned_cell(cell, spacings)
+        .or_else(|| tight_cell_spacings(cell).and_then(|spacings| positioned_cell(cell, spacings)))
+}
+
+/// 確認済み行間を使って、セル内の各表示行を編集可能な段落にする。
+fn positioned_cell(
+    cell: &Cell,
+    spacings: impl Iterator<Item = Option<LineSpacing>>,
+) -> Option<TableCell> {
     let mut out = TableCell::new().vertical_align(VAlignType::Top);
     out.property = out
         .property
@@ -409,18 +959,28 @@ pub(super) fn table_cell(cell: &Cell) -> Option<TableCell> {
         .margin_bottom(0, WidthType::Dxa)
         .margin_left(0, WidthType::Dxa)
         .margin_right(0, WidthType::Dxa);
-    let mut previous_bottom = cell.top;
-    let right_anchors = native_numeric_alignment::right_anchors(&cell.lines, cell.left, cell.right);
-    for (index, line) in cell.lines.iter().enumerate() {
-        let before = (previous_bottom - line.top_y).max(0.0);
-        let height = structured_line_max_font_size(line);
-        let (before, line_twips, used) = rounding.line(before, height)?;
-        if used > capacity {
-            return None;
-        }
-        let mut paragraph = paragraph_from_structured_line(line, cell.left, None, None)
-            .line_spacing(native_line_pitch::spacing_twips(line_twips, before, 0)?);
-        if right_anchors[index] {
+    let right_anchors = cell
+        .logical_row_right_anchor
+        .map(|right| vec![right])
+        .unwrap_or_else(|| {
+            native_numeric_alignment::right_anchors(&cell.lines, cell.left, cell.right)
+        });
+    for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
+        let spacing = spacing?;
+        let paragraph = cell
+            .source_tabs
+            .as_ref()
+            .and_then(|tabs| {
+                Some(source_cell_tab_stops::aligned_paragraph(
+                    &line.runs,
+                    tabs.rows.get(index)?,
+                    tabs.alignment,
+                ))
+            })
+            .unwrap_or_else(|| cell_line_paragraph(&line.runs, cell.fitted_source_width));
+        let mut paragraph = position_structured_paragraph(paragraph, line, cell.left, None, None)
+            .line_spacing(spacing);
+        if right_anchors[index] && cell.source_tabs.is_none() {
             let right = pdf_points_to_indent_twips(cell.right - line.right_x)?;
             paragraph =
                 paragraph
@@ -428,9 +988,180 @@ pub(super) fn table_cell(cell: &Cell) -> Option<TableCell> {
                     .indent(Some(0), None, Some(right), None);
         }
         out = out.add_paragraph(paragraph);
-        previous_bottom = line.top_y - height;
     }
     Some(out)
+}
+
+/// 原本セルでも既存の代替字幅を使い、埋め込みfontと確定した字形配置は上書きしない。
+pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
+    let mut run = docx_run_from_structured_run(source);
+    if !source.style.font_embedded
+        && source.style.placement.is_none()
+        && let Some(stretch) = source.style.source_stretch.map(i32::from).or_else(|| {
+            source
+                .style
+                .font_name
+                .as_deref()
+                .and_then(docx_font_stretch_from_pdf_font_name)
+        })
+    {
+        run = run.stretch(stretch);
+    }
+    run
+}
+
+#[cfg(test)]
+mod fallback_width_tests {
+    use super::*;
+    use std::io::{Cursor, Read};
+
+    /// 共通run builderを実際のWord XMLへ通し、幅の重複・上書きを検査する。
+    fn output(embedded: bool, placement: Option<positioned_type1::Placement>) -> String {
+        let source = StructuredTextRun {
+            text: "Owned".into(),
+            style: StructuredTextStyle {
+                font_name: Some("MS-PGothic".into()),
+                font_embedded: embedded,
+                placement,
+                ..StructuredTextStyle::default()
+            },
+        };
+        let bytes = pack_docx_to_bytes(
+            Docx::new().add_paragraph(Paragraph::new().add_run(cell_run(&source))),
+            &[],
+        )
+        .unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut text = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut text)
+            .unwrap();
+        text
+    }
+
+    /// 確認済み埋め込みfontには、代替family用の補正を適用しない。
+    #[test]
+    fn embedded_source_font_does_not_gain_fallback_stretch() {
+        assert!(!output(true, None).contains("<w:w "));
+    }
+
+    /// 明示のglyph幅・字間は代替字幅の92%で上書きしない。
+    #[test]
+    fn verified_glyph_placement_is_not_overwritten() {
+        let xml = output(
+            false,
+            Some(positioned_type1::Placement {
+                stretch: 83,
+                spacing: 7,
+                logical_space: false,
+            }),
+        );
+        assert!(xml.contains("<w:w w:val=\"83\""));
+        assert!(!xml.contains("<w:w w:val=\"92\""));
+        assert!(xml.contains("<w:spacing w:val=\"7\""));
+    }
+}
+
+/// 原本と全文照合したセルの背景色を、Wordセルの最終構築へ渡す。
+pub(super) fn background(cell: &Cell) -> Option<[u8; 3]> {
+    cell.background
+}
+
+/// 容量検査と累積丸めを、段落IDを生成しない遅延iteratorとして実際のbuilderと共有する。
+fn line_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<LineSpacing>> + '_> {
+    let capacity = u64::try_from(pdf_points_to_twips(cell.top - cell.bottom)?).ok()?;
+    Some(line_spacings_with_capacity(cell, capacity))
+}
+
+/// 罫線中心の補正後も原本段落が収まるか、実際の出力と同じ累積丸めで確認する。
+pub(super) fn fits_height_twips(cell: &Cell, height: f32) -> bool {
+    height.is_finite()
+        && height > 0.
+        && height <= i32::MAX as f32
+        && line_spacings_with_capacity(cell, height as u64).all(|spacing| spacing.is_some())
+}
+
+/// セルの原点を保ち、呼出元が確認した容量で行間iteratorを作る。
+fn line_spacings_with_capacity(
+    cell: &Cell,
+    capacity: u64,
+) -> impl Iterator<Item = Option<LineSpacing>> + '_ {
+    line_boxes(cell).map(move |line| {
+        let (before, height, used) = line?;
+        if used > capacity {
+            return None;
+        }
+        native_line_pitch::spacing_twips(height, before, 0)
+    })
+}
+
+/// 行の前余白・高さ・セル上端からの累積末端を丸めて返す。
+fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_ {
+    let mut rounding = cell_line_rounding::Accumulator::default();
+    let mut previous_bottom = cell.top;
+    cell.lines.iter().map(move |line| {
+        let before = (previous_bottom - line.top_y).max(0.0);
+        let height = structured_line_max_font_size(line);
+        let metrics = rounding.line(before, height)?;
+        previous_bottom = line.top_y - height;
+        Some(metrics)
+    })
+}
+
+/// 原本行がセル内にあり、行高の積み重ねが1pt以内であふれる場合だけ先頭余白を詰める。
+fn tight_cell_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<LineSpacing>> + '_> {
+    if cell.lines.len() < 2
+        || !cell.lines.iter().all(|line| {
+            line.top_y <= cell.top
+                && line.top_y - structured_line_max_font_size(line) >= cell.bottom
+                && line.left_x >= cell.left
+                && line.right_x <= cell.right
+        })
+    {
+        return None;
+    }
+    let capacity = u64::try_from(pdf_points_to_twips(cell.top - cell.bottom)?).ok()?;
+    let mut boxes = line_boxes(cell);
+    let (first_before, _, first_bottom) = boxes.next()??;
+    let last_bottom = boxes.try_fold(first_bottom, |_, line| line.map(|(_, _, used)| used))?;
+    let excess = u32::try_from(last_bottom.checked_sub(capacity)?).ok()?;
+    if excess == 0 || excess > 20 || excess > first_before {
+        return None;
+    }
+    Some(line_boxes(cell).enumerate().map(move |(index, line)| {
+        let (before, height, _) = line?;
+        let correction = if index == 0 { excess } else { 0 };
+        native_line_pitch::spacing_twips(height, before - correction, 0)
+    }))
+}
+
+/// 原本の行boxが中央から半emを超えて離れ、上下罫線内に収まる一行の前余白を返す。
+pub(super) fn single_line_vertical_spacing(
+    cell: &Cell,
+    borders: DocxCellBorders,
+) -> Option<LineSpacing> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    if !borders.top || !borders.bottom {
+        return None;
+    }
+    let height = structured_line_max_font_size(line);
+    let gap = cell.top - line.top_y;
+    let capacity = cell.top - cell.bottom;
+    // fontの原本外接枠とWordの行boxには差がある。中央に近い場合は従来の中央揃えを使う。
+    let centered_gap = (capacity - height) * 0.5;
+    if gap < 0. || (centered_gap - gap).abs() <= height * 0.5 {
+        return None;
+    }
+    // 上下の罫線幅は1/8pt。セルの内側から見た半幅ぶんをそれぞれ予約する。
+    let top = borders.source_side_sizes[0].unwrap_or(borders.size_eighths_pt);
+    let bottom = borders.source_side_sizes[2].unwrap_or(borders.size_eighths_pt);
+    let border_twips = ((top + bottom) as u64 * 5).div_ceil(4);
+    let capacity = u64::try_from(pdf_points_to_twips(capacity)?).ok()?;
+    let inner = capacity.checked_sub(border_twips)?;
+    line_spacings_with_capacity(cell, inner).next().flatten()
 }
 
 /// style対応を確認済みの一行だけ、既存段落を作り直さず水平原点の相対量を返す。
@@ -445,9 +1176,79 @@ pub(super) fn single_line_horizontal_indent(cell: &Cell) -> Option<i32> {
     pdf_points_to_indent_twips(line.left_x - cell.left)
 }
 
+/// Wordが罫線中心より内側に確保する左右半幅を引き、原本一行に必要な幅を残す。
+pub(super) fn single_line_fitted_indent(cell: &Cell, model: &DocxTableCellModel) -> Option<i32> {
+    let indent = single_line_horizontal_indent(cell)?;
+    let Some(fitted) = indent_inside_cell_rules(cell, model, indent as usize) else {
+        return Some(indent);
+    };
+    i32::try_from(fitted).ok()
+}
+
+/// 書式と幅が確認済みで、罫線の占める分だけ詰めれば収まる一行を補正する。
+fn indent_inside_cell_rules(
+    cell: &Cell,
+    model: &DocxTableCellModel,
+    indent: usize,
+) -> Option<usize> {
+    let borders = model.borders?;
+    let rule_size = |present, edge: usize| {
+        if present {
+            borders.source_side_sizes[edge].unwrap_or(borders.size_eighths_pt)
+        } else {
+            0
+        }
+    };
+    // 1/8ptをtwipに直し、セル内へ入る左右の半幅を合計する。
+    let rule_twips = ((rule_size(borders.left, 1) + rule_size(borders.right, 3)) * 5).div_ceil(4);
+    if rule_twips == 0 {
+        return None;
+    }
+    let line = cell.lines.first()?;
+    let from = f64::from(line.left_x);
+    let to = f64::from(line.right_x);
+    let text_twips = ((to - from) * 20.).ceil() as usize;
+    let available = model
+        .width_twips?
+        .checked_sub(rule_twips)?
+        .checked_sub(text_twips)?;
+    let excess = indent.checked_sub(available)?;
+    if excess == 0 || excess > rule_twips {
+        return None;
+    }
+    line.runs
+        .iter()
+        .all(|run| {
+            run.text.trim().is_empty()
+                || (run.style.source_bounds.is_some()
+                    && ((run.style.font_embedded && run.style.embedded_face.is_some())
+                        || compatible_ascii_metrics(run, line, cell)))
+        })
+        .then_some(available)
+}
+
 #[cfg(test)]
 #[path = "native_table_merge_tests.rs"]
 mod merged_tests;
+
+/// 同じ原本の全体・部分候補で共通の空白font名を選び直さない。
+#[cfg(test)]
+#[test]
+fn table_inference_selects_the_space_family_once() {
+    let parsed = source_grid_selection_tests::source();
+    SPACE_FAMILY_SELECTIONS.with(|count| count.set(0));
+    let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(SPACE_FAMILY_SELECTIONS.with(std::cell::Cell::get), 1);
+}
+
+#[path = "native_table_logical_rows.rs"]
+mod logical_rows;
+
+/// 原本の罫線を維持し、確認できた本文の反復行だけを編集可能なWord行へ分ける。
+pub(super) fn refine_logical_rows(table: PositionedTable) -> PositionedTable {
+    logical_rows::refine(table)
+}
 
 /// 別々に量子化する横辺・縦辺の端点差は1ptまで、高さは従来の半point以内でgridと照合する。
 fn is_grid_border(graphic: &ParsedGraphicElement, xs: &[i32], ys: &[i32]) -> bool {

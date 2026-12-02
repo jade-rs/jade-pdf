@@ -16,14 +16,17 @@ fn extract(
     });
     let results = extract_text_elements_from_content_stream(
         &target,
+        &mut Default::default(),
         0,
         source,
+        &[],
         names,
         &BTreeMap::new(),
         &BTreeMap::new(),
         &ToUnicodeCMap::default(),
         &BTreeMap::new(),
         &BTreeMap::new(),
+        None,
         |_| Default::default(),
     );
     (target, results)
@@ -142,14 +145,17 @@ fn later_font_code_failure_discards_prior_text_results() {
         let metrics = BTreeMap::from([("F".into(), std::sync::Arc::new(prepared))]);
         let values = extract_text_elements_from_content_stream(
             &target,
+            &mut Default::default(),
             0,
             b"BT /F 12 Tf (x) Tj ET BT (AB) Tj ET",
+            &[],
             &names,
             &BTreeMap::new(),
             &BTreeMap::new(),
             &ToUnicodeCMap::default(),
             &metrics,
             &BTreeMap::new(),
+            None,
             |_| Default::default(),
         );
         assert!(values.is_empty());

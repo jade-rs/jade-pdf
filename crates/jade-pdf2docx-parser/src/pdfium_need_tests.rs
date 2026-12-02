@@ -1,5 +1,6 @@
 //! native抽出要否のheap非確保・旧判定との意味一致を検証する。
 use super::*;
+use crate::parser::parse_pdf_bytes_pure_with_budget;
 use proptest::prelude::*;
 
 use crate::test_allocations as allocations;
@@ -17,6 +18,9 @@ fn parsed(preview: String, texts: Vec<String>) -> ParsedDocument {
     parsed.text_elements = texts
         .into_iter()
         .map(|text| ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
             baseline_y: None,
             page: usize::MAX,
             bounds: crate::ParsedBounds {

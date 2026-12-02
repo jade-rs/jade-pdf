@@ -61,6 +61,114 @@ fn black_stroked_rectangle_preserves_all_four_source_edges() {
     assert!(parsed.graphics.iter().all(|line| line.stroke_width == 0.25));
 }
 
+/// ページResourceの幅を指定しても、直接のwと同じ枠を描いてq/Qで復元する。
+#[test]
+fn inherited_resource_line_width_matches_direct_rectangle_strokes() {
+    let strokes = "20 30 40 10 re S Q 80 30 40 10 re S";
+    let direct = source(&[&format!("q 1.5 w {strokes}")], "<< >>");
+    let resource = source(
+        &[&format!("q /Wide gs {strokes}")],
+        "<< /ExtGState << /Wide << /L#57 1.5 >> >> >>",
+    );
+    let direct = parse_pdf_bytes("direct-frame-width.pdf", &direct).unwrap();
+    let resource = parse_pdf_bytes("resource-frame-width.pdf", &resource).unwrap();
+    assert_eq!(direct.graphics.len(), 8);
+    assert_eq!(resource.graphics, direct.graphics);
+}
+
+/// reで閉じた枠では、line capの設定方法にかかわらず同じ四辺と線幅を得る。
+#[test]
+fn resource_line_cap_keeps_closed_rectangle_strokes() {
+    let direct = source(&["2 J 1.5 w 20 30 40 10 re S"], "<< >>");
+    let resource = source(
+        &["/Stroke gs 20 30 40 10 re S"],
+        "<< /ExtGState << /Stroke << /LC 2 /LW 1.5 >> >> >>",
+    );
+    let direct = parse_pdf_bytes("direct-frame-cap.pdf", &direct).unwrap();
+    let resource = parse_pdf_bytes("resource-frame-cap.pdf", &resource).unwrap();
+    assert_eq!(direct.graphics.len(), 4);
+    assert_eq!(resource.graphics, direct.graphics);
+}
+
+/// 線幅の不正値・重複、および透明な描画からはWordの枠線を作らない。
+#[test]
+fn malformed_or_transparent_width_states_do_not_produce_rectangle_rules() {
+    for entries in ["/LW -1", "/LW true", "/LW 1 /L#57 2", "/LW 1.5 /CA 0"] {
+        let resources = format!("<< /ExtGState << /Wide << {entries} >> >> >>");
+        let pdf = source(&["/Wide gs 20 30 40 10 re S"], &resources);
+        let parsed = parse_pdf_bytes("unknown-frame-width.pdf", &pdf).unwrap();
+        assert!(parsed.graphics.is_empty(), "{entries}");
+    }
+}
+
+/// m/lで組んだ枠は、明示・暗黙の閉鎖とstrokeの組合せを四辺へ戻す。
+#[test]
+fn stroked_line_paths_preserve_the_closing_edge() {
+    let frame = "1 g .75 w 20 30 m 60 30 l 60 40 l 20 40 l";
+    let all = vec![
+        [20, 30, 20, 40],
+        [20, 30, 60, 30],
+        [20, 40, 60, 40],
+        [60, 30, 60, 40],
+    ];
+    for paint in ["h S", "s", "h B", "h B*", "b", "b*"] {
+        let content = format!("{frame} {paint}");
+        let parsed =
+            parse_pdf_bytes("owned-closed-rules.pdf", &source(&[&content], "<< >>")).unwrap();
+        assert_eq!(edges(&parsed), all, "{paint}");
+        assert!(parsed.graphics.iter().all(|line| line.stroke_width == 0.75));
+    }
+    for paint in ["S", "B", "B*"] {
+        let content = format!("{frame} {paint}");
+        let parsed =
+            parse_pdf_bytes("owned-open-rules.pdf", &source(&[&content], "<< >>")).unwrap();
+        assert_eq!(edges(&parsed), all[1..], "{paint}");
+    }
+}
+
+/// 閉じた後は始点から次の辺を伸ばし、別サブパスや取消pathとは接続しない。
+#[test]
+fn closure_keeps_the_correct_current_point_and_path_lifetime() {
+    let content = "20 30 m 60 30 l 60 40 l 20 40 l h h 20 20 l
+                   80 80 m 90 80 l 90 90 l s 100 100 m 110 100 l h n
+                   120 120 m 130 120 l S";
+    let parsed = parse_pdf_bytes("owned-subpaths.pdf", &source(&[content], "<< >>")).unwrap();
+    assert_eq!(
+        edges(&parsed),
+        vec![
+            [20, 20, 20, 40],
+            [20, 30, 60, 30],
+            [20, 40, 60, 40],
+            [60, 30, 60, 40],
+            [80, 80, 90, 80],
+            [90, 80, 90, 90],
+            [120, 120, 130, 120],
+        ]
+    );
+}
+
+/// 線幅には描画時の座標変換を使い、保存済みpathの点を再変換しない。
+#[test]
+fn line_path_width_uses_the_normal_scale_at_paint_time() {
+    let content = "3 w q 2 0 0 3 10 20 cm 0.75 w
+        20 30 m 60 30 l S 20 30 m 20 40 l S 20 50 m 60 50 l Q S";
+    let parsed = parse_pdf_bytes("owned-line-ctm.pdf", &source(&[content], "<< >>")).unwrap();
+    assert_eq!(
+        edges(&parsed),
+        vec![[50, 110, 50, 140], [50, 110, 130, 110], [50, 170, 130, 170]]
+    );
+    for line in parsed.graphics {
+        let width = if line.bounds.x0 == line.bounds.x1 {
+            1.5
+        } else if line.bounds.y0 == 110. {
+            2.25
+        } else {
+            3.
+        };
+        assert_eq!(line.stroke_width, width, "{line:?}");
+    }
+}
+
 /// 別ContentsにあるSでも、前のCTM・q保存と構築済みpathを引き継ぐ。
 #[test]
 fn rectangle_path_and_state_cross_contents_boundaries() {
