@@ -15,6 +15,8 @@ const COLUMN_GAP_RATIO: f32 = 1.5;
 /// 組み直す範囲の縦の字の列の数と字数の下限。
 const MIN_COLUMNS: usize = 3;
 const MIN_CHARS: usize = 20;
+/// 組み直した範囲の区切りを置く、範囲の端からの間隔（pt）。
+const BLOCK_MARGIN_PT: f32 = 1.0;
 /// 範囲の中にあれば組み直さない、横の字の文字片の字数。
 const HORIZONTAL_CHARS: usize = 3;
 
@@ -33,6 +35,20 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
     for page in pages {
         for block in blocks(parsed, page) {
             transpose_block(parsed, &block);
+            // 組み直した範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
+            for x in [block.bounds.x0 - BLOCK_MARGIN_PT, block.bounds.x1 + BLOCK_MARGIN_PT] {
+                parsed.graphics.push(ParsedGraphicElement {
+                    page,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        y0: block.bounds.y0,
+                        x1: x,
+                        y1: block.bounds.y1,
+                    },
+                    stroke_width: 0.5,
+                    dashed: true,
+                });
+            }
         }
     }
 }

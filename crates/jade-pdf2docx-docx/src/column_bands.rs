@@ -129,8 +129,9 @@ pub(super) fn partial_band_rules(
         .filter(|graphic| graphic.page == page)
         .map(|graphic| normalized_bounds(graphic.bounds))
         .filter(is_vertical_line)
-        .chain(frame_gutters(parsed, page, height))
         .filter(|bounds| bounds.y1 - bounds.y0 >= MIN_PARTIAL_RULE_HEIGHT_RATIO * height)
+        // 枠の間の溝と区切りの点線は、枠一つ分の高さでも区切り。
+        .chain(frame_gutters(parsed, page, height))
         .filter(|bounds| {
             bounds.x0 > EDGE_MARGIN_RATIO * width && bounds.x0 < (1.0 - EDGE_MARGIN_RATIO) * width
         })
