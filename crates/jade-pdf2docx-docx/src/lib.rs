@@ -878,7 +878,11 @@ fn drop_rule_glyphs(parsed: &mut ParsedDocument) {
         }
         let bounds = normalized_bounds(text.bounds);
         let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
-        let line_like = (height <= 1.5 && width >= 3.0) || (width <= 1.5 && height >= 3.0);
+        // 引き伸ばした括弧の線（厚さ 2pt 前後で長さが厚さの何倍もある字）も線とみなす。
+        let thin = |thickness: f32, length: f32| {
+            (thickness <= 1.5 && length >= 3.0) || (thickness <= 2.5 && length >= 8.0 * thickness)
+        };
+        let line_like = thin(height, width) || thin(width, height);
         // 同じ字を 3 つ以上つないだだけの文字片も、罫線を字で組んだものとみなす。
         let mut chars = body.chars();
         let first = chars.next();
@@ -923,7 +927,29 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{E68C}', "㎠"),
     ('\u{E467}', "辻"),
     ('\u{E469}', "鄭"),
+    // kanpo-parser が字形（CFF）で確かめた引用符。
+    ('\u{E20A}', "“"),
+    ('\u{E209}', "”"),
+    // 2 桁の括弧付き番号を左右の半分の字で組んだもの（kanpo-parser が確かめた半分）。
+    ('\u{EAC1}', "（１"),
+    ('\u{EAC2}', "（２"),
+    // 2 行にわたる大きな括弧の四隅（左上・左下・右上・右下）。2 行の本文を 1 組の括弧で囲む。
+    ('\u{EAED}', "（"),
+    ('\u{EAEE}', ""),
+    ('\u{EAEF}', ""),
+    ('\u{EAF0}', "）"),
+    // 何行にもわたって引き伸ばした括弧の線の部品（厚さ 2pt 前後の平たい字だけで現れる）。
+    ('\u{E7A0}', ""),
+    ('\u{E7A1}', ""),
+    ('\u{E7A2}', ""),
+    ('\u{E7A3}', ""),
+    ('\u{EB27}', ""),
+    ('\u{EB2C}', ""),
 ];
+
+/// 2 桁の括弧付き番号の右の半分（「１）」〜「９）」「０）」）が並ぶ私用領域の先頭と個数。
+/// kanpo-parser が１・２・６〜９・０を確かめ、その間も連番で並ぶ。
+const DYNAFONT_ORDINAL_RIGHT_HALVES: (u32, u32) = (0xEACB, 10);
 
 /// 連番で並ぶ DynaFont の項目記号（先頭の私用領域の符号位置, 対応する Unicode の先頭, 個数）。
 ///
@@ -944,6 +970,11 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
         return Some((*value).to_string());
     }
     let code = ch as u32;
+    let (right_start, right_count) = DYNAFONT_ORDINAL_RIGHT_HALVES;
+    if (right_start..right_start + right_count).contains(&code) {
+        let digit = (code - right_start + 1) % 10;
+        return char::from_u32('０' as u32 + digit).map(|digit| format!("{digit}）"));
+    }
     if let Some((start, roman, _)) = DYNAFONT_PARENTHESIZED_ROMAN_RUNS
         .iter()
         .find(|(start, _, count)| (*start..*start + *count).contains(&code))
@@ -994,7 +1025,8 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
                 .collect();
             return !text.text.trim().is_empty();
         }
-        if font.contains("DFHS") {
+        // 官報の DynaFont（DFHS）とモリサワ系（MF）の本文用フォント。
+        if font.contains("DFHS") || font.contains("MF") {
             let mut mapped = String::with_capacity(text.text.len());
             for ch in text.text.chars() {
                 match dynafont_private_use_glyph(ch) {
@@ -1003,6 +1035,7 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
                 }
             }
             text.text = mapped;
+            return !text.text.trim().is_empty();
         }
         true
     });
@@ -8914,6 +8947,16 @@ mod tests {
                 text("ABCDEF+DFHSMinchoRPro6N-W3", "\u{E7B4}\u{E7D2}"),
                 text("ABCDEF+MFHSLine-W3", "\u{E007}\u{E007}"),
                 text("Other", "\u{E88B}"),
+                text("ABCDEF+MFRoman", "\u{E20A}Due to reasons\u{E209}"),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "\u{EAC1}\u{EACB}\u{EAC2}\u{EAD4}",
+                ),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "\u{EAED}社員退職給付引当\u{EAEF}",
+                ),
+                text("ABCDEF+DFHSMinchoRPro6N-W3", "\u{EAEE}金\u{EAF0}"),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -8926,7 +8969,19 @@ mod tests {
             .iter()
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(texts, vec!["号外第165号", "△12", "⑶②", "\u{E88B}"]);
+        assert_eq!(
+            texts,
+            vec![
+                "号外第165号",
+                "△12",
+                "⑶②",
+                "\u{E88B}",
+                "“Due to reasons”",
+                "（１１）（２０）",
+                "（社員退職給付引当",
+                "金）",
+            ]
+        );
     }
 
     /// 罫線用フォントの細長い私用領域の字は除き、点のような字は文字のまま残す。
