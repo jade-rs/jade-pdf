@@ -1,0 +1,217 @@
+//! 縦罫線をまたいで 1 要素にまとまった PDF 文字片を、罫線ごとの断片へ分ける。
+
+use jade_pdf2docx_parser::ParsedBounds;
+
+/// セルへ割り当てた 1 つの文字断片。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CellFragment {
+    /// 断片の外接矩形（PDF 座標、y 上向き）。
+    pub(crate) bounds: ParsedBounds,
+    /// 抽出した文字列。前後の空白は語間の手がかりとして保持する。
+    pub(crate) text: String,
+    /// 断片の font size（pt）。0 以下の場合は矩形の高さで代用する。
+    pub(crate) font_size: f32,
+}
+
+impl CellFragment {
+    /// 行判定・空白判定に使う実効的な文字サイズ。
+    fn size(&self) -> f32 {
+        let height = (self.bounds.y1 - self.bounds.y0).abs();
+        if self.font_size.is_finite() && self.font_size > 0.0 {
+            self.font_size
+        } else {
+            height.max(1.0)
+        }
+    }
+}
+
+/// 和文の文字（かな・漢字・全角記号）か判定する。
+fn is_cjk(ch: char) -> bool {
+    matches!(ch as u32,
+        0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFFEF)
+}
+
+/// 列境界をまたぐ 1 つのテキスト要素を、境界ごとの断片へ分ける。
+///
+/// 文字ごとの位置は分からないため、全角を 1、半角を 0.55 とした字幅の比で推定する。
+/// 空白があれば境界に最も近い空白で分け（推定がずれても語の途中で切らない）、
+/// 空白がなければ推定位置で分ける。
+pub(crate) fn split_across_boundaries(
+    fragment: &CellFragment,
+    boundaries: &[f32],
+) -> Vec<CellFragment> {
+    let bounds = fragment.bounds;
+    let inside = boundaries
+        .iter()
+        .copied()
+        .filter(|boundary| *boundary > bounds.x0 + 1.0 && *boundary < bounds.x1 - 1.0)
+        .collect::<Vec<_>>();
+    let chars = fragment.text.chars().collect::<Vec<_>>();
+    if inside.is_empty() || chars.len() < 2 {
+        return vec![fragment.clone()];
+    }
+    // 字は公称幅（全角 1 em、半角 0.55 em）とし、矩形の残りの幅を空白へ配分する。
+    // 空白がない、または字の公称幅の合計が矩形より広い場合は比例配分にする。
+    let em = fragment.size();
+    let nominal = chars
+        .iter()
+        .map(|ch| {
+            if ch.is_whitespace() {
+                0.0
+            } else if is_cjk(*ch) {
+                em
+            } else {
+                0.55 * em
+            }
+        })
+        .collect::<Vec<f32>>();
+    let span = bounds.x1 - bounds.x0;
+    let glyphs = nominal.iter().sum::<f32>();
+    let spaces = chars.iter().filter(|ch| ch.is_whitespace()).count();
+    let widths = if spaces > 0 && glyphs < span {
+        let extra = (span - glyphs) / spaces as f32;
+        chars
+            .iter()
+            .zip(&nominal)
+            .map(|(ch, width)| if ch.is_whitespace() { extra } else { *width })
+            .collect::<Vec<_>>()
+    } else {
+        let total = nominal.iter().sum::<f32>().max(f32::EPSILON);
+        nominal
+            .iter()
+            .zip(&chars)
+            .map(|(width, ch)| {
+                let width = if ch.is_whitespace() { 0.4 * em } else { *width };
+                width * span / total
+            })
+            .collect::<Vec<_>>()
+    };
+    // edges[i] は i 文字目の左端の推定 x。
+    let mut edges = Vec::with_capacity(chars.len() + 1);
+    let mut x = bounds.x0;
+    for width in &widths {
+        edges.push(x);
+        x += width;
+    }
+    edges.push(bounds.x1);
+    let mut cuts = Vec::new();
+    for boundary in inside {
+        let space = (0..chars.len())
+            .filter(|index| chars[*index].is_whitespace())
+            .map(|index| {
+                (
+                    index,
+                    ((edges[index] + edges[index + 1]) / 2.0 - boundary).abs(),
+                )
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(index, _)| index);
+        // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
+        // （罫線にわずかにかかっただけの数字などは分けない）。
+        if space.is_none() && (boundary - bounds.x0 < 0.9 * em || bounds.x1 - boundary < 0.9 * em) {
+            continue;
+        }
+        let cut = space.unwrap_or_else(|| {
+            (1..chars.len())
+                .min_by(|a, b| {
+                    (edges[*a] - boundary)
+                        .abs()
+                        .total_cmp(&(edges[*b] - boundary).abs())
+                })
+                .unwrap_or(1)
+        });
+        if !cuts.iter().any(|(existing, _)| *existing == cut) {
+            cuts.push((cut, boundary));
+        }
+    }
+    cuts.sort_by_key(|(cut, _)| *cut);
+    let mut pieces = Vec::new();
+    let mut start = 0usize;
+    let mut left_limit = f32::NEG_INFINITY;
+    for (cut, right_limit) in cuts
+        .into_iter()
+        .chain(std::iter::once((chars.len(), f32::INFINITY)))
+    {
+        let text = chars[start..cut].iter().collect::<String>();
+        if !text.trim().is_empty() {
+            let first = start
+                + chars[start..cut]
+                    .iter()
+                    .take_while(|ch| ch.is_whitespace())
+                    .count();
+            let last = cut
+                - chars[start..cut]
+                    .iter()
+                    .rev()
+                    .take_while(|ch| ch.is_whitespace())
+                    .count();
+            // 推定位置がずれても、分けた境界の間（同じ列）に収める。
+            let x0 = edges[first].clamp(left_limit, right_limit);
+            let x1 = edges[last].clamp(left_limit, right_limit);
+            let (x0, x1) = if x1 - x0 < 0.5 {
+                let left = left_limit.max(bounds.x0);
+                let right = right_limit.min(bounds.x1);
+                (left, right)
+            } else {
+                (x0, x1)
+            };
+            pieces.push(CellFragment {
+                bounds: ParsedBounds {
+                    x0,
+                    y0: bounds.y0,
+                    x1,
+                    y1: bounds.y1,
+                },
+                text: text.trim().to_string(),
+                font_size: fragment.font_size,
+            });
+        }
+        start = cut;
+        left_limit = right_limit;
+    }
+    pieces
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 空白で区切られた複数列の文字列を、各列境界の近くの空白で分ける。
+    #[test]
+    fn splits_text_crossing_column_rules_at_spaces() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 91.0,
+                y0: 0.0,
+                x1: 251.0,
+                y1: 8.0,
+            },
+            text: "１ 小学校費 教職員数 普通態容補正".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[87.0, 155.0, 199.0, 419.0]);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["１ 小学校費", "教職員数", "普通態容補正"]);
+        let center = (pieces[1].bounds.x0 + pieces[1].bounds.x1) / 2.0;
+        assert!(center > 155.0 && center < 199.0, "{:?}", pieces[1].bounds);
+    }
+
+    /// 境界をまたがない要素はそのまま返す。
+    #[test]
+    fn keeps_fragment_inside_one_column() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 10.0,
+                y0: 0.0,
+                x1: 50.0,
+                y1: 8.0,
+            },
+            text: "inside".into(),
+            font_size: 8.0,
+        };
+        assert_eq!(split_across_boundaries(&fragment, &[0.0, 60.0]).len(), 1);
+    }
+}

@@ -20,8 +20,8 @@ use crate::{
     image_filter::ImageFilter,
     limits::{ParseLimits, check_limit},
     model::{
-        ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
-        ParsedImageElement, ParsedPage, ParsedTextElement, PdfVersion,
+        ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedFillElement,
+        ParsedGraphicElement, ParsedImageElement, ParsedPage, ParsedTextElement, PdfVersion,
     },
     object_bytes::ObjectBytes,
     text::{
@@ -501,6 +501,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
             body_rules,
             label_grids,
         },
+        mut fills,
     ) = extract_graphics_and_diagonals_with_resources(
         decode_budget,
         &bytes,
@@ -545,6 +546,8 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &mut quality,
     );
     decode_budget.check()?;
+    fills
+        .retain_mut(|fill| normalize_bounds_for_page(fill.page, &mut fill.bounds, &page_viewports));
     let mut spacing = normalize_elements_to_page_viewports(
         decode_budget,
         &page_viewports,
@@ -585,6 +588,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         page_count,
         pages,
         graphics,
+        fills,
         source_diagonals,
         text_elements,
         image_elements,
@@ -754,6 +758,10 @@ fn parse_page_viewports(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<Parse
     }
     viewports
 }
+
+#[cfg(test)]
+#[path = "blank_png_tests.rs"]
+mod blank_png_tests;
 
 #[cfg(test)]
 #[path = "legacy_page_geometry_tests.rs"]
@@ -1083,28 +1091,30 @@ fn extract_graphics_and_diagonals_with_resources(
     Vec<ParsedGraphicElement>,
     Vec<crate::ParsedSourceDiagonal>,
     source_chart_vectors::Collection,
+    Vec<ParsedFillElement>,
 ) {
     let stroke_definition = std::cell::OnceCell::new();
     let rule_objects = std::cell::OnceCell::new();
     let rule_resources = std::cell::OnceCell::new();
     let mut rule_resolver = None;
     let mut segments = Vec::new();
+    let mut fills = Vec::new();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
-            return (Vec::new(), Vec::new(), Default::default());
+            return (Vec::new(), Vec::new(), Default::default(), Vec::new());
         }
         extract_flate_streams(decode_budget, bytes)
     } else {
         streams
     };
     if stroked_rectangles::append(decode_budget, bytes, &streams, &mut segments).is_none() {
-        return (Vec::new(), Vec::new(), Default::default());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let mut diagonals = Vec::new();
     if source_diagonals::append(decode_budget, resource_source, &streams, &mut diagonals).is_none()
     {
-        return (Vec::new(), Vec::new(), Default::default());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let mut proof_page = None;
     let mut proof = None;
@@ -1128,6 +1138,7 @@ fn extract_graphics_and_diagonals_with_resources(
             *page,
             stream,
             &mut segments,
+            &mut fills,
             &mut confirmed_white,
             || {
                 *stroke_definition
@@ -1172,15 +1183,15 @@ fn extract_graphics_and_diagonals_with_resources(
         )
         .is_none()
         {
-            return (Vec::new(), Vec::new(), Default::default());
+            return (Vec::new(), Vec::new(), Default::default(), Vec::new());
         }
         offset = match offset.checked_add(stream.len()) {
             Some(offset) => offset,
-            None => return (Vec::new(), Vec::new(), Default::default()),
+            None => return (Vec::new(), Vec::new(), Default::default(), Vec::new()),
         };
     }
     if decode_budget.is_stopped() {
-        return (Vec::new(), Vec::new(), Default::default());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let graphics = merge_axis_aligned_segments(segments);
     let vectors = if decode_budget.capture_character_spacing {
@@ -1195,7 +1206,7 @@ fn extract_graphics_and_diagonals_with_resources(
     } else {
         Default::default()
     };
-    (graphics, diagonals, vectors)
+    (graphics, diagonals, vectors, fills)
 }
 
 /// PDFの座標付き本文を抽出し、空のページFont対応も全体fallbackより優先する。
@@ -2016,6 +2027,22 @@ fn pdf_points_to_display_px(points: f32) -> Option<u32> {
         return None;
     }
     Some((points * 96.0 / 72.0).round() as u32)
+}
+
+/// parser が出力した PNG が、白（または完全透明）だけで塗られた画像か判定する。
+///
+/// 解読できない PNG や上限を超える画像は `false`（内容あり）として扱う。
+pub fn png_is_blank_white(png: &[u8]) -> bool {
+    let budget = DecodeBudget::new(&ParseLimits::default());
+    let Some(image) = decode_filter0_png_to_rgba(&budget, png) else {
+        return false;
+    };
+    image.width > 0
+        && image.height > 0
+        && image
+            .rgba
+            .chunks_exact(4)
+            .all(|pixel| pixel[3] == 0 || pixel[..3].iter().all(|channel| *channel >= 250))
 }
 
 /// RGBA8 の PNG pixel buffer。

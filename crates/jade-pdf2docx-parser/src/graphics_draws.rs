@@ -1,8 +1,8 @@
 //! 罫線本文を借用byteで走査し、作業・結果配列の全容量を予約する。
 use super::{
-    DecodeBudget, ParsedBounds, ParsedGraphicElement, concat_matrix, is_axis_aligned,
-    normalized_bounds, thin_path_segments_to_line, thin_rect_to_line, transform_point,
-    transform_rect_bounds,
+    DecodeBudget, ParsedBounds, ParsedFillElement, ParsedGraphicElement, concat_matrix,
+    is_axis_aligned, normalized_bounds, thin_path_segments_to_line, thin_rect_to_line,
+    transform_point, transform_rect_bounds,
 };
 use crate::syntax::{Lexer, Token};
 use crate::{metadata, page_attributes::number_value, resource_resolver::ResourceResolver};
@@ -18,6 +18,8 @@ struct State {
     dashed: bool,
     /// Device色で確認した非strokeの白。未知の色命令で解除する。
     white_fill: bool,
+    /// 現在の塗り色（RGB）。
+    fill: [u8; 3],
 }
 
 /// q保存の全slotを検査するための実際の状態容量。
@@ -32,6 +34,7 @@ impl Default for State {
             width: 1.0,
             dashed: false,
             white_fill: false,
+            fill: [0, 0, 0],
         }
     }
 }
@@ -66,6 +69,56 @@ fn close_subpath(
         *point = start;
     }
     Some(())
+}
+
+/// 塗り色の演算子の成分から RGB を求める（成分の数が合わない場合は `None`）。
+fn fill_color(word: &[u8], args: &[f32]) -> Option<[u8; 3]> {
+    let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
+    let components = match word {
+        b"g" => 1,
+        b"rg" => 3,
+        b"k" => 4,
+        _ => args.len(),
+    };
+    let values = args.get(args.len().checked_sub(components)?..)?;
+    match values {
+        [gray] => Some([byte(*gray); 3]),
+        [r, g, b] => Some([byte(*r), byte(*g), byte(*b)]),
+        [c, m, y, k] => Some([
+            byte((1.0 - c) * (1.0 - k)),
+            byte((1.0 - m) * (1.0 - k)),
+            byte((1.0 - y) * (1.0 - k)),
+        ]),
+        _ => None,
+    }
+}
+
+/// 白以外で塗った面積のある矩形を塗りつぶし要素として追記する。
+fn emit_fill(
+    budget: &DecodeBudget,
+    fills: &mut Vec<ParsedFillElement>,
+    page: usize,
+    [x, y, w, h]: [f32; 4],
+    color: [u8; 3],
+) -> Option<()> {
+    let near_white = color.iter().all(|channel| *channel >= 250);
+    if near_white || w.abs() < 2.0 || h.abs() < 2.0 || ![x, y, w, h].iter().all(|v| v.is_finite()) {
+        return Some(());
+    }
+    push(
+        budget,
+        fills,
+        ParsedFillElement {
+            page,
+            bounds: ParsedBounds {
+                x0: x.min(x + w),
+                y0: y.min(y + h),
+                x1: x.max(x + w),
+                y1: y.max(y + h),
+            },
+            color: format!("{:02X}{:02X}{:02X}", color[0], color[1], color[2]),
+        },
+    )
 }
 
 /// 有限座標だけを結果へ保存し、全slotを確保前に予約する。
@@ -251,6 +304,7 @@ pub(super) fn append(
         page,
         content,
         output,
+        &mut Vec::new(),
         |_| false,
         || false,
         |_, _| None,
@@ -258,11 +312,13 @@ pub(super) fn append(
 }
 
 /// 白の描画候補だけで所属ページの合成・色変換を遅延検証する。
+#[allow(clippy::too_many_arguments)]
 pub(super) fn append_filtered(
     budget: &DecodeBudget,
     page: usize,
     content: &[u8],
     output: &mut Vec<ParsedGraphicElement>,
+    fills: &mut Vec<ParsedFillElement>,
     mut confirmed_white: impl FnMut(usize) -> bool,
     mut may_define_stroke: impl FnMut() -> bool,
     mut resolve_stroke: impl FnMut(usize, &[u8]) -> Option<StrokeUpdate>,
@@ -342,6 +398,12 @@ pub(super) fn append_filtered(
             b"k" => state.white_fill = args.len() == 4 && args.iter().all(|v| *v <= 0.0),
             b"cs" | b"sc" | b"scn" => state.white_fill = false,
             _ => {}
+        }
+        // 塗り色。色空間名は見ず、成分の数でグレー・RGB・CMYK を判別する。
+        if matches!(word, b"g" | b"rg" | b"k" | b"sc" | b"scn")
+            && let Some(color) = fill_color(word, args)
+        {
+            state.fill = color;
         }
         match word {
             b"m" | b"l" if count >= 2 => {
@@ -438,6 +500,11 @@ pub(super) fn append_filtered(
                     if matches!(word, b"s" | b"b" | b"b*") {
                         close_subpath(budget, &mut segments, &mut point, start)?;
                     }
+                    if matches!(word, b"B" | b"B*" | b"b" | b"b*") {
+                        for rect in &rectangles {
+                            emit_fill(budget, fills, page, *rect, state.fill)?;
+                        }
+                    }
                     if !segments.is_empty() {
                         let (horizontal, vertical) = super::stroked_rectangles::axis_stroke_widths(
                             state.width,
@@ -469,15 +536,20 @@ pub(super) fn append_filtered(
                 start = None;
                 curved = false;
             }
-            b"f" | b"f*" => {
+            b"f" | b"f*" | b"F" => {
                 for [x, y, w, h] in rectangles.drain(..) {
-                    if !curved && let Some((bounds, width)) = thin_rect_to_line(x, y, w, h) {
+                    if curved {
+                        continue;
+                    }
+                    if let Some((bounds, width)) = thin_rect_to_line(x, y, w, h) {
                         if !(state.white_fill && confirmed_white(lexer.cursor)) {
                             emit(budget, output, page, bounds, width, false)?;
                         }
                         if budget.is_stopped() {
                             return None;
                         }
+                    } else {
+                        emit_fill(budget, fills, page, [x, y, w, h], state.fill)?;
                     }
                 }
                 if !curved && let Some((bounds, width)) = thin_path_segments_to_line(&segments) {
@@ -493,7 +565,7 @@ pub(super) fn append_filtered(
                 start = None;
                 curved = false;
             }
-            b"n" | b"F" => {
+            b"n" => {
                 segments.clear();
                 rectangles.clear();
                 point = None;
@@ -510,3 +582,7 @@ pub(super) fn append_filtered(
     }
     Some(())
 }
+
+#[cfg(test)]
+#[path = "graphics_draws_tests.rs"]
+mod tests;

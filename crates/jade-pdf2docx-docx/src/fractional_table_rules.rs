@@ -220,6 +220,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             quality: Default::default(),
+            fills: Vec::new(),
         };
         let view = table_rule_topology::page(&parsed, 0);
         let table = infer_positioned_table_from_graphics(&parsed, 0, &view).unwrap();

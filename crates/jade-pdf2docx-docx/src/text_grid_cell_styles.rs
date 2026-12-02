@@ -306,6 +306,7 @@ mod tests {
                     },
                 })
                 .collect(),
+            fills: Vec::new(),
         }
     }
 

@@ -22,6 +22,8 @@ pub struct ParsedDocument {
     pub pages: Vec<ParsedPage>,
     /// PDF content stream から抽出した線分 graphics。
     pub graphics: Vec<ParsedGraphicElement>,
+    /// PDF content stream から抽出した、白以外で塗りつぶした矩形（表セルの網掛けなど）。
+    pub fills: Vec<ParsedFillElement>,
     /// 軸平行graphicsと分けて保持する、確認済みの不透明な黒い実線の対角線。
     pub source_diagonals: Vec<ParsedSourceDiagonal>,
     /// PDF content stream から抽出した座標付きテキスト。
@@ -54,6 +56,17 @@ pub struct ParsedPage {
     pub height: f32,
     /// ページ回転角度。
     pub rotation: i32,
+}
+
+/// PDF content stream から抽出した塗りつぶし矩形を表す。
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParsedFillElement {
+    /// 対象ページ番号。
+    pub page: usize,
+    /// 塗りつぶした矩形。
+    pub bounds: ParsedBounds,
+    /// 塗り色の RGB hex（例: `D9D9D9`）。
+    pub color: String,
 }
 
 /// PDF content stream から抽出した線分 graphics を表す。

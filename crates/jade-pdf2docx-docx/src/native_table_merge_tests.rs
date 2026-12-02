@@ -74,6 +74,7 @@ fn source() -> (
         }],
         text_elements: texts,
         graphics: Vec::new(),
+        fills: Vec::new(),
         image_elements: Vec::new(),
         embedded_fonts: Vec::new(),
         text_preview: String::new(),

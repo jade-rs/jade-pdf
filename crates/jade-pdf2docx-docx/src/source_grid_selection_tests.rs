@@ -142,6 +142,7 @@ pub(super) fn source() -> ParsedDocument {
         embedded_fonts: vec![owned_font()],
         text_preview: String::new(),
         quality: Default::default(),
+        fills: Vec::new(),
     }
 }
 

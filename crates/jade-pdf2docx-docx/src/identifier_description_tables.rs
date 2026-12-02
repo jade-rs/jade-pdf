@@ -224,6 +224,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             text_elements: Vec::new(),
+            fills: Vec::new(),
         };
         for index in 0..6 {
             let y = 700.0 - index as f32 * 14.0;
