@@ -212,6 +212,12 @@ PDF由来の太字・通常体と表の先頭行の改ページについては�
 
 明示ToUnicodeと元の字形・字幅が一致するsymbolic Mac fontの再利用は、[条件と検証範囲](docs/verified_symbolic_mac_fonts.md)を参照してください。
 
+未使用字形の輪郭が省かれたWinAnsi TrueType subsetも、宣言された文字と実際に使う文字の両方を確認できる場合は、元のfont bytesを再利用します。孤立した単一ページの確認済み表では、原本の小数座標から罫線原点を保ちます。[適用条件と原本比較](docs/verified_source_subset_fonts.md)に、W3C表の125項目中92→123、官報の日本語書体・縦位置・改ページなどの未達を記録しています。
+
+明示基線とTrueTypeの字形を確認できる孤立した一ページの一行セル表では、字形・字幅を維持した生成faceで縦metricsをそろえ、元の基線から段落を配置します。[原本セルの基線と検証範囲](docs/verified_source_cell_baselines.md)では、同じW3C表を元の125項目中124まで改善し、既存772結果の出力バイトを維持しています。
+
+正式なPDF構造木の先頭TH行と復元セルの文字・位置が一致する場合は、Wordの見出し行へ対応させます。[原本タグの見出し対応](docs/source_tagged_table_headers.md)では、同じW3C表が元の125項目を全て満たし、既存772結果は親と一致しました。公開Rust IRには`source_table_header_rows`を追加しています。日本語・数式・長文・改ページの残件と、今回の出力のMicrosoft Word表示の検証は残ります。
+
 確認済みの二次元gridで、罫線中心の行間へ薄罫線の余白を重ねない修正と、その検証状況は[原本の行間](docs/verified_source_grid_heights.md)を参照してください。
 
 部分clip付きの短い文字objectが多いnative解析では、一意な所属の共有索引で既定のmetadata予算内の処理を改善しています。曖昧な所属の扱いと検証範囲は、[native clipの文字索引](docs/native_clip_workspace.md)を参照してください。

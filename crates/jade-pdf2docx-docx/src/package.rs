@@ -9,13 +9,18 @@ mod font_usage;
 mod source_font_names;
 
 /// bytesとファイルで同じXML処理を通し、位置指定をfont幅補正の後・ページ縮小の前に確定する。
-fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertError> {
+fn prepare_package(
+    prepared: PreparedDocx,
+) -> Result<(docx_rs::XMLDocx, Option<Vec<ParsedEmbeddedFont>>), ConvertError> {
     let PreparedDocx {
         chart_drawings,
         docx,
         column_frames,
+        source_fonts,
+        header_rows,
     } = prepared;
     let mut package = crate::section_chrome_package::build(docx)?;
+    crate::tagged_table_headers::apply(&mut package.document, &header_rows)?;
     crate::column_frame::apply(&mut package.document, &column_frames)?;
     crate::layout_space::preserve_advance(&mut package)?;
     crate::inline_baseline::apply(&mut package)?;
@@ -24,7 +29,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::source_chart_package::apply(&mut package.document, chart_drawings)?;
     crate::word_page_fit::fit(&mut package)?;
     preserve_source_script_spacing(&mut package.styles)?;
-    Ok(package)
+    Ok((package, source_fonts))
 }
 
 /// PDFの字位置から復元した行に、Wordの和文と欧文・数字の自動字間を加えない。
@@ -46,7 +51,8 @@ pub(super) fn pack_docx_to_bytes(
     docx: impl Into<PreparedDocx>,
     embedded_fonts: &[ParsedEmbeddedFont],
 ) -> Result<Vec<u8>, ConvertError> {
-    let mut package = prepare_package(docx.into())?;
+    let (package, source_fonts) = prepare_package(docx.into())?;
+    let embedded_fonts = source_fonts.as_deref().unwrap_or(embedded_fonts);
     // Stored ZIPの主要payloadを先に予約し、巨大画像でのVec倍増時の同時保持を避ける。
     // その他のXMLやZIP header用に余裕を持たせ、必要なら通常どおり拡張する。
     let capacity = package
@@ -321,7 +327,8 @@ pub(super) fn pack_docx_to_file(
 ) -> Result<std::fs::File, ConvertError> {
     use std::io::{BufReader, BufWriter};
     let mut output = BufWriter::new(tempfile::tempfile()?);
-    let mut package = prepare_package(docx.into())?;
+    let (package, source_fonts) = prepare_package(docx.into())?;
+    let embedded_fonts = source_fonts.as_deref().unwrap_or(embedded_fonts);
     package
         .pack(&mut output)
         .map_err(|err| ConvertError::Pack(err.to_string()))?;

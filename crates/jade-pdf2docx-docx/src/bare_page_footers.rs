@@ -202,6 +202,7 @@ mod tests {
     fn footer_candidates_require_confirmed_upright_source_baselines() {
         let mut parsed = ParsedDocument {
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
             quality: Default::default(),
             path: "unverified-footer-direction.pdf".into(),
             byte_len: 1,
