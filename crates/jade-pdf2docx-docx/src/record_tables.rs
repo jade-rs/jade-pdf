@@ -244,7 +244,7 @@ fn tables_in_tier(
     }
     while start < lines.len() {
         match table_at(page, &lines, start, floor) {
-            Some((table, end, columns, size, left)) => {
+            Some((table, end, (columns, size, left))) => {
                 last = (end == lines.len()).then_some((columns, size, left));
                 out.push(table);
                 start = end;
@@ -262,7 +262,7 @@ fn table_at(
     lines: &[Line],
     start: usize,
     floor: usize,
-) -> Option<(PositionedTable, usize, Vec<(f32, f32)>, f32, f32)> {
+) -> Option<(PositionedTable, usize, Carried)> {
     // 見出し: 続けて並ぶ見出しの行（最初の行に欄の数だけ語がある）。
     if words(&lines[start]).len() < MIN_COLUMNS / 2 || !label_line(&lines[start]) {
         return None;
@@ -309,7 +309,7 @@ fn table_at(
     }
     let size = header.iter().map(|line| line.size).fold(0.0, f32::max);
     let (table, end, left) = records_table(page, lines, &columns, size, header, header_end)?;
-    Some((table, end, columns, size, left))
+    Some((table, end, (columns, size, left)))
 }
 
 /// 欄の範囲 `columns` で、`first` の行から記録を読んで表にする（`header` が空なら見出しの行は無い）。
