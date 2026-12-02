@@ -9,6 +9,8 @@ pub(super) struct Candidate {
     pub(super) line: StructuredTextLine,
     /// 明示水平書字と描画行列で確認した基線。従来経路は従来の原点計算を使う。
     pub(super) baseline: Option<f32>,
+    /// 単一spanの一意な原本所有と既知基線から確認できた場合だけ保持する行高。
+    pub(super) line_height: Option<i32>,
 }
 
 /// 一組の連番で固定する書式と原点。
@@ -77,7 +79,7 @@ fn recover(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> Option<Vec<
         if suffix || matches.next().is_some() {
             return None;
         }
-        let baseline = confirmed_baseline(parsed, page.page, line)?;
+        let (baseline, line_height) = confirmed_baseline(parsed, page.page, line)?;
         let center_offset = (line.left_x + line.right_x) / 2. - width / 2.;
         let properties = docx_run_from_structured_run(&line.runs[0])
             .run_property
@@ -106,6 +108,7 @@ fn recover(parsed: &ParsedDocument, pages: &[StructuredTextPage]) -> Option<Vec<
             page: page.page,
             line: line.clone(),
             baseline: Some(baseline),
+            line_height,
         });
     }
     (result.len() >= 3).then_some(result)
@@ -150,7 +153,7 @@ fn confirmed_baseline(
     parsed: &ParsedDocument,
     page: usize,
     line: &StructuredTextLine,
-) -> Option<f32> {
+) -> Option<(f32, Option<i32>)> {
     let mut matches = parsed.text_elements.iter().filter(|text| {
         text.page == page
             && text.text == line.text
@@ -204,7 +207,10 @@ fn confirmed_baseline(
     {
         return None;
     }
-    Some(baseline)
+    Some((
+        baseline,
+        footer_line_pitch::confirmed_single_span_height(source, &line.runs[0]),
+    ))
 }
 
 /// 非有限のpaint範囲を安全な空白と扱わず、向きをそろえた外接範囲の交差を確認する。

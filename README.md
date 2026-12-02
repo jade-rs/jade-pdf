@@ -47,7 +47,9 @@ The Word parser's `SourceCharacterSpacing::numeric_tj_pair` can also expose two 
 
 `SourceCharacterSpacing::measured_text_fragments` additionally exposes up to 64 measured fragments joined from `Tj`/`TJ` operands in one text object, including labels and multiple numbers. It preserves ordinary extraction and requires an unchanged, unique owner. Fragment storage shares the parser's metadata budget; these coordinates alone do not establish table cells.
 
-Source baselines can separate numeric body rows from small unit headings that span columns in an open-sided ruled table. A bounded bottom-rule overhang can preserve verified header columns, and small reference numbers use the original unrounded column edges. The [row and cell validation notes](docs/source_numeric_row_bands.md) record the population-table improvement (155/240 criteria pass) and the remaining pagination and rendering failures.
+Source baselines can separate numeric body rows from small unit headings that span columns in an open-sided ruled table. A bounded bottom-rule overhang can preserve verified header columns, and small reference numbers use the original unrounded column edges. See the [row and cell validation notes](docs/source_numeric_row_bands.md) for the population-table behavior and remaining rendering failures.
+
+Verified source footer em height can prevent Word's default paragraph height from pushing body text onto an extra page. The [footer line height follow-up](docs/verified_footer_line_pitch.md) restores the population document to its original six pages; font, clipping and exact anchor failures remain.
 
 Independent solid horizontal rules between editable body paragraphs can retain their PDF page position, color, and width in single-page Word conversions. See [source body rules](docs/development.md#word出力用の本文罫線).
 

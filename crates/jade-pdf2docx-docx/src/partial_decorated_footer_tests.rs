@@ -2,6 +2,29 @@
 use super::*;
 use proptest::prelude::*;
 
+/// 字面矩形がemより短くても、原本の一意な単一spanと基線を確認した連番は字高を保つ。
+#[test]
+fn confirmed_clipped_footer_keeps_its_source_line_height() {
+    let (parsed, pages) = source(1, 5, 1, 8., 10.687);
+    let plan = extract(&parsed, &pages, &SourceCharacterSpacing::default());
+    let layout = SectionProperty::default();
+    for (page, original) in pages.iter().enumerate().take(5) {
+        let chrome = plan.page(page);
+        let selected = chrome.footer.as_ref().unwrap();
+        assert_eq!(selected.edge_distance_twips, 213);
+        assert_eq!(selected.line, original.lines[1]);
+        let footer = repeated_footer(chrome, &layout).unwrap();
+        let xml = String::from_utf8(footer.build()).unwrap();
+        assert!(
+            xml.contains("w:line=\"160\""),
+            "source8pt footer needs its own line height: {xml}"
+        );
+        assert!(xml.contains("w:lineRule=\"exact\""));
+        assert!(xml.contains(&format!(">-{}-</w:t>", page + 1)));
+    }
+    assert!(plan.page(5).footer.is_none());
+}
+
 /// 所有する単一spanのノンブルと、番号のない末尾ページを持つ解析結果を作る。
 fn source(
     first: u32,

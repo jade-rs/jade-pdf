@@ -271,6 +271,7 @@ fn margin_line(
         edge_distance_twips: twips(edge),
         right_indent_twips: twips(page.width - line.right_x),
         page_width_twips: parsed_page_size_twips(page).map(|size| size.0),
+        footer_line_height_twips: None,
         line,
     }))
 }
