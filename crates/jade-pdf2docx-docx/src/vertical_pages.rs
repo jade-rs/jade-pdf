@@ -1195,11 +1195,20 @@ fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, 
         let tier = ((y / tier_height).floor().max(0.0) as usize).min(count.max(1) - 1);
         (tier as f32 * tier_height, (tier + 1) as f32 * tier_height)
     };
+    // 字の範囲（行の上端・下端は、字形より広い字の大きさの枠でも測る）。
     let texts = parsed
         .text_elements
         .iter()
         .filter(|text| text.page == page && char_count(text) > 0)
-        .map(|text| normalized_bounds(text.bounds))
+        .map(|text| {
+            let bounds = normalized_bounds(text.bounds);
+            let size = text.font_size.max(0.0);
+            ParsedBounds {
+                y0: bounds.y0.min(bounds.y1 - size),
+                y1: bounds.y1.max(bounds.y0 + size),
+                ..bounds
+            }
+        })
         .collect::<Vec<_>>();
     let mut cuts = verticals
         .iter()
@@ -1267,13 +1276,34 @@ fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, 
                     }
             });
             if !closed && !beyond {
+                // 切り口の手前の行の字形が罫線の端より先へ出るときは、字の端で閉じる。
+                let edge = texts
+                    .iter()
+                    .filter(|text| {
+                        let x = (text.x0 + text.x1) / 2.0;
+                        x > x0 && x < x1
+                    })
+                    .map(|text| if bottom { text.y0 } else { text.y1 })
+                    .filter(|y| if bottom { *y < cut } else { *y > cut })
+                    .fold(
+                        cut,
+                        |edge, y| if bottom { edge.min(y) } else { edge.max(y) },
+                    );
+                // 表の格子は整数の座標に丸めるので、字の外へ丸める。
+                let edge = if edge == cut {
+                    cut
+                } else if bottom {
+                    edge.floor()
+                } else {
+                    edge.ceil()
+                };
                 closings.push(ParsedGraphicElement {
                     page,
                     bounds: ParsedBounds {
                         x0,
-                        y0: cut,
+                        y0: edge,
                         x1,
-                        y1: cut,
+                        y1: edge,
                     },
                     stroke_width: group.iter().map(|(_, width)| *width).fold(0.0, f32::max),
                     dashed: false,

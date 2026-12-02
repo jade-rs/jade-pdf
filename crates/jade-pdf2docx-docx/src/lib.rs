@@ -7343,7 +7343,20 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .then(|| page_cut_table_bottom(&xs, &ys, &vertical, &horizontal))
         .flatten();
     if let Some(bottom) = cut_bottom {
-        ys.insert(0, bottom);
+        // 切れた下端の直前の行は、字形が罫線の端より下へ出ることがあるので、表の中の字の
+        // 下端まで表を伸ばす。
+        let (left, right) = (xs[0] as f32, xs[xs.len() - 1] as f32);
+        let lowest = table_text
+            .nonempty_texts(page)
+            .filter_map(|text| {
+                let bounds = normalized_bounds(text.bounds);
+                let x = (bounds.x0 + bounds.x1) / 2.0;
+                let y = (bounds.y0 + bounds.y1) / 2.0;
+                (x > left && x < right && y > bottom as f32 && y < ys[0] as f32)
+                    .then(|| bounds.y0.min(bounds.y1 - text.font_size))
+            })
+            .fold(bottom as f32, f32::min);
+        ys.insert(0, lowest.floor() as i32);
     }
     let has_side_framed_rows =
         open_edge_rows.is_some() || side_framed_top.is_some() || cut_bottom.is_some();
