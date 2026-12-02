@@ -135,10 +135,9 @@ fn table_at(page: usize, lines: &[Line], start: usize) -> Option<(PositionedTabl
                 break;
             }
             amounts += 1;
-        } else if end < start || line.glyphs.len() > MAX_LABEL_CHARS {
-            if end >= start {
-                break;
-            }
+        } else if end >= start && line.glyphs.len() > MAX_LABEL_CHARS {
+            // 金額の無い長い行（本文）で表は終わる。
+            break;
         }
         left = left.min(line.glyphs.first().map_or(f32::INFINITY, |glyph| glyph.x0));
         rows.push((
