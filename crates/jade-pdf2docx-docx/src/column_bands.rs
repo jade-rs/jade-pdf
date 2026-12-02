@@ -330,22 +330,43 @@ pub(super) fn line_band(line: &StructuredTextLine, edges: &[f32]) -> usize {
 
 /// 行を段の順（同じ段では上から下）に並べ替える。区切りがなければそのまま返す。
 ///
-/// ページ端の幅の狭い段（余白に置いた縦書きの見出しなど）は本文の後へ回す。
+/// ページ端の幅の狭い段（余白に置いた縦書きの見出しなど）は本文の後へ回す。区切りの縦罫線が
+/// 通る高さ `extent` より上の行（柱など）は最初に、下の行は最後に置く。
 pub(super) fn order_lines_by_band(
     mut lines: Vec<StructuredTextLine>,
     edges: &[f32],
     page_width: f32,
+    extent: Option<(f32, f32)>,
 ) -> Vec<StructuredTextLine> {
     if edges.is_empty() {
         return lines;
     }
     lines.sort_by(|a, b| {
-        band_rank(line_band(a, edges), edges, page_width)
-            .cmp(&band_rank(line_band(b, edges), edges, page_width))
+        line_rank(a, edges, page_width, extent)
+            .cmp(&line_rank(b, edges, page_width, extent))
             .then(b.top_y.total_cmp(&a.top_y))
             .then(a.left_x.total_cmp(&b.left_x))
     });
     lines
+}
+
+/// 行を読む順の順位。区切りをまたぎ、区切りの縦罫線の高さより上にある行は最初、下の行は最後。
+fn line_rank(
+    line: &StructuredTextLine,
+    edges: &[f32],
+    page_width: f32,
+    extent: Option<(f32, f32)>,
+) -> (u8, (bool, usize)) {
+    let band = band_rank(line_band(line, edges), edges, page_width);
+    // 区切りをまたぐ行（ページの幅の柱など）だけを段の外とする。
+    let spans = edges
+        .iter()
+        .any(|edge| line.left_x < *edge && line.right_x > *edge);
+    match extent.filter(|_| spans) {
+        Some((_, top)) if line.top_y - structured_line_max_font_size(line) > top => (0, (false, 0)),
+        Some((bottom, _)) if line.top_y < bottom => (2, band),
+        _ => (1, band),
+    }
 }
 
 /// 段を読む順の順位（ページ端の幅の狭い段は最後）を返す。
@@ -370,18 +391,19 @@ pub(super) fn insertion_index_in_band(
     center_x: f32,
     edges: &[f32],
     page_width: f32,
+    extent: Option<(f32, f32)>,
 ) -> usize {
     if edges.is_empty() {
         return block_insertion_order_index(lines, top_y);
     }
-    let rank = band_rank(band_of(center_x, edges), edges, page_width);
+    let rank = (1, band_rank(band_of(center_x, edges), edges, page_width));
     let Some(index) = lines.iter().position(|line| {
-        let line_rank = band_rank(line_band(line, edges), edges, page_width);
+        let line_rank = line_rank(line, edges, page_width, extent);
         line_rank > rank || (line_rank == rank && line.top_y < top_y)
     }) else {
         return lines.len().saturating_mul(2);
     };
-    let next_band = band_rank(line_band(&lines[index], edges), edges, page_width) > rank;
+    let next_band = line_rank(&lines[index], edges, page_width, extent) > rank;
     if next_band && index > 0 {
         // 段の最後の表は、その段の最後の行の直後に置く（次の段の先頭に置く表より前）。
         index * 2 - 1

@@ -2460,6 +2460,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     } else {
         column_bands::column_band_edges(parsed, page.page, positioned_tables)
     };
+    let band_extent = column_bands::band_edge_extent(parsed, page.page, positioned_tables);
     let band_page_width = parsed
         .pages
         .iter()
@@ -2575,6 +2576,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     center_x,
                     &band_edges,
                     band_page_width,
+                    band_extent,
                 )
             },
             top_y,
@@ -2609,6 +2611,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     center_x,
                     &band_edges,
                     band_page_width,
+                    band_extent,
                 )
             },
             top_y,
@@ -4191,7 +4194,7 @@ fn text_lines_with_source_layout<'a>(
                 lines
             } else {
                 column_bands::merge_margin_band_lines(
-                    column_bands::order_lines_by_band(lines, &band_edges, page_width),
+                    column_bands::order_lines_by_band(lines, &band_edges, page_width, band_extent),
                     &band_edges,
                     page_width,
                     parsed
