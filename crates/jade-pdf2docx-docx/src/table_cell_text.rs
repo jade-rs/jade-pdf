@@ -230,6 +230,18 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
             None
         }
     };
+    // 末尾の「－」は金額の欄の零（「固定負債　－」）。
+    let zero = chars
+        .iter()
+        .rposition(|ch| !ch.is_whitespace())
+        .filter(|&last| matches!(chars[last], '－' | '―' | '‐' | '—'));
+    let kind_at = |index: usize| {
+        if zero == Some(index) {
+            Some(true)
+        } else {
+            kind(chars[index])
+        }
+    };
     // 数字に助数詞・位取りが続く字（「1980番地」「第99回」「第 19 期」「1,666千円」）は住所や番号、単位の付いた
     // 値で、字間を空けた科目と金額の並びではない。
     let counter = |index: usize| {
@@ -243,14 +255,14 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
     }
     // 科目と金額の並びは、科目（漢字・かな）に金額が続く。前の列の金額の続き（「549流動負債20651」）
     // から始まることもある。
-    let kinds = chars.iter().filter_map(|ch| kind(*ch)).collect::<Vec<_>>();
+    let kinds = (0..chars.len()).filter_map(kind_at).collect::<Vec<_>>();
     if !kinds.windows(2).any(|pair| !pair[0] && pair[1]) {
         return Vec::new();
     }
     let mut out = Vec::new();
     let mut previous = None;
-    for (index, ch) in chars.iter().enumerate() {
-        let Some(current) = kind(*ch) else {
+    for index in 0..chars.len() {
+        let Some(current) = kind_at(index) else {
             continue;
         };
         if previous.is_some_and(|previous| previous != current) {
@@ -356,6 +368,27 @@ mod tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["549", "流動負債", "20651"]);
+    }
+
+    /// 末尾の「－」（金額の欄の零）も金額として、科目との境で分ける。
+    #[test]
+    fn a_trailing_zero_dash_splits_from_the_item_name() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 425.5,
+                y0: 0.0,
+                x1: 535.5,
+                y1: 8.0,
+            },
+            text: "固定負債－".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[490.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["固定負債", "－"]);
     }
 
     /// 境界をまたがない要素はそのまま返す。

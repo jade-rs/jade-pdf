@@ -701,9 +701,6 @@ fn unmerge_group(
             else {
                 return false;
             };
-            if rows_of.contains(&row) {
-                return false;
-            }
             rows_of.push(row);
         }
         placements.push(rows_of);
@@ -730,31 +727,78 @@ fn unmerge_group(
                 borders.top &= offset == 0;
                 borders.bottom &= offset == span;
             }
-            let line = rows_of
+            // 行の数より表示行が多い結合（左右の欄で行の数が違う）は、同じ行に入る表示行を
+            // 一つのセルにまとめる。
+            let sources = rows_of
                 .iter()
-                .position(|placed| *placed == offset)
-                .map(|line| (line, &native.lines[line]));
-            let cell = line.map(|(source, line)| {
-                let mut cell = Cell {
-                    background: native.background,
-                    left: native.left,
-                    right: native.right,
-                    top: *top,
-                    bottom: *bottom,
-                    lines: vec![line.clone()],
-                    single_line_runs: line.runs.clone(),
-                    fallback_runs: Vec::new(),
-                    logical_row_right_anchor: anchors.get(source).copied(),
-                    source_tabs: None,
-                    fitted_source_width: fitted_mixed_run_width(line, native.left, native.right),
-                };
-                if !line_spacings(&cell).is_some_and(|mut spacings| spacings.all(|s| s.is_some())) {
-                    cell.top = line.top_y;
-                    cell.bottom = line.top_y - structured_line_max_font_size(line);
+                .enumerate()
+                .filter(|(_, placed)| **placed == offset)
+                .map(|(line, _)| line)
+                .collect::<Vec<_>>();
+            let cell = match sources[..] {
+                [] => None,
+                [source] => {
+                    let line = &native.lines[source];
+                    let mut cell = Cell {
+                        background: native.background,
+                        left: native.left,
+                        right: native.right,
+                        top: *top,
+                        bottom: *bottom,
+                        lines: vec![line.clone()],
+                        single_line_runs: line.runs.clone(),
+                        fallback_runs: Vec::new(),
+                        logical_row_right_anchor: anchors.get(source).copied(),
+                        source_tabs: None,
+                        fitted_source_width: fitted_mixed_run_width(
+                            line,
+                            native.left,
+                            native.right,
+                        ),
+                    };
+                    if !line_spacings(&cell)
+                        .is_some_and(|mut spacings| spacings.all(|s| s.is_some()))
+                    {
+                        cell.top = line.top_y;
+                        cell.bottom = line.top_y - structured_line_max_font_size(line);
+                    }
+                    model.text = line.text.clone();
+                    Some(cell)
                 }
-                model.text = line.text.clone();
-                cell
-            });
+                _ => {
+                    let lines = sources
+                        .iter()
+                        .map(|&source| native.lines[source].clone())
+                        .collect::<Vec<_>>();
+                    model.text = lines
+                        .iter()
+                        .map(|line| line.text.as_str())
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    let mut cell = Cell {
+                        background: native.background,
+                        left: native.left,
+                        right: native.right,
+                        top: *top,
+                        bottom: *bottom,
+                        lines,
+                        single_line_runs: Vec::new(),
+                        fallback_runs: Vec::new(),
+                        logical_row_right_anchor: None,
+                        source_tabs: None,
+                        fitted_source_width: None,
+                    };
+                    if !line_spacings(&cell)
+                        .is_some_and(|mut spacings| spacings.all(|s| s.is_some()))
+                    {
+                        let first = &cell.lines[0];
+                        let last = &cell.lines[cell.lines.len() - 1];
+                        cell.top = first.top_y;
+                        cell.bottom = last.top_y - structured_line_max_font_size(last);
+                    }
+                    Some(cell)
+                }
+            };
             rows[row][position] = model;
             cells[row][position] = cell;
         }

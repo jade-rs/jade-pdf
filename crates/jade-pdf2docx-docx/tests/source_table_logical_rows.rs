@@ -277,18 +277,59 @@ fn blank_form_items_get_one_row_each() {
     let left = ["Assets", "Cash", "Loans", "Bonds", "Other", "Land"];
     let right = ["Debts", "Deposits", "Bonds", "Other"];
     let rows = table_rows(&blank_form_source(&left, &right));
-    let expected = [["Item", "Amount", "Item", "Amount"].map(str::to_owned).to_vec()]
-        .into_iter()
-        .chain((0..left.len()).map(|index| {
-            vec![
-                left[index].to_owned(),
-                String::new(),
-                right.get(index).copied().unwrap_or_default().to_owned(),
-                String::new(),
-            ]
-        }))
-        .collect::<Vec<_>>();
+    let expected = [["Item", "Amount", "Item", "Amount"]
+        .map(str::to_owned)
+        .to_vec()]
+    .into_iter()
+    .chain((0..left.len()).map(|index| {
+        vec![
+            left[index].to_owned(),
+            String::new(),
+            right.get(index).copied().unwrap_or_default().to_owned(),
+            String::new(),
+        ]
+    }))
+    .collect::<Vec<_>>();
     assert_eq!(rows, expected);
+}
+
+/// 右の欄だけ行ごとに罫線を引き、左の欄の科目と金額が右の行をまたいで結合する貸借対照表。
+fn merged_block_source(left: &[(&str, &str)], right: &[(&str, &str)]) -> Vec<u8> {
+    let mut content = String::from(
+        "0.5 w 20 180 m 420 180 l S 20 165 m 420 165 l S 20 40 m 420 40 l S
+         220 151 m 420 151 l S 220 137 m 420 137 l S
+         20 40 m 20 180 l S 120 40 m 120 180 l S 220 40 m 220 180 l S
+         320 40 m 320 180 l S 420 40 m 420 180 l S
+         BT /F1 10 Tf 25 169 Td (Item) Tj ET BT /F1 10 Tf 125 169 Td (Amount) Tj ET
+         BT /F1 10 Tf 225 169 Td (Item) Tj ET BT /F1 10 Tf 325 169 Td (Amount) Tj ET",
+    );
+    for (x, items) in [(25, left), (225, right)] {
+        for (index, (label, amount)) in items.iter().enumerate() {
+            let y = 154 - 14 * index as i32;
+            let amount_x = x + 160 - 6 * amount.len() as i32;
+            content.push_str(&format!(
+                " BT /F1 10 Tf {x} {y} Td ({label}) Tj ET BT /F1 10 Tf {amount_x} {y} Td ({amount}) Tj ET"
+            ));
+        }
+    }
+    owned_pdf_with_layout(&content, "440 200", "Courier")
+}
+
+/// 左の欄の科目が右の行より多くても、結合を行ごとに分け、余る科目だけ最後の行に重ねる。
+#[test]
+fn a_merged_item_block_splits_by_the_rows_beside_it() {
+    let left = [("Cash", "9"), ("Loans", "7"), ("Bonds", "5"), ("Land", "3")];
+    let right = [("Debts", "8"), ("Bonds", "6"), ("Equity", "10")];
+    let rows = table_rows(&merged_block_source(&left, &right));
+    assert_eq!(
+        rows,
+        [
+            vec!["Item", "Amount", "Item", "Amount"],
+            vec!["Cash", "9", "Debts", "8"],
+            vec!["Loans", "7", "Bonds", "6"],
+            vec!["BondsLand", "53", "Equity", "10"],
+        ]
+    );
 }
 
 /// 同期する反復行を持たない複数行のセルは、他列の一行と推測で分割しない。
