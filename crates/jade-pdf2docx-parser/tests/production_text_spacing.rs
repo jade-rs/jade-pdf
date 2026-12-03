@@ -143,6 +143,32 @@ fn table_rows_in_one_tj_keep_columns_apart_after_ditto_marks_and_amounts() {
     assert_eq!(texts, ["〃", "株円", "1"]);
 }
 
+/// 一つの要素へつないだ描画ごとの始まり（字の位置と表示座標の左端）を、要素と照合して返す。
+#[test]
+fn merged_draws_keep_their_start_positions() {
+    let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+    objects[4] = stream("BT /F 10 Tf 10 10 Td [(AB) -2000 (C)] TJ ET");
+    objects[5] = stream("");
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 67 /Widths [1000 1000 1000] /ToUnicode 11 0 R >>".into());
+    objects.push(stream(
+        "3 beginbfchar\n<41> <79D1>\n<42> <76EE>\n<43> <91D1>\nendbfchar",
+    ));
+    let (parsed, spacing) = jade_pdf2docx_parser::parse_pdf_bytes_for_word_with_spacing(
+        "draw-starts.pdf",
+        &pdf(&objects),
+        &Default::default(),
+    )
+    .unwrap();
+    let [element] = parsed.text_elements.as_slice() else {
+        panic!("{:?}", parsed.text_elements);
+    };
+    assert_eq!(element.text, "科目金");
+    assert_eq!(
+        spacing.draw_starts(element),
+        Some([(0, 10.0), (2, 50.0)].as_slice())
+    );
+}
+
 /// 別のTj命令の隣接描画は従来どおり結合し、TJ配列内の推論を適用しない。
 #[test]
 fn separate_show_operators_do_not_gain_inferred_tj_spaces() {

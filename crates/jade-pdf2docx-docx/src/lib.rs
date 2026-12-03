@@ -461,7 +461,7 @@ fn convert_pdf_file_with_check(
     vertical_pages::rotate(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
-    split_text_at_vertical_rules(&mut parsed);
+    split_text_at_vertical_rules(&mut parsed, &character_spacing);
     vertical_labels::merge(&mut parsed);
 
     let version = format!("{}.{}", parsed.version.major, parsed.version.minor);
@@ -595,7 +595,7 @@ fn convert_pdf_bytes_with_check(
     vertical_pages::rotate(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
-    split_text_at_vertical_rules(&mut parsed);
+    split_text_at_vertical_rules(&mut parsed, &character_spacing);
     vertical_labels::merge(&mut parsed);
     let positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
@@ -1455,7 +1455,114 @@ fn collect_angle_mark_votes(chain: &str, votes: &mut BTreeMap<char, BTreeMap<cha
 ///
 /// Pdfium は同じ高さに並ぶ文字を、間に罫線があっても 1 つの文字片にまとめることがある
 /// （横に並んだ 2 つの表の行など）。表ごとの割り当てより前にページ全体で分けておく。
-fn split_text_at_vertical_rules(parsed: &mut ParsedDocument) {
+/// 描画ごとの始まりが分かる文字片を、罫線ごとにその後ろで始まる最初の描画の前で分ける。
+/// 罫線ごとに別の描画の境が無ければ `None`（字数から推定する従来の分け方を使う）。
+fn split_at_draw_starts(
+    text: &ParsedTextElement,
+    starts: &[(u32, f32)],
+    crossing: &[f32],
+) -> Option<Vec<ParsedTextElement>> {
+    let chars = text.text.chars().collect::<Vec<_>>();
+    let mut cuts: Vec<usize> = Vec::with_capacity(crossing.len());
+    for &rule in crossing {
+        let from = cuts.last().copied().unwrap_or(0) + 1;
+        let next = (from..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        // 罫線の手前で始まる描画が罫線をまたいでいないこと（前の描画の始まりは罫線の前）。
+        if starts[next - 1].1 >= rule - 1.0 {
+            return None;
+        }
+        cuts.push(next);
+    }
+    let bounds = normalized_bounds(text.bounds);
+    let mut pieces = Vec::with_capacity(cuts.len() + 1);
+    let mut first = 0usize;
+    for (piece, end) in cuts
+        .iter()
+        .copied()
+        .chain(std::iter::once(starts.len()))
+        .enumerate()
+    {
+        let from = usize::try_from(starts[first].0).ok()?;
+        let to = if end < starts.len() {
+            usize::try_from(starts[end].0).ok()?
+        } else {
+            chars.len()
+        };
+        let body = chars.get(from..to)?.iter().collect::<String>();
+        let x0 = if piece == 0 {
+            bounds.x0
+        } else {
+            starts[first].1
+        };
+        let x1 = if end < starts.len() {
+            crossing[piece]
+        } else {
+            bounds.x1
+        };
+        if !body.trim().is_empty() {
+            pieces.push(ParsedTextElement {
+                bounds: ParsedBounds {
+                    x0: x0.max(bounds.x0),
+                    y0: bounds.y0,
+                    x1: x1.max(x0).min(bounds.x1),
+                    y1: bounds.y1,
+                },
+                text: body.trim().to_string(),
+                ..text.clone()
+            });
+        }
+        first = end;
+    }
+    Some(pieces)
+}
+
+#[cfg(test)]
+mod draw_start_tests {
+    use super::*;
+
+    fn row(text: &str) -> ParsedTextElement {
+        ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 457.5,
+                y0: 276.1,
+                x1: 776.7,
+                y1: 284.1,
+            },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: text.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    /// 一つのTJに組んだ表の行を、罫線ごとにその後ろで始まる描画の前で分ける。
+    #[test]
+    fn a_row_splits_before_the_draw_after_each_rule() {
+        let text = row("本社収益3,770本社費用13,545");
+        let starts = [(0, 457.5), (4, 585.0), (9, 620.0), (13, 745.0)];
+        let pieces = split_at_draw_starts(&text, &starts, &[573.5, 617.0, 737.0]).unwrap();
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["本社収益", "3,770", "本社費用", "13,545"]);
+    }
+
+    /// 罫線をまたぐ描画があれば（罫線の後ろで始まる描画が無ければ）分けない。
+    #[test]
+    fn a_draw_across_a_rule_keeps_the_estimate() {
+        let text = row("本社収益3,770");
+        let starts = [(0, 457.5), (4, 560.0)];
+        assert!(split_at_draw_starts(&text, &starts, &[573.5]).is_none());
+    }
+}
+
+fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) {
     let mut rules_by_page = BTreeMap::<usize, Vec<table_grid::Rule>>::new();
     for graphic in &parsed.graphics {
         let bounds = normalized_bounds(graphic.bounds);
@@ -1498,6 +1605,13 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument) {
         }
         crossing.sort_by(f32::total_cmp);
         crossing.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        if let Some(pieces) = spacing
+            .draw_starts(&text)
+            .and_then(|starts| split_at_draw_starts(&text, starts, &crossing))
+        {
+            output.extend(pieces);
+            continue;
+        }
         let fragment = table_cell_text::CellFragment {
             bounds,
             text: text.text.clone(),

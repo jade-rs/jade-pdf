@@ -22,6 +22,33 @@ pub struct SourceCharacterSpacing {
     pub(crate) body_rules: Vec<crate::SourceChartPath>,
     /// 正規化後に連続する、同じTJで描いた確認済みグラフラベル。
     pub(crate) chart_label_groups: Vec<Range<usize>>,
+    /// 複数の描画をつないだ要素の、描画ごとの始まり（字の位置と表示座標の左端）。
+    draw_starts: Vec<DrawStarts>,
+}
+
+/// 複数の描画をつないだ一つの要素と、描画ごとの始まり。
+struct DrawStarts {
+    /// ページ、範囲、文字サイズ（文字列は後の置換で変わりうるので含めない）。
+    key: (usize, [u32; 5]),
+    /// 要素の字数。
+    chars: u32,
+    /// 描画の始まりの字の位置と、表示座標の左端。最初の描画を含む。
+    starts: Vec<(u32, f32)>,
+}
+
+/// 描画の始まりを照合するキー。
+fn draw_key(element: &ParsedTextElement) -> (usize, [u32; 5]) {
+    (
+        element.page,
+        [
+            element.bounds.x0,
+            element.bounds.y0,
+            element.bounds.x1,
+            element.bounds.y1,
+            element.font_size,
+        ]
+        .map(f32::to_bits),
+    )
 }
 
 /// PDFのフォーム欄で確認済みの文字の整列。
@@ -183,6 +210,45 @@ impl SourceCharacterSpacing {
             .sort_unstable_by(|a, b| a.key().cmp(&b.key()));
     }
 
+    /// 座標と字数が原本と一致する要素の、描画ごとの始まり（字の位置と表示座標の左端）を返す。
+    /// 一つの要素へつないだ描画が二つ以上のときだけ記録する。
+    pub fn draw_starts(&self, element: &ParsedTextElement) -> Option<&[(u32, f32)]> {
+        if self.draw_starts.is_empty() {
+            return None;
+        }
+        let key = draw_key(element);
+        let index = self.draw_starts.partition_point(|entry| entry.key < key);
+        let entry = self.draw_starts.get(index)?;
+        let chars = u32::try_from(element.text.chars().count()).ok()?;
+        (entry.key == key
+            && entry.chars == chars
+            && self
+                .draw_starts
+                .get(index + 1)
+                .is_none_or(|next| next.key != key))
+        .then_some(entry.starts.as_slice())
+    }
+
+    /// 正規化後の要素へ描画ごとの始まりを記録する。
+    pub(crate) fn push_draw_starts(
+        &mut self,
+        budget: &DecodeBudget,
+        element: &ParsedTextElement,
+        starts: Vec<(u32, f32)>,
+    ) -> Option<()> {
+        let entry = DrawStarts {
+            key: draw_key(element),
+            chars: u32::try_from(element.text.chars().count()).ok()?,
+            starts,
+        };
+        crate::metadata_workspace::try_push(budget, &mut self.draw_starts, entry)
+    }
+
+    /// 描画の始まりを二分探索できる順序にする。
+    pub(crate) fn sort_draw_starts(&mut self) {
+        self.draw_starts.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    }
+
     /// 座標・本文・fontが原本と一致する要素の明示字間を返す。
     pub fn get(&self, element: &ParsedTextElement) -> Option<i32> {
         self.index(element).map(|i| self.entries[i].spacing)
@@ -281,6 +347,8 @@ pub(crate) struct Pending {
     pub(crate) entries: Vec<(usize, i32)>,
     /// 確認したTJの空きを持つ右側spanの、正規化前の要素番号。
     pub(crate) chart_breaks: Vec<usize>,
+    /// 一つの要素へつないだ二つ目以降の描画の、正規化前の要素番号・字の位置・矩形。
+    pub(crate) draws: Vec<(usize, u32, crate::ParsedBounds)>,
 }
 
 impl Pending {
