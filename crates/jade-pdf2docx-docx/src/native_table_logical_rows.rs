@@ -161,9 +161,12 @@ fn split(
         return None;
     }
     let item_columns = has_item_columns(&occupied);
-    // 縦に結合したセルのある行は、名称と金額の行だけ分ける（折り返した本文の行は分けない）。
+    let form = !item_columns && blank_form(&occupied);
+    // 縦に結合したセルのある行は、名称と金額の行（と金額を書き入れる前の様式の行）だけ分ける
+    // （折り返した本文の行は分けない）。
     if (items_only || plain_grid || row.iter().any(|cell| cell.vertical_merge.is_some()))
         && !item_columns
+        && !form
     {
         return None;
     }
@@ -185,7 +188,13 @@ fn split(
         item_columns
             .then(|| aligned_slots(native, &positions))
             .flatten()
-    })?;
+    });
+    // 金額を書き入れる前の様式の行も、名称と金額の行と同じく表示行の高さで分ける。
+    let (slots, by_height) = match slots {
+        Some(slots) => (slots, item_columns),
+        None if form => (form_slots(native, &positions)?, true),
+        None => return None,
+    };
     let count = slots.len();
     // 分けた行のセルの表示行（折り返した名称は前の行へつないだ一行）。
     let line_at = |position: usize, index: usize| -> Option<StructuredTextLine> {
@@ -321,7 +330,7 @@ fn split(
                 };
                 // 名称と金額の行は、原本が字の大きさより詰めて組んでいても（分けた行の高さが字の
                 // 大きさに足りなくても）分け、字の行の高さだけの枠で行間を決める。
-                if item_columns && !line_spacings(&cell)?.all(|spacing| spacing.is_some()) {
+                if by_height && !line_spacings(&cell)?.all(|spacing| spacing.is_some()) {
                     cell.top = line.top_y;
                     cell.bottom = line.top_y - structured_line_max_font_size(line);
                 }
@@ -445,6 +454,109 @@ fn indexed_slots(
 /// など）を、表示行の高さで対応させる。同じ高さに同じセルの行が二つある行は分けない。金額の
 /// 無い行は前の行の名称の折り返しとしてつなぐ。
 fn aligned_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<Vec<usize>>>> {
+    let rows = height_rows(native, positions)?;
+    // 金額の無い行は、前の行の名称の折り返し（同じセルに前の行の字がある名称の欄の行だけ）。
+    // 最初の行に金額が無ければ、折り返した本文なので分けない。
+    let line = |position: usize, index: usize| native[position].as_ref()?.lines.get(index);
+    let has_amount = |slots: &[Option<usize>]| {
+        slots.iter().enumerate().any(|(position, slot)| {
+            slot.and_then(|index| line(position, index))
+                .is_some_and(|line| amount_token(&line.text))
+        })
+    };
+    let mut joined: Vec<Vec<Vec<usize>>> = Vec::new();
+    for slots in rows {
+        if has_amount(&slots) {
+            joined.push(
+                slots
+                    .iter()
+                    .map(|slot| slot.iter().copied().collect())
+                    .collect(),
+            );
+            continue;
+        }
+        let previous = joined.last_mut()?;
+        for (position, slot) in slots.iter().enumerate() {
+            let Some(index) = slot else { continue };
+            // 続きの字は、前の行に名称（金額でない字）のあるセルだけに置ける。
+            let named = previous[position]
+                .last()
+                .and_then(|&last| line(position, last))
+                .is_some_and(|line| !amount_token(&line.text));
+            if !named {
+                return None;
+            }
+            previous[position].push(*index);
+        }
+    }
+    (joined.len() >= 2).then_some(joined)
+}
+
+/// 金額の欄に「△」などの符号だけを刷った欄か。
+fn sign_only(cell: &Cell) -> bool {
+    cell.lines
+        .iter()
+        .all(|line| matches!(line.text.trim(), "△" | "▲"))
+}
+
+/// 金額を書き入れる前の様式（科目だけが並び、金額の欄は空か符号だけ）の行か。4 行以上の科目の
+/// 欄が二つ以上ある行（左右に並べた資産と負債の科目）。句読点のある行や、セルの右端まで届く行
+/// が 4 行に 1 行を超える欄は、折り返した本文なので様式の科目としない。
+fn blank_form(occupied: &[&Cell]) -> bool {
+    let reaches_edge = |cell: &Cell, line: &StructuredTextLine| {
+        cell.right - line.right_x < structured_line_max_font_size(line)
+    };
+    let names = occupied
+        .iter()
+        .filter(|cell| !sign_only(cell))
+        .collect::<Vec<_>>();
+    names.len() >= 2
+        && names.iter().all(|cell| {
+            cell.lines.len() >= 4
+                && cell
+                    .lines
+                    .iter()
+                    .filter(|line| reaches_edge(cell, line))
+                    .count()
+                    * 4
+                    <= cell.lines.len()
+                && cell.lines.iter().all(|line| {
+                    !amount_token(&line.text) && !line.text.contains(['、', '。', '，', '．'])
+                })
+        })
+}
+
+/// 様式の行を表示行の高さで分ける。分けた行の半分以上で二つの科目の欄の字の高さがそろう場合
+/// だけ。
+fn form_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<Vec<usize>>>> {
+    let rows = height_rows(native, positions)?;
+    let shared = rows
+        .iter()
+        .filter(|slots| {
+            slots
+                .iter()
+                .zip(native)
+                .filter(|(slot, cell)| {
+                    slot.is_some() && cell.as_ref().is_some_and(|cell| !sign_only(cell))
+                })
+                .nth(1)
+                .is_some()
+        })
+        .count();
+    (shared * 2 >= rows.len()).then(|| {
+        rows.into_iter()
+            .map(|slots| {
+                slots
+                    .into_iter()
+                    .map(|slot| slot.into_iter().collect())
+                    .collect()
+            })
+            .collect()
+    })
+}
+
+/// 各セルの表示行を、上端の高さで行にまとめる（同じ高さに同じセルの行が二つあれば `None`）。
+fn height_rows(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<Option<usize>>>> {
     let mut lines = positions
         .iter()
         .flat_map(|&position| {
@@ -473,41 +585,7 @@ fn aligned_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec
             }
         }
     }
-    // 金額の無い行は、前の行の名称の折り返し（同じセルに前の行の字がある名称の欄の行だけ）。
-    // 最初の行に金額が無ければ、折り返した本文なので分けない。
-    let line = |position: usize, index: usize| native[position].as_ref()?.lines.get(index);
-    let has_amount = |slots: &[Option<usize>]| {
-        slots.iter().enumerate().any(|(position, slot)| {
-            slot.and_then(|index| line(position, index))
-                .is_some_and(|line| amount_token(&line.text))
-        })
-    };
-    let mut joined: Vec<Vec<Vec<usize>>> = Vec::new();
-    for (_, slots) in rows {
-        if has_amount(&slots) {
-            joined.push(
-                slots
-                    .iter()
-                    .map(|slot| slot.iter().copied().collect())
-                    .collect(),
-            );
-            continue;
-        }
-        let previous = joined.last_mut()?;
-        for (position, slot) in slots.iter().enumerate() {
-            let Some(index) = slot else { continue };
-            // 続きの字は、前の行に名称（金額でない字）のあるセルだけに置ける。
-            let named = previous[position]
-                .last()
-                .and_then(|&last| line(position, last))
-                .is_some_and(|line| !amount_token(&line.text));
-            if !named {
-                return None;
-            }
-            previous[position].push(*index);
-        }
-    }
-    (joined.len() >= 2).then_some(joined)
+    Some(rows.into_iter().map(|(_, slots)| slots).collect())
 }
 
 /// 行の各セルの、表の列の位置。

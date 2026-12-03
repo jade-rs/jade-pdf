@@ -253,6 +253,44 @@ fn framed_body_keeps_synchronized_prose_in_original_cells() {
     );
 }
 
+/// 金額を書き入れる前の様式: 左右に科目の欄があり、金額の欄は空。
+fn blank_form_source(left: &[&str], right: &[&str]) -> Vec<u8> {
+    let mut content = String::from(
+        "0.5 w 20 180 m 420 180 l S 20 165 m 420 165 l S 20 40 m 420 40 l S
+         20 40 m 20 180 l S 120 40 m 120 180 l S 220 40 m 220 180 l S
+         320 40 m 320 180 l S 420 40 m 420 180 l S
+         BT /F1 10 Tf 25 169 Td (Item) Tj ET BT /F1 10 Tf 125 169 Td (Amount) Tj ET
+         BT /F1 10 Tf 225 169 Td (Item) Tj ET BT /F1 10 Tf 325 169 Td (Amount) Tj ET",
+    );
+    for (x, labels) in [(25, left), (225, right)] {
+        for (index, label) in labels.iter().enumerate() {
+            let y = 150 - 14 * index as i32;
+            content.push_str(&format!(" BT /F1 10 Tf {x} {y} Td ({label}) Tj ET"));
+        }
+    }
+    owned_pdf_with_layout(&content, "440 200", "Courier")
+}
+
+/// 金額の欄が空の様式でも、左右の科目は 1 行ずつ別のWord行に置く（左右で数が違っても）。
+#[test]
+fn blank_form_items_get_one_row_each() {
+    let left = ["Assets", "Cash", "Loans", "Bonds", "Other", "Land"];
+    let right = ["Debts", "Deposits", "Bonds", "Other"];
+    let rows = table_rows(&blank_form_source(&left, &right));
+    let expected = [["Item", "Amount", "Item", "Amount"].map(str::to_owned).to_vec()]
+        .into_iter()
+        .chain((0..left.len()).map(|index| {
+            vec![
+                left[index].to_owned(),
+                String::new(),
+                right.get(index).copied().unwrap_or_default().to_owned(),
+                String::new(),
+            ]
+        }))
+        .collect::<Vec<_>>();
+    assert_eq!(rows, expected);
+}
+
 /// 同期する反復行を持たない複数行のセルは、他列の一行と推測で分割しない。
 #[test]
 fn unmatched_multiline_cells_keep_the_original_grid_rows() {
