@@ -67,6 +67,7 @@ mod identifier_description_tables;
 mod layout_space;
 mod long_text_lists;
 mod normal_weight_package;
+mod notice_frames;
 mod partially_ruled_amount_table;
 mod positioned_type1;
 mod record_tables;
@@ -82,6 +83,7 @@ mod source_table_pagination_tests;
 #[cfg(test)]
 mod source_typography_tests;
 mod split_body_row_tabs;
+mod statement_tables;
 mod table_opening;
 mod text_grid_cell_styles;
 #[cfg(test)]
@@ -161,11 +163,14 @@ mod column_bands;
 mod raw_cid_glyphs;
 mod ruby;
 mod rule_glyphs;
+mod spaced_labels;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
 mod table_cell_text;
 mod table_grid;
+mod vertical_blocks;
 mod vertical_forms;
+mod vertical_labels;
 mod vertical_pages;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
@@ -447,14 +452,17 @@ fn convert_pdf_file_with_check(
     check(Stage::Parsed)?;
     rule_glyphs::convert_to_graphics(&mut parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     vertical_pages::rotate(&mut parsed);
+    vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed);
+    vertical_labels::merge(&mut parsed);
 
     let version = format!("{}.{}", parsed.version.major, parsed.version.minor);
     let normalized_text_preview =
@@ -578,14 +586,17 @@ fn convert_pdf_bytes_with_check(
     check(Stage::Parsed)?;
     rule_glyphs::convert_to_graphics(&mut parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     vertical_pages::rotate(&mut parsed);
+    vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed);
+    vertical_labels::merge(&mut parsed);
     let positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
@@ -898,6 +909,18 @@ fn drop_rule_glyphs(parsed: &mut ParsedDocument) {
 ///
 /// 縦書きの見出しの数字・財務表の負の印・座標の度分秒・小数点・項目記号など。
 /// 字形を目視で確認したものだけを載せる。
+/// モリサワの欧文フォント（MFRoman）の私用領域の字（ページの描画で確かめたもの）。欧文の
+/// アクセントは、前の字に付く結合文字にする。
+const MF_ROMAN_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
+    ('\u{E200}', "’"),
+    ('\u{E203}', "í"),
+    ('\u{E21B}', "\u{0301}"),
+    ('\u{E21D}', "ʿ"),
+    ('\u{E21F}', "ʿ"),
+    ('\u{E222}', "\u{0308}"),
+    ('\u{E226}', "ß"),
+];
+
 const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     ('\u{E741}', "（注）"),
     ('\u{E888}', "△"),
@@ -939,6 +962,35 @@ const DYNAFONT_PRIVATE_USE_GLYPHS: &[(char, &str)] = &[
     // 斜体のマイクロ（0.3μm）、括弧付きの漢数字、1 字で組んだローマ数字。
     ('\u{E24F}', "μ"),
     ('\u{E859}', "㈡"),
+    // ページの描画で確かめた字（㈠ ㈢、(D)～(G)、㎢、△、地名・人名の異体字、組の括弧の線）。
+    ('\u{E858}', "㈠"),
+    ('\u{E85A}', "㈢"),
+    ('\u{E952}', "(D)"),
+    ('\u{E953}', "(E)"),
+    ('\u{E954}', "(F)"),
+    ('\u{E955}', "(G)"),
+    ('\u{E68E}', "㎢"),
+    ('\u{E6F0}', "△"),
+    ('\u{E40D}', "逢"),
+    ('\u{E40E}', "芦"),
+    ('\u{E41F}', "葛"),
+    ('\u{E42E}', "櫛"),
+    ('\u{E43F}', "榊"),
+    ('\u{E440}', "薩"),
+    ('\u{E457}', "箭"),
+    ('\u{E459}', "噌"),
+    ('\u{E475}', "禰"),
+    ('\u{E47F}', "樋"),
+    ('\u{EB33}', ""),
+    // 字を囲む楕円（字は別にある）と、字の下の傍線。
+    ('\u{E623}', ""),
+    ('\u{E66B}', ""),
+    ('\u{EAF7}', ""),
+    ('\u{EAF8}', ""),
+    ('\u{EAF9}', ""),
+    ('\u{EAFA}', ""),
+    ('\u{EAFB}', ""),
+    ('\u{EAFC}', ""),
     ('\u{E81D}', "XIII"),
     ('\u{EA56}', ""),
     ('\u{EA0F}', ""),
@@ -1090,7 +1142,7 @@ const DYNAFONT_ORDINAL_LEFT_HALVES: (u32, u32) = (0xEAC1, 9);
 /// （チ）・（ニ）・（ハ）を原本の字形で確かめた。
 const DYNAFONT_PARENTHESIZED_KANA: (u32, &str) = (
     0xE9E5,
-    "アイウエオカキクケコサシスセソタチツテトナニヌネノハ",
+    "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリ",
 );
 
 /// 2 桁の括弧付き番号の右の半分（「１）」〜「９）」「０）」）が並ぶ私用領域の先頭と個数。
@@ -1191,8 +1243,17 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
         // 官報の DynaFont（DFHS）とモリサワ系（MF）の本文用フォント。
         if font.contains("DFHS") || font.contains("MF") {
             let mut mapped = String::with_capacity(text.text.len());
+            let roman = font.contains("MFRoman");
             for ch in join_circled_twenties(&text.text).chars() {
-                match dynafont_private_use_glyph(ch) {
+                let roman_glyph = roman
+                    .then(|| {
+                        MF_ROMAN_PRIVATE_USE_GLYPHS
+                            .iter()
+                            .find(|(glyph, _)| *glyph == ch)
+                    })
+                    .flatten()
+                    .map(|(_, value)| (*value).to_string());
+                match roman_glyph.or_else(|| dynafont_private_use_glyph(ch)) {
                     Some(value) => mapped.push_str(&value),
                     None => mapped.push(ch),
                 }
@@ -1948,6 +2009,23 @@ struct BandLayout {
     bottom: f32,
 }
 
+/// ページ全体を覆う画像（段の中に置く画像ではない）か。
+fn is_page_background(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+    let Some(page) = parsed
+        .pages
+        .iter()
+        .find(|page| page.page_number == image.page)
+    else {
+        return false;
+    };
+    let (width, height) = parsed_page_display_size_points(page);
+    let b = normalized_bounds(image.bounds);
+    b.x1 - b.x0 >= PAGE_BACKGROUND_RATIO * width && b.y1 - b.y0 >= PAGE_BACKGROUND_RATIO * height
+}
+
+/// ページ全体を覆う画像とみなす、ページの幅・高さに対する割合。
+const PAGE_BACKGROUND_RATIO: f32 = 0.95;
+
 /// ページの段の区切りとみなす帯の幅の下限の割合と、ページの端の余白の帯とみなす幅の割合。
 const MIN_BAND_COLUMN_RATIO: f32 = 0.15;
 const MARGIN_BAND_RATIO: f32 = 0.1;
@@ -1977,7 +2055,7 @@ fn band_columns(
         || parsed
             .image_elements
             .iter()
-            .any(|image| image.page == page.page)
+            .any(|image| image.page == page.page && !is_page_background(parsed, image))
     {
         return None;
     }
@@ -2257,7 +2335,11 @@ fn add_band_columns<C: StructuredPageContainer>(
         y1: layout.bottom + 1.0,
         ..flat
     };
-    if !layout.above.is_empty() || has_table_in(&above_range) {
+    let has_background = parsed
+        .image_elements
+        .iter()
+        .any(|image| image.page == page.page && is_page_background(parsed, image));
+    if !layout.above.is_empty() || has_table_in(&above_range) || has_background {
         container = add_structured_page_blocks(
             container,
             parsed,
@@ -2454,6 +2536,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     } else {
         column_bands::column_band_edges(parsed, page.page, positioned_tables)
     };
+    let band_extent = column_bands::band_edge_extent(parsed, page.page, positioned_tables);
     let band_page_width = parsed
         .pages
         .iter()
@@ -2569,6 +2652,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     center_x,
                     &band_edges,
                     band_page_width,
+                    band_extent,
                 )
             },
             top_y,
@@ -2582,6 +2666,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .iter()
         .enumerate()
         .filter(|(_, image)| image.page == page.page)
+        // 段ごとに組むときは、その範囲の画像だけ。ページ全体の画像は段の上の全幅の範囲で一度だけ。
+        .filter(|(_, image)| {
+            section_refs.band.is_none_or(|range| {
+                range.holds_table(&image.bounds)
+                    || (range.flat
+                        && range.y0.is_finite()
+                        && range.y1.is_infinite()
+                        && is_page_background(parsed, image))
+            })
+        })
     {
         if vertical.is_some() {
             vertical_images.push((image_index, image.clone()));
@@ -2603,6 +2697,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     center_x,
                     &band_edges,
                     band_page_width,
+                    band_extent,
                 )
             },
             top_y,
@@ -4056,8 +4151,21 @@ fn text_lines_with_source_layout<'a>(
             }
             // 縦罫線で段を区切るページは、段をまたいで行をつながない。
             let band_edges = column_bands::column_band_edges(parsed, page, positioned_tables);
+            // 区切りの縦罫線が通らない高さの行（柱など）は段で分けない。
+            let band_extent = column_bands::band_edge_extent(parsed, page, positioned_tables);
+            // 一部の高さだけの区切り（一列に並んだ囲みの間の溝など）も、その高さの中では行を分ける。
+            let partial_rules = column_bands::gutter_rules(parsed, page, positioned_tables);
             let text_band = |text: &ParsedTextElement| {
-                column_bands::band_of((text.bounds.x0 + text.bounds.x1) / 2.0, &band_edges)
+                let x = (text.bounds.x0 + text.bounds.x1) / 2.0;
+                let y = (text.bounds.y0 + text.bounds.y1) / 2.0;
+                let partial = partial_rules
+                    .iter()
+                    .filter(|rule| y > rule.y0 && y < rule.y1 && x > rule.x0)
+                    .count();
+                if band_extent.is_some_and(|(y0, y1)| y < y0 || y > y1) {
+                    return (0, partial);
+                }
+                (column_bands::band_of(x, &band_edges), partial)
             };
             let mut rows: Vec<Vec<&ParsedTextElement>> = Vec::new();
             for text in texts {
@@ -4179,7 +4287,7 @@ fn text_lines_with_source_layout<'a>(
                 lines
             } else {
                 column_bands::merge_margin_band_lines(
-                    column_bands::order_lines_by_band(lines, &band_edges, page_width),
+                    column_bands::order_lines_by_band(lines, &band_edges, page_width, band_extent),
                     &band_edges,
                     page_width,
                     parsed
@@ -4189,6 +4297,8 @@ fn text_lines_with_source_layout<'a>(
                         .is_some_and(|parsed_page| parsed_page.rotation.rem_euclid(180) == 90),
                 )
             };
+            // 囲みの間の溝・区切りの点線の高さの中は、段ごとに、溝で分けた列ごとに読む。
+            let lines = column_bands::order_lines_by_gutters(lines, &partial_rules, &band_edges);
             // DOCX本文は原本の行順を保持し、実段組が採用された区間だけを出力時に並べ替える。
             (!lines.is_empty() || has_tables || has_images).then_some(StructuredTextPage {
                 page,
@@ -6675,15 +6785,21 @@ fn infer_positioned_tables_for_page(
     dense_body_columns: bool,
     preserve_source_text: bool,
 ) -> Vec<PositionedTable> {
+    // 字の無い小さな枠（字の飾りの細い長方形など）は表にしない。
+    graphic_tables.retain(|table| !is_tiny_empty_table(table));
     // 縦書きの正誤表は欄の境の短い罫線だけで引かれるので、罫線の表より先に探し、重なる罫線の表は使わない。
     let errata = errata_tables::infer(table_text.parsed, page);
     if errata.is_empty() {
-        return infer_ruled_and_text_tables_for_page(
-            table_text,
+        return with_statement_tables(
+            table_text.parsed,
             page,
-            graphic_tables,
-            dense_body_columns,
-            preserve_source_text,
+            infer_ruled_and_text_tables_for_page(
+                table_text,
+                page,
+                graphic_tables,
+                dense_body_columns,
+                preserve_source_text,
+            ),
         );
     }
     graphic_tables.retain(|table| {
@@ -6705,6 +6821,41 @@ fn infer_positioned_tables_for_page(
     });
     tables.extend(errata);
     tables
+}
+
+/// 縦書きのページの罫線の無い財務諸表の要旨を、ほかの表と重ならない範囲で加える。
+fn with_statement_tables(
+    parsed: &ParsedDocument,
+    page: usize,
+    mut tables: Vec<PositionedTable>,
+) -> Vec<PositionedTable> {
+    let statements = statement_tables::infer(parsed, page)
+        .into_iter()
+        .filter(|statement| {
+            !tables
+                .iter()
+                .any(|table| bounds_overlap_with_tolerance(statement.bounds, table.bounds, 0.0))
+        })
+        .collect::<Vec<_>>();
+    tables.extend(statements);
+    tables
+}
+
+/// 字の無い表とみなして捨てる、表の幅か高さの上限（pt。字の 1 字分に満たない枠）。
+const TINY_EMPTY_TABLE_PT: f32 = 8.0;
+
+/// 字も子表も無い、幅か高さが字 1 字分に満たない表か。
+fn is_tiny_empty_table(table: &PositionedTable) -> bool {
+    let bounds = normalized_bounds(table.bounds);
+    table.nested_tables.is_empty()
+        && table
+            .table
+            .rows
+            .iter()
+            .flatten()
+            .all(|cell| cell.trim().is_empty())
+        && (bounds.x1 - bounds.x0 < TINY_EMPTY_TABLE_PT
+            || bounds.y1 - bounds.y0 < TINY_EMPTY_TABLE_PT)
 }
 
 /// 罫線の表と、罫線の無い表を文字の並びから探す。
@@ -7667,10 +7818,16 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let mut assigned_font_names = Vec::new();
     let mut assigned_font_sizes = Vec::new();
     let underline_graphics = table_rules.for_underlines(page_graphics);
+    // 列の境界をまたいで字間を空けた見出しは、1 つのセルにまとめる。
+    let spaced = spaced_labels::columns(table_text.nonempty_texts(page), &xs, &ys, page_graphics);
     for text in table_text.nonempty_texts(page) {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
-        let Some(col) = column_index_for_x(center_x, &xs) else {
+        let Some(col) = spaced
+            .get(&std::ptr::from_ref(text))
+            .copied()
+            .or_else(|| column_index_for_x(center_x, &xs))
+        else {
             continue;
         };
         let Some(row) = row_index_for_y(center_y, &ys) else {
@@ -9195,6 +9352,14 @@ mod tests {
                     "ABCDEF+DFHSMinchoRPro6N-W3",
                     "\u{E9FE}式\u{EAC8}\u{EACD}0.3\u{E24F}m Article \u{E81D}",
                 ),
+                text(
+                    "ABCDEF+DFHSMinchoRPro6N-W3",
+                    "兵庫県\u{E40E}屋市\u{E43F}原\u{EA01}\u{EA0C}\u{E952}\u{E858}",
+                ),
+                text(
+                    "ABCDEF+MFRoman",
+                    "Fu\u{E226}ball I\u{E21B}slands Jama\u{E21F}at",
+                ),
             ],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -9222,6 +9387,8 @@ mod tests {
                 "8000㎏／㎥",
                 "Ｅ－⑭－㉜－㊵－㊻",
                 "（ハ）式（８３）0.3μm Article XIII",
+                "兵庫県芦屋市榊原（ヘ）（リ）(D)㈠",
+                "Fußball I\u{0301}slands Jamaʿat",
             ]
         );
     }

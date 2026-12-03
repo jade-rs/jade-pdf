@@ -115,6 +115,16 @@ pub(crate) fn split_across_boundaries(
         edges[content_end] - half_em_bracket(content_end.wrapping_sub(1), "」』）］〕】｝〉》");
     let mut cuts = Vec::new();
     let mut kept_whole = false;
+    // 字間を空けた科目と右寄せの金額を一つの文字片に組んだ行（「流動資産855流動負債84」）は、
+    // 字の位置を字数から推定できない。字の種類（漢字・かなと数字）が変わる位置が罫線と同じ数
+    // あれば、そこで分ける。
+    let switches = kind_switches(&chars);
+    let inside = if !switches.is_empty() && switches.len() == inside.len() {
+        cuts.extend(switches.into_iter().zip(inside.iter().copied()));
+        Vec::new()
+    } else {
+        inside
+    };
     for boundary in inside {
         let space = (0..chars.len())
             .filter(|index| chars[*index].is_whitespace())
@@ -207,6 +217,54 @@ pub(crate) fn split_across_boundaries(
     pieces
 }
 
+/// 字の種類（漢字・かなと数字）が変わる位置（新しい種類の字の番号。前に付く括弧・三角を含める）。
+/// 金額に付く「円」は数字の側に含める。記号（全角の負号など）と全角の数字（「第１」などの見出しの字）はどちらの種類にもしない。
+fn kind_switches(chars: &[char]) -> Vec<usize> {
+    let kind = |ch: char| {
+        if ch.is_ascii_digit() || matches!(ch, ',' | '.' | '円') {
+            Some(true)
+        } else if matches!(ch as u32, 0x3041..=0x30FA | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
+        {
+            Some(false)
+        } else {
+            None
+        }
+    };
+    // 数字に助数詞・位取りが続く字（「1980番地」「第99回」「第 19 期」「1,666千円」）は住所や番号、単位の付いた
+    // 値で、字間を空けた科目と金額の並びではない。
+    let counter = |index: usize| {
+        chars[index + 1..]
+            .iter()
+            .find(|ch| !ch.is_whitespace())
+            .is_some_and(|ch| "番号回期年月日丁条項目歳人件個本枚台階千万億".contains(*ch))
+    };
+    if (0..chars.len()).any(|index| chars[index].is_ascii_digit() && counter(index)) {
+        return Vec::new();
+    }
+    // 科目と金額の並びは、科目（漢字・かな）に金額が続く。前の列の金額の続き（「549流動負債20651」）
+    // から始まることもある。
+    let kinds = chars.iter().filter_map(|ch| kind(*ch)).collect::<Vec<_>>();
+    if !kinds.windows(2).any(|pair| !pair[0] && pair[1]) {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    let mut previous = None;
+    for (index, ch) in chars.iter().enumerate() {
+        let Some(current) = kind(*ch) else {
+            continue;
+        };
+        if previous.is_some_and(|previous| previous != current) {
+            let mut start = index;
+            while start > 0 && "(（△▲".contains(chars[start - 1]) {
+                start -= 1;
+            }
+            out.push(start);
+        }
+        previous = Some(current);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -256,6 +314,48 @@ mod tests {
                 .x1,
             675.5
         );
+    }
+
+    /// 字間を空けた科目と金額を一つにした文字片は、字の種類が変わる位置で罫線ごとに分ける。
+    #[test]
+    fn spaced_items_and_amounts_split_where_the_kind_changes() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 70.0,
+                y0: 0.0,
+                x1: 227.5,
+                y1: 8.0,
+            },
+            text: "流動資産855流動負債84".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[123.0, 148.0, 201.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["流動資産", "855", "流動負債", "84"]);
+    }
+
+    /// 前の列の金額の続きから始まる文字片も、字の種類が変わる位置で分ける。
+    #[test]
+    fn a_fragment_starting_with_an_amount_tail_splits_where_the_kind_changes() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 498.5,
+                y0: 0.0,
+                x1: 595.5,
+                y1: 8.0,
+            },
+            text: "549流動負債20651".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[505.0, 560.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["549", "流動負債", "20651"]);
     }
 
     /// 境界をまたがない要素はそのまま返す。

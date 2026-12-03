@@ -15,12 +15,12 @@ const RULE_CLUSTER_PT: f32 = 25.0;
 /// 区切りの両側に必要な文字片の数。
 const MIN_TEXTS_PER_SIDE: usize = 5;
 
-/// ページの段の区切りの x 座標（左から順）を返す。表の中の罫線は区切りにしない。
-pub(super) fn column_band_edges(
+/// 段の区切りになる縦罫線（枠の間の溝を含む）。表の中の罫線は区切りにしない。
+fn edge_rules(
     parsed: &ParsedDocument,
     page: usize,
     tables: &[PositionedTable],
-) -> Vec<f32> {
+) -> Vec<ParsedBounds> {
     let Some(parsed_page) = parsed
         .pages
         .iter()
@@ -29,12 +29,13 @@ pub(super) fn column_band_edges(
         return Vec::new();
     };
     let (width, height) = parsed_page_display_size_points(parsed_page);
-    let mut xs = parsed
+    parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| normalized_bounds(graphic.bounds))
         .filter(is_vertical_line)
+        .chain(frame_gutters(parsed, page, height))
         .filter(|bounds| bounds.y1 - bounds.y0 >= MIN_RULE_HEIGHT_RATIO * height)
         .filter(|bounds| {
             bounds.x0 > EDGE_MARGIN_RATIO * width && bounds.x0 < (1.0 - EDGE_MARGIN_RATIO) * width
@@ -49,6 +50,29 @@ pub(super) fn column_band_edges(
                     && bounds.y1 > area.y0
             })
         })
+        .collect()
+}
+
+/// 段の区切りの縦罫線が通る高さの範囲（その外の行（柱など）は段で分けない）。
+pub(super) fn band_edge_extent(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Option<(f32, f32)> {
+    edge_rules(parsed, page, tables)
+        .iter()
+        .map(|bounds| (bounds.y0, bounds.y1))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+}
+
+/// ページの段の区切りの x 座標（左から順）を返す。表の中の罫線は区切りにしない。
+pub(super) fn column_band_edges(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Vec<f32> {
+    let mut xs = edge_rules(parsed, page, tables)
+        .iter()
         .map(|bounds| bounds.x0)
         .collect::<Vec<_>>();
     xs.sort_by(f32::total_cmp);
@@ -106,6 +130,8 @@ pub(super) fn partial_band_rules(
         .map(|graphic| normalized_bounds(graphic.bounds))
         .filter(is_vertical_line)
         .filter(|bounds| bounds.y1 - bounds.y0 >= MIN_PARTIAL_RULE_HEIGHT_RATIO * height)
+        // 枠の間の溝と区切りの点線は、枠一つ分の高さでも区切り。
+        .chain(frame_gutters(parsed, page, height))
         .filter(|bounds| {
             bounds.x0 > EDGE_MARGIN_RATIO * width && bounds.x0 < (1.0 - EDGE_MARGIN_RATIO) * width
         })
@@ -138,6 +164,278 @@ pub(super) fn partial_band_rules(
         .collect()
 }
 
+/// 横に並んだ枠の間の溝とみなす、向かい合う枠の辺の間隔（pt）。二重線の枠の線の間（2pt
+/// ほど）は含めない。
+const GUTTER_GAP_PT: (f32, f32) = (3.0, 15.0);
+/// 溝とみなす枠の辺の長さの下限（ページの高さに対する割合）。
+const MIN_FRAME_EDGE_RATIO: f32 = 0.1;
+/// 枠の辺の端と横罫線の端を同じ角とみなす差（pt）。
+const CORNER_PT: f32 = 1.0;
+/// 上下に続く溝を同じ位置とみなす横の差（pt）。
+const GUTTER_SAME_X_PT: f32 = 2.0;
+/// 上下に続く溝を一つにまとめる、溝の端の間の空きの上限（pt。枠の行の間の空き）。
+const GUTTER_JOIN_PT: f32 = 30.0;
+
+/// 横に並んだ枠（官報の決算公告などの囲み）の間の溝を、縦の区切り（溝の中央の縦線）として
+/// 返す。
+///
+/// 枠を横に並べたページには段の区切り線が無く、同じ高さの左右の枠の行が 1 行に混ざる。向かい
+/// 合う枠の辺（左の枠の右辺と右の枠の左辺。どちらも上下の横罫線と角を作る辺）の間に罫線も
+/// 字も無ければ、その間を区切りとする。
+/// 上下の枠の行で同じ位置に続く溝は一つにまとめる（ページの高さの大半にわたれば段の区切り）。
+fn frame_gutters(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<ParsedBounds> {
+    let verticals = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(is_vertical_line)
+        .filter(|bounds| bounds.y1 - bounds.y0 >= MIN_FRAME_EDGE_RATIO * height)
+        .collect::<Vec<_>>();
+    let horizontals = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|bounds| (bounds.y0 - bounds.y1).abs() < f32::EPSILON && bounds.x1 > bounds.x0)
+        .collect::<Vec<_>>();
+    // 辺の上端と下端で横罫線が角を作るか（右辺なら横罫線がそこで終わり、左辺ならそこから始まる）。
+    let corners = |edge: &ParsedBounds, right_side: bool| {
+        [edge.y0, edge.y1].iter().all(|&y| {
+            horizontals.iter().any(|h| {
+                (h.y0 - y).abs() <= CORNER_PT
+                    && if right_side {
+                        (h.x1 - edge.x0).abs() <= CORNER_PT && h.x0 < edge.x0
+                    } else {
+                        (h.x0 - edge.x0).abs() <= CORNER_PT && h.x1 > edge.x0
+                    }
+            })
+        })
+    };
+    let texts = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page && !text.text.trim().is_empty())
+        .map(|text| normalized_bounds(text.bounds))
+        .collect::<Vec<_>>();
+    let mut gutters = Vec::new();
+    for left in verticals.iter().filter(|edge| corners(edge, true)) {
+        for right in verticals.iter().filter(|edge| corners(edge, false)) {
+            let gap = right.x0 - left.x0;
+            if gap < GUTTER_GAP_PT.0 || gap > GUTTER_GAP_PT.1 {
+                continue;
+            }
+            let (y0, y1) = (left.y0.max(right.y0), left.y1.min(right.y1));
+            let shorter = (left.y1 - left.y0).min(right.y1 - right.y0);
+            if y1 - y0 < 0.8 * shorter {
+                continue;
+            }
+            let between = |x0: f32, x1: f32, b0: f32, b1: f32| {
+                x1 > left.x0 && x0 < right.x0 && b1 > y0 && b0 < y1
+            };
+            // 溝の中に罫線（枠の内側の線など）や字があれば、枠の間ではない。
+            if verticals.iter().any(|other| {
+                other.x0 > left.x0 + 0.5
+                    && other.x0 < right.x0 - 0.5
+                    && between(other.x0, other.x1, other.y0, other.y1)
+            }) || texts
+                .iter()
+                .any(|text| between(text.x0, text.x1, text.y0, text.y1))
+            {
+                continue;
+            }
+            let in_rows = |text: &&ParsedBounds| {
+                let y = (text.y0 + text.y1) / 2.0;
+                y > y0 && y < y1
+            };
+            let left_side = texts
+                .iter()
+                .filter(in_rows)
+                .filter(|text| text.x1 <= left.x0)
+                .count();
+            let right_side = texts
+                .iter()
+                .filter(in_rows)
+                .filter(|text| text.x0 >= right.x0)
+                .count();
+            if left_side < MIN_TEXTS_PER_SIDE || right_side < MIN_TEXTS_PER_SIDE {
+                continue;
+            }
+            let x = (left.x0 + right.x0) / 2.0;
+            gutters.push(ParsedBounds {
+                x0: x,
+                x1: x,
+                y0,
+                y1,
+            });
+        }
+    }
+    // 枠の辺そのもの（左右の辺。隣に枠の無い縦書きの公告などとの境）と、公告の間の縦の点線も、
+    // 両側に字があれば区切り。
+    for edge in &verticals {
+        let divider = parsed.graphics.iter().any(|graphic| {
+            graphic.page == page && graphic.dashed && normalized_bounds(graphic.bounds) == *edge
+        });
+        if !(divider || corners(edge, true) || corners(edge, false)) {
+            continue;
+        }
+        let in_rows = |text: &&ParsedBounds| {
+            let y = (text.y0 + text.y1) / 2.0;
+            y > edge.y0 && y < edge.y1
+        };
+        let left_side = texts
+            .iter()
+            .filter(in_rows)
+            .filter(|text| text.x1 <= edge.x0)
+            .count();
+        let right_side = texts
+            .iter()
+            .filter(in_rows)
+            .filter(|text| text.x0 >= edge.x0)
+            .count();
+        let crossed = texts.iter().any(|text| {
+            text.x0 < edge.x0 && text.x1 > edge.x0 && text.y1 > edge.y0 && text.y0 < edge.y1
+        });
+        if left_side >= MIN_TEXTS_PER_SIDE && right_side >= MIN_TEXTS_PER_SIDE && !crossed {
+            gutters.push(*edge);
+        }
+    }
+    // 同じ位置で上下に続く溝をまとめる。
+    gutters.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
+    let mut joined: Vec<ParsedBounds> = Vec::new();
+    for gutter in gutters {
+        match joined.iter_mut().find(|other| {
+            (other.x0 - gutter.x0).abs() <= GUTTER_SAME_X_PT
+                && gutter.y0 <= other.y1 + GUTTER_JOIN_PT
+                && gutter.y1 >= other.y0 - GUTTER_JOIN_PT
+        }) {
+            Some(other) => {
+                other.y0 = other.y0.min(gutter.y0);
+                other.y1 = other.y1.max(gutter.y1);
+            }
+            None => joined.push(gutter),
+        }
+    }
+    joined
+}
+
+/// 囲みの間の溝と区切りの点線（表の中の罫線は除く）。行をこの高さの中で分けるのに使う。
+pub(super) fn gutter_rules(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Vec<ParsedBounds> {
+    let Some(parsed_page) = parsed
+        .pages
+        .iter()
+        .find(|candidate| candidate.page_number == page)
+    else {
+        return Vec::new();
+    };
+    let height = parsed_page_display_size_points(parsed_page).1;
+    frame_gutters(parsed, page, height)
+        .into_iter()
+        .filter(|bounds| {
+            !tables.iter().any(|table| {
+                let area = normalized_bounds(table.bounds);
+                table.page == page
+                    && bounds.x0 > area.x0 - 2.0
+                    && bounds.x0 < area.x1 + 2.0
+                    && bounds.y0 < area.y1
+                    && bounds.y1 > area.y0
+            })
+        })
+        .collect()
+}
+
+/// 溝の高さの範囲で重なる溝のまとまり（高さの範囲と、溝の x の並び）。
+fn gutter_groups(gutters: &[ParsedBounds]) -> Vec<(f32, f32, Vec<f32>)> {
+    let mut sorted = gutters.to_vec();
+    sorted.sort_by(|a, b| b.y1.total_cmp(&a.y1));
+    let mut groups: Vec<(f32, f32, Vec<f32>)> = Vec::new();
+    for gutter in sorted {
+        match groups
+            .iter_mut()
+            .find(|group| gutter.y1 > group.0 && gutter.y0 < group.1)
+        {
+            Some(group) => {
+                group.0 = group.0.min(gutter.y0);
+                group.1 = group.1.max(gutter.y1);
+                group.2.push(gutter.x0);
+            }
+            None => groups.push((gutter.y0, gutter.y1, vec![gutter.x0])),
+        }
+    }
+    for group in &mut groups {
+        group.2.sort_by(f32::total_cmp);
+    }
+    groups
+}
+
+/// 囲みの間の溝・区切りの点線のまとまりの高さの中の行を、溝で分けた列ごとに（左の列から、
+/// 列の中は上から）並べる。まとまりの行は、その最初の行の位置にまとめて置く。溝をまたぐ行と
+/// まとまりの外の行の順は変えない。
+pub(super) fn order_lines_by_gutters(
+    lines: Vec<StructuredTextLine>,
+    gutters: &[ParsedBounds],
+    band_edges: &[f32],
+) -> Vec<StructuredTextLine> {
+    let center = |line: &StructuredTextLine| line.top_y - structured_line_max_font_size(line) / 2.0;
+    let crosses = |line: &StructuredTextLine, xs: &[f32]| {
+        xs.iter()
+            .any(|x| line.left_x < *x - 1.0 && line.right_x > *x + 1.0)
+    };
+    // 溝をまたぐ行が高さの中にあるまとまりは、列に分かれた区間ではない。
+    let groups = gutter_groups(gutters)
+        .into_iter()
+        .filter(|(y0, y1, xs)| {
+            !lines.iter().any(|line| {
+                let y = center(line);
+                y > *y0 && y < *y1 && crosses(line, xs)
+            })
+        })
+        .collect::<Vec<_>>();
+    if groups.is_empty() {
+        return lines;
+    }
+    let group_of = |line: &StructuredTextLine| {
+        let y = center(line);
+        let band = band_of((line.left_x + line.right_x) / 2.0, band_edges);
+        groups
+            .iter()
+            .position(|(y0, y1, _)| y > *y0 && y < *y1)
+            .map(|group| (group, band))
+    };
+    let keys = lines.iter().map(group_of).collect::<Vec<_>>();
+    let mut emitted = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut lines = lines.into_iter().map(Some).collect::<Vec<_>>();
+    for index in 0..lines.len() {
+        match keys[index] {
+            None => out.extend(lines[index].take()),
+            Some(key) if emitted.insert(key) => {
+                let xs = &groups[key.0].2;
+                let mut members = (index..lines.len())
+                    .filter(|&other| keys[other] == Some(key))
+                    .filter_map(|other| lines[other].take())
+                    .collect::<Vec<_>>();
+                members.sort_by(|a, b| {
+                    let column = |line: &StructuredTextLine| {
+                        xs.iter().filter(|x| line.left_x + 1.0 > **x).count()
+                    };
+                    column(a)
+                        .cmp(&column(b))
+                        .then(b.top_y.total_cmp(&a.top_y))
+                        .then(a.left_x.total_cmp(&b.left_x))
+                });
+                out.extend(members);
+            }
+            Some(_) => {}
+        }
+    }
+    out
+}
+
 /// x 座標が属する段の番号を返す。
 pub(super) fn band_of(x: f32, edges: &[f32]) -> usize {
     edges.iter().filter(|edge| x > **edge).count()
@@ -150,22 +448,43 @@ pub(super) fn line_band(line: &StructuredTextLine, edges: &[f32]) -> usize {
 
 /// 行を段の順（同じ段では上から下）に並べ替える。区切りがなければそのまま返す。
 ///
-/// ページ端の幅の狭い段（余白に置いた縦書きの見出しなど）は本文の後へ回す。
+/// ページ端の幅の狭い段（余白に置いた縦書きの見出しなど）は本文の後へ回す。区切りの縦罫線が
+/// 通る高さ `extent` より上の行（柱など）は最初に、下の行は最後に置く。
 pub(super) fn order_lines_by_band(
     mut lines: Vec<StructuredTextLine>,
     edges: &[f32],
     page_width: f32,
+    extent: Option<(f32, f32)>,
 ) -> Vec<StructuredTextLine> {
     if edges.is_empty() {
         return lines;
     }
     lines.sort_by(|a, b| {
-        band_rank(line_band(a, edges), edges, page_width)
-            .cmp(&band_rank(line_band(b, edges), edges, page_width))
+        line_rank(a, edges, page_width, extent)
+            .cmp(&line_rank(b, edges, page_width, extent))
             .then(b.top_y.total_cmp(&a.top_y))
             .then(a.left_x.total_cmp(&b.left_x))
     });
     lines
+}
+
+/// 行を読む順の順位。区切りをまたぎ、区切りの縦罫線の高さより上にある行は最初、下の行は最後。
+fn line_rank(
+    line: &StructuredTextLine,
+    edges: &[f32],
+    page_width: f32,
+    extent: Option<(f32, f32)>,
+) -> (u8, (bool, usize)) {
+    let band = band_rank(line_band(line, edges), edges, page_width);
+    // 区切りをまたぐ行（ページの幅の柱など）だけを段の外とする。
+    let spans = edges
+        .iter()
+        .any(|edge| line.left_x < *edge && line.right_x > *edge);
+    match extent.filter(|_| spans) {
+        Some((_, top)) if line.top_y - structured_line_max_font_size(line) > top => (0, (false, 0)),
+        Some((bottom, _)) if line.top_y < bottom => (2, band),
+        _ => (1, band),
+    }
 }
 
 /// 段を読む順の順位（ページ端の幅の狭い段は最後）を返す。
@@ -190,18 +509,19 @@ pub(super) fn insertion_index_in_band(
     center_x: f32,
     edges: &[f32],
     page_width: f32,
+    extent: Option<(f32, f32)>,
 ) -> usize {
     if edges.is_empty() {
         return block_insertion_order_index(lines, top_y);
     }
-    let rank = band_rank(band_of(center_x, edges), edges, page_width);
+    let rank = (1, band_rank(band_of(center_x, edges), edges, page_width));
     let Some(index) = lines.iter().position(|line| {
-        let line_rank = band_rank(line_band(line, edges), edges, page_width);
+        let line_rank = line_rank(line, edges, page_width, extent);
         line_rank > rank || (line_rank == rank && line.top_y < top_y)
     }) else {
         return lines.len().saturating_mul(2);
     };
-    let next_band = band_rank(line_band(&lines[index], edges), edges, page_width) > rank;
+    let next_band = line_rank(&lines[index], edges, page_width, extent) > rank;
     if next_band && index > 0 {
         // 段の最後の表は、その段の最後の行の直後に置く（次の段の先頭に置く表より前）。
         index * 2 - 1
@@ -291,4 +611,169 @@ pub(super) fn merge_margin_band_lines(
     }
     body.extend(merged);
     body
+}
+
+#[cfg(test)]
+mod frame_gutter_tests {
+    use super::*;
+
+    fn rule(x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        }
+    }
+
+    fn rectangle(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<ParsedGraphicElement> {
+        vec![
+            rule(x0, y0, x0, y1),
+            rule(x1, y0, x1, y1),
+            rule(x0, y0, x1, y0),
+            rule(x0, y1, x1, y1),
+        ]
+    }
+
+    fn text(body: &str, x0: f32, y0: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0,
+                x1: x0 + 8.0 * body.chars().count() as f32,
+                y1: y0 + 8.0,
+            },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    /// 横に並んだ二重線の囲みの間の溝を、ページの段の区切りにする（同じ高さの左右の囲みの
+    /// 行を 1 行に混ぜない）。
+    #[test]
+    fn gutter_between_side_by_side_frames_is_a_column_edge() {
+        let mut graphics = Vec::new();
+        for (x0, x1) in [(47.0, 209.0), (216.6, 378.6)] {
+            for (y0, y1) in [
+                (54.0, 228.0),
+                (238.0, 412.0),
+                (422.0, 596.0),
+                (606.0, 780.0),
+            ] {
+                graphics.extend(rectangle(x0, y0, x1, y1));
+                graphics.extend(rectangle(x0 + 2.0, y0 + 2.0, x1 - 2.0, y1 - 2.0));
+            }
+        }
+        let mut texts = Vec::new();
+        for top in [760.0, 576.0, 392.0, 208.0] {
+            for line in 0..5 {
+                let y = top - 12.0 * line as f32;
+                texts.push(text("左の公告の行", 60.0, y));
+                texts.push(text("右の公告の行", 230.0, y));
+            }
+        }
+        let parsed = ParsedDocument {
+            quality: Default::default(),
+            path: "frames.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: vec![jade_pdf2docx_parser::ParsedPage {
+                page_number: 0,
+                width: 595.0,
+                height: 842.0,
+                rotation: 0,
+            }],
+            graphics,
+            fills: Vec::new(),
+            text_elements: texts,
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        };
+        let edges = column_band_edges(&parsed, 0, &[]);
+        assert_eq!(edges.len(), 1, "{edges:?}");
+        assert!(edges[0] > 209.0 && edges[0] < 216.6, "{edges:?}");
+    }
+}
+
+#[cfg(test)]
+mod gutter_order_tests {
+    use super::*;
+
+    fn line(text: &str, left_x: f32, top_y: f32) -> StructuredTextLine {
+        StructuredTextLine {
+            top_y,
+            left_x,
+            right_x: left_x + 80.0,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: text.to_string(),
+                style: Default::default(),
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.to_string(),
+        }
+    }
+
+    fn texts(lines: &[StructuredTextLine]) -> Vec<&str> {
+        lines.iter().map(|line| line.text.as_str()).collect()
+    }
+
+    fn gutter(x: f32, y0: f32, y1: f32) -> ParsedBounds {
+        ParsedBounds {
+            x0: x,
+            y0,
+            x1: x,
+            y1,
+        }
+    }
+
+    /// 溝の高さの中は左の囲みを読み終えてから右の囲みを読み、外の行の順は変えない。
+    #[test]
+    fn lines_beside_a_gutter_are_read_box_by_box() {
+        let lines = vec![
+            line("head", 50.0, 800.0),
+            line("left 1", 50.0, 700.0),
+            line("right 1", 200.0, 700.0),
+            line("left 2", 50.0, 680.0),
+            line("right 2", 200.0, 680.0),
+            line("tail", 50.0, 500.0),
+        ];
+        let ordered = order_lines_by_gutters(lines, &[gutter(150.0, 600.0, 750.0)], &[]);
+        assert_eq!(
+            texts(&ordered),
+            ["head", "left 1", "left 2", "right 1", "right 2", "tail"]
+        );
+    }
+
+    /// 溝をまたぐ行がその高さにあるときは、列に分かれた区間とみなさない。
+    #[test]
+    fn a_line_across_the_gutter_keeps_the_order() {
+        let mut across = line("across", 50.0, 690.0);
+        across.right_x = 300.0;
+        let lines = vec![
+            line("left 1", 50.0, 700.0),
+            line("right 1", 200.0, 700.0),
+            across,
+            line("left 2", 50.0, 680.0),
+            line("right 2", 200.0, 680.0),
+        ];
+        let ordered = order_lines_by_gutters(lines, &[gutter(150.0, 600.0, 750.0)], &[]);
+        assert_eq!(
+            texts(&ordered),
+            ["left 1", "right 1", "across", "left 2", "right 2"]
+        );
+    }
 }

@@ -159,6 +159,48 @@ pub(super) fn keep_separator_glyphs(parsed: &mut ParsedDocument) {
     }
 }
 
+/// 横書きのページで縦の区切り線とみなす、罫線用フォントの字の並びの長さの下限（ページの
+/// 高さに対する割合）。
+const DIVIDER_SPAN: f32 = 0.1;
+
+/// 横書きのページで、罫線用フォントの字で引いた縦の点線（並べた公告の間の区切り）を、字として
+/// 除かれる前に縦の破線の罫線にする。公告の間の区切りを見つけるのに使う。
+pub(super) fn keep_divider_glyphs(parsed: &mut ParsedDocument) {
+    let pages = parsed
+        .pages
+        .iter()
+        .filter(|page| !is_vertical(page) && !page_is_vertical(parsed, page.page_number))
+        .map(|page| (page.page_number, parsed_page_display_size_points(page).1))
+        .collect::<Vec<_>>();
+    for (page, height) in pages {
+        let rules = parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.page == page && is_rule_font(text))
+            .map(|text| normalized_bounds(text.bounds))
+            .filter(|bounds| {
+                bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
+                    && bounds.y1 - bounds.y0 >= DIVIDER_SPAN * height
+            })
+            .map(|bounds| {
+                let x = (bounds.x0 + bounds.x1) / 2.0;
+                ParsedGraphicElement {
+                    page,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        y0: bounds.y0,
+                        x1: x,
+                        y1: bounds.y1,
+                    },
+                    stroke_width: 0.5,
+                    dashed: true,
+                }
+            })
+            .collect::<Vec<_>>();
+        parsed.graphics.extend(rules);
+    }
+}
+
 /// 縦書きのページの柱を、回す前に本文から外す（ページ番号に [`RUNNING_HEAD_PAGE`] を足す）。
 ///
 /// 柱は、ページの上端近くの幅いっぱいの横罫線より上にある、横組みの 1 行の文字片とする。
@@ -1114,6 +1156,9 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
     for (page, (display_width, display_height)) in pages {
         take_running_head(parsed, page, (display_width, display_height));
         take_captions(parsed, page);
+        // 横書きの囲み（決算公告の枠など）は回さずに、回した座標の同じ範囲へ戻す。
+        let upright = vertical_blocks::upright_boxes(parsed, page);
+        vertical_blocks::hide_upright(parsed, page, &upright);
         for text in parsed
             .text_elements
             .iter_mut()
@@ -1146,6 +1191,9 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
         collapse_horizontal_runs(parsed, page, &tiers);
         join_line_fragments(parsed, page, &tiers, &pitches);
         pad_row_gaps(parsed, page, &tiers, &pitches);
+        vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
+            rotate_bounds(bounds, display_height)
+        });
         let count = tiers.len().max(1);
         let shift = |bounds: &mut ParsedBounds| {
             let tier = nearest_tier(&tiers, bounds.x0, bounds.x1);
