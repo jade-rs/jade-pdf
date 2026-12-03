@@ -1464,15 +1464,21 @@ fn split_at_draw_starts(
 ) -> Option<Vec<ParsedTextElement>> {
     let chars = text.text.chars().collect::<Vec<_>>();
     let mut cuts: Vec<usize> = Vec::with_capacity(crossing.len());
+    let mut rules: Vec<f32> = Vec::with_capacity(crossing.len());
     for &rule in crossing {
-        let from = cuts.last().copied().unwrap_or(0) + 1;
-        let next = (from..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        let next = (1..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        // 前の罫線と同じ描画が続く罫線（間の欄に字の無い、字下げの欄の罫線など）は分けない。
+        if cuts.last() == Some(&next) {
+            continue;
+        }
         // 罫線の手前で始まる描画が罫線をまたいでいないこと（前の描画の始まりは罫線の前）。
         if starts[next - 1].1 >= rule - 1.0 {
             return None;
         }
         cuts.push(next);
+        rules.push(rule);
     }
+    let crossing = rules.as_slice();
     let bounds = normalized_bounds(text.bounds);
     let mut pieces = Vec::with_capacity(cuts.len() + 1);
     let mut first = 0usize;
@@ -1553,6 +1559,19 @@ mod draw_start_tests {
         assert_eq!(texts, ["本社収益", "3,770", "本社費用", "13,545"]);
     }
 
+    /// 前の罫線と同じ描画が続く罫線（字下げの欄の罫線）は分けず、その欄は空ける。
+    #[test]
+    fn a_rule_without_its_own_draw_leaves_an_empty_column() {
+        let text = row("医業収益1,145,595医業費用1,127,693");
+        let starts = [(0, 465.5), (4, 582.2), (13, 633.0), (17, 745.7)];
+        let pieces = split_at_draw_starts(&text, &starts, &[573.5, 617.0, 625.0, 737.0]).unwrap();
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["医業収益", "1,145,595", "医業費用", "1,127,693"]);
+    }
+
     /// 罫線をまたぐ描画があれば（罫線の後ろで始まる描画が無ければ）分けない。
     #[test]
     fn a_draw_across_a_rule_keeps_the_estimate() {
@@ -1560,6 +1579,46 @@ mod draw_start_tests {
         let starts = [(0, 457.5), (4, 560.0)];
         assert!(split_at_draw_starts(&text, &starts, &[573.5]).is_none());
     }
+}
+
+/// 描画ごとの始まりの分かる文字片に、その始まりを添える。同じ行で字の枠の重なる二つの文字片が
+/// 数字の途中で切れていれば（原本が金額の途中から次の描画を始める「医業収益1」「,145,595医業
+/// 費用1」「,127,693」）、一つにつなぎ、描画の始まりもつなぐ。
+fn joined_at_cut_numbers(
+    texts: Vec<ParsedTextElement>,
+    spacing: &SourceCharacterSpacing,
+) -> Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> {
+    let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}');
+    let mut out: Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> =
+        Vec::with_capacity(texts.len());
+    for text in texts {
+        let starts = spacing.draw_starts(&text).map(<[_]>::to_vec);
+        if let Some((left, left_starts)) = out.last_mut() {
+            let joins = left_starts.is_some()
+                && starts.is_some()
+                && left.page == text.page
+                && (left.bounds.y0 - text.bounds.y0).abs() <= 0.5
+                && (left.bounds.y1 - text.bounds.y1).abs() <= 0.5
+                && left.font_size == text.font_size
+                && left.font_name == text.font_name
+                && text.bounds.x0 > left.bounds.x0
+                && text.bounds.x0 <= left.bounds.x1 - 1.0
+                && left.text.chars().last().is_some_and(numeric)
+                && text.text.chars().next().is_some_and(numeric);
+            if joins
+                && let (Some(left_starts), Some(right_starts)) =
+                    (left_starts.as_mut(), starts.as_ref())
+                && let Ok(shift) = u32::try_from(left.text.chars().count())
+            {
+                left_starts.extend(right_starts.iter().map(|(offset, x)| (offset + shift, *x)));
+                left.text.push_str(&text.text);
+                left.bounds.x1 = left.bounds.x1.max(text.bounds.x1);
+                continue;
+            }
+        }
+        out.push((text, starts));
+    }
+    out
 }
 
 fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) {
@@ -1587,7 +1646,8 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCha
         .map(|page| page.page_number)
         .collect::<BTreeSet<_>>();
     let mut output = Vec::with_capacity(parsed.text_elements.len());
-    for text in parsed.text_elements.drain(..) {
+    for (text, starts) in joined_at_cut_numbers(std::mem::take(&mut parsed.text_elements), spacing)
+    {
         let Some(rules) = rules_by_page.get(&text.page) else {
             output.push(text);
             continue;
@@ -1605,8 +1665,8 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCha
         }
         crossing.sort_by(f32::total_cmp);
         crossing.dedup_by(|a, b| (*a - *b).abs() < 0.5);
-        if let Some(pieces) = spacing
-            .draw_starts(&text)
+        if let Some(pieces) = starts
+            .as_deref()
             .and_then(|starts| split_at_draw_starts(&text, starts, &crossing))
         {
             output.extend(pieces);
