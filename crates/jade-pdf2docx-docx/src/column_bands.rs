@@ -319,6 +319,35 @@ fn frame_gutters(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<Parse
     joined
 }
 
+/// 囲みの間の溝と区切りの点線（表の中の罫線は除く）。行をこの高さの中で分けるのに使う。
+pub(super) fn gutter_rules(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Vec<ParsedBounds> {
+    let Some(parsed_page) = parsed
+        .pages
+        .iter()
+        .find(|candidate| candidate.page_number == page)
+    else {
+        return Vec::new();
+    };
+    let height = parsed_page_display_size_points(parsed_page).1;
+    frame_gutters(parsed, page, height)
+        .into_iter()
+        .filter(|bounds| {
+            !tables.iter().any(|table| {
+                let area = normalized_bounds(table.bounds);
+                table.page == page
+                    && bounds.x0 > area.x0 - 2.0
+                    && bounds.x0 < area.x1 + 2.0
+                    && bounds.y0 < area.y1
+                    && bounds.y1 > area.y0
+            })
+        })
+        .collect()
+}
+
 /// x 座標が属する段の番号を返す。
 pub(super) fn band_of(x: f32, edges: &[f32]) -> usize {
     edges.iter().filter(|edge| x > **edge).count()

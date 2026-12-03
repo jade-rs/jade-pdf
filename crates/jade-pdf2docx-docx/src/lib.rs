@@ -4149,12 +4149,19 @@ fn text_lines_with_source_layout<'a>(
             let band_edges = column_bands::column_band_edges(parsed, page, positioned_tables);
             // 区切りの縦罫線が通らない高さの行（柱など）は段で分けない。
             let band_extent = column_bands::band_edge_extent(parsed, page, positioned_tables);
+            // 一部の高さだけの区切り（一列に並んだ囲みの間の溝など）も、その高さの中では行を分ける。
+            let partial_rules = column_bands::gutter_rules(parsed, page, positioned_tables);
             let text_band = |text: &ParsedTextElement| {
+                let x = (text.bounds.x0 + text.bounds.x1) / 2.0;
                 let y = (text.bounds.y0 + text.bounds.y1) / 2.0;
+                let partial = partial_rules
+                    .iter()
+                    .filter(|rule| y > rule.y0 && y < rule.y1 && x > rule.x0)
+                    .count();
                 if band_extent.is_some_and(|(y0, y1)| y < y0 || y > y1) {
-                    return 0;
+                    return (0, partial);
                 }
-                column_bands::band_of((text.bounds.x0 + text.bounds.x1) / 2.0, &band_edges)
+                (column_bands::band_of(x, &band_edges), partial)
             };
             let mut rows: Vec<Vec<&ParsedTextElement>> = Vec::new();
             for text in texts {
