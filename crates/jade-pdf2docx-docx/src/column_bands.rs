@@ -348,6 +348,94 @@ pub(super) fn gutter_rules(
         .collect()
 }
 
+/// 溝の高さの範囲で重なる溝のまとまり（高さの範囲と、溝の x の並び）。
+fn gutter_groups(gutters: &[ParsedBounds]) -> Vec<(f32, f32, Vec<f32>)> {
+    let mut sorted = gutters.to_vec();
+    sorted.sort_by(|a, b| b.y1.total_cmp(&a.y1));
+    let mut groups: Vec<(f32, f32, Vec<f32>)> = Vec::new();
+    for gutter in sorted {
+        match groups
+            .iter_mut()
+            .find(|group| gutter.y1 > group.0 && gutter.y0 < group.1)
+        {
+            Some(group) => {
+                group.0 = group.0.min(gutter.y0);
+                group.1 = group.1.max(gutter.y1);
+                group.2.push(gutter.x0);
+            }
+            None => groups.push((gutter.y0, gutter.y1, vec![gutter.x0])),
+        }
+    }
+    for group in &mut groups {
+        group.2.sort_by(f32::total_cmp);
+    }
+    groups
+}
+
+/// 囲みの間の溝・区切りの点線のまとまりの高さの中の行を、溝で分けた列ごとに（左の列から、
+/// 列の中は上から）並べる。まとまりの行は、その最初の行の位置にまとめて置く。溝をまたぐ行と
+/// まとまりの外の行の順は変えない。
+pub(super) fn order_lines_by_gutters(
+    lines: Vec<StructuredTextLine>,
+    gutters: &[ParsedBounds],
+    band_edges: &[f32],
+) -> Vec<StructuredTextLine> {
+    let center = |line: &StructuredTextLine| line.top_y - structured_line_max_font_size(line) / 2.0;
+    let crosses = |line: &StructuredTextLine, xs: &[f32]| {
+        xs.iter()
+            .any(|x| line.left_x < *x - 1.0 && line.right_x > *x + 1.0)
+    };
+    // 溝をまたぐ行が高さの中にあるまとまりは、列に分かれた区間ではない。
+    let groups = gutter_groups(gutters)
+        .into_iter()
+        .filter(|(y0, y1, xs)| {
+            !lines.iter().any(|line| {
+                let y = center(line);
+                y > *y0 && y < *y1 && crosses(line, xs)
+            })
+        })
+        .collect::<Vec<_>>();
+    if groups.is_empty() {
+        return lines;
+    }
+    let group_of = |line: &StructuredTextLine| {
+        let y = center(line);
+        let band = band_of((line.left_x + line.right_x) / 2.0, band_edges);
+        groups
+            .iter()
+            .position(|(y0, y1, _)| y > *y0 && y < *y1)
+            .map(|group| (group, band))
+    };
+    let keys = lines.iter().map(group_of).collect::<Vec<_>>();
+    let mut emitted = std::collections::HashSet::new();
+    let mut out = Vec::with_capacity(lines.len());
+    let mut lines = lines.into_iter().map(Some).collect::<Vec<_>>();
+    for index in 0..lines.len() {
+        match keys[index] {
+            None => out.extend(lines[index].take()),
+            Some(key) if emitted.insert(key) => {
+                let xs = &groups[key.0].2;
+                let mut members = (index..lines.len())
+                    .filter(|&other| keys[other] == Some(key))
+                    .filter_map(|other| lines[other].take())
+                    .collect::<Vec<_>>();
+                members.sort_by(|a, b| {
+                    let column = |line: &StructuredTextLine| {
+                        xs.iter().filter(|x| line.left_x + 1.0 > **x).count()
+                    };
+                    column(a)
+                        .cmp(&column(b))
+                        .then(b.top_y.total_cmp(&a.top_y))
+                        .then(a.left_x.total_cmp(&b.left_x))
+                });
+                out.extend(members);
+            }
+            Some(_) => {}
+        }
+    }
+    out
+}
+
 /// x 座標が属する段の番号を返す。
 pub(super) fn band_of(x: f32, edges: &[f32]) -> usize {
     edges.iter().filter(|edge| x > **edge).count()
@@ -615,5 +703,77 @@ mod frame_gutter_tests {
         let edges = column_band_edges(&parsed, 0, &[]);
         assert_eq!(edges.len(), 1, "{edges:?}");
         assert!(edges[0] > 209.0 && edges[0] < 216.6, "{edges:?}");
+    }
+}
+
+#[cfg(test)]
+mod gutter_order_tests {
+    use super::*;
+
+    fn line(text: &str, left_x: f32, top_y: f32) -> StructuredTextLine {
+        StructuredTextLine {
+            top_y,
+            left_x,
+            right_x: left_x + 80.0,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: text.to_string(),
+                style: Default::default(),
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.to_string(),
+        }
+    }
+
+    fn texts(lines: &[StructuredTextLine]) -> Vec<&str> {
+        lines.iter().map(|line| line.text.as_str()).collect()
+    }
+
+    fn gutter(x: f32, y0: f32, y1: f32) -> ParsedBounds {
+        ParsedBounds {
+            x0: x,
+            y0,
+            x1: x,
+            y1,
+        }
+    }
+
+    /// 溝の高さの中は左の囲みを読み終えてから右の囲みを読み、外の行の順は変えない。
+    #[test]
+    fn lines_beside_a_gutter_are_read_box_by_box() {
+        let lines = vec![
+            line("head", 50.0, 800.0),
+            line("left 1", 50.0, 700.0),
+            line("right 1", 200.0, 700.0),
+            line("left 2", 50.0, 680.0),
+            line("right 2", 200.0, 680.0),
+            line("tail", 50.0, 500.0),
+        ];
+        let ordered = order_lines_by_gutters(lines, &[gutter(150.0, 600.0, 750.0)], &[]);
+        assert_eq!(
+            texts(&ordered),
+            ["head", "left 1", "left 2", "right 1", "right 2", "tail"]
+        );
+    }
+
+    /// 溝をまたぐ行がその高さにあるときは、列に分かれた区間とみなさない。
+    #[test]
+    fn a_line_across_the_gutter_keeps_the_order() {
+        let mut across = line("across", 50.0, 690.0);
+        across.right_x = 300.0;
+        let lines = vec![
+            line("left 1", 50.0, 700.0),
+            line("right 1", 200.0, 700.0),
+            across,
+            line("left 2", 50.0, 680.0),
+            line("right 2", 200.0, 680.0),
+        ];
+        let ordered = order_lines_by_gutters(lines, &[gutter(150.0, 600.0, 750.0)], &[]);
+        assert_eq!(
+            texts(&ordered),
+            ["left 1", "right 1", "across", "left 2", "right 2"]
+        );
     }
 }

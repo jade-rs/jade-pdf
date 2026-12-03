@@ -4293,6 +4293,8 @@ fn text_lines_with_source_layout<'a>(
                         .is_some_and(|parsed_page| parsed_page.rotation.rem_euclid(180) == 90),
                 )
             };
+            // 囲みの間の溝・区切りの点線の高さの中は、段ごとに、溝で分けた列ごとに読む。
+            let lines = column_bands::order_lines_by_gutters(lines, &partial_rules, &band_edges);
             // DOCX本文は原本の行順を保持し、実段組が採用された区間だけを出力時に並べ替える。
             (!lines.is_empty() || has_tables || has_images).then_some(StructuredTextPage {
                 page,
