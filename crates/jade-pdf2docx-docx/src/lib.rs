@@ -454,6 +454,8 @@ fn convert_pdf_file_with_check(
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
+    // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
+    split_text_at_draw_starts(&mut parsed, &character_spacing);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
@@ -588,6 +590,8 @@ fn convert_pdf_bytes_with_check(
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
+    // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
+    split_text_at_draw_starts(&mut parsed, &character_spacing);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
@@ -1601,6 +1605,17 @@ mod draw_start_tests {
         assert_eq!(texts, ["585,995", "585,995"]);
     }
 
+    /// 3 桁ごとに区切った一つの金額だけを、推定では分けない金額とみなす。
+    #[test]
+    fn single_amounts_are_grouped_by_threes() {
+        for amount in ["585,995", "△20,327", "(1,234,567)", "－134,277,215,841"] {
+            assert!(single_amount(amount), "{amount}");
+        }
+        for text in ["3,016,865350,955,645", "585", "12,34", "医業費用1,127"] {
+            assert!(!single_amount(text), "{text}");
+        }
+    }
+
     /// 罫線をまたぐ描画があれば（罫線の後ろで始まる描画が無ければ）分けない。
     #[test]
     fn a_draw_across_a_rule_keeps_the_estimate() {
@@ -1616,12 +1631,15 @@ mod draw_start_tests {
 fn joined_at_cut_numbers(
     texts: Vec<ParsedTextElement>,
     spacing: &SourceCharacterSpacing,
+    skip: &BTreeSet<usize>,
 ) -> Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> {
     let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}');
     let mut out: Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> =
         Vec::with_capacity(texts.len());
     for text in texts {
-        let starts = spacing.draw_starts(&text).map(<[_]>::to_vec);
+        let starts = (!skip.contains(&text.page))
+            .then(|| spacing.draw_starts(&text).map(<[_]>::to_vec))
+            .flatten();
         if let Some((left, left_starts)) = out.last_mut() {
             let joins = left_starts.is_some()
                 && starts.is_some()
@@ -1650,7 +1668,46 @@ fn joined_at_cut_numbers(
     out
 }
 
+/// 描画ごとの始まりの分かる文字片だけを、罫線ごとに描画の始まりで分ける（字数から推定する分け方は
+/// 後の `split_text_at_vertical_rules` に任せる）。回して組み直すページは除く。
+fn split_text_at_draw_starts(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) {
+    let rotated = parsed
+        .pages
+        .iter()
+        .filter(|page| vertical_pages::will_rotate(parsed, page))
+        .map(|page| page.page_number)
+        .collect::<BTreeSet<_>>();
+    split_at_rules(parsed, spacing, true, &rotated);
+}
+
 fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) {
+    split_at_rules(parsed, spacing, false, &BTreeSet::new());
+}
+
+/// 3 桁ごとに区切った一つの金額（負号・三角・括弧つきも）か。
+fn single_amount(text: &str) -> bool {
+    let body = text
+        .trim()
+        .trim_start_matches(['△', '▲', '－', '-', '(', '（'])
+        .trim_end_matches([')', '）']);
+    let mut groups = body.split([',', '\u{EA75}']);
+    let first = groups.next().unwrap_or("");
+    let rest = groups.collect::<Vec<_>>();
+    !rest.is_empty()
+        && (1..=3).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && rest
+            .iter()
+            .all(|group| group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `draws_only` なら描画の始まりで分けられる文字片だけを分ける。`skip` のページは分けない。
+fn split_at_rules(
+    parsed: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    draws_only: bool,
+    skip: &BTreeSet<usize>,
+) {
     let mut rules_by_page = BTreeMap::<usize, Vec<table_grid::Rule>>::new();
     for graphic in &parsed.graphics {
         let bounds = normalized_bounds(graphic.bounds);
@@ -1675,9 +1732,13 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCha
         .map(|page| page.page_number)
         .collect::<BTreeSet<_>>();
     let mut output = Vec::with_capacity(parsed.text_elements.len());
-    for (text, starts) in joined_at_cut_numbers(std::mem::take(&mut parsed.text_elements), spacing)
+    for (text, starts) in
+        joined_at_cut_numbers(std::mem::take(&mut parsed.text_elements), spacing, skip)
     {
-        let Some(rules) = rules_by_page.get(&text.page) else {
+        let Some(rules) = rules_by_page
+            .get(&text.page)
+            .filter(|_| !skip.contains(&text.page))
+        else {
             output.push(text);
             continue;
         };
@@ -1699,6 +1760,12 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCha
             .and_then(|starts| split_at_draw_starts(&text, starts, &crossing))
         {
             output.extend(pieces);
+            continue;
+        }
+        // 一つの金額（3 桁ごとに区切った数字）は、字数からの推定では分けない（金額の桁区切りを
+        // 通る罫線）。
+        if draws_only || single_amount(&text.text) {
+            output.push(text);
             continue;
         }
         let fragment = table_cell_text::CellFragment {

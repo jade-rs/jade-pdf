@@ -92,6 +92,11 @@ fn char_count(text: &ParsedTextElement) -> usize {
 }
 
 /// ページの本文の大半が縦の行か（2 字以上の文字片の縦横比で数える）。
+/// 縦書きとして回すページか（`rotate` で回す前のページ）。
+pub(crate) fn will_rotate(parsed: &ParsedDocument, page: &ParsedPage) -> bool {
+    !is_vertical(page) && page_is_vertical(parsed, page.page_number)
+}
+
 fn page_is_vertical(parsed: &ParsedDocument, page: usize) -> bool {
     let (mut vertical, mut horizontal) = (0usize, 0usize);
     for text in parsed
