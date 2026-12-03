@@ -53,9 +53,16 @@ pub(super) fn columns<'a>(
         while start < texts.len() {
             let mut end = start + 1;
             if is_spaced_glyph(texts[start]) {
+                let pitch = texts
+                    .get(start + 1)
+                    .map(|next| next.bounds.x0 - texts[start].bounds.x1);
                 while end < texts.len()
                     && is_spaced_glyph(texts[end])
                     && same_run(texts[end - 1], texts[end])
+                    && pitch.is_some_and(|pitch| {
+                        let gap = texts[end].bounds.x0 - texts[end - 1].bounds.x1;
+                        (gap - pitch).abs() <= (pitch * (MAX_GAP_RATIO - 1.0)).max(0.5)
+                    })
                 {
                     end += 1;
                 }
@@ -94,13 +101,11 @@ fn isolated(texts: &[&ParsedTextElement], start: usize, end: usize) -> bool {
     before && after
 }
 
-/// 隣り合う 2 字が同じ基線の、字間を空けた並びか。
+/// 隣り合う 2 字が同じ基線の並び（接するか、字間を空けた並び）か。
 fn same_run(left: &ParsedTextElement, right: &ParsedTextElement) -> bool {
     let size = left.font_size.max(1.0);
     let gap = right.bounds.x0 - left.bounds.x1;
-    (left.bounds.y0 - right.bounds.y0).abs() <= 1.0
-        && gap >= size * 0.25
-        && gap <= size * MAX_GAP_EMS
+    (left.bounds.y0 - right.bounds.y0).abs() <= 1.0 && gap >= -0.5 && gap <= size * MAX_GAP_EMS
 }
 
 /// 並びが列の境界をまたぎ、字間がそろい、またいだ境界に縦罫線がなければ、並びの中央の列。
