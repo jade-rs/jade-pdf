@@ -245,6 +245,13 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
     let kind_at = |index: usize| {
         if zero == Some(index) {
             Some(true)
+        } else if chars[index] == '円'
+            && !index
+                .checked_sub(1)
+                .is_some_and(|previous| chars[previous].is_ascii_digit())
+        {
+            // 「円」は金額の直後だけ金額の字（「円滑化」の「円」は科目の字）。
+            Some(false)
         } else {
             kind(chars[index])
         }
@@ -457,6 +464,27 @@ mod tests {
             ["657,820,447,189", "住宅宅地債券"]
         );
         assert_ne!(split("5,000円以下の部分"), ["5,000円", "以下の部分"]);
+    }
+
+    /// 科目の中の「円」（「円滑化」）は金額の字にしない。
+    #[test]
+    fn yen_inside_an_item_name_is_not_an_amount() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 176.3,
+                y0: 0.0,
+                x1: 346.1,
+                y1: 8.0,
+            },
+            text: "17,966,236,336,976預り住宅金融円滑化緊急対".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[241.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["17,966,236,336,976", "預り住宅金融円滑化緊急対"]);
     }
 
     /// 境界をまたがない要素はそのまま返す。
