@@ -3357,11 +3357,26 @@ fn extract_text_elements_with_matrices<'clip>(
         // 字間（Tc）を 1em 以上空けた漢字・かなの描画（罫線の列ごとに字間を空けて組んだ見出し「科　目」
         // 「金　額」を一つの TJ に並べたもの）は、描画ごとの矩形を保つ。字の位置は描画の中でしか
         // 分からないため、つなぐと列の境界で分けられない。
-        // 数字（字間を空けた合計の金額）は分けない。
-        let cjk = |ch: char| matches!(ch as u32, 0x3041..=0x30FA | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF | 0xFF08 | 0xFF09);
+        // 数字（字間を空けた合計の金額）は分けない。区分の番号のローマ数字（「Ⅱ資本剰余金」）の
+        // 前では分け、後ろ（番号と区分の名前の間）では分けない。
+        let cjk = |ch: char| {
+            matches!(
+                ch as u32,
+                0x3041..=0x30FA
+                    | 0x3400..=0x4DBF
+                    | 0x4E00..=0x9FFF
+                    | 0xF900..=0xFAFF
+                    | 0xFF08
+                    | 0xFF09
+            )
+        };
         let separate_spaced_draw = state.size.abs() > 0.
             && state.character_spacing.abs() >= state.size.abs()
-            && text.trim_start().chars().next().is_some_and(cjk)
+            && text
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(|ch| cjk(ch) || matches!(ch as u32, 0x2160..=0x217F))
             && elements
                 .last()
                 .is_some_and(|previous| previous.text.trim_end().chars().last().is_some_and(cjk));

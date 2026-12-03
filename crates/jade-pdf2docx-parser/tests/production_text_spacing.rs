@@ -95,18 +95,18 @@ fn cjk_tracking_keeps_original_word_boundaries() {
 }
 
 /// 字間（Tc）を 1em 以上空けた漢字の描画（列ごとに字間を空けた見出しを一つの TJ に並べたもの）
-/// は描画ごとに分け、字間の狭い描画は従来どおりつなぐ。
+/// は描画ごとに分け（区分の番号のローマ数字の後ろでは分けない）、字間の狭い描画は従来どおりつなぐ。
 #[test]
 fn widely_tracked_cjk_draws_keep_their_own_bounds() {
     let parse = |spacing: u32| {
         let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
         objects[4] = stream(&format!(
-            "BT /F 10 Tf {spacing} Tc 10 10 Td [(AB) (C)] TJ ET"
+            "BT /F 10 Tf {spacing} Tc 10 10 Td [(AB) (C) (D) (E)] TJ ET"
         ));
         objects[5] = stream("");
-        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 67 /Widths [1000 1000 1000] /ToUnicode 11 0 R >>".into());
+        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /ToUnicode 11 0 R >>".into());
         objects.push(stream(
-            "3 beginbfchar\n<41> <79D1>\n<42> <76EE>\n<43> <91D1>\nendbfchar",
+            "5 beginbfchar\n<41> <79D1>\n<42> <76EE>\n<43> <91D1>\n<44> <2161>\n<45> <8CC7>\nendbfchar",
         ));
         parse_pdf_bytes("cjk-wide-tracking.pdf", &pdf(&objects)).unwrap()
     };
@@ -116,10 +116,11 @@ fn widely_tracked_cjk_draws_keep_their_own_bounds() {
         .iter()
         .map(|element| element.text.as_str())
         .collect::<Vec<_>>();
-    assert_eq!(texts, ["科目", "金"]);
+    // 区分の番号のローマ数字の前では分け、番号と名前の間では分けない。
+    assert_eq!(texts, ["科目", "金", "Ⅱ資"]);
     assert_eq!(wide.text_elements[1].bounds.x0, 90.);
     let narrow = parse(2);
-    assert_eq!(narrow.text_elements[0].text, "科目金");
+    assert_eq!(narrow.text_elements[0].text, "科目金Ⅱ資");
 }
 
 /// 別のTj命令の隣接描画は従来どおり結合し、TJ配列内の推論を適用しない。
