@@ -81,6 +81,7 @@ fn refine_rows(mut table: PositionedTable, items_only: bool) -> PositionedTable 
             heights.push(*height);
         }
     }
+    changed |= unmerge_item_blocks(&mut rows, &mut cells);
     if !changed {
         return table;
     }
@@ -488,4 +489,178 @@ fn aligned_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec
         }
     }
     (joined.len() >= 2).then_some(joined)
+}
+
+/// 行の各セルの、表の列の位置。
+fn grid_columns(row: &[DocxTableCellModel]) -> Vec<usize> {
+    row.iter()
+        .scan(0, |col, cell| {
+            let at = *col;
+            *col += cell.grid_span.max(1);
+            Some(at)
+        })
+        .collect()
+}
+
+/// 隣の欄の行に合わせて縦に結合された名称と金額のセル（左に資産、右に負債を並べた貸借対照表で、
+/// 負債の欄が長いとき）を、表示行の高さで、結合した各行へ分ける。結合の範囲が同じセルに金額だけの
+/// セルがあり、どのセルの表示行もそれぞれ別の行に収まる場合だけ分ける。
+fn unmerge_item_blocks(
+    rows: &mut [Vec<DocxTableCellModel>],
+    cells: &mut [Vec<Option<Cell>>],
+) -> bool {
+    let mut changed = false;
+    for start in 0..rows.len() {
+        let columns = grid_columns(&rows[start]);
+        // (位置, 結合の行数) の、表示行が二つ以上ある結合の開始セル。
+        let restarts = rows[start]
+            .iter()
+            .enumerate()
+            .filter(|(index, cell)| {
+                cell.vertical_merge == Some(DocxVerticalMerge::Restart)
+                    && cells[start]
+                        .get(*index)
+                        .and_then(Option::as_ref)
+                        .is_some_and(|native| native.lines.len() >= 2)
+            })
+            .map(|(index, cell)| {
+                let col = columns[index];
+                let span = rows[start + 1..]
+                    .iter()
+                    .take_while(|row| {
+                        let at = grid_columns(row);
+                        row.iter().zip(at).any(|(other, other_col)| {
+                            other_col == col
+                                && other.grid_span == cell.grid_span
+                                && other.vertical_merge == Some(DocxVerticalMerge::Continue)
+                        })
+                    })
+                    .count();
+                (index, span)
+            })
+            .filter(|(_, span)| *span > 0)
+            .collect::<Vec<_>>();
+        let mut spans = restarts.iter().map(|(_, span)| *span).collect::<Vec<_>>();
+        spans.sort_unstable();
+        spans.dedup();
+        for span in spans {
+            let group = restarts
+                .iter()
+                .filter(|(_, other)| *other == span)
+                .map(|(index, _)| *index)
+                .collect::<Vec<_>>();
+            if unmerge_group(rows, cells, start, span, &group) {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+/// 行 `start` から `span` 行続く結合の開始セル `group` を、表示行ごとの行へ分ける。
+fn unmerge_group(
+    rows: &mut [Vec<DocxTableCellModel>],
+    cells: &mut [Vec<Option<Cell>>],
+    start: usize,
+    span: usize,
+    group: &[usize],
+) -> bool {
+    let natives = group
+        .iter()
+        .filter_map(|&index| cells[start][index].clone())
+        .collect::<Vec<_>>();
+    if natives.len() != group.len()
+        || !natives
+            .iter()
+            .any(|native| native.lines.iter().all(|line| amount_token(&line.text)))
+        || !natives
+            .iter()
+            .any(|native| native.lines.iter().all(|line| !amount_token(&line.text)))
+    {
+        return false;
+    }
+    // 各行の高さの範囲（結合していない字のあるセルから）。
+    let bands = (start..=start + span)
+        .map(|row| {
+            rows[row]
+                .iter()
+                .zip(&cells[row])
+                .filter(|(model, _)| model.vertical_merge.is_none())
+                .find_map(|(_, native)| native.as_ref().map(|cell| (cell.bottom, cell.top)))
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(bands) = bands else {
+        return false;
+    };
+    // 各セルの各表示行が入る行。
+    let mut placements = Vec::with_capacity(natives.len());
+    for native in &natives {
+        let mut rows_of = Vec::with_capacity(native.lines.len());
+        for line in &native.lines {
+            let y = line.top_y - structured_line_max_font_size(line) / 2.0;
+            let Some(row) = bands
+                .iter()
+                .position(|(bottom, top)| y > *bottom && y <= *top)
+            else {
+                return false;
+            };
+            if rows_of.contains(&row) {
+                return false;
+            }
+            rows_of.push(row);
+        }
+        placements.push(rows_of);
+    }
+    for ((&index, native), rows_of) in group.iter().zip(&natives).zip(&placements) {
+        let anchors =
+            native_numeric_alignment::right_anchors(&native.lines, native.left, native.right);
+        let restart = rows[start][index].clone();
+        let col = grid_columns(&rows[start])[index];
+        for (offset, (bottom, top)) in bands.iter().enumerate() {
+            let row = start + offset;
+            let Some(position) = grid_columns(&rows[row])
+                .iter()
+                .position(|other| *other == col)
+            else {
+                return false;
+            };
+            let mut model = DocxTableCellModel {
+                text: String::new(),
+                vertical_merge: None,
+                ..restart.clone()
+            };
+            if let Some(borders) = model.borders.as_mut() {
+                borders.top &= offset == 0;
+                borders.bottom &= offset == span;
+            }
+            let line = rows_of
+                .iter()
+                .position(|placed| *placed == offset)
+                .map(|line| (line, &native.lines[line]));
+            let cell = line.map(|(source, line)| {
+                let mut cell = Cell {
+                    background: native.background,
+                    left: native.left,
+                    right: native.right,
+                    top: *top,
+                    bottom: *bottom,
+                    lines: vec![line.clone()],
+                    single_line_runs: line.runs.clone(),
+                    fallback_runs: Vec::new(),
+                    logical_row_right_anchor: anchors.get(source).copied(),
+                    source_tabs: None,
+                    fitted_source_width: fitted_mixed_run_width(line, native.left, native.right),
+                };
+                if !line_spacings(&cell).is_some_and(|mut spacings| spacings.all(|s| s.is_some())) {
+                    cell.top = line.top_y;
+                    cell.bottom = line.top_y - structured_line_max_font_size(line);
+                }
+                model.text = line.text.clone();
+                cell
+            });
+            rows[row][position] = model;
+            cells[row][position] = cell;
+        }
+    }
+    true
 }
