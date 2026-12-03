@@ -185,10 +185,11 @@ fn split(
         .filter(|(_, cell)| cell.vertical_merge.is_none() && !cell.text.trim().is_empty())
         .map(|(position, _)| position)
         .collect::<Vec<_>>();
-    if occupied
-        .iter()
-        .any(|cell| cell.top != first.top || cell.bottom != first.bottom)
-    {
+    // 名称と金額の行では、字の行に合わせて枠を詰めたセル（結合を分けた行）も 1pt までそろえる。
+    let slack = if item_columns { 1.0 } else { 0.0 };
+    if occupied.iter().any(|cell| {
+        (cell.top - first.top).abs() > slack || (cell.bottom - first.bottom).abs() > slack
+    }) {
         return None;
     }
     // 分けた行ごとの、各セルの表示行の番号。
