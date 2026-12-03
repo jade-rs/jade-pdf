@@ -360,7 +360,8 @@ fn has_item_columns(cells: &[&Cell]) -> bool {
         if cell
             .lines
             .iter()
-            .any(|line| line.left_x < cell.left || line.right_x > cell.right)
+            // 罫線にかかる字（右寄せの金額の「△」など）は 1pt まで許す。
+            .any(|line| line.left_x < cell.left - 1.0 || line.right_x > cell.right + 1.0)
         {
             return false;
         }
