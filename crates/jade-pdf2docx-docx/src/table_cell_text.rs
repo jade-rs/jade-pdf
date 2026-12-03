@@ -118,7 +118,12 @@ pub(crate) fn split_across_boundaries(
     // 字間を空けた科目と右寄せの金額を一つの文字片に組んだ行（「流動資産855流動負債84」）は、
     // 字の位置を字数から推定できない。字の種類（漢字・かなと数字）が変わる位置が罫線と同じ数
     // あれば、そこで分ける。
-    let switches = kind_switches(&chars);
+    let mut switches = kind_switches(&chars);
+    // 負の数の「－」「△」で始まる金額を並べた行（「－134,277,215,841－2,393,807,008」）は、
+    // 数字の後ろの負号の前で分ける。
+    if switches.is_empty() {
+        switches = sign_switches(&chars);
+    }
     let inside = if !switches.is_empty() && switches.len() == inside.len() {
         cuts.extend(switches.into_iter().zip(inside.iter().copied()));
         Vec::new()
@@ -222,6 +227,22 @@ pub(crate) fn split_across_boundaries(
         left_limit = right_limit;
     }
     pieces
+}
+
+/// 数字の直後で、数字の前に付いた負号（「－」「△」「▲」）の位置。
+fn sign_switches(chars: &[char]) -> Vec<usize> {
+    let digit = |index: usize| {
+        chars
+            .get(index)
+            .is_some_and(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}'))
+    };
+    (1..chars.len())
+        .filter(|&index| {
+            matches!(chars[index], '－' | '△' | '▲')
+                && digit(index - 1)
+                && chars.get(index + 1).is_some_and(char::is_ascii_digit)
+        })
+        .collect()
 }
 
 /// 字の種類（漢字・かなと数字）が変わる位置（新しい種類の字の番号。前に付く括弧・三角を含める）。
@@ -485,6 +506,30 @@ mod tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, ["17,966,236,336,976", "預り住宅金融円滑化緊急対"]);
+    }
+
+    /// 負号で始まる金額を並べた文字片は、負号の前で分ける。
+    #[test]
+    fn negative_amounts_in_one_fragment_split_before_their_signs() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 234.5,
+                y0: 0.0,
+                x1: 456.5,
+                y1: 8.0,
+            },
+            text: "－134,277,215,841－2,393,807,008－12,916,400,119".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[310.0, 385.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            ["－134,277,215,841", "－2,393,807,008", "－12,916,400,119"]
+        );
     }
 
     /// 境界をまたがない要素はそのまま返す。
