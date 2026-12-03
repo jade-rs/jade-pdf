@@ -37,6 +37,16 @@ fn refine_rows(mut table: PositionedTable, items_only: bool) -> PositionedTable 
                 .filter(|cell| cell.lines.len() >= 3)
                 .nth(1)
                 .is_some()
+                // 名称と金額の行は 2 行から分ける（小さい貸借対照表）。
+                || [true, false].iter().all(|&amounts| {
+                    row.iter().flatten().any(|cell| {
+                        cell.lines.len() >= 2
+                            && cell
+                                .lines
+                                .iter()
+                                .all(|line| amount_token(&line.text) == amounts)
+                    })
+                })
         })
     {
         return table;
@@ -365,9 +375,13 @@ fn has_item_columns(cells: &[&Cell]) -> bool {
     labels && values
 }
 
-/// 金額の字（数字と桁区切り。会計の負の数の括弧・三角を含む）か。
+/// 金額の字（数字と桁区切り。会計の負の数の括弧・三角を含む。零の「－」も）か。
 fn amount_token(text: &str) -> bool {
     let text = text.trim();
+    // 金額の欄の「－」は零。
+    if matches!(text, "－" | "-" | "―" | "‐" | "—" | "ー") {
+        return true;
+    }
     let body = text
         .trim_start_matches(['△', '▲'])
         .trim_start()
