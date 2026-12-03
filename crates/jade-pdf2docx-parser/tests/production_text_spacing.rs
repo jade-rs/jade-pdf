@@ -169,6 +169,37 @@ fn merged_draws_keep_their_start_positions() {
     );
 }
 
+/// 字間を 1em 以上空けた描画は、字ごとの始まりも記録する（字ごとに別の欄へ置いた数字）。
+#[test]
+fn widely_spaced_draws_record_each_character_start() {
+    let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+    objects[4] = stream("BT /F 10 Tf 50 Tc 10 10 Td (ABC) Tj ET");
+    objects[5] = stream("");
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 67 /Widths [500 500 500] /ToUnicode 11 0 R >>".into());
+    objects.push(stream(
+        "3 beginbfchar\n<41> <0039>\n<42> <0030>\n<43> <0030>\nendbfchar",
+    ));
+    let (parsed, spacing) = jade_pdf2docx_parser::parse_pdf_bytes_for_word_with_spacing(
+        "spaced-digits.pdf",
+        &pdf(&objects),
+        &Default::default(),
+    )
+    .unwrap();
+    let [element] = parsed.text_elements.as_slice() else {
+        panic!("{:?}", parsed.text_elements);
+    };
+    assert_eq!(element.text, "900");
+    let starts = spacing.draw_starts(element).unwrap();
+    assert_eq!(
+        starts.iter().map(|(offset, _)| *offset).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert!(
+        starts.windows(2).all(|pair| pair[1].1 - pair[0].1 > 40.0),
+        "{starts:?}"
+    );
+}
+
 /// 別のTj命令の隣接描画は従来どおり結合し、TJ配列内の推論を適用しない。
 #[test]
 fn separate_show_operators_do_not_gain_inferred_tj_spaces() {

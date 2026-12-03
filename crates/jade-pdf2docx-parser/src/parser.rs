@@ -3605,6 +3605,20 @@ fn extract_text_elements_with_matrices<'clip>(
                 }
             }
             let last_element = elements.len().checked_sub(1);
+            // 字間を 1em 以上空けた描画（字ごとに別の欄へ置いた数字「9　0　0」など）は、字ごとの
+            // 始まりも記録する（描画の矩形を字送りの向きに字数で等分する）。
+            let spaced_chars = (budget.capture_character_spacing
+                && state.size.abs() > 0.
+                && state.character_spacing.abs() >= state.size.abs())
+            .then(|| text.chars().count())
+            .filter(|count| *count >= 2);
+            // 最後の字の幅（字送りの向きの長さ。半角は半em、全角は1em）。
+            let last_glyph = text
+                .chars()
+                .last()
+                .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
+                * font_size;
+            let mut draw_base: u32 = 0;
             if merge && let Some(previous) = elements.last_mut() {
                 if separator
                     && crate::text_result_storage::extend(budget, &mut previous.text, " ").is_none()
@@ -3622,6 +3636,7 @@ fn extract_text_elements_with_matrices<'clip>(
                         &mut pending.draws,
                         (index, offset, bounds),
                     );
+                    draw_base = offset;
                 }
                 if crate::text_result_storage::extend(budget, &mut previous.text, &text).is_none() {
                     return 0.;
@@ -3658,6 +3673,45 @@ fn extract_text_elements_with_matrices<'clip>(
                 .is_none()
                 {
                     return 0.;
+                }
+            }
+            if let Some(count) = spaced_chars
+                && let Some(index) = elements
+                    .len()
+                    .checked_sub(1)
+                    .and_then(|last| pending.offset.checked_add(last))
+            {
+                let [a, b, ..] = page_matrix.unwrap_or([1., 0., 0., 1., 0., 0.]);
+                for char_index in 1..count {
+                    // 字送り（最後の字の幅を除いた長さを、字の間の数で等分する）。
+                    let along = |low: f32, high: f32, forward: bool| {
+                        let pitch = ((high - low) - last_glyph).max(0.) / (count - 1) as f32;
+                        let start = pitch * char_index as f32;
+                        if forward {
+                            (low + start, (low + start + pitch).min(high))
+                        } else {
+                            ((high - start - pitch).max(low), high - start)
+                        }
+                    };
+                    let part = if a.abs() >= b.abs() {
+                        let (x0, x1) = along(bounds.x0, bounds.x1, a > 0.);
+                        crate::ParsedBounds { x0, x1, ..bounds }
+                    } else {
+                        let (y0, y1) = along(bounds.y0, bounds.y1, b > 0.);
+                        crate::ParsedBounds { y0, y1, ..bounds }
+                    };
+                    let Ok(offset) = u32::try_from(char_index) else {
+                        break;
+                    };
+                    if crate::metadata_workspace::try_push(
+                        budget,
+                        &mut pending.draws,
+                        (index, draw_base + offset, part),
+                    )
+                    .is_none()
+                    {
+                        break;
+                    }
                 }
             }
             if chart_break
