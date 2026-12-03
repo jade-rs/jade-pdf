@@ -1471,6 +1471,15 @@ fn split_at_draw_starts(
         if cuts.last() == Some(&next) {
             continue;
         }
+        // 金額の桁区切りの位置を通る罫線（「585,｜995」）では分けない。隣り合う別の金額の間
+        // （「3,016,865｜350,955,645」）は分ける。
+        let digit = |ch: Option<&char>| ch.is_some_and(char::is_ascii_digit);
+        let comma = |ch: Option<&char>| ch.is_some_and(|ch| matches!(ch, ',' | '\u{EA75}'));
+        let at = usize::try_from(starts[next].0).ok()?;
+        let (before, after) = (chars.get(at.wrapping_sub(1)), chars.get(at));
+        if comma(before) && digit(after) || digit(before) && comma(after) {
+            continue;
+        }
         // 罫線の手前で始まる描画が罫線をまたいでいないこと（前の描画の始まりは罫線の前）。
         if starts[next - 1].1 >= rule - 1.0 {
             return None;
@@ -1570,6 +1579,26 @@ mod draw_start_tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, ["医業収益", "1,145,595", "医業費用", "1,127,693"]);
+    }
+
+    /// 金額の途中を通る罫線では分けない（金額の桁区切りに重なる罫線）。
+    #[test]
+    fn a_rule_through_an_amount_does_not_cut_it() {
+        let text = row("585,995 585,995");
+        let starts = [
+            (0, 457.5),
+            (3, 466.5),
+            (4, 471.5),
+            (8, 600.0),
+            (11, 609.0),
+            (12, 614.0),
+        ];
+        let pieces = split_at_draw_starts(&text, &starts, &[470.0, 590.0]).unwrap();
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["585,995", "585,995"]);
     }
 
     /// 罫線をまたぐ描画があれば（罫線の後ろで始まる描画が無ければ）分けない。
