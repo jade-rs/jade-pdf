@@ -263,7 +263,20 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
     // 科目と金額の並びは、科目（漢字・かな）に金額が続く。前の列の金額の続き（「549流動負債20651」）
     // から始まることもある。
     let kinds = (0..chars.len()).filter_map(kind_at).collect::<Vec<_>>();
-    if !kinds.windows(2).any(|pair| !pair[0] && pair[1]) {
+    // 桁区切りのある金額で始まり科目が続く文字片（「657,820,447,189住宅宅地債券」）も、前の列の
+    // 金額と科目の並び。
+    let leading_amount = {
+        let lead = chars
+            .iter()
+            .take_while(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}' | '△' | '▲'))
+            .collect::<String>();
+        // 金額の後ろは科目の字（「円」などの単位が続けば一つの値）。
+        let next = chars.get(lead.chars().count()).copied();
+        lead.chars().filter(char::is_ascii_digit).count() >= 4
+            && lead.contains([',', '\u{EA75}'])
+            && next.is_some_and(|ch| kind(ch) == Some(false))
+    };
+    if !kinds.windows(2).any(|pair| !pair[0] && pair[1]) && !leading_amount {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -417,6 +430,33 @@ mod tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec![")", "("]);
+    }
+
+    /// 桁区切りのある金額（前の列の金額）で始まり科目が続く文字片は、金額と科目の境で分ける。
+    /// 金額に単位が続く値（「5,000円以下の部分」）は分けない。
+    #[test]
+    fn a_fragment_starting_with_a_grouped_amount_splits_before_the_name() {
+        let split = |text: &str| {
+            let fragment = CellFragment {
+                bounds: ParsedBounds {
+                    x0: 186.3,
+                    y0: 0.0,
+                    x1: 298.0,
+                    y1: 8.0,
+                },
+                text: text.into(),
+                font_size: 8.0,
+            };
+            split_across_boundaries(&fragment, &[241.0], false)
+                .into_iter()
+                .map(|piece| piece.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            split("657,820,447,189住宅宅地債券"),
+            ["657,820,447,189", "住宅宅地債券"]
+        );
+        assert_ne!(split("5,000円以下の部分"), ["5,000円", "以下の部分"]);
     }
 
     /// 境界をまたがない要素はそのまま返す。

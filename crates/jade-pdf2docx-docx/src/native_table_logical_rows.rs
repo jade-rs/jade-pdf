@@ -385,8 +385,17 @@ fn has_item_columns(cells: &[&Cell]) -> bool {
         if cell
             .lines
             .iter()
-            // 罫線にかかる字（右寄せの金額の「△」など）は 1pt まで許す。
-            .any(|line| line.left_x < cell.left - 1.0 || line.right_x > cell.right + 1.0)
+            // 罫線にかかる字（右寄せの金額の「△」など）は 1pt まで許す。行頭の「△」は半字まで
+            // 罫線にかかることがある（長い金額の負号）。
+            .any(|line| {
+                let sign = line.text.trim_start().starts_with(['△', '▲']);
+                let slack = if sign {
+                    (structured_line_max_font_size(line) / 2.0).max(1.0)
+                } else {
+                    1.0
+                };
+                line.left_x < cell.left - slack || line.right_x > cell.right + 1.0
+            })
         {
             return false;
         }
@@ -399,6 +408,15 @@ fn has_item_columns(cells: &[&Cell]) -> bool {
         values |= numbers == cell.lines.len();
     }
     labels && values
+}
+
+/// 貸借対照表の区分の見出し（「資産の部」「（負債の部）」）か。
+fn section_label(text: &str) -> bool {
+    let text = text
+        .trim()
+        .trim_start_matches(['(', '（'])
+        .trim_end_matches([')', '）']);
+    text.ends_with("の部") && text.chars().count() <= 12
 }
 
 /// 金額の字（数字と桁区切り。会計の負の数の括弧・三角を含む。零の「－」も）か。
@@ -533,9 +551,21 @@ fn aligned_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec
         }
         index += 1;
     }
+    // 区分の見出し（「（資産の部）」）だけの行は、金額が無くても一つの行（前の科目の折り返し
+    // ではない）。
+    let section_only = |slots: &[Vec<usize>]| {
+        let mut lines = slots
+            .iter()
+            .enumerate()
+            .flat_map(|(position, slot)| {
+                slot.iter().filter_map(move |&index| line(position, index))
+            })
+            .peekable();
+        lines.peek().is_some() && lines.all(|line| section_label(&line.text))
+    };
     let mut joined: Vec<Vec<Vec<usize>>> = Vec::new();
     for slots in rows {
-        if has_amount(&slots) {
+        if has_amount(&slots) || section_only(&slots) {
             joined.push(slots);
             continue;
         }
@@ -906,4 +936,42 @@ fn unmerge_group(
         }
     }
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 区分の見出しは括弧の有無によらず「…の部」。科目名や長い本文は見出しにしない。
+    #[test]
+    fn section_labels_are_the_parts_of_a_balance_sheet() {
+        for label in ["（資産の部）", "(純資産の部)", "負債の部"] {
+            assert!(section_label(label), "{label}");
+        }
+        for text in [
+            "流動資産",
+            "負債の部合計",
+            "この公告の部分に記載した事項の一部",
+        ] {
+            assert!(!section_label(text), "{text}");
+        }
+    }
+
+    /// 負の金額の三角は括弧の内外どちらでも、零の「－」も金額。
+    #[test]
+    fn accounting_amounts_are_amount_tokens() {
+        for amount in [
+            "△9,946,950,988",
+            "(△36)",
+            "△(1,234)",
+            "－",
+            "(－)",
+            "12,327",
+        ] {
+            assert!(amount_token(amount), "{amount}");
+        }
+        for text in ["手形貸付2,669,298", "△", "(注)"] {
+            assert!(!amount_token(text), "{text}");
+        }
+    }
 }
