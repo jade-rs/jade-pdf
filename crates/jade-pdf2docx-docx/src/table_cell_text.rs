@@ -147,11 +147,6 @@ pub(crate) fn split_across_boundaries(
             kept_whole = true;
             continue;
         }
-        // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
-        // （罫線にわずかにかかっただけの数字などは分けない）。
-        if space.is_none() && (boundary - bounds.x0 < 0.9 * em || bounds.x1 - boundary < 0.9 * em) {
-            continue;
-        }
         let cut = space.unwrap_or_else(|| {
             (1..chars.len())
                 .min_by(|a, b| {
@@ -161,6 +156,18 @@ pub(crate) fn split_across_boundaries(
                 })
                 .unwrap_or(1)
         });
+        // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
+        // （罫線にわずかにかかっただけの数字などは分けない）。閉じ括弧と開き括弧の間（二重罫線の
+        // 両側の半角の括弧「)(」）は、両端の字の幅の 4 分の 3 で測る。
+        let (first, last) =
+            if matches!(chars[cut - 1], ')' | '）') && matches!(chars[cut], '(' | '（') {
+                (0.75 * widths[0], 0.75 * widths[chars.len() - 1])
+            } else {
+                (0.9 * em, 0.9 * em)
+            };
+        if space.is_none() && (boundary - bounds.x0 < first || bounds.x1 - boundary < last) {
+            continue;
+        }
         if !cuts.iter().any(|(existing, _)| *existing == cut) {
             cuts.push((cut, boundary));
         }
@@ -389,6 +396,27 @@ mod tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["固定負債", "－"]);
+    }
+
+    /// 二重罫線の両側の半角の括弧「)(」は、括弧の間で分ける。
+    #[test]
+    fn brackets_on_both_sides_of_a_double_rule_split() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 697.27,
+                y0: 0.0,
+                x1: 704.0,
+                y1: 8.0,
+            },
+            text: ")(".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[700.29, 701.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec![")", "("]);
     }
 
     /// 境界をまたがない要素はそのまま返す。

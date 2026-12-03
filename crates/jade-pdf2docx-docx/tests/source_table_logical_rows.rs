@@ -332,6 +332,40 @@ fn a_merged_item_block_splits_by_the_rows_beside_it() {
     );
 }
 
+/// 2 行に折り返した科目の高さの中ほどに金額を置いた行は、科目の 2 行と金額を一つの行にする。
+#[test]
+fn an_amount_centred_beside_a_wrapped_name_stays_with_both_lines() {
+    let mut content = String::from(
+        "0.5 w 20 180 m 220 180 l S 20 165 m 220 165 l S 20 60 m 220 60 l S
+         20 60 m 20 180 l S 120 60 m 120 180 l S 220 60 m 220 180 l S
+         BT /F1 10 Tf 25 169 Td (Item) Tj ET BT /F1 10 Tf 125 169 Td (Amount) Tj ET",
+    );
+    for (y, label, amount) in [
+        (150, "Cash", "9,000"),
+        (136, "Loans", "7,000"),
+        (122, "Bonds", "5,000"),
+        (108, "Unrealized", ""),
+        (94, "gains", ""),
+    ] {
+        content.push_str(&format!(" BT /F1 10 Tf 25 {y} Td ({label}) Tj ET"));
+        if !amount.is_empty() {
+            content.push_str(&format!(" BT /F1 10 Tf 160 {y} Td ({amount}) Tj ET"));
+        }
+    }
+    content.push_str(" BT /F1 10 Tf 160 101 Td (3,000) Tj ET");
+    let rows = table_rows(&owned_pdf_with_layout(&content, "300 200", "Courier"));
+    assert_eq!(
+        rows,
+        [
+            vec!["Item", "Amount"],
+            vec!["Cash", "9,000"],
+            vec!["Loans", "7,000"],
+            vec!["Bonds", "5,000"],
+            vec!["Unrealizedgains", "3,000"],
+        ]
+    );
+}
+
 /// 同期する反復行を持たない複数行のセルは、他列の一行と推測で分割しない。
 #[test]
 fn unmatched_multiline_cells_keep_the_original_grid_rows() {

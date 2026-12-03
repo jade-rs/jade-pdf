@@ -222,7 +222,15 @@ fn split(
             || positions
                 .iter()
                 .filter_map(|&position| line_at(position, index))
-                .any(|line| !line.top_y.is_finite() || top - line.top_y > TEXT_ROW_Y_TOLERANCE_PT)
+                .any(|line| {
+                    // 高さで対応させた行は、折り返した名称の中ほどに置いた金額も同じ行の字。
+                    let tolerance = if by_height {
+                        TEXT_ROW_Y_TOLERANCE_PT.max(structured_line_max_font_size(&line))
+                    } else {
+                        TEXT_ROW_Y_TOLERANCE_PT
+                    };
+                    !line.top_y.is_finite() || top - line.top_y > tolerance
+                })
         {
             return None;
         }
@@ -458,26 +466,76 @@ fn aligned_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec
     // 金額の無い行は、前の行の名称の折り返し（同じセルに前の行の字がある名称の欄の行だけ）。
     // 最初の行に金額が無ければ、折り返した本文なので分けない。
     let line = |position: usize, index: usize| native[position].as_ref()?.lines.get(index);
-    let has_amount = |slots: &[Option<usize>]| {
+    let amounts = |slots: &[Option<usize>]| {
+        slots
+            .iter()
+            .enumerate()
+            .filter_map(|(position, slot)| slot.and_then(|index| line(position, index)))
+            .map(|line| amount_token(&line.text))
+            .collect::<Vec<_>>()
+    };
+    let has_amount = |slots: &[Vec<usize>]| {
         slots.iter().enumerate().any(|(position, slot)| {
-            slot.and_then(|index| line(position, index))
-                .is_some_and(|line| amount_token(&line.text))
+            slot.iter()
+                .filter_map(|&index| line(position, index))
+                .any(|line| amount_token(&line.text))
         })
     };
+    let mut rows = rows
+        .into_iter()
+        .map(|slots| {
+            slots
+                .into_iter()
+                .map(|slot| slot.into_iter().collect::<Vec<_>>())
+                .collect::<Vec<_>>()
+        })
+        .collect::<Vec<_>>();
+    // 2 行に折り返した名称の高さの中ほどに置いた金額（「その他有価証券評価 / 差額金」の横の
+    // 「454」）は、金額だけの行になる。上下の名称だけの行と一つの行にまとめる。
+    let mut index = 1;
+    while index + 1 < rows.len() {
+        let kinds = |row: &[Vec<usize>]| {
+            amounts(
+                &row.iter()
+                    .map(|slot| slot.first().copied())
+                    .collect::<Vec<_>>(),
+            )
+        };
+        let only_amounts = kinds(&rows[index]).iter().all(|&amount| amount);
+        let names_only = |row: &[Vec<usize>]| kinds(row).iter().all(|&amount| !amount);
+        let same_cells = rows[index - 1]
+            .iter()
+            .zip(&rows[index + 1])
+            .all(|(above, below)| above.is_empty() == below.is_empty());
+        if only_amounts
+            && names_only(&rows[index - 1])
+            && names_only(&rows[index + 1])
+            && same_cells
+            && rows[index - 1]
+                .iter()
+                .zip(&rows[index])
+                .all(|(name, amount)| name.is_empty() || amount.is_empty())
+        {
+            let below = rows.remove(index + 1);
+            let middle = rows.remove(index);
+            for ((slot, middle), below) in rows[index - 1].iter_mut().zip(middle).zip(below) {
+                slot.extend(middle);
+                slot.extend(below);
+            }
+        }
+        index += 1;
+    }
     let mut joined: Vec<Vec<Vec<usize>>> = Vec::new();
     for slots in rows {
         if has_amount(&slots) {
-            joined.push(
-                slots
-                    .iter()
-                    .map(|slot| slot.iter().copied().collect())
-                    .collect(),
-            );
+            joined.push(slots);
             continue;
         }
         let previous = joined.last_mut()?;
         for (position, slot) in slots.iter().enumerate() {
-            let Some(index) = slot else { continue };
+            if slot.is_empty() {
+                continue;
+            }
             // 続きの字は、前の行に名称（金額でない字）のあるセルだけに置ける。
             let named = previous[position]
                 .last()
@@ -486,7 +544,7 @@ fn aligned_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec
             if !named {
                 return None;
             }
-            previous[position].push(*index);
+            previous[position].extend(slot.iter().copied());
         }
     }
     (joined.len() >= 2).then_some(joined)
