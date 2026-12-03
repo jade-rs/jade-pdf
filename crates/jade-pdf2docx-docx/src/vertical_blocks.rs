@@ -36,7 +36,10 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
         for block in blocks(parsed, page) {
             transpose_block(parsed, &block);
             // 組み直した範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
-            for x in [block.bounds.x0 - BLOCK_MARGIN_PT, block.bounds.x1 + BLOCK_MARGIN_PT] {
+            for x in [
+                block.bounds.x0 - BLOCK_MARGIN_PT,
+                block.bounds.x1 + BLOCK_MARGIN_PT,
+            ] {
                 parsed.graphics.push(ParsedGraphicElement {
                     page,
                     bounds: ParsedBounds {

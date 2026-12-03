@@ -2005,6 +2005,23 @@ struct BandLayout {
     bottom: f32,
 }
 
+/// ページ全体を覆う画像（段の中に置く画像ではない）か。
+fn is_page_background(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+    let Some(page) = parsed
+        .pages
+        .iter()
+        .find(|page| page.page_number == image.page)
+    else {
+        return false;
+    };
+    let (width, height) = parsed_page_display_size_points(page);
+    let b = normalized_bounds(image.bounds);
+    b.x1 - b.x0 >= PAGE_BACKGROUND_RATIO * width && b.y1 - b.y0 >= PAGE_BACKGROUND_RATIO * height
+}
+
+/// ページ全体を覆う画像とみなす、ページの幅・高さに対する割合。
+const PAGE_BACKGROUND_RATIO: f32 = 0.95;
+
 /// ページの段の区切りとみなす帯の幅の下限の割合と、ページの端の余白の帯とみなす幅の割合。
 const MIN_BAND_COLUMN_RATIO: f32 = 0.15;
 const MARGIN_BAND_RATIO: f32 = 0.1;
@@ -2034,7 +2051,7 @@ fn band_columns(
         || parsed
             .image_elements
             .iter()
-            .any(|image| image.page == page.page)
+            .any(|image| image.page == page.page && !is_page_background(parsed, image))
     {
         return None;
     }
@@ -2314,7 +2331,11 @@ fn add_band_columns<C: StructuredPageContainer>(
         y1: layout.bottom + 1.0,
         ..flat
     };
-    if !layout.above.is_empty() || has_table_in(&above_range) {
+    let has_background = parsed
+        .image_elements
+        .iter()
+        .any(|image| image.page == page.page && is_page_background(parsed, image));
+    if !layout.above.is_empty() || has_table_in(&above_range) || has_background {
         container = add_structured_page_blocks(
             container,
             parsed,
@@ -2641,6 +2662,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .iter()
         .enumerate()
         .filter(|(_, image)| image.page == page.page)
+        // 段ごとに組むときは、その範囲の画像だけ。ページ全体の画像は段の上の全幅の範囲で一度だけ。
+        .filter(|(_, image)| {
+            section_refs.band.is_none_or(|range| {
+                range.holds_table(&image.bounds)
+                    || (range.flat
+                        && range.y0.is_finite()
+                        && range.y1.is_infinite()
+                        && is_page_background(parsed, image))
+            })
+        })
     {
         if vertical.is_some() {
             vertical_images.push((image_index, image.clone()));
