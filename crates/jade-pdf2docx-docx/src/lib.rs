@@ -163,12 +163,14 @@ mod column_bands;
 mod raw_cid_glyphs;
 mod ruby;
 mod rule_glyphs;
+mod spaced_labels;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
 mod table_cell_text;
 mod table_grid;
 mod vertical_blocks;
 mod vertical_forms;
+mod vertical_labels;
 mod vertical_pages;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
@@ -460,6 +462,7 @@ fn convert_pdf_file_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed);
+    vertical_labels::merge(&mut parsed);
 
     let version = format!("{}.{}", parsed.version.major, parsed.version.minor);
     let normalized_text_preview =
@@ -593,6 +596,7 @@ fn convert_pdf_bytes_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed);
+    vertical_labels::merge(&mut parsed);
     let positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
@@ -7814,10 +7818,16 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let mut assigned_font_names = Vec::new();
     let mut assigned_font_sizes = Vec::new();
     let underline_graphics = table_rules.for_underlines(page_graphics);
+    // 列の境界をまたいで字間を空けた見出しは、1 つのセルにまとめる。
+    let spaced = spaced_labels::columns(table_text.nonempty_texts(page), &xs, &ys, page_graphics);
     for text in table_text.nonempty_texts(page) {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
-        let Some(col) = column_index_for_x(center_x, &xs) else {
+        let Some(col) = spaced
+            .get(&std::ptr::from_ref(text))
+            .copied()
+            .or_else(|| column_index_for_x(center_x, &xs))
+        else {
             continue;
         };
         let Some(row) = row_index_for_y(center_y, &ys) else {
