@@ -180,11 +180,16 @@ fn label(
     let tall = stack
         .iter()
         .any(|&index| elements[index].text.trim().chars().count() >= 2);
-    let section = stack
+    let mut top_down = stack.to_vec();
+    top_down.sort_by(|a, b| bounds(*b).y1.total_cmp(&bounds(*a).y1));
+    let reading = top_down
         .iter()
-        .min_by(|a, b| bounds(**a).y0.total_cmp(&bounds(**b).y0))
-        .is_some_and(|&last| elements[last].text.trim().ends_with('部'));
-    if columns.len() < 2 && !(tall && section && stack.len() >= 2) {
+        .map(|&index| elements[index].text.trim())
+        .collect::<String>();
+    // 1 字ずつ縦に並べた見出しは、「…の部」と読めるものだけ（「資 / 産 / の / 部」）。
+    let section =
+        reading.ends_with('部') && (tall || (reading.ends_with("の部") && stack.len() >= 4));
+    if columns.len() < 2 && !(section && stack.len() >= 2) {
         return None;
     }
     let column_right = |column: &[usize]| {
@@ -339,6 +344,19 @@ mod tests {
         ]);
         merge(&mut parsed);
         assert_eq!(texts(&parsed), ["負債及び純資産の部"]);
+    }
+
+    /// 1 字ずつ縦に並べた「…の部」もつなぐ。
+    #[test]
+    fn a_section_label_one_letter_per_line_is_joined() {
+        let mut parsed = document(vec![
+            glyph("資", 235.0, 690.0, 7.5),
+            glyph("産", 235.0, 676.0, 7.5),
+            glyph("の", 235.0, 662.0, 7.5),
+            glyph("部", 235.0, 648.0, 7.5),
+        ]);
+        merge(&mut parsed);
+        assert_eq!(texts(&parsed), ["資産の部"]);
     }
 
     /// 縦罫線で閉じた細いセルにない字や、1 列だけの字はそのままにする。
