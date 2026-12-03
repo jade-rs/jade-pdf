@@ -241,8 +241,10 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
     if (0..chars.len()).any(|index| chars[index].is_ascii_digit() && counter(index)) {
         return Vec::new();
     }
-    // 科目と金額の並びは科目（漢字・かな）から始まる。
-    if chars.iter().find_map(|ch| kind(*ch)) != Some(false) {
+    // 科目と金額の並びは、科目（漢字・かな）に金額が続く。前の列の金額の続き（「549流動負債20651」）
+    // から始まることもある。
+    let kinds = chars.iter().filter_map(|ch| kind(*ch)).collect::<Vec<_>>();
+    if !kinds.windows(2).any(|pair| !pair[0] && pair[1]) {
         return Vec::new();
     }
     let mut out = Vec::new();
@@ -333,6 +335,27 @@ mod tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["流動資産", "855", "流動負債", "84"]);
+    }
+
+    /// 前の列の金額の続きから始まる文字片も、字の種類が変わる位置で分ける。
+    #[test]
+    fn a_fragment_starting_with_an_amount_tail_splits_where_the_kind_changes() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 498.5,
+                y0: 0.0,
+                x1: 595.5,
+                y1: 8.0,
+            },
+            text: "549流動負債20651".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[505.0, 560.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["549", "流動負債", "20651"]);
     }
 
     /// 境界をまたがない要素はそのまま返す。
