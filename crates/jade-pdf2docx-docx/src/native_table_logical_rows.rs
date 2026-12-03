@@ -382,10 +382,9 @@ fn amount_token(text: &str) -> bool {
     if matches!(text, "－" | "-" | "―" | "‐" | "—" | "ー") {
         return true;
     }
+    // 負の数の三角は括弧の外にも中にも置かれる（「△(1,234)」「(△1,234)」）。
     let body = text
-        .trim_start_matches(['△', '▲'])
-        .trim_start()
-        .trim_start_matches(['(', '（'])
+        .trim_start_matches(['△', '▲', '(', '（', ' '])
         .trim_end_matches([')', '）']);
     native_numeric_alignment::numeric_token(body)
         && text.chars().filter(|ch| matches!(ch, '(' | '（')).count()
