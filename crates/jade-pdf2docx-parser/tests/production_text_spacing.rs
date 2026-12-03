@@ -94,6 +94,34 @@ fn cjk_tracking_keeps_original_word_boundaries() {
     assert_eq!(parsed.text_elements[0].bounds.x1, 36.);
 }
 
+/// 字間（Tc）を 1em 以上空けた漢字の描画（列ごとに字間を空けた見出しを一つの TJ に並べたもの）
+/// は描画ごとに分け、字間の狭い描画は従来どおりつなぐ。
+#[test]
+fn widely_tracked_cjk_draws_keep_their_own_bounds() {
+    let parse = |spacing: u32| {
+        let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+        objects[4] = stream(&format!(
+            "BT /F 10 Tf {spacing} Tc 10 10 Td [(AB) (C)] TJ ET"
+        ));
+        objects[5] = stream("");
+        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 67 /Widths [1000 1000 1000] /ToUnicode 11 0 R >>".into());
+        objects.push(stream(
+            "3 beginbfchar\n<41> <79D1>\n<42> <76EE>\n<43> <91D1>\nendbfchar",
+        ));
+        parse_pdf_bytes("cjk-wide-tracking.pdf", &pdf(&objects)).unwrap()
+    };
+    let wide = parse(30);
+    let texts = wide
+        .text_elements
+        .iter()
+        .map(|element| element.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["科目", "金"]);
+    assert_eq!(wide.text_elements[1].bounds.x0, 90.);
+    let narrow = parse(2);
+    assert_eq!(narrow.text_elements[0].text, "科目金");
+}
+
 /// 別のTj命令の隣接描画は従来どおり結合し、TJ配列内の推論を適用しない。
 #[test]
 fn separate_show_operators_do_not_gain_inferred_tj_spaces() {
