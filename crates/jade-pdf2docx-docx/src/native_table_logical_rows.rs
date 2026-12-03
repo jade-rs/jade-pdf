@@ -70,28 +70,36 @@ fn refine_rows(mut table: PositionedTable, items_only: bool) -> PositionedTable 
     let Some(cols) = table.table.col_count() else {
         return table;
     };
-    let mut rows = Vec::new();
-    let mut cells = Vec::new();
-    let mut heights = Vec::new();
-    let mut changed = false;
-    for ((row, native), height) in model
-        .rows
-        .iter()
-        .zip(&table.native_cells)
-        .zip(&table.row_heights_twips)
-    {
-        if let Some(split) = split(row, native, *height, table.plain_source_grid, items_only) {
-            rows.extend(split.rows);
-            cells.extend(split.cells);
-            heights.extend(split.heights);
-            changed = true;
-        } else {
-            rows.push(row.clone());
-            cells.push(native.clone());
-            heights.push(*height);
+    let plain = table.plain_source_grid;
+    let split_rows = |model_rows: &[Vec<DocxTableCellModel>],
+                      natives: &[Vec<Option<Cell>>],
+                      row_heights: &[f32]| {
+        let mut rows = Vec::new();
+        let mut cells = Vec::new();
+        let mut heights = Vec::new();
+        let mut changed = false;
+        for ((row, native), height) in model_rows.iter().zip(natives).zip(row_heights) {
+            if let Some(split) = split(row, native, *height, plain, items_only) {
+                rows.extend(split.rows);
+                cells.extend(split.cells);
+                heights.extend(split.heights);
+                changed = true;
+            } else {
+                rows.push(row.clone());
+                cells.push(native.clone());
+                heights.push(*height);
+            }
         }
+        (rows, cells, heights, changed)
+    };
+    let (mut rows, mut cells, mut heights, mut changed) =
+        split_rows(&model.rows, &table.native_cells, &table.row_heights_twips);
+    if unmerge_item_blocks(&mut rows, &mut cells) {
+        changed = true;
+        // 結合を分けた行（様式の科目の欄など）を、もう一度表示行ごとに分ける。
+        let again = split_rows(&rows, &cells, &heights);
+        (rows, cells, heights) = (again.0, again.1, again.2);
     }
-    changed |= unmerge_item_blocks(&mut rows, &mut cells);
     if !changed {
         return table;
     }
@@ -584,8 +592,8 @@ fn blank_form(occupied: &[&Cell]) -> bool {
         })
 }
 
-/// 様式の行を表示行の高さで分ける。分けた行の半分以上で二つの科目の欄の字の高さがそろう場合
-/// だけ。
+/// 様式の行を表示行の高さで分ける。分けた行の半分以上で二つの科目の欄の字の高さがそろうか、
+/// 科目の欄が同じ行送りで並ぶ場合だけ。
 fn form_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<Vec<usize>>>> {
     let rows = height_rows(native, positions)?;
     let shared = rows
@@ -601,7 +609,29 @@ fn form_slots(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<Ve
                 .is_some()
         })
         .count();
-    (shared * 2 >= rows.len()).then(|| {
+    // 左右の欄が半行ずれて組まれた様式（純資産の部の欄など）は高さがそろわない。それぞれの欄が
+    // 同じ行送りで並んでいれば様式とする。
+    let pitches = positions
+        .iter()
+        .filter_map(|&position| native[position].as_ref())
+        .filter(|cell| !sign_only(cell))
+        .map(|cell| {
+            let gaps = cell
+                .lines
+                .windows(2)
+                .map(|pair| pair[0].top_y - pair[1].top_y)
+                .collect::<Vec<_>>();
+            let smallest = gaps.iter().copied().fold(f32::INFINITY, f32::min);
+            let largest = gaps.iter().copied().fold(0.0f32, f32::max);
+            (smallest > 0.0 && largest <= smallest * 1.15).then_some((smallest + largest) / 2.0)
+        })
+        .collect::<Option<Vec<_>>>();
+    let even = pitches.is_some_and(|pitches| {
+        let low = pitches.iter().copied().fold(f32::INFINITY, f32::min);
+        let high = pitches.iter().copied().fold(0.0f32, f32::max);
+        high <= low * 1.1
+    });
+    (shared * 2 >= rows.len() || even).then(|| {
         rows.into_iter()
             .map(|slots| {
                 slots
@@ -676,7 +706,8 @@ fn unmerge_item_blocks(
                     && cells[start]
                         .get(*index)
                         .and_then(Option::as_ref)
-                        .is_some_and(|native| native.lines.len() >= 2)
+                        // 金額の欄に刷った「△」だけのセルは 1 行でも（様式の結合）。
+                        .is_some_and(|native| native.lines.len() >= 2 || sign_only(native))
             })
             .map(|(index, cell)| {
                 let col = columns[index];
@@ -724,14 +755,27 @@ fn unmerge_group(
         .iter()
         .filter_map(|&index| cells[start][index].clone())
         .collect::<Vec<_>>();
-    if natives.len() != group.len()
-        || !natives
+    let item_block = natives
+        .iter()
+        .any(|native| native.lines.iter().all(|line| amount_token(&line.text)))
+        && natives
             .iter()
-            .any(|native| native.lines.iter().all(|line| amount_token(&line.text)))
-        || !natives
+            .any(|native| native.lines.iter().all(|line| !amount_token(&line.text)));
+    // 金額を書き入れる前の様式で、科目の欄が右の欄の区分（負債・純資産）をまたいで結合したもの。
+    let form_block = {
+        let names = natives
             .iter()
-            .any(|native| native.lines.iter().all(|line| !amount_token(&line.text)))
-    {
+            .filter(|native| !sign_only(native))
+            .collect::<Vec<_>>();
+        !names.is_empty()
+            && names.iter().all(|native| {
+                native.lines.len() >= 4
+                    && native.lines.iter().all(|line| {
+                        !amount_token(&line.text) && !line.text.contains(['、', '。', '，', '．'])
+                    })
+            })
+    };
+    if natives.len() != group.len() || !(item_block || form_block) {
         return false;
     }
     // 各行の高さの範囲（結合していない字のあるセルから）。
