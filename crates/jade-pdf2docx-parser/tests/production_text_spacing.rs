@@ -123,6 +123,26 @@ fn widely_tracked_cjk_draws_keep_their_own_bounds() {
     assert_eq!(narrow.text_elements[0].text, "科目金Ⅱ資");
 }
 
+/// 一つのTJに組んだ表の行で、同上の「〃」の後ろと、金額の「円」の後ろの数字は、3em 以上
+/// 空いていれば別の描画として保つ（つなぐと列の境界で分けられない）。
+#[test]
+fn table_rows_in_one_tj_keep_columns_apart_after_ditto_marks_and_amounts() {
+    let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+    objects[4] = stream("BT /F 10 Tf 10 10 Td [(A) -4000 (B) -4000 (C) -4000 (D)] TJ ET");
+    objects[5] = stream("");
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 68 /Widths [1000 1000 1000 500] /ToUnicode 11 0 R >>".into());
+    objects.push(stream(
+        "4 beginbfchar\n<41> <3003>\n<42> <682A>\n<43> <5186>\n<44> <0031>\nendbfchar",
+    ));
+    let parsed = parse_pdf_bytes("ditto-columns.pdf", &pdf(&objects)).unwrap();
+    let texts = parsed
+        .text_elements
+        .iter()
+        .map(|element| element.text.trim())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["〃", "株円", "1"]);
+}
+
 /// 別のTj命令の隣接描画は従来どおり結合し、TJ配列内の推論を適用しない。
 #[test]
 fn separate_show_operators_do_not_gain_inferred_tj_spaces() {
