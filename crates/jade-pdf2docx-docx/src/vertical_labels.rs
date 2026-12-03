@@ -176,7 +176,15 @@ fn label(
             None => columns.push(vec![index]),
         }
     }
-    if columns.len() < 2 {
+    // 1 列だけなら、字数ぶん縦に長い文字片（「及び」「純資産」）を含む、区分の見出し（…の部）。
+    let tall = stack
+        .iter()
+        .any(|&index| elements[index].text.trim().chars().count() >= 2);
+    let section = stack
+        .iter()
+        .min_by(|a, b| bounds(**a).y0.total_cmp(&bounds(**b).y0))
+        .is_some_and(|&last| elements[last].text.trim().ends_with('部'));
+    if columns.len() < 2 && !(tall && section && stack.len() >= 2) {
         return None;
     }
     let column_right = |column: &[usize]| {
@@ -317,6 +325,20 @@ mod tests {
         ]);
         merge(&mut parsed);
         assert_eq!(texts(&parsed), ["流動負債", "負債及び純資産の部"]);
+    }
+
+    /// 1 列に縦に組んだ区分の見出し（縦に長い「及び」「純資産」を含む）もつなぐ。
+    #[test]
+    fn a_section_label_in_one_column_is_joined() {
+        let mut parsed = document(vec![
+            glyph("負債", 235.0, 690.0, 15.5),
+            glyph("及び", 235.0, 672.0, 15.5),
+            glyph("純資産", 235.0, 646.0, 23.5),
+            glyph("の", 235.0, 636.0, 7.5),
+            glyph("部", 235.0, 626.0, 7.5),
+        ]);
+        merge(&mut parsed);
+        assert_eq!(texts(&parsed), ["負債及び純資産の部"]);
     }
 
     /// 縦罫線で閉じた細いセルにない字や、1 列だけの字はそのままにする。
