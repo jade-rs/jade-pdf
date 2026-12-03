@@ -36,9 +36,12 @@ fn is_cjk(ch: char) -> bool {
 /// 文字ごとの位置は分からないため、全角を 1、半角を 0.55 とした字幅の比で推定する。
 /// 空白があれば境界に最も近い空白で分け（推定がずれても語の途中で切らない）、
 /// 空白がなければ推定位置で分ける。
+///
+/// `even_pitch` は字が全角の送りで並ぶ文字片（回した縦書きの行）。両端の空白では分けない。
 pub(crate) fn split_across_boundaries(
     fragment: &CellFragment,
     boundaries: &[f32],
+    even_pitch: bool,
 ) -> Vec<CellFragment> {
     let bounds = fragment.bounds;
     let inside = boundaries
@@ -94,7 +97,24 @@ pub(crate) fn split_across_boundaries(
         x += width;
     }
     edges.push(bounds.x1);
+    let content_start = chars.iter().position(|ch| !ch.is_whitespace()).unwrap_or(0);
+    let content_end = chars
+        .iter()
+        .rposition(|ch| !ch.is_whitespace())
+        .map_or(0, |index| index + 1);
+    // 字形の範囲（始め括弧の字形は字の枠の後ろ半分、終わり括弧は前半分にある）。
+    let half_em_bracket = |index: usize, marks: &str| {
+        if chars.get(index).is_some_and(|ch| marks.contains(*ch)) {
+            0.5 * em
+        } else {
+            0.0
+        }
+    };
+    let ink_start = edges[content_start] + half_em_bracket(content_start, "「『（［〔【｛〈《");
+    let ink_end =
+        edges[content_end] - half_em_bracket(content_end.wrapping_sub(1), "」』）］〕】｝〉》");
     let mut cuts = Vec::new();
+    let mut kept_whole = false;
     for boundary in inside {
         let space = (0..chars.len())
             .filter(|index| chars[*index].is_whitespace())
@@ -106,6 +126,17 @@ pub(crate) fn split_across_boundaries(
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
             .map(|(index, _)| index);
+        // 全角の送りの文字片の両端の空白は字の間ではない。罫線が字の上を通るときにそこで分ける
+        // と字の外接矩形が片方の列に縮むので、分けずに元の位置のまま残す（罫線が両端の空白の
+        // 上を通るときは、これまでどおりその空白で分ける）。
+        if even_pitch
+            && space.is_some_and(|index| index < content_start || index >= content_end)
+            && ink_start + 0.5 * em < boundary
+            && boundary < ink_end - 0.5 * em
+        {
+            kept_whole = true;
+            continue;
+        }
         // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
         // （罫線にわずかにかかっただけの数字などは分けない）。
         if space.is_none() && (boundary - bounds.x0 < 0.9 * em || bounds.x1 - boundary < 0.9 * em) {
@@ -123,6 +154,10 @@ pub(crate) fn split_across_boundaries(
         if !cuts.iter().any(|(existing, _)| *existing == cut) {
             cuts.push((cut, boundary));
         }
+    }
+    // 両端の空白で分けなかった文字片は、空白（原本の字の間の空き）ごとそのまま残す。
+    if kept_whole && cuts.is_empty() {
+        return vec![fragment.clone()];
     }
     cuts.sort_by_key(|(cut, _)| *cut);
     let mut pieces = Vec::new();
@@ -189,7 +224,7 @@ mod tests {
             text: "１ 小学校費 教職員数 普通態容補正".into(),
             font_size: 8.0,
         };
-        let pieces = split_across_boundaries(&fragment, &[87.0, 155.0, 199.0, 419.0]);
+        let pieces = split_across_boundaries(&fragment, &[87.0, 155.0, 199.0, 419.0], false);
         let texts = pieces
             .iter()
             .map(|piece| piece.text.as_str())
@@ -197,6 +232,30 @@ mod tests {
         assert_eq!(texts, vec!["１ 小学校費", "教職員数", "普通態容補正"]);
         let center = (pieces[1].bounds.x0 + pieces[1].bounds.x1) / 2.0;
         assert!(center > 155.0 && center < 199.0, "{:?}", pieces[1].bounds);
+    }
+
+    /// 縦書きの行の末尾の空白では分けない（分けると字の外接矩形が片方の列へ縮む）。
+    #[test]
+    fn trailing_space_is_not_a_split_point() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 667.4,
+                y0: 0.0,
+                x1: 684.0,
+                y1: 8.0,
+            },
+            text: "九合 ".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[675.5], true);
+        assert_eq!(pieces, vec![fragment.clone()]);
+        // 横書きの文字片はこれまでどおり空白で分ける。
+        assert_eq!(
+            split_across_boundaries(&fragment, &[675.5], false)[0]
+                .bounds
+                .x1,
+            675.5
+        );
     }
 
     /// 境界をまたがない要素はそのまま返す。
@@ -212,6 +271,9 @@ mod tests {
             text: "inside".into(),
             font_size: 8.0,
         };
-        assert_eq!(split_across_boundaries(&fragment, &[0.0, 60.0]).len(), 1);
+        assert_eq!(
+            split_across_boundaries(&fragment, &[0.0, 60.0], false).len(),
+            1
+        );
     }
 }
