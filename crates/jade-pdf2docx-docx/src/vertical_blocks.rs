@@ -162,6 +162,20 @@ fn as_one_table(parsed: &ParsedDocument, page: usize, blocks: Vec<Block>) -> Vec
     if blocks.len() < MIN_TABLE_BLOCKS {
         return blocks;
     }
+    // 欄の帯は共通する横の範囲にあり、縦に近接する。別々の公告を一つの範囲にしない。
+    let mut bands: Vec<_> = blocks.iter().map(|block| block.bounds).collect();
+    bands.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let mut left = bands[0].x0;
+    let mut right = bands[0].x1;
+    let mut high = bands[0].y1;
+    for band in &bands[1..] {
+        left = left.max(band.x0);
+        right = right.min(band.x1);
+        if left >= right || band.y0 - high > TABLE_REACH_PT {
+            return blocks;
+        }
+        high = high.max(band.y1);
+    }
     let Some(bounds) = blocks
         .iter()
         .map(|block| block.bounds)
@@ -573,6 +587,49 @@ mod tests {
         }
         // 隣の項目は別の行。
         assert!((centre("項目1欄0右") - first).abs() > 8.0);
+    }
+
+    #[test]
+    fn four_separate_vertical_notices_keep_their_own_bounds() {
+        for stacked in [false, true] {
+            let bounds_of_notice = |notice: usize| {
+                if stacked {
+                    (30.0, 90.0 + notice as f32 * 180.0)
+                } else {
+                    (30.0 + notice as f32 * 140.0, 500.0)
+                }
+            };
+            let title = text("横書きの題字", 40.0, 790.0, 400.0, 805.0);
+            let mut texts = vec![title];
+            for notice in 0..4 {
+                let (left, bottom) = bounds_of_notice(notice);
+                for column in 0..4 {
+                    let x = left + column as f32 * 14.0;
+                    texts.push(text(
+                        &format!("公告{notice}第{column}列本文"),
+                        x,
+                        bottom,
+                        x + 8.0,
+                        bottom + 100.0,
+                    ));
+                }
+            }
+            let mut parsed = document(texts);
+            assert_eq!(blocks(&parsed, 0).len(), 4);
+            transpose(&mut parsed);
+            for (notice, entries) in parsed.text_elements[1..].chunks_exact(4).enumerate() {
+                let (left, bottom) = bounds_of_notice(notice);
+                for entry in entries {
+                    let bounds = normalized_bounds(entry.bounds);
+                    assert!(bounds.x0 >= left && bounds.x1 <= left + 50.0, "{bounds:?}");
+                    assert!(
+                        bounds.y0 >= bottom && bounds.y1 <= bottom + 100.0,
+                        "{bounds:?}"
+                    );
+                }
+            }
+            assert_eq!(parsed.graphics.len(), 8);
+        }
     }
 
     /// 横書きのページの縦の字の列は、右の列が上の行になるよう範囲の中で組み直す。横の行は
