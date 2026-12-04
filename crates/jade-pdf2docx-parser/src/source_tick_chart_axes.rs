@@ -1,5 +1,5 @@
-//! 原本の目盛りと対応するラベルを、同じ高さのタブ行へ戻す。
-use jade_pdf2docx_parser::{ParsedGraphicElement, ParsedTextElement};
+//! 実線で接続された軸と目盛りから、隣接グラフの表示範囲を確認する。
+use crate::{ParsedBounds, ParsedGraphicElement, ParsedTextElement, SourceChartGrid};
 use std::collections::BTreeMap;
 
 /// 一つのプロットの左軸と、短い目盛りの実座標。
@@ -10,11 +10,11 @@ struct Axis {
 }
 
 /// 短い目盛りから確認できる、横に並んだ三つ以上のプロット。
-pub(super) struct Axes(Vec<Axis>);
+pub struct SourceTickChartAxes(Vec<Axis>);
 
-impl Axes {
+impl SourceTickChartAxes {
     /// 下軸、縦軸、等間隔の短い目盛りが同じ点でつながるプロットを確認する。
-    pub(super) fn detect(graphics: &[ParsedGraphicElement], page_width: f32) -> Option<Self> {
+    pub fn detect(graphics: &[ParsedGraphicElement], page_width: f32) -> Option<Self> {
         if graphics.len() < 21 {
             return None;
         }
@@ -81,7 +81,7 @@ impl Axes {
     }
 
     /// 三つの同じ数値が、それぞれ隣接するプロットの同じ段の目盛りに対応する。
-    pub(super) fn confirms(&self, row: &[&ParsedTextElement]) -> bool {
+    pub fn confirms(&self, row: &[&ParsedTextElement]) -> bool {
         let mut labels = row
             .iter()
             .copied()
@@ -108,12 +108,50 @@ impl Axes {
                 && axes[2].label_level(third) == level
         })
     }
+
+    /// 隣接する三つの組に属する軸だけを、描画との照合に使う。
+    pub(crate) fn into_grids(self) -> Vec<SourceChartGrid> {
+        let selected = self.participating_axes();
+        self.0
+            .into_iter()
+            .zip(selected)
+            .filter(|(_, keep)| *keep)
+            .map(|(axis, _)| SourceChartGrid {
+                left: axis.left,
+                right: axis.right,
+                levels: axis.levels,
+            })
+            .collect()
+    }
+
+    /// 確認済みの軸で囲まれた、データ描画の範囲。
+    pub fn plot_bounds(&self) -> impl Iterator<Item = ParsedBounds> + '_ {
+        self.0
+            .iter()
+            .zip(self.participating_axes())
+            .filter(|(_, keep)| *keep)
+            .map(|(axis, _)| ParsedBounds {
+                x0: axis.left,
+                x1: axis.right,
+                y0: axis.levels[0],
+                y1: axis.levels[axis.levels.len() - 1],
+            })
+    }
+
+    fn participating_axes(&self) -> Vec<bool> {
+        let mut selected = vec![false; self.0.len()];
+        for (index, axes) in self.0.windows(3).enumerate() {
+            if axes.windows(2).all(|pair| pair[0].parallel_to(&pair[1])) {
+                selected[index..index + 3].fill(true);
+            }
+        }
+        selected
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use jade_pdf2docx_parser::ParsedBounds;
 
     fn rule(x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedGraphicElement {
         ParsedGraphicElement {
@@ -165,7 +203,7 @@ mod tests {
     #[test]
     fn aligned_plot_ticks_allow_small_baseline_drift() {
         let (graphics, mut labels) = plots();
-        let axes = Axes::detect(&graphics, 600.).unwrap();
+        let axes = SourceTickChartAxes::detect(&graphics, 600.).unwrap();
         assert!(axes.confirms(&[&labels[0], &labels[1], &labels[2]]));
         labels[2].baseline_y = labels[2].baseline_y.map(|baseline| baseline - 20.);
         assert!(!axes.confirms(&[&labels[0], &labels[1], &labels[2]]));
@@ -178,10 +216,10 @@ mod tests {
         let (mut graphics, labels) = plots();
         let last = graphics.last_mut().unwrap();
         last.bounds.x0 += 0.25;
-        assert!(Axes::detect(&graphics, 600.).is_none());
+        assert!(SourceTickChartAxes::detect(&graphics, 600.).is_none());
 
         let (graphics, _) = plots();
-        let axes = Axes::detect(&graphics, 600.).unwrap();
+        let axes = SourceTickChartAxes::detect(&graphics, 600.).unwrap();
         let mut different_value = labels[2].clone();
         different_value.text = "125".into();
         assert!(!axes.confirms(&[&labels[0], &labels[1], &different_value]));

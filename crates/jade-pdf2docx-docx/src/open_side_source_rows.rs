@@ -33,7 +33,10 @@ struct Split {
 
 /// 幅広見出し、または本文縦線一本の証拠がある表で、通常分割できない原本行を復元する。
 pub(super) fn refine(table: PositionedTable, source: &Source<'_, '_, '_>) -> PositionedTable {
-    if table.source_rule_grid.is_some()
+    if table
+        .source_rule_grid
+        .as_ref()
+        .is_some_and(|grid| !grid.right_framed_body)
         || !table.nested_tables.is_empty()
         || !table.source_cell_runs.is_empty()
         || source.graphics.iter().any(|g| g.dashed)
@@ -43,6 +46,11 @@ pub(super) fn refine(table: PositionedTable, source: &Source<'_, '_, '_>) -> Pos
     let Some(model) = &table.docx_table else {
         return table;
     };
+    let physical_rows = table
+        .source_rule_grid
+        .as_ref()
+        .filter(|grid| grid.right_framed_body && grid.ys.len() == source.ys.len())
+        .map(|grid| grid.ys.as_slice());
     if model.rows.len() != source.texts.len()
         || model.rows.len() != table.native_cells.len()
         || model.rows.len() != table.row_heights_twips.len()
@@ -60,6 +68,7 @@ pub(super) fn refine(table: PositionedTable, source: &Source<'_, '_, '_>) -> Pos
             table.row_heights_twips[index],
             index,
             source,
+            physical_rows,
         ) {
             rows.extend(split.rows);
             cells.extend(split.cells);
@@ -85,6 +94,7 @@ fn split(
     height: f32,
     index: usize,
     source: &Source<'_, '_, '_>,
+    physical_rows: Option<&[f32]>,
 ) -> Option<Split> {
     let cols = source.xs.len().checked_sub(1)?;
     if cols < 3
@@ -107,8 +117,13 @@ fn split(
         return None;
     }
     let band = source.ys.len().checked_sub(index + 2)?;
-    let top = *source.ys.get(band + 1)? as f32;
-    let bottom = *source.ys.get(band)? as f32;
+    let edge = |index| {
+        physical_rows
+            .and_then(|rows| rows.get(index).copied())
+            .or_else(|| source.ys.get(index).map(|&y| y as f32))
+    };
+    let top = edge(band + 1)?;
+    let bottom = edge(band)?;
     let mut elements = source
         .texts
         .get(index)?
@@ -135,7 +150,9 @@ fn split(
                 || e.bounds.x0 < source.xs[0] as f32
                 || e.bounds.x1 > *source.xs.last().unwrap() as f32
                 || e.bounds.y0 < bottom
-                || e.bounds.y1 > top
+                // 罫線直下の原本基線に付くem矩形だけが、線の中心をわずかに越える。
+                || e.bounds.y1
+                    > top + physical_rows.map_or(0., |_| (e.font_size * 0.15).min(1.))
                 || e.bounds.x0 >= e.bounds.x1
                 || e.bounds.y0 >= e.bounds.y1
         })
@@ -345,8 +362,9 @@ fn split(
             }
         }
     }
-    let extra = height - (top - bottom) * 20.;
-    if extra < 0. || !extra.is_finite() {
+    let extra = height - ((top - bottom) * 20.).round();
+    let rounding = if physical_rows.is_some() { 1. } else { 0. };
+    if extra < -rounding || !extra.is_finite() {
         return None;
     }
     let mut used = 0.;
