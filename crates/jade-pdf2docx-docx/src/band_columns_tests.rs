@@ -167,3 +167,33 @@ fn amounts_on_a_label_row_join_the_label_paragraph() {
         vec![(0, vec!["18,346".to_string()])]
     );
 }
+
+/// 区切り線を字の大きさまでだけ越えた行の頭は、行の大半のある段に入れる（官報 0021 の右の箱の
+/// 社名）。同じ高さのすぐ隣に続く行のある断片や、大きく越えた行はそのまま。
+#[test]
+fn a_small_overhang_past_a_band_edge_stays_in_its_band() {
+    let line = |text: &str, left_x: f32, right_x: f32| StructuredTextLine {
+        top_y: 208.,
+        left_x,
+        right_x,
+        alignment: ParagraphAlignment::Left,
+        runs: vec![StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_size: 7.,
+                ..StructuredTextStyle::default()
+            },
+        }],
+        split_from_row: false,
+        text: text.into(),
+        tab_baseline: None,
+        algorithm_marker_baseline: None,
+    };
+    let edges = [213.5, 383.5];
+    let name = line("株式会社あいおいニッセイ同和自動車研究所", 376.5, 535.8);
+    assert_eq!(band_span(&name, &[], &edges), (383.5, 535.8));
+    let wide = line("第32期・第32期（通算加入後期間）決算公告", 367.2, 462.6);
+    assert_eq!(band_span(&wide, &[], &edges), (367.2, 462.6));
+    let head = line("一般正味財産9,733,153,", 300., 374.);
+    assert_eq!(band_span(&name, &[head], &edges), (376.5, 535.8));
+}

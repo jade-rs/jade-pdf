@@ -2365,7 +2365,8 @@ fn band_columns(
             if !(line.left_x.is_finite() && line.right_x >= line.left_x) {
                 return None;
             }
-            let Some(band) = one_band(line.left_x, line.right_x) else {
+            let (left_x, right_x) = band_span(line, &page.lines, &edges);
+            let Some(band) = one_band(left_x, right_x) else {
                 spanning.push(index);
                 continue;
             };
@@ -2399,7 +2400,7 @@ fn band_columns(
                 below.push(index);
             } else {
                 merge.push((line.left_x, line.right_x));
-                merge_heads.push((line.left_x, line.right_x, line.top_y));
+                merge_heads.push((line.left_x, line.right_x, line.top_y, line.top_y - size));
             }
         }
         // 段の外の全幅の行のすぐ上・下で、その行の幅の中に中央がある行（表の題名の下の期間
@@ -2408,7 +2409,10 @@ fn band_columns(
             loop {
                 let joined = page.lines.iter().enumerate().find(|(index, line)| {
                     !group.contains(index)
-                        && one_band(line.left_x, line.right_x).is_some()
+                        && {
+                            let (left_x, right_x) = band_span(line, &page.lines, &edges);
+                            one_band(left_x, right_x).is_some()
+                        }
                         && group.iter().any(|&member| {
                             let anchor = &page.lines[member];
                             let size = structured_line_max_font_size(anchor).max(1.0);
@@ -2486,7 +2490,7 @@ fn band_columns(
             if taken.contains(&index) {
                 continue;
             }
-            let band = band_of(line.left_x + 1.0);
+            let band = band_of(band_span(line, &page.lines, &edges).0 + 1.0);
             let y = line.top_y - 0.5 * structured_line_max_font_size(line);
             if tables.iter().any(|table| {
                 band_of(table.x0 + 1.0) == band
@@ -2523,20 +2527,23 @@ fn band_columns(
     }
 }
 
-/// 段をまたぐ行（左右と上端 `heads`）が、その下で区切り線の両側に並ぶ表の見出しのとき（下の段に
-/// 掛けた広い箱の見出しなど）、一番上のまたぐ行の上で段の中身を上下に分ける。上を段に分けられ、
-/// 上下の境で行・表が重ならないとき、上を段に、下（またぐ行から下）を `below` にした分け方を返す。
+/// 段をまたぐ行（左右と上端・下端 `heads`）が、その下で区切り線の両側に並ぶ表の見出しのとき
+/// （下の段に掛けた広い箱の見出しなど）、段の中身を上下に分ける。
+///
+/// 見出しの上に中身があれば、一番上のまたぐ行の上で分け、上を段に、下（またぐ行から下）を
+/// `below` にする。見出しの上に何も無ければ（箱だけの範囲）、一番下のまたぐ行の下で分け、
+/// 上（見出し）を全幅の `above` に、下を段にする。
 fn split_band_columns(
     parsed: &ParsedDocument,
     page: &StructuredTextPage,
     positioned_tables: &[PositionedTable],
     edges: &[f32],
     range: Option<BandRange>,
-    heads: &[(f32, f32, f32)],
+    heads: &[(f32, f32, f32, f32)],
 ) -> Option<BandLayout> {
     let cut = heads
         .iter()
-        .map(|&(_, _, top)| top)
+        .map(|&(_, _, top, _)| top)
         .fold(f32::NEG_INFINITY, f32::max)
         + SPLIT_SLACK_PT;
     let tables_below = positioned_tables
@@ -2548,59 +2555,48 @@ fn split_band_columns(
     if !heads_side_by_side_tables(heads, edges, &tables_below) {
         return None;
     }
-    let (upper, lower): (Vec<usize>, Vec<usize>) = (0..page.lines.len()).partition(|&index| {
-        let line = &page.lines[index];
-        line.top_y - 0.5 * structured_line_max_font_size(line) > cut
-    });
-    if upper.is_empty()
-        || lower.is_empty()
-        || upper.iter().any(|&index| {
-            let line = &page.lines[index];
-            line.top_y - structured_line_max_font_size(line) < cut - SPLIT_SLACK_PT
-        })
-        || lower
-            .iter()
-            .any(|&index| page.lines[index].top_y > cut + SPLIT_SLACK_PT)
-    {
+    let (upper, lower) = parts_at(page, positioned_tables, range, cut)?;
+    if lower.is_empty() {
         return None;
     }
-    let crosses = positioned_tables.iter().any(|table| {
-        let bounds = normalized_bounds(table.bounds);
-        table.page == page.page
-            && range.is_none_or(|range| range.holds_table(&bounds))
-            && bounds.y0 < cut - SPLIT_SLACK_PT
-            && bounds.y1 > cut + SPLIT_SLACK_PT
-    });
-    if crosses {
-        return None;
-    }
-    let upper_page = StructuredTextPage {
-        page: page.page,
-        column_rule_x: page.column_rule_x,
-        has_charts: page.has_charts,
-        positioned_report: page.positioned_report,
-        lines: upper
+    if upper.is_empty() {
+        let cut = heads
             .iter()
-            .map(|&index| page.lines[index].clone())
-            .collect(),
-    };
-    let upper_range = BandRange {
-        y0: cut,
-        ..range.unwrap_or(BandRange {
-            x0: f32::NEG_INFINITY,
-            x1: f32::INFINITY,
-            y0: f32::NEG_INFINITY,
-            y1: f32::INFINITY,
-            left: 0.0,
-            flat: false,
-        })
-    };
+            .map(|&(_, _, _, bottom)| bottom)
+            .fold(f32::INFINITY, f32::min)
+            - SPLIT_SLACK_PT;
+        let (heading, rest) = parts_at(page, positioned_tables, range, cut)?;
+        if rest.is_empty() {
+            return None;
+        }
+        let layout = band_columns(
+            parsed,
+            &sub_page(page, &rest),
+            positioned_tables,
+            edges,
+            Some(BandRange {
+                y1: cut,
+                ..range.unwrap_or(UNBOUNDED_BAND)
+            }),
+        )?;
+        let mut above = heading;
+        above.extend(layout.above.iter().map(|&index| rest[index]));
+        above.sort_unstable();
+        return Some(BandLayout {
+            above,
+            below: layout.below.iter().map(|&index| rest[index]).collect(),
+            ..layout
+        });
+    }
     let layout = band_columns(
         parsed,
-        &upper_page,
+        &sub_page(page, &upper),
         positioned_tables,
         edges,
-        Some(upper_range),
+        Some(BandRange {
+            y0: cut,
+            ..range.unwrap_or(UNBOUNDED_BAND)
+        }),
     )?;
     if !layout.below.is_empty() || layout.split.is_some() {
         return None;
@@ -2614,15 +2610,67 @@ fn split_band_columns(
     })
 }
 
+/// 上下の範囲を限らない、段に分ける範囲。
+const UNBOUNDED_BAND: BandRange = BandRange {
+    x0: f32::NEG_INFINITY,
+    x1: f32::INFINITY,
+    y0: f32::NEG_INFINITY,
+    y1: f32::INFINITY,
+    left: 0.0,
+    flat: false,
+};
+
+/// 高さ `cut` で行を上下に分ける（行の中央の高さで決める）。上の行の下端か下の行の上端が
+/// `cut` を越えるとき、または範囲の表が `cut` をまたぐときは分けない。
+fn parts_at(
+    page: &StructuredTextPage,
+    positioned_tables: &[PositionedTable],
+    range: Option<BandRange>,
+    cut: f32,
+) -> Option<(Vec<usize>, Vec<usize>)> {
+    let (upper, lower): (Vec<usize>, Vec<usize>) = (0..page.lines.len()).partition(|&index| {
+        let line = &page.lines[index];
+        line.top_y - 0.5 * structured_line_max_font_size(line) > cut
+    });
+    let straddles = upper.iter().any(|&index| {
+        let line = &page.lines[index];
+        line.top_y - structured_line_max_font_size(line) < cut - SPLIT_SLACK_PT
+    }) || lower
+        .iter()
+        .any(|&index| page.lines[index].top_y > cut + SPLIT_SLACK_PT);
+    let crosses = positioned_tables.iter().any(|table| {
+        let bounds = normalized_bounds(table.bounds);
+        table.page == page.page
+            && range.is_none_or(|range| range.holds_table(&bounds))
+            && bounds.y0 < cut - SPLIT_SLACK_PT
+            && bounds.y1 > cut + SPLIT_SLACK_PT
+    });
+    (!straddles && !crosses).then_some((upper, lower))
+}
+
+/// ページの行のうち `indices` の行だけのページ。
+fn sub_page(page: &StructuredTextPage, indices: &[usize]) -> StructuredTextPage {
+    StructuredTextPage {
+        page: page.page,
+        column_rule_x: page.column_rule_x,
+        has_charts: page.has_charts,
+        positioned_report: page.positioned_report,
+        lines: indices
+            .iter()
+            .map(|&index| page.lines[index].clone())
+            .collect(),
+    }
+}
+
 /// 段をまたぐ行が、どれもその下で区切り線の両側の段に並ぶ表の見出しか（またぐ区切り線ごとに、
 /// 左右の段のどちらにも、その段に収まる表がある）。
 fn heads_side_by_side_tables(
-    heads: &[(f32, f32, f32)],
+    heads: &[(f32, f32, f32, f32)],
     edges: &[f32],
     tables_below: &[ParsedBounds],
 ) -> bool {
     let band_of = |x: f32| column_bands::band_of(x, edges);
-    heads.iter().all(|&(x0, x1, _)| {
+    heads.iter().all(|&(x0, x1, _, _)| {
         edges
             .iter()
             .enumerate()
@@ -2639,6 +2687,38 @@ fn heads_side_by_side_tables(
 
 /// 段の中身を上下に分ける高さの、行・表の端とのゆとり（pt）。
 const SPLIT_SLACK_PT: f32 = 1.0;
+
+/// 行を段に分ける左右の端。区切り線を字の大きさまでの幅だけ越えて、残りの大半が区切り線の
+/// 向こうにある行（中央や右に寄せた行の頭の字が隣の段に掛かったもの）は、越えた分を除く。
+/// 同じ高さのすぐ隣に続く行のある行（1 つの行を分けた断片）は除かない。
+fn band_span(line: &StructuredTextLine, lines: &[StructuredTextLine], edges: &[f32]) -> (f32, f32) {
+    let size = structured_line_max_font_size(line).max(1.0);
+    let continued = lines.iter().any(|other| {
+        (other.top_y - line.top_y).abs() < 0.5 * size
+            && ((other.right_x <= line.left_x && line.left_x - other.right_x <= size)
+                || (other.left_x >= line.right_x && other.left_x - line.right_x <= size))
+    });
+    if continued {
+        return (line.left_x, line.right_x);
+    }
+    let overhang = |inside: f32, outside: f32| {
+        outside > 0.0 && outside <= size && inside >= MIN_OVERHANG_REST * outside
+    };
+    let left = edges
+        .iter()
+        .copied()
+        .find(|&edge| overhang(line.right_x - edge, edge - line.left_x))
+        .unwrap_or(line.left_x);
+    let right = edges
+        .iter()
+        .copied()
+        .find(|&edge| overhang(edge - left, line.right_x - edge))
+        .unwrap_or(line.right_x);
+    (left, right)
+}
+
+/// 区切り線を越えた分を除く行の、区切り線のこちら側の幅の下限（越えた幅に対する比）。
+const MIN_OVERHANG_REST: f32 = 4.0;
 
 /// 段の中の行が表の左右に並ぶか。外した区切り線（段の一部の高さだけをまたぐ行のために外した
 /// もの）が行と表の間にあれば、段のセルの中でその区切り線で分けるので、表の横の行ではない。
@@ -2788,6 +2868,11 @@ fn add_band_columns<C: StructuredPageContainer>(
         .copied()
         .collect::<BTreeSet<_>>();
     let twips = |points: f32| (points * 20.0).round().max(0.0) as usize;
+    let band_edges = bands
+        .iter()
+        .skip(1)
+        .map(|&(x0, _, _)| x0)
+        .collect::<Vec<_>>();
     let mut cells = Vec::new();
     let mut grid = Vec::new();
     for (index, &(x0, x1, left)) in bands.iter().enumerate() {
@@ -2805,7 +2890,7 @@ fn add_band_columns<C: StructuredPageContainer>(
                 .iter()
                 .enumerate()
                 .filter(|(index, line)| {
-                    let x = line.left_x + 1.0;
+                    let x = band_span(line, &page.lines, &band_edges).0 + 1.0;
                     !taken.contains(index) && x > x0 && x < x1
                 })
                 .map(|(_, line)| line.clone())
@@ -9579,7 +9664,7 @@ mod tests {
             y1: 176.0,
         };
         let edges = [213.5, 383.5];
-        let heads = [(367.2, 462.6, 224.6), (376.5, 535.8, 208.3)];
+        let heads = [(367.2, 462.6, 224.6, 215.6), (376.5, 535.8, 208.3, 199.3)];
         let both = [b(57.0, 199.0), b(231.0, 373.0), b(393.0, 536.0)];
         assert!(heads_side_by_side_tables(&heads, &edges, &both));
         // 右の段に表が無ければ（段をまたぐ本文の行など）、見出しではない。
