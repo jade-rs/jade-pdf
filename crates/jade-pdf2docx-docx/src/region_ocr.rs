@@ -206,6 +206,7 @@ pub(super) fn merge_lines(
                         lines: Vec::new(),
                         column_rule_x: None,
                         has_charts: false,
+                        has_framed_heading: false,
                         positioned_report: false,
                     },
                 );

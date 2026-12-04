@@ -1,5 +1,8 @@
-//! 結合済みの実測描画を、罫線列と別の同期数値行の両方で確認してセルへ戻す。
+//! 結合済みの実測描画を、罫線列と連続した見出しや同期数値行で確認してセルへ戻す。
 use super::*;
+
+#[path = "source_release_schedule.rs"]
+pub(super) mod release_schedule;
 
 /// 同じ原本列へ完全に収まった実測断片の集合。
 struct Group {
@@ -21,6 +24,12 @@ pub(super) fn cells(
     xs: &[i32],
     ys: &[i32],
 ) -> Option<Vec<ParsedTextElement>> {
+    if xs.len() == 6
+        && ys.len() == 4
+        && let Some(cells) = release_schedule::cells(text, spacing, fragments, xs, ys)
+    {
+        return Some(cells);
+    }
     check(text, spacing, fragments, xs, ys)?;
     let mut result: Vec<ParsedTextElement> = Vec::new();
     let mut last_col = None;
@@ -55,6 +64,15 @@ fn check(
         return None;
     }
     let groups = partition(fragments, xs, ys)?;
+    let first = fragments.first()?;
+    let baseline = first.baseline_y?;
+    let row = row_index_for_y(baseline, ys)?;
+    if ruled_labels_match(&groups, row) {
+        return Some(());
+    }
+    if !numeric_groups(&groups) {
+        return None;
+    }
     let mut anchors = groups
         .iter()
         .filter(|g| source_numeric_table_pairs::decimal(&g.text))
@@ -72,9 +90,6 @@ fn check(
     if label_pair {
         anchors.insert(0, &groups[0]);
     }
-    let first = fragments.first()?;
-    let baseline = first.baseline_y?;
-    let row = row_index_for_y(baseline, ys)?;
     let mut witnesses = vec![Vec::new(); anchors.len()];
     for owner in text.nonempty_texts(first.page) {
         let Some(y) = owner.baseline_y.filter(|y| y.is_finite()) else {
@@ -89,6 +104,7 @@ fn check(
         let candidate = if let Some(parts) = spacing
             .measured_text_fragments(owner)
             .and_then(|p| partition(p, xs, ys))
+            .filter(|groups| numeric_groups(groups))
         {
             parts
         } else {
@@ -146,6 +162,55 @@ fn check(
     (count == 2).then_some(())
 }
 
+/// 隣接する罫線列の先頭見出しまたは括弧付き数値を、実測断片の役割から照合する。
+fn ruled_labels_match(groups: &[Group], row: usize) -> bool {
+    let [first, _, _, _, ..] = groups else {
+        return false;
+    };
+    if groups.windows(2).any(|pair| pair[1].col != pair[0].col + 1) {
+        return false;
+    }
+    if row == 0
+        && let Some(start) = month(&first.text)
+    {
+        return groups
+            .iter()
+            .enumerate()
+            .all(|(index, group)| month(&group.text) == Some((start - 1 + index) % 12 + 1));
+    }
+    groups.iter().all(|group| {
+        group
+            .text
+            .strip_prefix('(')
+            .and_then(|value| value.strip_suffix(')'))
+            .is_some_and(|value| source_numeric_table_pairs::decimal(value.trim()))
+    })
+}
+
+/// PDF内の半角・全角数字を読み、月の範囲と接尾辞を照合する。
+fn month(label: &str) -> Option<usize> {
+    let digits = label.trim().strip_suffix('月')?;
+    if !(1..=2).contains(&digits.chars().count()) {
+        return None;
+    }
+    let month = digits.chars().try_fold(0, |value, digit| {
+        let digit = match digit {
+            '0'..='9' => digit as usize - '0' as usize,
+            '０'..='９' => digit as usize - '０' as usize,
+            _ => return None,
+        };
+        Some(value * 10 + digit)
+    })?;
+    (1..=12).contains(&month).then_some(month)
+}
+
+/// 数値の照合では先頭列にだけ名称を許す。
+fn numeric_groups(groups: &[Group]) -> bool {
+    groups
+        .iter()
+        .all(|group| group.col == 0 || source_numeric_table_pairs::decimal(&group.text))
+}
+
 /// 実測矩形全体が同じ罫線行と列へ収まる場合だけ、隣接する元断片を列内で連結する。
 fn partition(parts: &[ParsedTextElement], xs: &[i32], ys: &[i32]) -> Option<Vec<Group>> {
     if !(2..=64).contains(&parts.len()) || xs.len() < 4 || xs.windows(2).any(|v| v[0] >= v[1]) {
@@ -190,8 +255,48 @@ fn partition(parts: &[ParsedTextElement], xs: &[i32], ys: &[i32]) -> Option<Vec<
             right: part.bounds.x1,
         });
     }
-    groups
-        .iter()
-        .all(|g| g.col == 0 || source_numeric_table_pairs::decimal(&g.text))
-        .then_some(groups)
+    Some(groups)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn months_cross_the_year_only_in_consecutive_columns() {
+        let mut headings = ["11月", "１２月", "１月", "2月"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, text)| Group {
+                col: index + 2,
+                text: text.into(),
+                left: 0.,
+                right: 0.,
+            })
+            .collect::<Vec<_>>();
+        assert!(ruled_labels_match(&headings, 0));
+        assert!(!ruled_labels_match(&headings, 1));
+        headings[2].col += 1;
+        assert!(!ruled_labels_match(&headings, 0));
+        headings[2].col -= 1;
+        headings[2].text = "０月".into();
+        assert!(!ruled_labels_match(&headings, 0));
+    }
+
+    #[test]
+    fn bracketed_values_require_a_numeric_value_in_each_column() {
+        let mut values = ["( 2.07)", "(2.11)", "(-0.12)", "(0.07)"]
+            .into_iter()
+            .enumerate()
+            .map(|(col, text)| Group {
+                col,
+                text: text.into(),
+                left: 0.,
+                right: 0.,
+            })
+            .collect::<Vec<_>>();
+        assert!(ruled_labels_match(&values, 3));
+        values[2].text = "(estimate)".into();
+        assert!(!ruled_labels_match(&values, 3));
+    }
 }
