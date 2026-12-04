@@ -81,14 +81,25 @@ mod source_grid_selection_tests;
 #[cfg(test)]
 mod source_table_pagination_tests;
 #[cfg(test)]
+mod source_tagged_header_tests;
+#[cfg(test)]
 mod source_typography_tests;
 mod split_body_row_tabs;
 mod statement_tables;
 mod table_opening;
+mod tagged_table_headers;
 mod text_grid_cell_styles;
 #[cfg(test)]
 mod verified_source_grid_height_tests;
 mod verified_source_grid_heights;
+
+mod isolated_source_grid_origin;
+#[cfg(test)]
+mod isolated_source_grid_origin_tests;
+mod source_cell_baseline;
+#[cfg(test)]
+mod source_cell_baseline_tests;
+mod source_cell_font_metrics;
 
 mod bare_page_footers;
 mod cell_line_rounding;
@@ -2039,6 +2050,12 @@ fn build_structured_docx_with_image_payloads(
                     positioned_tables,
                     text_column_layout,
                     StructuredPageSectionRefs {
+                        source_table_origin_x: isolated_source_grid_origin::left_x(
+                            parsed,
+                            positioned_tables,
+                            page,
+                            page_chrome.page(page.page),
+                        ),
                         leading_single_column: leading_single_column_section.as_ref(),
                         column_before_trailing: column_section_before_trailing.as_ref(),
                         page_end: None,
@@ -2066,6 +2083,18 @@ fn build_structured_docx_with_image_payloads(
         table.validate().map_err(ConvertError::InvalidOcrTable)?;
         docx = docx.add_table(docx_table_from_ocr_table(table));
     }
+    let source_fonts = (recognized.is_empty() && region_lines.is_empty())
+        .then(|| pages.first())
+        .flatten()
+        .and_then(|page| {
+            source_cell_baseline::apply(
+                &mut docx,
+                parsed,
+                positioned_tables,
+                page,
+                page_chrome.page(page.page),
+            )
+        });
     Ok(PreparedDocx::new(
         prepared_docx::PreparedBody {
             docx,
@@ -2077,7 +2106,13 @@ fn build_structured_docx_with_image_payloads(
             .collect(),
     )
     .with_vertical_tiers(vertical_section_tiers(parsed, &pages))
-    .with_header_media(header_media))
+    .with_header_media(header_media)
+    .with_source_fonts(source_fonts)
+    .with_header_rows(if recognized.is_empty() && region_lines.is_empty() {
+        tagged_table_headers::plans(parsed, positioned_tables)
+    } else {
+        Vec::new()
+    }))
 }
 
 /// header の図の中身を外し、部品の中で一意の関係 ID を付ける（梱包のときに media へ戻す）。
@@ -3356,6 +3391,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     let section_origin_x = section_refs
         .band
         .map(|range| range.left)
+        .or(section_refs.source_table_origin_x)
         .unwrap_or_else(|| {
             structured_page_left_x(
                 parsed,
@@ -4006,6 +4042,7 @@ fn build_docx_with_page_sections(
             positioned_tables,
             text_column_layout,
             StructuredPageSectionRefs {
+                source_table_origin_x: None,
                 leading_single_column: sections.leading_single_column.as_ref(),
                 column_before_trailing: sections.column_before_trailing.as_ref(),
                 page_end: (!is_last_page).then_some(&sections.final_section),
@@ -4453,6 +4490,8 @@ fn structured_page_layout(
         (display_height - max_y - stroke_adjustment + text_bearing_adjustment).max(0.0),
     )
     .unwrap_or(0);
+    let (left, top) = isolated_source_grid_origin::margins(parsed, positioned_tables, page, chrome)
+        .unwrap_or((left, top));
     let top = top
         - page_table_bottom::additional_top_allowance(
             parsed,
@@ -5909,9 +5948,11 @@ struct TextPageSectionProperties {
     final_section: SectionProperty,
 }
 
-/// structured page の段落へ付与する section property 参照群。
+/// structured page の確認済み原点と、段落へ付与するsection property参照群。
 #[derive(Default)]
 struct StructuredPageSectionRefs<'a> {
+    /// 独立した確認済み表の、section原点と同じ基準で使う原本左辺。
+    source_table_origin_x: Option<f32>,
     /// 段組み本文より前の全幅 section property。
     leading_single_column: Option<&'a SectionProperty>,
     /// 末尾の全幅注記より前に閉じる段組み section property。
@@ -10298,6 +10339,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         recover_decimal_points(&mut parsed);
         let texts = parsed
@@ -10352,6 +10394,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         recover_angle_marks(&mut parsed);
         let texts = parsed
@@ -10401,6 +10444,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         recover_decimal_points(&mut parsed);
         recover_angle_marks(&mut parsed);
@@ -10487,6 +10531,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         map_known_private_use_glyphs(&mut parsed);
         let texts = parsed
@@ -10554,6 +10599,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         map_known_private_use_glyphs(&mut parsed);
         let texts = parsed
@@ -10599,6 +10645,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         drop_rule_glyphs(&mut parsed);
         let texts = parsed

@@ -583,6 +583,7 @@ mod tests {
                 text("号", 620.0, 159.7, 628.0, 8.0),
             ],
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         attach(&mut parsed);
         let texts = parsed
