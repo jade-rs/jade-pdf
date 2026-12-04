@@ -3467,7 +3467,12 @@ fn extract_text_elements_with_matrices<'clip>(
                                     state.size,
                                 ) || (state.size.is_finite()
                                     && state.size > 0.
-                                    && gap >= state.size
+                                    && ruled_tj_gap::candidate_gap(
+                                        &previous.text,
+                                        &text,
+                                        gap,
+                                        state.size,
+                                    )
                                     && source_baseline.zip(bounds).is_some_and(
                                         |(baseline, bounds)| {
                                             source_rules.is_some_and(|rules| {
@@ -3647,8 +3652,12 @@ fn extract_text_elements_with_matrices<'clip>(
                         last_begin == begin
                             && state.size.is_finite()
                             && state.size > 0.
-                            && crate::text_draws::gap(matrix, width, current)
-                                .is_some_and(|gap| gap >= 0.)
+                            && crate::text_draws::gap(matrix, width, current).is_some_and(|gap| {
+                                gap >= 0.
+                                    || (gap >= -state.size * 0.075
+                                        && source_rules
+                                            .is_some_and(|rules| rules.keeps_measured_kern(budget)))
+                            })
                     },
                 );
             if budget.capture_character_spacing
