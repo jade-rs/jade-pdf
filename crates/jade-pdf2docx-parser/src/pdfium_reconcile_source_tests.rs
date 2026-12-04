@@ -77,6 +77,35 @@ fn reordered_spans_keep_source_only_with_matching_geometry() {
     }
 }
 
+/// baselineの無い（回したページの）原本の片をSDKが細かく別の順に読んでも、ページ全体で同じ
+/// 文字なら原本の片の本文を保つ（読順の文字を片へ順に割り当てると、後ろの片の字がずれる）。
+#[test]
+fn baseline_less_spans_keep_their_text_when_the_sdk_reads_the_same_characters_in_another_order() {
+    let at = |text, left, right, baseline| {
+        let mut span = element(text, 0);
+        span.bounds.x0 = left;
+        span.bounds.x1 = right;
+        span.baseline_y = baseline;
+        span
+    };
+    let source = vec![
+        at("2669298521", 365., 411., None),
+        at("手形貸付", 78., 110., None),
+    ];
+    let native = vec![
+        at("手形貸付", 78., 110., Some(50.)),
+        at("2669", 365., 385., Some(50.)),
+        at("298521", 385., 411., Some(50.)),
+    ];
+    let actual = reconcile(
+        &DecodeBudget::default(),
+        &source,
+        &native,
+        &Default::default(),
+    );
+    assert_eq!(actual.as_deref(), Some(source.as_slice()));
+}
+
 /// 原本とSDKが同じ位置を指す手順行では、異なる描画順やアクセントの幅を保つ。
 #[test]
 fn numbered_formula_row_keeps_source_span_ownership() {

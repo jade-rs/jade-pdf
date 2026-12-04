@@ -23,7 +23,10 @@ pub(in crate::parser) fn resolve<'a>(
             .iter()
             .position(|name| crate::metadata_names::resource_name_order(key, name).is_eq())
             .or_else(|| crate::syntax::name_is(key, b"LW").then_some(keys.len()))
-            .or_else(|| crate::syntax::name_is(key, b"LC").then_some(keys.len() + 1))?;
+            .or_else(|| crate::syntax::name_is(key, b"LC").then_some(keys.len() + 1))
+            // 曲線とシェーディングの描画精度（SM・FL）は、実線の長方形の見え方を変えない。
+            .or_else(|| crate::syntax::name_is(key, b"SM").then_some(keys.len() + 2))
+            .or_else(|| crate::syntax::name_is(key, b"FL").then_some(keys.len() + 3))?;
         if seen & (1 << index) != 0 {
             return None;
         }
@@ -32,6 +35,9 @@ pub(in crate::parser) fn resolve<'a>(
         let valid = match index {
             index if index == keys.len() => line_width(value).is_some(),
             index if index == keys.len() + 1 => line_cap(value).is_some(),
+            index if index >= keys.len() + 2 => {
+                crate::page_attributes::number_value(value).is_some_and(|tolerance| tolerance >= 0.)
+            }
             0 => metadata::is_name(value, b"ExtGState"),
             1 => {
                 opacity = Some(crate::parser::image_draws::resources::alpha(

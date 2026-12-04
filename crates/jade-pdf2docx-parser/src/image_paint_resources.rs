@@ -291,6 +291,22 @@ mod tests {
         budget.check().unwrap();
     }
 
+    /// 線の調整・平滑度・線の属性だけのgsは画像の描き方を変えないので、不透明のまま扱う。
+    #[test]
+    fn stroke_only_state_keeps_images_opaque() {
+        let source = b"%PDF-1.7\n1 0 obj << /Type /Page /Resources << /ExtGState << /S << /Type /ExtGState /SA false /SM 0.02 /FL 1 /LW 0.5 >> >> >> >> endobj\n%%EOF";
+        let contents = [(0, b"/S gs /Im Do".to_vec())];
+        let budget = DecodeBudget::default();
+        let mut values = Vec::new();
+        visit(&budget, source, &contents, |_, _, _, paint| {
+            values.push(paint.opacity);
+            Some(())
+        })
+        .unwrap();
+        assert_eq!(values, [Some(1.0)]);
+        budget.check().unwrap();
+    }
+
     /// caとq保存stackをContents境界で保持し、別ページの既定値とは混同しない。
     #[test]
     fn opacity_and_saved_state_cross_contents_on_their_page_only() {

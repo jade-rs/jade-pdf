@@ -155,17 +155,29 @@ impl<'a> Lexer<'a> {
 }
 
 /// PDF の空白（NUL を含む）かを判定する。
-pub(crate) fn whitespace(byte: u8) -> bool {
+pub(crate) const fn whitespace(byte: u8) -> bool {
     matches!(byte, 0 | b'\t' | b'\n' | 12 | b'\r' | b' ')
 }
 
+/// 頻繁に読む字句境界の判定を、すべてのbyteについてコンパイル時に計算する。
+const DELIMITERS: [bool; 256] = {
+    let mut table = [false; 256];
+    let mut index = 0;
+    while index < table.len() {
+        let byte = index as u8;
+        table[index] = whitespace(byte)
+            || matches!(
+                byte,
+                b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
+            );
+        index += 1;
+    }
+    table
+};
+
 /// PDF token を区切る byte かを判定する。
 fn delimiter(byte: u8) -> bool {
-    whitespace(byte)
-        || matches!(
-            byte,
-            b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%'
-        )
+    DELIMITERS[usize::from(byte)]
 }
 
 /// 取得済みの数値wordを、字句の再走査なしで有限のf32に変換する。

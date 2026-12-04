@@ -3,6 +3,9 @@ use super::*;
 
 #[path = "page_section_evidence.rs"]
 mod evidence;
+
+#[path = "band_columns_tests.rs"]
+mod band_columns;
 use evidence::sections;
 
 /// 自作の2行2列の表を、原本ページ末尾に配置する。
@@ -304,6 +307,28 @@ proptest! {
             }
         }
     }
+}
+
+/// 大きい表の範囲に重ねて推定した小さい表は除き、離れた表は残す。
+#[test]
+fn table_inside_a_larger_table_is_dropped() {
+    let large = positioned_table(0);
+    let mut small = positioned_table(0);
+    small.bounds = ParsedBounds {
+        x0: 60.,
+        y0: 510.,
+        x1: 200.,
+        y1: 550.,
+    };
+    let mut apart = positioned_table(1);
+    apart.bounds = small.bounds;
+    let kept = drop_tables_inside_larger_tables(vec![large, small, apart]);
+    assert_eq!(
+        kept.iter()
+            .map(|table| (table.page, table.bounds.x0))
+            .collect::<Vec<_>>(),
+        vec![(0, 48.), (1, 60.)]
+    );
 }
 
 /// 表の上端がずれていても、両側を覆う原本の段境界があれば左段を先に読み出す。

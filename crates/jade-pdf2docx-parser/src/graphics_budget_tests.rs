@@ -142,6 +142,7 @@ fn graphics_resolves_alternating_stroke_resources_once_each() {
         0,
         b"/A gs q /B gs Q /A gs /B gs /A gs",
         &mut Vec::new(),
+        &mut Vec::new(),
         |_| false,
         || true,
         |page, name| {

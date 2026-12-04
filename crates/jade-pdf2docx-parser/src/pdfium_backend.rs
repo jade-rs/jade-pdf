@@ -145,6 +145,8 @@ pub(crate) fn parse_pdf_with_source_spacing(
     )?;
     let mut pdfium_pages = pages::reserve(decode_budget, document.pages().len() as usize)?;
     let mut text_elements = crate::text_result_storage::PageChunks::default();
+    // Unicode の対応が無い字の文字コードは、文書全体で一度だけ集める。
+    let raw_cids = crate::pdfium_raw_cid::collect(decode_budget, pdfium.bindings(), native_bytes)?;
     let mut text_preview = String::new();
     for (page_number, page) in document.pages().iter().enumerate() {
         decode_budget.check()?;
@@ -192,7 +194,16 @@ pub(crate) fn parse_pdf_with_source_spacing(
                 decode_budget.check()?;
                 (preview, elements)
             } else {
-                let mut preview = page_text.all();
+                // 矩形文字取得は回転前のページ座標を使う。表示幅と高さで照合すると、
+                // 直角回転した長方形ページで本文が欠けて文字indexによる重複回復を妨げる。
+                let mut preview = if matches!(rotation, 90 | 270) {
+                    page.boundaries().bounding().map_or_else(
+                        |_| page_text.all(),
+                        |boundary| page_text.inside_rect(boundary.bounds),
+                    )
+                } else {
+                    page_text.all()
+                };
                 crate::pdfium_printed_hyphens::page(
                     decode_budget,
                     path,
@@ -209,6 +220,9 @@ pub(crate) fn parse_pdf_with_source_spacing(
                     &characters,
                     &tags,
                 )?;
+                // 回転したページなどで segment の本文と矩形の対応が崩れたものを、矩形の中の字から
+                // 組み直す。
+                elements = crate::pdfium_text::split_recovered_at_wide_gaps(elements, &characters);
                 if !crate::pdfium_text::matches_preview(decode_budget, &elements, &preview)?
                     && crate::pdfium_text::index_preserves_controls(
                         decode_budget,
@@ -225,7 +239,9 @@ pub(crate) fn parse_pdf_with_source_spacing(
                         &elements,
                     )?;
                     if crate::pdfium_text::matches_preview(decode_budget, &indexed, &preview)? {
-                        elements = indexed;
+                        elements = crate::pdfium_text::join_vertical_characters(
+                            crate::pdfium_text::split_recovered_at_wide_gaps(indexed, &characters),
+                        );
                     }
                 }
                 (preview, elements)
@@ -247,6 +263,9 @@ pub(crate) fn parse_pdf_with_source_spacing(
             append_text_preview(decode_budget, &mut text_preview, &preview);
         }
         decode_budget.check()?;
+        // Unicode の対応が無く Pdfium が文字コードをそのまま返した字は、文字矩形と同じユーザー空間の
+        // うちに私用面へ移す。
+        crate::pdfium_raw_cid::tag_elements(&raw_cids, &mut elements);
         normalize_native_page_text(&viewports, page_number, &mut elements);
         if text_elements.push(decode_budget, elements).is_none() {
             decode_budget.check()?;
@@ -454,6 +473,7 @@ mod tests {
                 rotation: 0,
             }],
             graphics: Vec::new(),
+            fills: Vec::new(),
             text_elements: vec![text_element("表と容")],
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
@@ -627,6 +647,7 @@ mod tests {
                 rotation: 0,
             }],
             graphics: Vec::new(),
+            fills: Vec::new(),
             text_elements: vec![ParsedTextElement {
                 source_background: None,
                 fill_stroke_width: None,
