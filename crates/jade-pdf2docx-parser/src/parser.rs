@@ -840,9 +840,21 @@ fn normalize_elements_to_page_viewports(
                 .then_with(|| a.origin[0].total_cmp(&b.origin[0]))
         });
     }
-    let normalize = |text: &mut ParsedTextElement| {
-        viewport_for_page(viewports, text.page)
-            .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
+    // つないだ描画の矩形も要素と同じく表示座標へ移す（要素番号は正規化前のまま）。
+    let mut draws = pending.draws;
+    draws.retain_mut(|(index, _, bounds)| {
+        text_elements
+            .get(*index)
+            .is_some_and(|text| normalize_bounds_for_page(text.page, bounds, viewports))
+    });
+    let mut kept = Vec::new();
+    let mut normalize = |text: &mut ParsedTextElement| {
+        let retained = viewport_for_page(viewports, text.page)
+            .is_none_or(|viewport| normalize_text_for_viewport(text, viewport));
+        if !draws.is_empty() {
+            kept.push(retained);
+        }
+        retained
     };
     if pending.entries.is_empty() && pending.chart_breaks.is_empty() {
         text_elements.retain_mut(normalize);
@@ -868,6 +880,40 @@ fn normalize_elements_to_page_viewports(
             retained
         });
         spacing.keep_unique(budget, text_elements);
+    }
+    if !draws.is_empty() && kept.len() >= draws.iter().map(|(i, _, _)| i + 1).max().unwrap_or(0) {
+        // 正規化前の要素番号から、残った要素の番号へ。
+        let mut renumber = Vec::with_capacity(kept.len());
+        let mut next = 0usize;
+        for retained in &kept {
+            renumber.push(retained.then_some(next));
+            next += usize::from(*retained);
+        }
+        let mut position = 0;
+        while position < draws.len() {
+            let index = draws[position].0;
+            let end = position
+                + draws[position..]
+                    .iter()
+                    .take_while(|d| d.0 == index)
+                    .count();
+            if let Some(Some(element)) = renumber.get(index).copied()
+                && let Some(text) = text_elements.get(element)
+            {
+                let mut starts = Vec::with_capacity(end - position + 1);
+                starts.push((0, text.bounds.x0));
+                starts.extend(
+                    draws[position..end]
+                        .iter()
+                        .map(|(_, offset, bounds)| (*offset, bounds.x0.min(bounds.x1))),
+                );
+                if spacing.push_draw_starts(budget, text, starts).is_none() {
+                    break;
+                }
+            }
+            position = end;
+        }
+        spacing.sort_draw_starts();
     }
     image_elements
         .retain_mut(|image| normalize_bounds_for_page(image.page, &mut image.bounds, viewports));
@@ -3558,11 +3604,39 @@ fn extract_text_elements_with_matrices<'clip>(
                     }
                 }
             }
+            let last_element = elements.len().checked_sub(1);
+            // 字間を 1em 以上空けた描画（字ごとに別の欄へ置いた数字「9　0　0」など）は、字ごとの
+            // 始まりも記録する（描画の矩形を字送りの向きに字数で等分する）。
+            let spaced_chars = (budget.capture_character_spacing
+                && state.size.abs() > 0.
+                && state.character_spacing.abs() >= state.size.abs())
+            .then(|| text.chars().count())
+            .filter(|count| *count >= 2);
+            // 最後の字の幅（字送りの向きの長さ。半角は半em、全角は1em）。
+            let last_glyph = text
+                .chars()
+                .last()
+                .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
+                * font_size;
+            let mut draw_base: u32 = 0;
             if merge && let Some(previous) = elements.last_mut() {
                 if separator
                     && crate::text_result_storage::extend(budget, &mut previous.text, " ").is_none()
                 {
                     return 0.;
+                }
+                // つないだ描画の始まり（列をまたいで一つのTJに組んだ表の行を、罫線で分けるため）。
+                if budget.capture_character_spacing
+                    && let Ok(offset) = u32::try_from(previous.text.chars().count())
+                    && let Some(index) =
+                        last_element.and_then(|last| pending.offset.checked_add(last))
+                {
+                    let _ = crate::metadata_workspace::try_push(
+                        budget,
+                        &mut pending.draws,
+                        (index, offset, bounds),
+                    );
+                    draw_base = offset;
                 }
                 if crate::text_result_storage::extend(budget, &mut previous.text, &text).is_none() {
                     return 0.;
@@ -3599,6 +3673,45 @@ fn extract_text_elements_with_matrices<'clip>(
                 .is_none()
                 {
                     return 0.;
+                }
+            }
+            if let Some(count) = spaced_chars
+                && let Some(index) = elements
+                    .len()
+                    .checked_sub(1)
+                    .and_then(|last| pending.offset.checked_add(last))
+            {
+                let [a, b, ..] = page_matrix.unwrap_or([1., 0., 0., 1., 0., 0.]);
+                for char_index in 1..count {
+                    // 字送り（最後の字の幅を除いた長さを、字の間の数で等分する）。
+                    let along = |low: f32, high: f32, forward: bool| {
+                        let pitch = ((high - low) - last_glyph).max(0.) / (count - 1) as f32;
+                        let start = pitch * char_index as f32;
+                        if forward {
+                            (low + start, (low + start + pitch).min(high))
+                        } else {
+                            ((high - start - pitch).max(low), high - start)
+                        }
+                    };
+                    let part = if a.abs() >= b.abs() {
+                        let (x0, x1) = along(bounds.x0, bounds.x1, a > 0.);
+                        crate::ParsedBounds { x0, x1, ..bounds }
+                    } else {
+                        let (y0, y1) = along(bounds.y0, bounds.y1, b > 0.);
+                        crate::ParsedBounds { y0, y1, ..bounds }
+                    };
+                    let Ok(offset) = u32::try_from(char_index) else {
+                        break;
+                    };
+                    if crate::metadata_workspace::try_push(
+                        budget,
+                        &mut pending.draws,
+                        (index, draw_base + offset, part),
+                    )
+                    .is_none()
+                    {
+                        break;
+                    }
                 }
             }
             if chart_break

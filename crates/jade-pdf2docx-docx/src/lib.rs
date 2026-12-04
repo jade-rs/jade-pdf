@@ -454,6 +454,8 @@ fn convert_pdf_file_with_check(
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
+    // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
+    split_text_at_draw_starts(&mut parsed, &character_spacing);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
@@ -461,7 +463,7 @@ fn convert_pdf_file_with_check(
     vertical_pages::rotate(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
-    split_text_at_vertical_rules(&mut parsed);
+    split_text_at_vertical_rules(&mut parsed, &character_spacing);
     vertical_labels::merge(&mut parsed);
 
     let version = format!("{}.{}", parsed.version.major, parsed.version.minor);
@@ -588,6 +590,8 @@ fn convert_pdf_bytes_with_check(
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
+    // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
+    split_text_at_draw_starts(&mut parsed, &character_spacing);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
@@ -595,7 +599,7 @@ fn convert_pdf_bytes_with_check(
     vertical_pages::rotate(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
-    split_text_at_vertical_rules(&mut parsed);
+    split_text_at_vertical_rules(&mut parsed, &character_spacing);
     vertical_labels::merge(&mut parsed);
     let positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
@@ -1455,7 +1459,255 @@ fn collect_angle_mark_votes(chain: &str, votes: &mut BTreeMap<char, BTreeMap<cha
 ///
 /// Pdfium は同じ高さに並ぶ文字を、間に罫線があっても 1 つの文字片にまとめることがある
 /// （横に並んだ 2 つの表の行など）。表ごとの割り当てより前にページ全体で分けておく。
-fn split_text_at_vertical_rules(parsed: &mut ParsedDocument) {
+/// 描画ごとの始まりが分かる文字片を、罫線ごとにその後ろで始まる最初の描画の前で分ける。
+/// 罫線ごとに別の描画の境が無ければ `None`（字数から推定する従来の分け方を使う）。
+fn split_at_draw_starts(
+    text: &ParsedTextElement,
+    starts: &[(u32, f32)],
+    crossing: &[f32],
+) -> Option<Vec<ParsedTextElement>> {
+    let chars = text.text.chars().collect::<Vec<_>>();
+    let mut cuts: Vec<usize> = Vec::with_capacity(crossing.len());
+    let mut rules: Vec<f32> = Vec::with_capacity(crossing.len());
+    for &rule in crossing {
+        let next = (1..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        // 前の罫線と同じ描画が続く罫線（間の欄に字の無い、字下げの欄の罫線など）は分けない。
+        if cuts.last() == Some(&next) {
+            continue;
+        }
+        // 金額の桁区切りの位置を通る罫線（「585,｜995」）では分けない。隣り合う別の金額の間
+        // （「3,016,865｜350,955,645」）は分ける。
+        let digit = |ch: Option<&char>| ch.is_some_and(char::is_ascii_digit);
+        let comma = |ch: Option<&char>| ch.is_some_and(|ch| matches!(ch, ',' | '\u{EA75}'));
+        let at = usize::try_from(starts[next].0).ok()?;
+        let (before, after) = (chars.get(at.wrapping_sub(1)), chars.get(at));
+        if comma(before) && digit(after) || digit(before) && comma(after) {
+            continue;
+        }
+        // 罫線の手前で始まる描画が罫線をまたいでいないこと（前の描画の始まりは罫線の前）。
+        if starts[next - 1].1 >= rule - 1.0 {
+            return None;
+        }
+        cuts.push(next);
+        rules.push(rule);
+    }
+    let crossing = rules.as_slice();
+    let bounds = normalized_bounds(text.bounds);
+    let mut pieces = Vec::with_capacity(cuts.len() + 1);
+    let mut first = 0usize;
+    for (piece, end) in cuts
+        .iter()
+        .copied()
+        .chain(std::iter::once(starts.len()))
+        .enumerate()
+    {
+        let from = usize::try_from(starts[first].0).ok()?;
+        let to = if end < starts.len() {
+            usize::try_from(starts[end].0).ok()?
+        } else {
+            chars.len()
+        };
+        let body = chars.get(from..to)?.iter().collect::<String>();
+        let x0 = if piece == 0 {
+            bounds.x0
+        } else {
+            starts[first].1
+        };
+        let x1 = if end < starts.len() {
+            crossing[piece]
+        } else {
+            bounds.x1
+        };
+        if !body.trim().is_empty() {
+            pieces.push(ParsedTextElement {
+                bounds: ParsedBounds {
+                    x0: x0.max(bounds.x0),
+                    y0: bounds.y0,
+                    x1: x1.max(x0).min(bounds.x1),
+                    y1: bounds.y1,
+                },
+                text: body.trim().to_string(),
+                ..text.clone()
+            });
+        }
+        first = end;
+    }
+    Some(pieces)
+}
+
+#[cfg(test)]
+mod draw_start_tests {
+    use super::*;
+
+    fn row(text: &str) -> ParsedTextElement {
+        ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 457.5,
+                y0: 276.1,
+                x1: 776.7,
+                y1: 284.1,
+            },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: text.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    /// 一つのTJに組んだ表の行を、罫線ごとにその後ろで始まる描画の前で分ける。
+    #[test]
+    fn a_row_splits_before_the_draw_after_each_rule() {
+        let text = row("本社収益3,770本社費用13,545");
+        let starts = [(0, 457.5), (4, 585.0), (9, 620.0), (13, 745.0)];
+        let pieces = split_at_draw_starts(&text, &starts, &[573.5, 617.0, 737.0]).unwrap();
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["本社収益", "3,770", "本社費用", "13,545"]);
+    }
+
+    /// 前の罫線と同じ描画が続く罫線（字下げの欄の罫線）は分けず、その欄は空ける。
+    #[test]
+    fn a_rule_without_its_own_draw_leaves_an_empty_column() {
+        let text = row("医業収益1,145,595医業費用1,127,693");
+        let starts = [(0, 465.5), (4, 582.2), (13, 633.0), (17, 745.7)];
+        let pieces = split_at_draw_starts(&text, &starts, &[573.5, 617.0, 625.0, 737.0]).unwrap();
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["医業収益", "1,145,595", "医業費用", "1,127,693"]);
+    }
+
+    /// 金額の途中を通る罫線では分けない（金額の桁区切りに重なる罫線）。
+    #[test]
+    fn a_rule_through_an_amount_does_not_cut_it() {
+        let text = row("585,995 585,995");
+        let starts = [
+            (0, 457.5),
+            (3, 466.5),
+            (4, 471.5),
+            (8, 600.0),
+            (11, 609.0),
+            (12, 614.0),
+        ];
+        let pieces = split_at_draw_starts(&text, &starts, &[470.0, 590.0]).unwrap();
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["585,995", "585,995"]);
+    }
+
+    /// 3 桁ごとに区切った一つの金額だけを、推定では分けない金額とみなす。
+    #[test]
+    fn single_amounts_are_grouped_by_threes() {
+        for amount in ["585,995", "△20,327", "(1,234,567)", "－134,277,215,841"] {
+            assert!(single_amount(amount), "{amount}");
+        }
+        for text in ["3,016,865350,955,645", "585", "12,34", "医業費用1,127"] {
+            assert!(!single_amount(text), "{text}");
+        }
+    }
+
+    /// 罫線をまたぐ描画があれば（罫線の後ろで始まる描画が無ければ）分けない。
+    #[test]
+    fn a_draw_across_a_rule_keeps_the_estimate() {
+        let text = row("本社収益3,770");
+        let starts = [(0, 457.5), (4, 560.0)];
+        assert!(split_at_draw_starts(&text, &starts, &[573.5]).is_none());
+    }
+}
+
+/// 描画ごとの始まりの分かる文字片に、その始まりを添える。同じ行で字の枠の重なる二つの文字片が
+/// 数字の途中で切れていれば（原本が金額の途中から次の描画を始める「医業収益1」「,145,595医業
+/// 費用1」「,127,693」）、一つにつなぎ、描画の始まりもつなぐ。
+fn joined_at_cut_numbers(
+    texts: Vec<ParsedTextElement>,
+    spacing: &SourceCharacterSpacing,
+    skip: &BTreeSet<usize>,
+) -> Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> {
+    let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}');
+    let mut out: Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> =
+        Vec::with_capacity(texts.len());
+    for text in texts {
+        let starts = (!skip.contains(&text.page))
+            .then(|| spacing.draw_starts(&text).map(<[_]>::to_vec))
+            .flatten();
+        if let Some((left, left_starts)) = out.last_mut() {
+            let joins = left_starts.is_some()
+                && starts.is_some()
+                && left.page == text.page
+                && (left.bounds.y0 - text.bounds.y0).abs() <= 0.5
+                && (left.bounds.y1 - text.bounds.y1).abs() <= 0.5
+                && left.font_size == text.font_size
+                && left.font_name == text.font_name
+                && text.bounds.x0 > left.bounds.x0
+                && text.bounds.x0 <= left.bounds.x1 - 1.0
+                && left.text.chars().last().is_some_and(numeric)
+                && text.text.chars().next().is_some_and(numeric);
+            if joins
+                && let (Some(left_starts), Some(right_starts)) =
+                    (left_starts.as_mut(), starts.as_ref())
+                && let Ok(shift) = u32::try_from(left.text.chars().count())
+            {
+                left_starts.extend(right_starts.iter().map(|(offset, x)| (offset + shift, *x)));
+                left.text.push_str(&text.text);
+                left.bounds.x1 = left.bounds.x1.max(text.bounds.x1);
+                continue;
+            }
+        }
+        out.push((text, starts));
+    }
+    out
+}
+
+/// 描画ごとの始まりの分かる文字片だけを、罫線ごとに描画の始まりで分ける（字数から推定する分け方は
+/// 後の `split_text_at_vertical_rules` に任せる）。回して組み直すページは除く。
+fn split_text_at_draw_starts(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) {
+    let rotated = parsed
+        .pages
+        .iter()
+        .filter(|page| vertical_pages::will_rotate(parsed, page))
+        .map(|page| page.page_number)
+        .collect::<BTreeSet<_>>();
+    split_at_rules(parsed, spacing, true, &rotated);
+}
+
+fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) {
+    split_at_rules(parsed, spacing, false, &BTreeSet::new());
+}
+
+/// 3 桁ごとに区切った一つの金額（負号・三角・括弧つきも）か。
+fn single_amount(text: &str) -> bool {
+    let body = text
+        .trim()
+        .trim_start_matches(['△', '▲', '－', '-', '(', '（'])
+        .trim_end_matches([')', '）']);
+    let mut groups = body.split([',', '\u{EA75}']);
+    let first = groups.next().unwrap_or("");
+    let rest = groups.collect::<Vec<_>>();
+    !rest.is_empty()
+        && (1..=3).contains(&first.len())
+        && first.bytes().all(|b| b.is_ascii_digit())
+        && rest
+            .iter()
+            .all(|group| group.len() == 3 && group.bytes().all(|b| b.is_ascii_digit()))
+}
+
+/// `draws_only` なら描画の始まりで分けられる文字片だけを分ける。`skip` のページは分けない。
+fn split_at_rules(
+    parsed: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    draws_only: bool,
+    skip: &BTreeSet<usize>,
+) {
     let mut rules_by_page = BTreeMap::<usize, Vec<table_grid::Rule>>::new();
     for graphic in &parsed.graphics {
         let bounds = normalized_bounds(graphic.bounds);
@@ -1480,8 +1732,13 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument) {
         .map(|page| page.page_number)
         .collect::<BTreeSet<_>>();
     let mut output = Vec::with_capacity(parsed.text_elements.len());
-    for text in parsed.text_elements.drain(..) {
-        let Some(rules) = rules_by_page.get(&text.page) else {
+    for (text, starts) in
+        joined_at_cut_numbers(std::mem::take(&mut parsed.text_elements), spacing, skip)
+    {
+        let Some(rules) = rules_by_page
+            .get(&text.page)
+            .filter(|_| !skip.contains(&text.page))
+        else {
             output.push(text);
             continue;
         };
@@ -1498,6 +1755,19 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument) {
         }
         crossing.sort_by(f32::total_cmp);
         crossing.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        if let Some(pieces) = starts
+            .as_deref()
+            .and_then(|starts| split_at_draw_starts(&text, starts, &crossing))
+        {
+            output.extend(pieces);
+            continue;
+        }
+        // 一つの金額（3 桁ごとに区切った数字）は、字数からの推定では分けない（金額の桁区切りを
+        // 通る罫線）。
+        if draws_only || single_amount(&text.text) {
+            output.push(text);
+            continue;
+        }
         let fragment = table_cell_text::CellFragment {
             bounds,
             text: text.text.clone(),

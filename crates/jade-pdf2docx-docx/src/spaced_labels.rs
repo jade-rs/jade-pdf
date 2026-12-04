@@ -21,7 +21,13 @@ fn is_spaced_glyph(text: &ParsedTextElement) -> bool {
     let text = text
         .strip_prefix(|ch: char| matches!(ch as u32, 0x2160..=0x217F))
         .unwrap_or(text);
-    !text.is_empty() && text.chars().all(kana_kanji)
+    // 単位の英字（「MHz」）も見出しの字。数字は含めない（隣の欄の数値をつながない）。
+    let letter = |ch: char| kana_kanji(ch) || ch.is_ascii_alphabetic();
+    // 見出しの文字片は短い（長い文字片は本文の行で、前の項目番号とつながない）。
+    // 括弧は、見出しの続きを開く文字片の末尾（「国内分配（」）か、閉じ括弧だけの文字片（「）」）。
+    let body = text.strip_suffix(['（', '(']).unwrap_or(text);
+    matches!(text, "）" | ")")
+        || !body.is_empty() && text.chars().count() <= 5 && body.chars().all(letter)
 }
 
 /// 列の境界 `x` に、行 `y0..y1` の中を通る縦罫線があるか。
@@ -49,10 +55,38 @@ pub(super) fn columns<'a>(
         }
     }
     let mut assigned = BTreeMap::new();
-    for (row, mut texts) in rows {
+    for (row, mut all) in rows {
         let band = ys.len() - 2 - row;
         let (y0, y1) = (ys[band] as f32, ys[band + 1] as f32);
-        texts.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+        all.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+        // 並びは同じ基線の字だけで作る（下の行の字「⑷」が見出しの文字片の間に入らない）。
+        // 前後の字が離れているかは、行のすべての字で確かめる。
+        let mut baselines = all.iter().map(|text| text.bounds.y0).collect::<Vec<_>>();
+        baselines.sort_by(|a, b| b.total_cmp(a));
+        baselines.dedup_by(|a, b| (*a - *b).abs() <= 1.0);
+        for baseline in baselines {
+            let texts = all
+                .iter()
+                .copied()
+                .filter(|text| (text.bounds.y0 - baseline).abs() <= 1.0)
+                .collect::<Vec<_>>();
+            assign_runs(&texts, &all, xs, y0, y1, graphics, &mut assigned);
+        }
+    }
+    assigned
+}
+
+/// 同じ基線の字 `texts` から字間を空けた並びを探し、列を割り当てる。
+fn assign_runs(
+    texts: &[&ParsedTextElement],
+    all: &[&ParsedTextElement],
+    xs: &[i32],
+    y0: f32,
+    y1: f32,
+    graphics: &[ParsedGraphicElement],
+    assigned: &mut BTreeMap<*const ParsedTextElement, usize>,
+) {
+    {
         let mut start = 0;
         while start < texts.len() {
             let mut end = start + 1;
@@ -72,7 +106,7 @@ pub(super) fn columns<'a>(
                 }
             }
             if end - start >= 2
-                && isolated(&texts, start, end)
+                && isolated(all, &texts[start..end])
                 && let Some(column) = run_column(&texts[start..end], xs, y0, y1, graphics)
             {
                 for text in &texts[start..end] {
@@ -82,27 +116,22 @@ pub(super) fn columns<'a>(
             start = end;
         }
     }
-    assigned
 }
 
 /// 並びの前後の同じ高さの文字が、並びの字間より離れているか（語の途中の字を並びに含めない）。
-fn isolated(texts: &[&ParsedTextElement], start: usize, end: usize) -> bool {
-    let run = &texts[start..end];
+fn isolated(texts: &[&ParsedTextElement], run: &[&ParsedTextElement]) -> bool {
+    let member = |text: &&ParsedTextElement| run.iter().any(|r| std::ptr::eq(*r, *text));
     let gap = run
         .windows(2)
         .map(|pair| pair[1].bounds.x0 - pair[0].bounds.x1)
         .fold(f32::INFINITY, f32::min);
     let level =
         |text: &ParsedTextElement| (text.bounds.y0 - run[0].bounds.y0).abs() <= run[0].font_size;
-    let before = texts[..start]
+    let (left, right) = (run[0].bounds.x0, run[run.len() - 1].bounds.x1);
+    texts
         .iter()
-        .filter(|text| level(text))
-        .all(|text| run[0].bounds.x0 - text.bounds.x1 > gap);
-    let after = texts[end..]
-        .iter()
-        .filter(|text| level(text))
-        .all(|text| text.bounds.x0 - run[run.len() - 1].bounds.x1 > gap);
-    before && after
+        .filter(|text| !member(text) && level(text))
+        .all(|text| left - text.bounds.x1 > gap || text.bounds.x0 - right > gap)
 }
 
 /// 隣り合う 2 字が同じ基線の並び（接するか、字間を空けた並び）か。
@@ -222,5 +251,34 @@ mod tests {
             .map(|text| columns.get(&std::ptr::from_ref(text)).copied())
             .collect::<Vec<_>>();
         assert_eq!(assigned, [Some(1); 2]);
+    }
+
+    /// 接して続く見出しの文字片（「国内分配（」「MHz」「）」）は、下の行の字（「⑷」）が x の順で
+    /// 間に入っても一つの列にまとめる。
+    #[test]
+    fn a_heading_with_a_unit_stays_in_one_column_past_the_line_below() {
+        let piece = |text: &str, x0: f32, x1: f32, y0: f32| {
+            let mut piece = glyph(text, x0);
+            piece.bounds.x1 = x1;
+            piece.bounds.y0 = y0;
+            piece.bounds.y1 = y0 + 8.0;
+            piece
+        };
+        let texts = [
+            piece("国内分配（", 145.8, 185.8, 227.0),
+            piece("MHz", 185.8, 204.7, 226.8),
+            piece("）", 204.7, 212.7, 227.0),
+            piece("⑷", 175.2, 183.2, 215.0),
+        ];
+        let columns = columns(texts.iter(), &[115, 179, 181, 243], &[205, 240], &[]);
+        let assigned = texts[..3]
+            .iter()
+            .map(|text| columns.get(&std::ptr::from_ref(text)).copied())
+            .collect::<Vec<_>>();
+        assert!(
+            assigned
+                .iter()
+                .all(|column| column.is_some() && *column == assigned[0])
+        );
     }
 }
