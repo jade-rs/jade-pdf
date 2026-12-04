@@ -59,6 +59,7 @@ fn filled_rectangles_keep_their_color() {
         |_| false,
         || false,
         |_, _| None,
+        false,
     )
     .expect("append");
     assert_eq!(fills.len(), 1);
@@ -85,5 +86,58 @@ fn dash_pattern_marks_rules_as_dashed() {
     assert_eq!(
         dashed,
         vec![(0, true), (10, false), (20, true), (30, false)]
+    );
+}
+
+/// clip で隠れた罫線の先が別の表の罫線をまたぐとき（横長のページで、隣の表の中まで伸ばして
+/// 隠した縦罫線）だけ、見える範囲に切り詰める。何もまたがない隠れた先は残す。
+#[test]
+fn hidden_rule_ends_are_trimmed_only_where_they_cross_other_rules() {
+    let content = b"q 0 0 200 50 re W n 0.36 w 100 0 m 100 100 l S 150 0 m 150 100 l S Q \
+                    0.36 w 120 75 m 180 75 l S";
+    let run = |trim| {
+        let budget = DecodeBudget::new(&ParseLimits::default());
+        let mut output = Vec::new();
+        append_filtered(
+            &budget,
+            0,
+            content,
+            &mut output,
+            &mut Vec::new(),
+            |_| false,
+            || false,
+            |_, _| None,
+            trim,
+        )
+        .expect("append");
+        output
+            .iter()
+            .map(|rule| {
+                (
+                    rule.bounds.x0,
+                    rule.bounds.y0,
+                    rule.bounds.x1,
+                    rule.bounds.y1,
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // 横罫線 y=75 をまたぐ x=150 の縦罫線だけ、clip の上端（50）まで。x=100 はまたがないので残す。
+    assert_eq!(
+        run(true),
+        [
+            (100., 0., 100., 100.),
+            (150., 0., 150., 50.5),
+            (120., 75., 180., 75.)
+        ]
+    );
+    // 切り詰めないページでは元の長さのまま。
+    assert_eq!(
+        run(false),
+        [
+            (100., 0., 100., 100.),
+            (150., 0., 150., 100.),
+            (120., 75., 180., 75.)
+        ]
     );
 }
