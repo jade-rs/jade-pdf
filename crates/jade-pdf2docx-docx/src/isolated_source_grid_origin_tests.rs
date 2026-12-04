@@ -32,6 +32,7 @@ fn margins(parsed: &ParsedDocument, body: bool) -> (PageMargin, PositionedTable)
         lines: Vec::new(),
         column_rule_x: None,
         has_charts: false,
+        has_framed_heading: false,
         positioned_report: false,
     };
     if body {
@@ -86,6 +87,7 @@ fn unverified_font_does_not_enable_precise_page_origin() {
                 lines: Vec::new(),
                 column_rule_x: None,
                 has_charts: false,
+                has_framed_heading: false,
                 positioned_report: false,
             },
             &RepeatedPageChrome::default(),

@@ -229,6 +229,7 @@ mod tests {
                 page,
                 column_rule_x: None,
                 has_charts: false,
+                has_framed_heading: false,
                 positioned_report: false,
                 lines: vec![StructuredTextLine {
                     top_y: 712.0,

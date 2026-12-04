@@ -36,11 +36,15 @@ pub(crate) fn repair<'map>(
             if budget.is_stopped() || id == 0 || !font.glyph(id, unicode, &mut work) {
                 return None;
             }
+            let expected = font.advance(id)?;
+            // WordはCRを制御文字として扱う。空の幅0 glyphにもPDFの既定幅が適用され得る。
+            if unicode == u16::from(b'\r') && expected == 0. && font.empty_glyph(id) {
+                continue;
+            }
             let code = id.to_be_bytes();
             let mut code = code.as_slice();
             let (_, width, _) = widths.next_glyph(&mut code, 1000.)?;
             let width = f64::from(width);
-            let expected = font.advance(id)?;
             if width != expected && (width.fract() != 0. || width != expected.round()) {
                 return None;
             }

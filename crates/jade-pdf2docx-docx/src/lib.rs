@@ -72,6 +72,7 @@ mod positioned_type1;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
+mod ruled_table_heading;
 mod single_spine_row_anchors;
 mod single_spine_row_lines;
 mod single_spine_row_notes;
@@ -1374,14 +1375,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && adjacent_tables.iter().all(Option::is_none))
     .then(|| leading_table_paragraphs::spacings(&blocks, &paragraph_after_spacing))
     .flatten();
-    let source_chart_page = if page.has_charts && text_column_layout.is_none() {
-        parsed
-            .pages
-            .iter()
-            .find(|source| source.page_number == page.page)
-    } else {
-        None
-    };
+    let source_frame_page = source_page
+        .filter(|_| (page.has_charts || page.has_framed_heading) && text_column_layout.is_none());
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
     let mut previous_column_index = 0usize;
@@ -1405,7 +1400,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     continue;
                 }
                 if (block_index != 0 || page.positioned_report)
-                    && let Some(paragraphs) = source_chart_page.and_then(|source| {
+                    && let Some(paragraphs) = source_frame_page.and_then(|source| {
                         source_chart_labels::paragraphs(&line, source).or_else(|| {
                             if !page.positioned_report {
                                 return None;
@@ -1628,7 +1623,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 let (origin, table_placement) = if placement.is_some() {
                     (table.bounds.x0, TablePlacement::Floating)
                 } else {
-                    (origin_x, TablePlacement::Inline)
+                    let origin = uniform_body_margin
+                        .filter(|_| {
+                            table
+                                .source_rule_grid
+                                .as_ref()
+                                .is_some_and(|g| g.right_framed_body)
+                        })
+                        .map_or(origin_x, |margin| margin.left as f32 / 20.);
+                    (origin, TablePlacement::Inline)
                 };
                 let output = docx_table_from_structured_table(&table, origin, table_placement);
                 let output = match placement {
@@ -2378,6 +2381,7 @@ fn text_lines_with_source_layout<'a>(
                     lines,
                     column_rule_x: None,
                     has_charts: false,
+                    has_framed_heading: false,
                     positioned_report: false,
                 });
             }
@@ -2395,24 +2399,68 @@ fn text_lines_with_source_layout<'a>(
             };
             texts.sort_by(text_order);
             let page_width = page_width_for_layout(parsed, page, &texts);
+            let unrotated = || {
+                parsed
+                    .pages
+                    .iter()
+                    .any(|source| source.page_number == page && source.rotation == 0)
+            };
+            let has_chart_vectors = || {
+                character_spacing
+                    .chart_vectors()
+                    .binary_search_by_key(&page, |path| path.page)
+                    .is_ok()
+            };
             let chart_layout = (recover_ruby && !has_tables && !has_images)
-                .then(|| {
-                    let has_chart_vectors = character_spacing
-                        .chart_vectors()
-                        .binary_search_by_key(&page, |path| path.page)
-                        .is_ok();
-                    source_chart_labels::detect(&graphics, page_width, has_chart_vectors)
-                })
+                .then(|| source_chart_labels::detect(&graphics, page_width, has_chart_vectors()))
                 .flatten()
-                .filter(|_| {
-                    parsed
-                        .pages
-                        .iter()
-                        .any(|source| source.page_number == page && source.rotation == 0)
-                });
+                .filter(|_| unrotated());
             let positioned_report = chart_layout
                 .as_ref()
                 .is_some_and(source_chart_labels::Layout::has_report_bands);
+            let chart_axes = (recover_ruby
+                && chart_layout.is_none()
+                && (!has_images || has_chart_vectors()))
+            .then(|| jade_pdf2docx_parser::SourceTickChartAxes::detect(&graphics, page_width))
+            .flatten();
+            let tick_layout = chart_axes
+                .as_ref()
+                .filter(|_| has_chart_vectors() && unrotated())
+                .and_then(|axes| {
+                    let obstacles = tables
+                        .iter()
+                        .map(|table| positioned_table_layout_bounds(table))
+                        .chain(
+                            parsed
+                                .image_elements
+                                .iter()
+                                .filter(|image| image.page == page)
+                                .map(|image| image.bounds),
+                        );
+                    source_chart_labels::Layout::from_tick_plots(
+                        axes,
+                        &graphics,
+                        obstacles,
+                        &texts,
+                        character_spacing,
+                    )
+                });
+            if let Some(layout) = &tick_layout {
+                layout.split_title_fragments(&mut texts, character_spacing);
+            }
+            let table_heading = (recover_ruby
+                && !has_tables
+                && !has_images
+                && chart_layout.is_none()
+                && tick_layout.is_none()
+                && unrotated())
+            .then(|| ruled_table_heading::Band::detect(&graphics, page_width))
+            .flatten();
+            let frame_layout = chart_layout
+                .as_ref()
+                .or(tick_layout.as_ref())
+                .map(|layout| SourceFrameLayout::Chart(layout, positioned_report))
+                .or_else(|| table_heading.as_ref().map(SourceFrameLayout::TableHeading));
             let mut page_graphics = table_rule_topology::merge(graphics);
             body_table_rules::remove_outer_frames(&mut page_graphics, &tables);
             let fractions =
@@ -2494,6 +2542,9 @@ fn text_lines_with_source_layout<'a>(
                 .iter()
                 .zip(&cuts)
                 .flat_map(|(row, cuts)| {
+                    let chart_ticks = !has_images
+                        && tick_layout.is_none()
+                        && chart_axes.as_ref().is_some_and(|axes| axes.confirms(row));
                     text_row_segments::split(row, gutter, cuts)
                         .into_iter()
                         .filter_map(|segment| {
@@ -2503,9 +2554,7 @@ fn text_lines_with_source_layout<'a>(
                                 page_width,
                                 Some(&guides),
                                 character_spacing,
-                                chart_layout
-                                    .as_ref()
-                                    .map(|layout| (layout, positioned_report)),
+                                frame_layout,
                             )
                             .map(|mut line| {
                                 mark_embedded_fonts_in_line(
@@ -2516,6 +2565,13 @@ fn text_lines_with_source_layout<'a>(
                                 line
                             })
                         })
+                        .map(move |mut line| {
+                            if chart_ticks {
+                                line.tab_baseline =
+                                    line.tab_baseline.map(|baseline| baseline.chart_tick());
+                            }
+                            line
+                        })
                 })
                 .filter(|line| !is_pdf_page_number_line(parsed, page, footer_limit, line))
                 .collect::<Vec<_>>();
@@ -2525,6 +2581,7 @@ fn text_lines_with_source_layout<'a>(
                 lines,
                 column_rule_x,
                 has_charts: chart_layout.is_some(),
+                has_framed_heading: table_heading.is_some() || tick_layout.is_some(),
                 positioned_report,
             })
         })
@@ -2612,14 +2669,14 @@ fn structured_text_line_with_guides(
     page_width: f32,
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
-    chart_layout: Option<(&source_chart_labels::Layout, bool)>,
+    frame_layout: Option<SourceFrameLayout<'_>>,
 ) -> Option<StructuredTextLine> {
     let runs = structured_text_runs_with_guides(
         &segment.texts,
         page_graphics,
         guides,
         character_spacing,
-        chart_layout,
+        frame_layout,
     );
     if runs.is_empty() {
         return None;
@@ -2830,7 +2887,7 @@ fn structured_text_runs_with_guides(
     page_graphics: &[ParsedGraphicElement],
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
-    chart_layout: Option<(&source_chart_labels::Layout, bool)>,
+    frame_layout: Option<SourceFrameLayout<'_>>,
 ) -> Vec<StructuredTextRun> {
     let Some(first) = row.first() else {
         return Vec::new();
@@ -2889,11 +2946,7 @@ fn structured_text_runs_with_guides(
                 source_anchor: character_spacing
                     .widget_anchor(text)
                     .map(StructuredSourceAnchor::Widget)
-                    .or_else(|| {
-                        chart_layout
-                            .and_then(|(layout, report)| layout.anchor(text, report))
-                            .map(StructuredSourceAnchor::Chart)
-                    })
+                    .or_else(|| frame_layout.and_then(|layout| layout.anchor(text)))
                     .map(Box::new),
                 synthetic_separator,
                 source_stretch: None,
@@ -3396,6 +3449,8 @@ struct StructuredTextPage {
     column_rule_x: Option<f32>,
     /// 座標を確認したグラフのラベルを持つ。
     has_charts: bool,
+    /// 原本の罫線で囲まれた表見出しを、独立した本文フレームとして配置する。
+    has_framed_heading: bool,
     /// 原本の複数パネルに合わせ、同じページのフォーム行も用紙に固定する。
     positioned_report: bool,
 }
@@ -3643,8 +3698,39 @@ struct StructuredTextRun {
 enum StructuredSourceAnchor {
     /// PDFフォーム欄の整列と位置。
     Widget(SourceWidgetAnchor),
-    /// 確認済みのグラフ領域で使う原本基線と左右端。
-    Chart(ParsedBounds),
+    /// グラフや表見出しで確認した原本基線と左右端。
+    Frame(ParsedBounds),
+    /// 実際の下軸の目盛りごとに表示する月。
+    ChartMonths { ticks: [f32; 12], baseline: f32 },
+    /// グラフ上端で右揃えにする注記。
+    ChartCaption(ParsedBounds),
+}
+
+/// 一ページで原本座標を使う本文ラベルの領域。
+#[derive(Clone, Copy)]
+enum SourceFrameLayout<'a> {
+    Chart(&'a source_chart_labels::Layout, bool),
+    TableHeading(&'a ruled_table_heading::Band),
+}
+
+impl SourceFrameLayout<'_> {
+    fn anchor(self, text: &ParsedTextElement) -> Option<StructuredSourceAnchor> {
+        match self {
+            Self::Chart(layout, report) => layout
+                .month_anchor(text)
+                .or_else(|| {
+                    layout
+                        .right_caption(text)
+                        .map(StructuredSourceAnchor::ChartCaption)
+                })
+                .or_else(|| {
+                    layout
+                        .anchor(text, report)
+                        .map(StructuredSourceAnchor::Frame)
+                }),
+            Self::TableHeading(band) => band.anchor(text).map(StructuredSourceAnchor::Frame),
+        }
+    }
 }
 
 /// structured DOCX へ反映する text style。
@@ -4904,7 +4990,7 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
     source_cell_rule_widths::apply(parsed, &mut tables);
     let mut tables = tables
         .into_iter()
-        .map(native_table_text::refine_logical_rows)
+        .map(|table| native_table_text::refine_logical_rows(table, parsed))
         .collect::<Vec<_>>();
     tables.sort_by(|a, b| {
         a.page
@@ -5091,7 +5177,9 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     type3_pairs: &[[ParsedGraphicElement; 2]],
 ) -> Vec<PositionedTable> {
     let parsed = table_text.parsed;
-    let mut page_graphics = table_text.rules.projected(page);
+    let mut page_graphics = table_text.rules.projected_for_table(page, || {
+        source_measured_table_fragments::release_schedule::has_source_heading(table_text, page)
+    });
     if let Some(table) =
         separated_box_table::infer_with_table_text(parsed, page, &page_graphics, table_text)
     {
@@ -5753,12 +5841,18 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let unruled_labels =
         partially_ruled_amount_table::matches_frame(&xs, &ys, &vertical, &horizontal);
     // 本文の区切りが一本でも、見出しの実線で確定できる列を文字クラスタで置き換えない。
+    let right_framed_columns =
+        open_side_table_grid::right_framed_columns(&xs, &ys, &vertical, &horizontal).filter(
+            |columns| open_side_table_grid::has_aligned_body_values(columns, &ys, table_text, page),
+        );
+    let has_right_framed_columns = right_framed_columns.is_some();
     let single_spine_columns = (xs.len() == 1)
         .then(|| open_side_table_grid::columns(&xs, &ys, &vertical, &horizontal))
         .flatten()
         .filter(|columns| {
             open_side_table_grid::has_aligned_body_values(columns, &ys, table_text, page)
-        });
+        })
+        .or(right_framed_columns);
     let has_single_spine_columns = single_spine_columns.is_some();
     if horizontal_only {
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
@@ -5789,7 +5883,9 @@ fn infer_positioned_table_from_graphics_with_table_text(
     if let Some(columns) = open_side_columns {
         xs = columns;
     }
-    xs = augment_xs_from_partial_verticals(&xs, &ys, &vertical);
+    if !has_right_framed_columns {
+        xs = augment_xs_from_partial_verticals(&xs, &ys, &vertical);
+    }
     let augmented_ys = augment_ys_from_partial_horizontals(&xs, &ys, &horizontal);
     if horizontal_only && augmented_ys != ys {
         return None;
@@ -5967,6 +6063,9 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .filter(|_| !has_side_framed_rows)
         .and_then(|grid| grid.heights(0.0));
     let mut geometry = physical_grid.filter(|grid| grid.differs_from_projection(&xs, &ys));
+    if let Some(grid) = geometry.as_mut() {
+        grid.right_framed_body = has_right_framed_columns;
+    }
     let model = docx_table
         .clone()
         .unwrap_or_else(|| docx_table_model_from_ocr_table(&table));

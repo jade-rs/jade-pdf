@@ -1401,8 +1401,11 @@ fn table_inference_selects_the_space_family_once() {
 mod logical_rows;
 
 /// 原本の罫線を維持し、確認できた本文の反復行だけを編集可能なWord行へ分ける。
-pub(super) fn refine_logical_rows(table: PositionedTable) -> PositionedTable {
-    logical_rows::refine(table)
+pub(super) fn refine_logical_rows(
+    table: PositionedTable,
+    parsed: &ParsedDocument,
+) -> PositionedTable {
+    logical_rows::refine(table, parsed)
 }
 
 /// 原本断片から復元した行を、既存の総高・列幅の整合検査へ通す。
