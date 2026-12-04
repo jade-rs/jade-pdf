@@ -240,6 +240,72 @@ pub(super) fn columns(
         .then_some(xs)
 }
 
+/// 左の本文に縦線がなく、右側の欄だけが全高の二本の線で囲まれる表を照合する。
+pub(super) fn right_framed_columns(
+    seed: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+) -> Option<Vec<i32>> {
+    let [spine, right] = *seed else {
+        return None;
+    };
+    let [bottom, _, .., body_top, top] = *ys else {
+        return None;
+    };
+    let base = horizontal
+        .iter()
+        .filter(|line| finite(line) && (line.y0 - bottom as f32).abs() <= 1.)
+        .max_by(|a, b| (a.x1 - a.x0).total_cmp(&(b.x1 - b.x0)))?;
+    let left = coordinate(base.x0)?;
+    if left >= spine || spine >= right || (base.x1 - right as f32).abs() > 1. {
+        return None;
+    }
+    let full_vertical = |x| {
+        vertical.iter().any(|line| {
+            finite(line)
+                && coordinate(line.x0) == Some(x)
+                && (line.y0 - bottom as f32).abs() <= 1.
+                && (line.y1 - top as f32).abs() <= 1.
+        })
+    };
+    if !full_vertical(spine)
+        || !full_vertical(right)
+        || !ys.iter().all(|&y| {
+            horizontal.iter().any(|line| {
+                finite(line)
+                    && (line.y0 - y as f32).abs() <= 1.
+                    && (line.x0 - base.x0).abs() <= 1.
+                    && (line.x1 - base.x1).abs() <= 1.
+            })
+        })
+    {
+        return None;
+    }
+    let mut header = Vec::new();
+    for line in vertical.iter().filter(|line| finite(line)) {
+        let x = coordinate(line.x0)?;
+        if !(left..spine).contains(&x) {
+            continue;
+        }
+        if (line.y0 - body_top as f32).abs() > 1.
+            || line.y1 - line.y0 < 9.
+            || line.y1 > top as f32 + 1.
+        {
+            return None;
+        }
+        header.push(x);
+    }
+    header.sort_unstable();
+    // 二重罫のすき間は、文字を持つ独立した表列として扱わない。
+    header.dedup_by(|next, prior| i64::from(*next) - i64::from(*prior) <= 2);
+    if header.len() < 4 || header.first() != Some(&left) {
+        return None;
+    }
+    header.extend([spine, right]);
+    Some(header)
+}
+
 /// 上端と独立した中間線の共通端点を、短く右へ張り出す実在の下端線で覆える場合に限る。
 fn header_envelope_with_bottom_cover<'a>(
     ys: &[i32],
@@ -341,6 +407,29 @@ fn finite(line: &ParsedBounds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn right_frame_keeps_header_columns_without_a_column_for_the_double_rule_gap() {
+        let ys = [0, 30, 70, 100];
+        let horizontal = ys.map(|y| ParsedBounds {
+            x0: 0.,
+            x1: 160.,
+            y0: y as f32,
+            y1: y as f32,
+        });
+        let mut vertical = [0., 20., 40., 41., 60., 80., 160.].map(|x| ParsedBounds {
+            x0: x,
+            x1: x,
+            y0: if x < 80. { 70. } else { 0. },
+            y1: 100.,
+        });
+        assert_eq!(
+            right_framed_columns(&[80, 160], &ys, &vertical, &horizontal),
+            Some(vec![0, 20, 40, 60, 80, 160])
+        );
+        vertical[6].y0 = 12.;
+        assert!(right_framed_columns(&[80, 160], &ys, &vertical, &horizontal).is_none());
+    }
 
     /// 所有する三行・四列の開いた表の線を作る。
     fn rules() -> (Vec<ParsedBounds>, Vec<ParsedBounds>) {
