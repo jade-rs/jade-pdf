@@ -46,9 +46,9 @@ def fetch(entry, destination, offline=False):
             if error.fp is not None:
                 error.close()
             time.sleep(1)
-        except (TimeoutError, urllib.error.URLError) as error:
+        except (TimeoutError, ConnectionResetError, urllib.error.URLError) as error:
             reason = error.reason if isinstance(error, urllib.error.URLError) else error
-            if attempt == len(attempts) or not isinstance(reason, TimeoutError):
+            if attempt == len(attempts) or not isinstance(reason, (TimeoutError, ConnectionResetError)):
                 raise
     if len(data) > MAX_BYTES or not valid(data):
         raise ValueError(f"{entry['id']}: unexpected PDF size or SHA-256; source may have changed")
