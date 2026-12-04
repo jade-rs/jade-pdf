@@ -91,6 +91,7 @@ fn source(page_count: usize, image_pages: &[usize]) -> ParsedDocument {
         ];
         parsed.image_elements.push(ParsedImageElement {
             page,
+            first_page_paint: false,
             bounds: ParsedBounds {
                 x0: 48.,
                 y0: 180.,

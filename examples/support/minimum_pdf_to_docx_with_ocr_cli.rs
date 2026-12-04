@@ -538,6 +538,7 @@ mod tests {
             text_elements: Vec::new(),
             image_elements: vec![jade_pdf2docx_parser::ParsedImageElement {
                 page: 0,
+                first_page_paint: false,
                 bounds: jade_pdf2docx_parser::ParsedBounds {
                     x0: 0.0,
                     y0: 0.0,
@@ -589,6 +590,7 @@ mod tests {
             }],
             image_elements: vec![jade_pdf2docx_parser::ParsedImageElement {
                 page: 0,
+                first_page_paint: false,
                 bounds: jade_pdf2docx_parser::ParsedBounds {
                     x0: 0.0,
                     y0: 0.0,
@@ -660,6 +662,7 @@ mod tests {
             image_elements: (0..3)
                 .map(|page| jade_pdf2docx_parser::ParsedImageElement {
                     page,
+                    first_page_paint: false,
                     bounds: jade_pdf2docx_parser::ParsedBounds {
                         x0: 0.0,
                         y0: 0.0,

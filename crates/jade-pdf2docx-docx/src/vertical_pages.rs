@@ -2004,6 +2004,7 @@ mod tests {
         ]);
         parsed.image_elements.push(ParsedImageElement {
             page: 0,
+            first_page_paint: false,
             bounds: ParsedBounds {
                 x0: 474.0,
                 y0: 638.0,

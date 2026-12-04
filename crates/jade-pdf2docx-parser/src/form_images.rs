@@ -39,6 +39,7 @@ pub(super) fn append(
                         page,
                         bounds,
                         floating: true,
+                        first_page_paint: false,
                         rotation_degrees: rotation_degrees_from_matrix(matrix),
                         matrix,
                         paint,

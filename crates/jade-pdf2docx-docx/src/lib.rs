@@ -2280,7 +2280,7 @@ struct BandLayout {
 }
 
 /// ページ全体を覆う画像（段の中に置く画像ではない）か。
-fn is_page_background(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+fn is_page_sized_image(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
     let Some(page) = parsed
         .pages
         .iter()
@@ -2325,7 +2325,7 @@ fn band_columns(
         || parsed
             .image_elements
             .iter()
-            .any(|image| image.page == page.page && !is_page_background(parsed, image))
+            .any(|image| image.page == page.page && !is_page_sized_image(parsed, image))
     {
         return None;
     }
@@ -2623,7 +2623,7 @@ fn add_band_columns<C: StructuredPageContainer>(
     let has_background = parsed
         .image_elements
         .iter()
-        .any(|image| image.page == page.page && is_page_background(parsed, image));
+        .any(|image| image.page == page.page && is_page_sized_image(parsed, image));
     if !layout.above.is_empty() || has_table_in(&above_range) || has_background {
         container = add_structured_page_blocks(
             container,
@@ -2961,7 +2961,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     || (range.flat
                         && range.y0.is_finite()
                         && range.y1.is_infinite()
-                        && is_page_background(parsed, image))
+                        && is_page_sized_image(parsed, image))
             })
         })
     {
@@ -2969,7 +2969,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             vertical_images.push((image_index, image.clone()));
             continue;
         }
-        if is_page_background(parsed, image)
+        if image.first_page_paint
+            && is_page_sized_image(parsed, image)
             && image_inside_table != Some(image_index)
             && !anchored_images.contains(&image_index)
         {
