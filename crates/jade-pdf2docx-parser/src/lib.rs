@@ -137,7 +137,8 @@ pub use limits::ParseLimits;
 pub use model::{
     ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedFillElement,
     ParsedGraphicElement, ParsedImageElement, ParsedPage, ParsedSourceDiagonal,
-    ParsedTableHeaderRow, ParsedTextBackground, ParsedTextElement, PdfVersion,
+    ParsedTableHeaderRow, ParsedTableHeaderSpan, ParsedTextBackground, ParsedTextElement,
+    PdfVersion,
 };
 /// ToUnicode の無い Identity 符号化の CID フォントの字を移す私用面の先頭（U+F0000 + CID）。
 pub const RAW_CID_BASE: u32 = 0xF0000;

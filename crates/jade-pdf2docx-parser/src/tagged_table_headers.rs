@@ -1,16 +1,27 @@
 //! 構造木で確認したTHだけ、実際に可視抽出した文字描画へ結び付ける。
 use crate::{
-    ParsedBounds, ParsedTableHeaderRow, ParsedTextElement, decode::DecodeBudget, metadata_workspace,
+    ParsedBounds, ParsedTableHeaderRow, ParsedTableHeaderSpan, ParsedTextElement,
+    decode::DecodeBudget, metadata_workspace,
 };
 mod marked;
 mod tree;
 
 /// 一意なページMCIDと、可視描画から取得したセル断片。
 struct PendingRow {
+    /// 原本の表オブジェクト番号。
+    table_object_number: u32,
+    /// 見出し群での行番号。
+    row_index: usize,
+    /// 全ての表示断片が揃ったかを検査するための行数。
+    row_count: usize,
     /// 正式なページ順。
     page: usize,
     /// TH順に確定したID。
-    mcids: Vec<u32>,
+    mcids: Vec<Vec<u32>>,
+    /// 各THから読んだ結合寸法。
+    spans: Vec<ParsedTableHeaderSpan>,
+    /// 見出し行を確定する前に罫線だけであることを確かめる、TR直下の本文ID。
+    border_mcids: Vec<u32>,
     /// 複製量を予約してから保存する文字断片。
     cells: Vec<Vec<ParsedTextElement>>,
     /// セル内の対応量が上限を越えた候補は部分的に公開しない。
@@ -27,23 +38,32 @@ pub(crate) struct Headers {
 impl Headers {
     /// 正式Rootに構造木がない通常入力には追加配列を確保しない。
     pub(crate) fn read(budget: &DecodeBudget, bytes: &[u8], source: &[u8]) -> Self {
-        let Some(rows) = tree::read(budget, bytes, source) else {
+        let Some(groups) = tree::read(budget, bytes, source) else {
             return Self::default();
         };
-        let Some(mut pending) = budget.metadata_vector(rows.len()) else {
+        let count = groups.iter().map(|group| group.rows.len()).sum();
+        let Some(mut pending) = budget.metadata_vector(count) else {
             return Self::default();
         };
-        for row in rows {
-            let Some(mut cells) = budget.metadata_vector(row.mcids.len()) else {
-                return Self::default();
-            };
-            cells.resize_with(row.mcids.len(), Vec::new);
-            pending.push(PendingRow {
-                page: row.page,
-                mcids: row.mcids,
-                cells,
-                valid: true,
-            });
+        for group in groups {
+            let row_count = group.rows.len();
+            for (row_index, row) in group.rows.into_iter().enumerate() {
+                let Some(mut cells) = budget.metadata_vector(row.mcids.len()) else {
+                    return Self::default();
+                };
+                cells.resize_with(row.mcids.len(), Vec::new);
+                pending.push(PendingRow {
+                    table_object_number: group.table,
+                    row_index,
+                    row_count,
+                    page: row.page,
+                    mcids: row.mcids,
+                    spans: row.spans,
+                    border_mcids: row.border_mcids,
+                    cells,
+                    valid: true,
+                });
+            }
         }
         Self { rows: pending }
     }
@@ -59,6 +79,14 @@ impl Headers {
             return None;
         }
         let intervals = marked::read(budget, content)?;
+        for row in self.rows.iter_mut().filter(|row| row.page == page) {
+            row.valid &= row.border_mcids.iter().all(|id| {
+                intervals
+                    .iter()
+                    .find(|span| span.mcid == *id)
+                    .is_some_and(|span| marked::filled_rule(budget, &content[span.start..span.end]))
+            });
+        }
         Some(PageText {
             page,
             rows: &mut self.rows,
@@ -74,9 +102,23 @@ impl Headers {
         let Some(mut rows) = budget.metadata_vector(self.rows.len()) else {
             return Vec::new();
         };
-        for row in self.rows {
-            if row.valid && row.cells.iter().all(|cell| !cell.is_empty()) {
-                rows.push(ParsedTableHeaderRow { cells: row.cells });
+        let mut pending = self.rows.into_iter();
+        while let Some(first) = pending.next() {
+            let group_count = first.row_count;
+            let begin = rows.len();
+            let mut complete = true;
+            for row in std::iter::once(first).chain(pending.by_ref().take(group_count - 1)) {
+                complete &= row.valid && row.cells.iter().all(|cell| !cell.is_empty());
+                rows.push(ParsedTableHeaderRow {
+                    table_object_number: row.table_object_number,
+                    row_index: row.row_index,
+                    row_count: row.row_count,
+                    cells: row.cells,
+                    spans: row.spans,
+                });
+            }
+            if !complete {
+                rows.truncate(begin);
             }
         }
         rows
@@ -124,7 +166,7 @@ impl PageText<'_> {
                 .then(|| {
                     row.mcids
                         .iter()
-                        .position(|id| *id == span.mcid)
+                        .position(|ids| ids.contains(&span.mcid))
                         .map(|column| (row, column))
                 })
                 .flatten()

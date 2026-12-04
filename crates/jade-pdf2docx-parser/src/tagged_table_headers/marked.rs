@@ -124,6 +124,40 @@ pub(super) fn read(budget: &DecodeBudget, content: &[u8]) -> Option<Vec<Span>> {
     Some(spans)
 }
 
+/// 一つ以上の細い罫線と小さい継ぎ目だけで構成された、未変換の矩形塗りを確認する。
+pub(super) fn filled_rule(budget: &DecodeBudget, content: &[u8]) -> bool {
+    let mut lexer = Lexer {
+        bytes: content,
+        cursor: 0,
+    };
+    let mut has_rule = false;
+    while let Some(first) = lexer.next() {
+        if budget.is_stopped() {
+            return false;
+        }
+        let dimensions = [Some(first), lexer.next(), lexer.next(), lexer.next()].map(|token| {
+            let Some(Token::Word(number)) = token else {
+                return None;
+            };
+            crate::syntax::number_word(number)
+        });
+        let [Some(_), Some(_), Some(width), Some(height)] = dimensions else {
+            return false;
+        };
+        let width = width.abs();
+        let height = height.abs();
+        if width.min(height) == 0.
+            || width.min(height) > crate::parser::MAX_FILLED_RULE_THICKNESS
+            || !matches!(lexer.next(), Some(Token::Word(b"re")))
+            || !matches!(lexer.next(), Some(Token::Word(b"f" | b"f*" | b"F")))
+        {
+            return false;
+        }
+        has_rule |= width.max(height) > crate::parser::MAX_FILLED_RULE_THICKNESS;
+    }
+    has_rule
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -4567,13 +4567,14 @@ pub(crate) fn transform_rect_bounds(
     bounds
 }
 
+/// 塗り矩形を罫線として扱う厚みの上限。
+pub(crate) const MAX_FILLED_RULE_THICKNESS: f32 = 2.5;
+
 /// 細い filled rectangle を中心線に正規化する。
 fn thin_rect_to_line(x: f32, y: f32, w: f32, h: f32) -> Option<(ParsedBounds, f32)> {
-    const MAX_RULE_THICKNESS: f32 = 2.5;
-
     let abs_w = w.abs();
     let abs_h = h.abs();
-    if abs_w <= MAX_RULE_THICKNESS && abs_h > MAX_RULE_THICKNESS {
+    if abs_w <= MAX_FILLED_RULE_THICKNESS && abs_h > MAX_FILLED_RULE_THICKNESS {
         let cx = x + w / 2.0;
         Some((
             ParsedBounds {
@@ -4584,7 +4585,7 @@ fn thin_rect_to_line(x: f32, y: f32, w: f32, h: f32) -> Option<(ParsedBounds, f3
             },
             abs_w,
         ))
-    } else if abs_h <= MAX_RULE_THICKNESS && abs_w > MAX_RULE_THICKNESS {
+    } else if abs_h <= MAX_FILLED_RULE_THICKNESS && abs_w > MAX_FILLED_RULE_THICKNESS {
         let cy = y + h / 2.0;
         Some((
             ParsedBounds {

@@ -39,11 +39,28 @@ pub struct ParsedDocument {
     pub text_preview: String,
 }
 
-/// ページ本文の描画と対応した、結合なしの先頭見出し行。
+/// ページ本文の描画と対応した、表の先頭見出し群の一行。
 #[derive(Debug, Clone, PartialEq)]
 pub struct ParsedTableHeaderRow {
+    /// 複数の見出しを同じ表に対応付ける原本オブジェクト番号。
+    pub table_object_number: u32,
+    /// 見出し群の中での0始まりの行番号。
+    pub row_index: usize,
+    /// 原本で確認した見出し群の行数。
+    pub row_count: usize,
     /// 原本のTH順のセル。各セル内は描画順で、位置は通常のtext_elementsと同じ座標系。
     pub cells: Vec<Vec<ParsedTextElement>>,
+    /// 対応するTHの明示結合寸法。幾何による推定値とは区別する。
+    pub spans: Vec<ParsedTableHeaderSpan>,
+}
+
+/// PDFのTable属性で明示された結合寸法。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ParsedTableHeaderSpan {
+    /// 明示された縦結合行数。
+    pub rows: Option<usize>,
+    /// 明示された横結合列数。
+    pub columns: Option<usize>,
 }
 
 /// PDF の `FontFile2` stream から抽出した埋め込み TrueType font を表す。
