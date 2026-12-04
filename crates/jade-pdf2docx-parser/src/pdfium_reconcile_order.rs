@@ -27,7 +27,7 @@ pub(super) fn confirm(
             && !page.generated_font
             && !page.preserve_variations
             && page.pure_spans > 1
-            && page.pure_spans == page.native_spans
+            && page.pure_spans <= page.native_spans
         {
             crate::metadata_workspace::try_push(
                 budget,
@@ -66,9 +66,35 @@ pub(super) fn confirm(
     }
     for mut candidate in candidates {
         pages[candidate.slot].source_order_confirmed =
-            matching_spans(&mut candidate.source, &mut candidate.native, false);
+            if candidate.source.len() == candidate.native.len() {
+                matching_spans(&mut candidate.source, &mut candidate.native, false)
+            } else {
+                same_characters_without_baselines(&candidate.source, &candidate.native)
+            };
     }
     Some(())
+}
+
+/// SDKが原本の文字片を別の単位に分けたページで、原本の片にbaselineが無い（回したページ）ため
+/// 片ごとの位置を照合できない場合は、両方がページ全体で同じ文字を持つときだけ描画順を保持する。
+/// SDKの読順の文字を原本の片へ順に割り当てると、読順の違う分だけ後ろの片の字がずれる
+/// （「手形貸付2,669,298」「521」）。
+fn same_characters_without_baselines(
+    source: &[&ParsedTextElement],
+    native: &[&ParsedTextElement],
+) -> bool {
+    if source.iter().any(|element| element.baseline_y.is_some()) {
+        return false;
+    }
+    let characters = |elements: &[&ParsedTextElement]| {
+        let mut characters = elements
+            .iter()
+            .flat_map(|element| element.text.chars().filter(|ch| !ch.is_whitespace()))
+            .collect::<Vec<_>>();
+        characters.sort_unstable();
+        characters
+    };
+    characters(source) == characters(native)
 }
 
 /// 座標をそろえた各片の文字・baseline・左右端が一致する場合だけ、描画順を保持する。

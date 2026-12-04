@@ -184,6 +184,11 @@ const GUTTER_JOIN_PT: f32 = 30.0;
 /// 字も無ければ、その間を区切りとする。
 /// 上下の枠の行で同じ位置に続く溝は一つにまとめる（ページの高さの大半にわたれば段の区切り）。
 fn frame_gutters(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<ParsedBounds> {
+    joined_gutters(frame_gutter_segments(parsed, page, height))
+}
+
+/// 囲みの間の溝と区切りの、上下につなぐ前の一本ずつ。
+fn frame_gutter_segments(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<ParsedBounds> {
     let verticals = parsed
         .graphics
         .iter()
@@ -300,7 +305,11 @@ fn frame_gutters(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<Parse
             gutters.push(*edge);
         }
     }
-    // 同じ位置で上下に続く溝をまとめる。
+    gutters
+}
+
+/// 同じ位置で上下に続く溝をまとめる。
+fn joined_gutters(mut gutters: Vec<ParsedBounds>) -> Vec<ParsedBounds> {
     gutters.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
     let mut joined: Vec<ParsedBounds> = Vec::new();
     for gutter in gutters {
@@ -333,13 +342,26 @@ pub(super) fn gutter_rules(
         return Vec::new();
     };
     let height = parsed_page_display_size_points(parsed_page).1;
-    frame_gutters(parsed, page, height)
+    // 表の中の区切りは、上下につなぐ前の一本ずつで除く（つないだ後では、表の横の囲みの辺まで
+    // 表の高さに重なって除かれ、囲みの行が隣の公告の行とつながる）。
+    let areas = tables
+        .iter()
+        .filter(|table| table.page == page)
+        .map(|table| normalized_bounds(table.bounds))
+        .collect::<Vec<_>>();
+    joined_gutters(outside_tables(
+        frame_gutter_segments(parsed, page, height),
+        &areas,
+    ))
+}
+
+/// 表の範囲（左右 2pt の余裕を含む）にかからない区切り。
+fn outside_tables(segments: Vec<ParsedBounds>, areas: &[ParsedBounds]) -> Vec<ParsedBounds> {
+    segments
         .into_iter()
         .filter(|bounds| {
-            !tables.iter().any(|table| {
-                let area = normalized_bounds(table.bounds);
-                table.page == page
-                    && bounds.x0 > area.x0 - 2.0
+            !areas.iter().any(|area| {
+                bounds.x0 > area.x0 - 2.0
                     && bounds.x0 < area.x1 + 2.0
                     && bounds.y0 < area.y1
                     && bounds.y1 > area.y0
@@ -703,6 +725,34 @@ mod frame_gutter_tests {
         let edges = column_band_edges(&parsed, 0, &[]);
         assert_eq!(edges.len(), 1, "{edges:?}");
         assert!(edges[0] > 209.0 && edges[0] < 216.6, "{edges:?}");
+    }
+}
+
+#[cfg(test)]
+mod gutter_rule_tests {
+    use super::*;
+
+    /// 上下に並んだ囲みの辺の区切りは、表になった上の囲みの高さの分だけ除き、下の囲みの辺は
+    /// 残す（つないでから除くと、下の囲みの行が隣の公告の行とつながる）。
+    #[test]
+    fn a_table_removes_only_the_gutter_segments_beside_it() {
+        let segment = |y0: f32, y1: f32| ParsedBounds {
+            x0: 614.0,
+            y0,
+            x1: 614.0,
+            y1,
+        };
+        let table = ParsedBounds {
+            x0: 614.0,
+            y0: 47.0,
+            x1: 788.0,
+            y1: 293.0,
+        };
+        let kept = joined_gutters(outside_tables(
+            vec![segment(47.0, 293.0), segment(302.0, 548.0)],
+            &[table],
+        ));
+        assert_eq!(kept, [segment(302.0, 548.0)]);
     }
 }
 

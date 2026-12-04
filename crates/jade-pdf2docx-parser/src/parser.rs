@@ -3354,10 +3354,62 @@ fn extract_text_elements_with_matrices<'clip>(
                         })
                 })
             });
+        // 字間（Tc）を 1em 以上空けた漢字・かなの描画（罫線の列ごとに字間を空けて組んだ見出し「科　目」
+        // 「金　額」を一つの TJ に並べたもの）は、描画ごとの矩形を保つ。字の位置は描画の中でしか
+        // 分からないため、つなぐと列の境界で分けられない。
+        // 数字（字間を空けた合計の金額）は分けない。区分の番号のローマ数字（「Ⅱ資本剰余金」）の
+        // 前では分け、後ろ（番号と区分の名前の間）では分けない。
+        let cjk = |ch: char| {
+            matches!(
+                ch as u32,
+                0x3041..=0x30FA
+                    | 0x3400..=0x4DBF
+                    | 0x4E00..=0x9FFF
+                    | 0xF900..=0xFAFF
+                    | 0xFF08
+                    | 0xFF09
+            )
+        };
+        let separate_spaced_draw = state.size.abs() > 0.
+            && state.character_spacing.abs() >= state.size.abs()
+            && text
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(|ch| cjk(ch) || matches!(ch as u32, 0x2160..=0x217F))
+            && elements
+                .last()
+                .is_some_and(|previous| previous.text.trim_end().chars().last().is_some_and(cjk));
+        // 同じTJの中で 3em 以上空けて金額・回号の後ろに数字が続く描画、同上の「〃」に続く描画
+        // （一つのTJに組んだ表の行の「〃　第144回　791,710,000円　790,574,542円」）は、描画ごとの
+        // 矩形を保つ。つなぐと字の
+        // 位置が分からず、列の境界で分けられない。
+        let separate_amount_column = measured
+            && last_measured
+            && state.size.abs() > 0.
+            && elements.last().is_some_and(|previous| {
+                let previous = previous.text.trim_end();
+                // 同上の「〃」の欄の後ろの字も、別の欄の字。
+                previous.ends_with('〃') && !text.trim().is_empty()
+                    || previous.ends_with(['円', '回', '号'])
+                        && text
+                            .trim_start()
+                            .starts_with(|ch: char| ch.is_ascii_digit())
+            })
+            && page_matrix.is_some_and(|current| {
+                last_draw.is_some_and(|(last_begin, matrix, width)| {
+                    last_begin == begin
+                        && last_sequence == Some(sequence)
+                        && crate::text_draws::gap(matrix, width, current)
+                            .is_some_and(|gap| gap >= state.size.abs() * 3.)
+                })
+            });
         let merge = !positioned
             && !last_positioned
             && last_footer == is_footer
             && !separate_numeric_position
+            && !separate_amount_column
+            && !separate_spaced_draw
             && (last_sequence == Some(sequence) || adjacent)
             && elements.last().is_some_and(|previous| {
                 previous.font_size == font_size

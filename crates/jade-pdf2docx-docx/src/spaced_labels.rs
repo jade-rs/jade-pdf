@@ -13,11 +13,15 @@ const MAX_GAP_EMS: f32 = 5.0;
 /// 字間のばらつきの上限（最大 / 最小）。
 const MAX_GAP_RATIO: f32 = 1.25;
 
+/// 字間を空けた見出しの文字片（漢字・かなだけ。区分の番号のローマ数字で始まってもよい）。字間を
+/// 1em 以上空けた描画は、字を一つずつか数字ずつに分けて受け取る（「Ⅰ資」「本金」）。
 fn is_spaced_glyph(text: &ParsedTextElement) -> bool {
-    let mut chars = text.text.trim().chars();
-    chars.next().is_some_and(|ch| {
-        matches!(ch as u32, 0x3041..=0x30FA | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
-    }) && chars.next().is_none()
+    let kana_kanji = |ch: char| matches!(ch as u32, 0x3041..=0x30FA | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF);
+    let text = text.text.trim();
+    let text = text
+        .strip_prefix(|ch: char| matches!(ch as u32, 0x2160..=0x217F))
+        .unwrap_or(text);
+    !text.is_empty() && text.chars().all(kana_kanji)
 }
 
 /// 列の境界 `x` に、行 `y0..y1` の中を通る縦罫線があるか。
@@ -201,5 +205,22 @@ mod tests {
         let graphics = [rule(123.0, 58.0, 181.0)];
         let columns = columns(texts.iter(), &[55, 123, 157], &[58, 172, 181], &graphics);
         assert!(columns.is_empty());
+    }
+
+    /// 字間を 1em 以上空けた描画ごとの文字片（「Ⅰ資」「本金」）も、罫線の無い境界をまたげば一つの
+    /// 列にまとめる。
+    #[test]
+    fn multi_character_pieces_of_a_spaced_group_heading_go_to_one_column() {
+        let mut first = glyph("Ⅰ資", 256.5);
+        first.bounds.x1 = 280.5;
+        let mut second = glyph("本金", 292.5);
+        second.bounds.x1 = 316.5;
+        let texts = [first, second];
+        let columns = columns(texts.iter(), &[240, 276, 330], &[58, 172, 181], &[]);
+        let assigned = texts
+            .iter()
+            .map(|text| columns.get(&std::ptr::from_ref(text)).copied())
+            .collect::<Vec<_>>();
+        assert_eq!(assigned, [Some(1); 2]);
     }
 }

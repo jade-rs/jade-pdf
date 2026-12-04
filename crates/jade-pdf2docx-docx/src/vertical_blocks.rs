@@ -33,7 +33,7 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
         .map(|page| page.page_number)
         .collect::<Vec<_>>();
     for page in pages {
-        for block in blocks(parsed, page) {
+        for block in merged(blocks(parsed, page)) {
             transpose_block(parsed, &block);
             // 組み直した範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
             for x in [
@@ -154,6 +154,33 @@ fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
 }
 
 /// 範囲の中の文字片を、範囲の外接矩形の中で回す（右の列を上の行に、列の上端を行の左端に）。
+/// ほかの縦の字の列の集まりの範囲に収まる集まりは、その集まりに入れる（字は一度だけ組み直す）。
+/// 列の下の端の字（住所の番地、署名）だけが外の集まりの中に別の集まりを作り、外の集まりで組み直
+/// した字をその範囲の中でもう一度組み直すと、行が小さな範囲へ縮んで隣の表に重なる。一部だけ
+/// 重なる集まり（隣り合う別の公告）はまとめない。
+fn merged(mut blocks: Vec<Block>) -> Vec<Block> {
+    let inside = |inner: &ParsedBounds, outer: &ParsedBounds| {
+        inner.x0 >= outer.x0 && inner.x1 <= outer.x1 && inner.y0 >= outer.y0 && inner.y1 <= outer.y1
+    };
+    let mut index = 0;
+    while index < blocks.len() {
+        let outer = (0..blocks.len())
+            .find(|&other| other != index && inside(&blocks[index].bounds, &blocks[other].bounds));
+        if let Some(outer) = outer {
+            let absorbed = blocks.remove(index);
+            let outer = if outer > index { outer - 1 } else { outer };
+            for member in absorbed.members {
+                if !blocks[outer].members.contains(&member) {
+                    blocks[outer].members.push(member);
+                }
+            }
+        } else {
+            index += 1;
+        }
+    }
+    blocks
+}
+
 fn transpose_block(parsed: &mut ParsedDocument, block: &Block) {
     let b = block.bounds;
     let (width, height) = (b.x1 - b.x0, b.y1 - b.y0);
@@ -470,5 +497,25 @@ mod tests {
         let boxes = upright_boxes(&parsed, 0);
         assert_eq!(boxes.len(), 1);
         assert_eq!(boxes[0].x0, 60.0);
+    }
+
+    /// ほかの集まりに収まる集まりは、その集まりに入れて字を一度だけ組み直す。一部だけ重なる
+    /// 集まり（隣の公告）はまとめない。
+    #[test]
+    fn a_block_inside_another_is_absorbed_but_overlapping_blocks_stay_apart() {
+        let block = |x0: f32, y0: f32, x1: f32, y1: f32, members: Vec<usize>| Block {
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            members,
+        };
+        let blocks = merged(vec![
+            block(384.0, 613.0, 540.0, 772.0, vec![0, 1, 2]),
+            block(384.0, 621.0, 447.0, 660.0, vec![2, 3]),
+            block(500.0, 400.0, 600.0, 620.0, vec![4]),
+        ]);
+        let members = blocks
+            .iter()
+            .map(|block| block.members.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(members, [vec![0, 1, 2, 3], vec![4]]);
     }
 }

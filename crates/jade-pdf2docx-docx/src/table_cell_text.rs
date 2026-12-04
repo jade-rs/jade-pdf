@@ -118,7 +118,12 @@ pub(crate) fn split_across_boundaries(
     // 字間を空けた科目と右寄せの金額を一つの文字片に組んだ行（「流動資産855流動負債84」）は、
     // 字の位置を字数から推定できない。字の種類（漢字・かなと数字）が変わる位置が罫線と同じ数
     // あれば、そこで分ける。
-    let switches = kind_switches(&chars);
+    let mut switches = kind_switches(&chars);
+    // 負の数の「－」「△」で始まる金額を並べた行（「－134,277,215,841－2,393,807,008」）は、
+    // 数字の後ろの負号の前で分ける。
+    if switches.is_empty() {
+        switches = sign_switches(&chars);
+    }
     let inside = if !switches.is_empty() && switches.len() == inside.len() {
         cuts.extend(switches.into_iter().zip(inside.iter().copied()));
         Vec::new()
@@ -147,11 +152,6 @@ pub(crate) fn split_across_boundaries(
             kept_whole = true;
             continue;
         }
-        // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
-        // （罫線にわずかにかかっただけの数字などは分けない）。
-        if space.is_none() && (boundary - bounds.x0 < 0.9 * em || bounds.x1 - boundary < 0.9 * em) {
-            continue;
-        }
         let cut = space.unwrap_or_else(|| {
             (1..chars.len())
                 .min_by(|a, b| {
@@ -161,6 +161,18 @@ pub(crate) fn split_across_boundaries(
                 })
                 .unwrap_or(1)
         });
+        // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
+        // （罫線にわずかにかかっただけの数字などは分けない）。閉じ括弧と開き括弧の間（二重罫線の
+        // 両側の半角の括弧「)(」）は、両端の字の幅の 4 分の 3 で測る。
+        let (first, last) =
+            if matches!(chars[cut - 1], ')' | '）') && matches!(chars[cut], '(' | '（') {
+                (0.75 * widths[0], 0.75 * widths[chars.len() - 1])
+            } else {
+                (0.9 * em, 0.9 * em)
+            };
+        if space.is_none() && (boundary - bounds.x0 < first || bounds.x1 - boundary < last) {
+            continue;
+        }
         if !cuts.iter().any(|(existing, _)| *existing == cut) {
             cuts.push((cut, boundary));
         }
@@ -217,6 +229,22 @@ pub(crate) fn split_across_boundaries(
     pieces
 }
 
+/// 数字の直後で、数字の前に付いた負号（「－」「△」「▲」）の位置。
+fn sign_switches(chars: &[char]) -> Vec<usize> {
+    let digit = |index: usize| {
+        chars
+            .get(index)
+            .is_some_and(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}'))
+    };
+    (1..chars.len())
+        .filter(|&index| {
+            matches!(chars[index], '－' | '△' | '▲')
+                && digit(index - 1)
+                && chars.get(index + 1).is_some_and(char::is_ascii_digit)
+        })
+        .collect()
+}
+
 /// 字の種類（漢字・かなと数字）が変わる位置（新しい種類の字の番号。前に付く括弧・三角を含める）。
 /// 金額に付く「円」は数字の側に含める。記号（全角の負号など）と全角の数字（「第１」などの見出しの字）はどちらの種類にもしない。
 fn kind_switches(chars: &[char]) -> Vec<usize> {
@@ -228,6 +256,25 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
             Some(false)
         } else {
             None
+        }
+    };
+    // 末尾の「－」は金額の欄の零（「固定負債　－」）。
+    let zero = chars
+        .iter()
+        .rposition(|ch| !ch.is_whitespace())
+        .filter(|&last| matches!(chars[last], '－' | '―' | '‐' | '—'));
+    let kind_at = |index: usize| {
+        if zero == Some(index) {
+            Some(true)
+        } else if chars[index] == '円'
+            && !index
+                .checked_sub(1)
+                .is_some_and(|previous| chars[previous].is_ascii_digit())
+        {
+            // 「円」は金額の直後だけ金額の字（「円滑化」の「円」は科目の字）。
+            Some(false)
+        } else {
+            kind(chars[index])
         }
     };
     // 数字に助数詞・位取りが続く字（「1980番地」「第99回」「第 19 期」「1,666千円」）は住所や番号、単位の付いた
@@ -243,14 +290,27 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
     }
     // 科目と金額の並びは、科目（漢字・かな）に金額が続く。前の列の金額の続き（「549流動負債20651」）
     // から始まることもある。
-    let kinds = chars.iter().filter_map(|ch| kind(*ch)).collect::<Vec<_>>();
-    if !kinds.windows(2).any(|pair| !pair[0] && pair[1]) {
+    let kinds = (0..chars.len()).filter_map(kind_at).collect::<Vec<_>>();
+    // 桁区切りのある金額で始まり科目が続く文字片（「657,820,447,189住宅宅地債券」）も、前の列の
+    // 金額と科目の並び。
+    let leading_amount = {
+        let lead = chars
+            .iter()
+            .take_while(|ch| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}' | '△' | '▲'))
+            .collect::<String>();
+        // 金額の後ろは科目の字（「円」などの単位が続けば一つの値）。
+        let next = chars.get(lead.chars().count()).copied();
+        lead.chars().filter(char::is_ascii_digit).count() >= 4
+            && lead.contains([',', '\u{EA75}'])
+            && next.is_some_and(|ch| kind(ch) == Some(false))
+    };
+    if !kinds.windows(2).any(|pair| !pair[0] && pair[1]) && !leading_amount {
         return Vec::new();
     }
     let mut out = Vec::new();
     let mut previous = None;
-    for (index, ch) in chars.iter().enumerate() {
-        let Some(current) = kind(*ch) else {
+    for index in 0..chars.len() {
+        let Some(current) = kind_at(index) else {
             continue;
         };
         if previous.is_some_and(|previous| previous != current) {
@@ -356,6 +416,120 @@ mod tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["549", "流動負債", "20651"]);
+    }
+
+    /// 末尾の「－」（金額の欄の零）も金額として、科目との境で分ける。
+    #[test]
+    fn a_trailing_zero_dash_splits_from_the_item_name() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 425.5,
+                y0: 0.0,
+                x1: 535.5,
+                y1: 8.0,
+            },
+            text: "固定負債－".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[490.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["固定負債", "－"]);
+    }
+
+    /// 二重罫線の両側の半角の括弧「)(」は、括弧の間で分ける。
+    #[test]
+    fn brackets_on_both_sides_of_a_double_rule_split() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 697.27,
+                y0: 0.0,
+                x1: 704.0,
+                y1: 8.0,
+            },
+            text: ")(".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[700.29, 701.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec![")", "("]);
+    }
+
+    /// 桁区切りのある金額（前の列の金額）で始まり科目が続く文字片は、金額と科目の境で分ける。
+    /// 金額に単位が続く値（「5,000円以下の部分」）は分けない。
+    #[test]
+    fn a_fragment_starting_with_a_grouped_amount_splits_before_the_name() {
+        let split = |text: &str| {
+            let fragment = CellFragment {
+                bounds: ParsedBounds {
+                    x0: 186.3,
+                    y0: 0.0,
+                    x1: 298.0,
+                    y1: 8.0,
+                },
+                text: text.into(),
+                font_size: 8.0,
+            };
+            split_across_boundaries(&fragment, &[241.0], false)
+                .into_iter()
+                .map(|piece| piece.text)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            split("657,820,447,189住宅宅地債券"),
+            ["657,820,447,189", "住宅宅地債券"]
+        );
+        assert_ne!(split("5,000円以下の部分"), ["5,000円", "以下の部分"]);
+    }
+
+    /// 科目の中の「円」（「円滑化」）は金額の字にしない。
+    #[test]
+    fn yen_inside_an_item_name_is_not_an_amount() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 176.3,
+                y0: 0.0,
+                x1: 346.1,
+                y1: 8.0,
+            },
+            text: "17,966,236,336,976預り住宅金融円滑化緊急対".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[241.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, ["17,966,236,336,976", "預り住宅金融円滑化緊急対"]);
+    }
+
+    /// 負号で始まる金額を並べた文字片は、負号の前で分ける。
+    #[test]
+    fn negative_amounts_in_one_fragment_split_before_their_signs() {
+        let fragment = CellFragment {
+            bounds: ParsedBounds {
+                x0: 234.5,
+                y0: 0.0,
+                x1: 456.5,
+                y1: 8.0,
+            },
+            text: "－134,277,215,841－2,393,807,008－12,916,400,119".into(),
+            font_size: 8.0,
+        };
+        let pieces = split_across_boundaries(&fragment, &[310.0, 385.0], false);
+        let texts = pieces
+            .iter()
+            .map(|piece| piece.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            ["－134,277,215,841", "－2,393,807,008", "－12,916,400,119"]
+        );
     }
 
     /// 境界をまたがない要素はそのまま返す。

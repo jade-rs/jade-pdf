@@ -253,6 +253,162 @@ fn framed_body_keeps_synchronized_prose_in_original_cells() {
     );
 }
 
+/// 金額を書き入れる前の様式: 左右に科目の欄があり、金額の欄は空。
+fn blank_form_source(left: &[&str], right: &[&str]) -> Vec<u8> {
+    let mut content = String::from(
+        "0.5 w 20 180 m 420 180 l S 20 165 m 420 165 l S 20 40 m 420 40 l S
+         20 40 m 20 180 l S 120 40 m 120 180 l S 220 40 m 220 180 l S
+         320 40 m 320 180 l S 420 40 m 420 180 l S
+         BT /F1 10 Tf 25 169 Td (Item) Tj ET BT /F1 10 Tf 125 169 Td (Amount) Tj ET
+         BT /F1 10 Tf 225 169 Td (Item) Tj ET BT /F1 10 Tf 325 169 Td (Amount) Tj ET",
+    );
+    for (x, labels) in [(25, left), (225, right)] {
+        for (index, label) in labels.iter().enumerate() {
+            let y = 150 - 14 * index as i32;
+            content.push_str(&format!(" BT /F1 10 Tf {x} {y} Td ({label}) Tj ET"));
+        }
+    }
+    owned_pdf_with_layout(&content, "440 200", "Courier")
+}
+
+/// 金額の欄が空の様式でも、左右の科目は 1 行ずつ別のWord行に置く（左右で数が違っても）。
+#[test]
+fn blank_form_items_get_one_row_each() {
+    let left = ["Assets", "Cash", "Loans", "Bonds", "Other", "Land"];
+    let right = ["Debts", "Deposits", "Bonds", "Other"];
+    let rows = table_rows(&blank_form_source(&left, &right));
+    let expected = [["Item", "Amount", "Item", "Amount"]
+        .map(str::to_owned)
+        .to_vec()]
+    .into_iter()
+    .chain((0..left.len()).map(|index| {
+        vec![
+            left[index].to_owned(),
+            String::new(),
+            right.get(index).copied().unwrap_or_default().to_owned(),
+            String::new(),
+        ]
+    }))
+    .collect::<Vec<_>>();
+    assert_eq!(rows, expected);
+}
+
+/// 右の欄だけ行ごとに罫線を引き、左の欄の科目と金額が右の行をまたいで結合する貸借対照表。
+fn merged_block_source(left: &[(&str, &str)], right: &[(&str, &str)]) -> Vec<u8> {
+    let mut content = String::from(
+        "0.5 w 20 180 m 420 180 l S 20 165 m 420 165 l S 20 40 m 420 40 l S
+         220 151 m 420 151 l S 220 137 m 420 137 l S
+         20 40 m 20 180 l S 120 40 m 120 180 l S 220 40 m 220 180 l S
+         320 40 m 320 180 l S 420 40 m 420 180 l S
+         BT /F1 10 Tf 25 169 Td (Item) Tj ET BT /F1 10 Tf 125 169 Td (Amount) Tj ET
+         BT /F1 10 Tf 225 169 Td (Item) Tj ET BT /F1 10 Tf 325 169 Td (Amount) Tj ET",
+    );
+    for (x, items) in [(25, left), (225, right)] {
+        for (index, (label, amount)) in items.iter().enumerate() {
+            let y = 154 - 14 * index as i32;
+            let amount_x = x + 160 - 6 * amount.len() as i32;
+            content.push_str(&format!(
+                " BT /F1 10 Tf {x} {y} Td ({label}) Tj ET BT /F1 10 Tf {amount_x} {y} Td ({amount}) Tj ET"
+            ));
+        }
+    }
+    owned_pdf_with_layout(&content, "440 200", "Courier")
+}
+
+/// 左の欄の科目が右の行より多くても、結合を行ごとに分け、最後の行に重なる科目も 1 行ずつに分ける。
+#[test]
+fn a_merged_item_block_splits_by_the_rows_beside_it() {
+    let left = [("Cash", "9"), ("Loans", "7"), ("Bonds", "5"), ("Land", "3")];
+    let right = [("Debts", "8"), ("Bonds", "6"), ("Equity", "10")];
+    let rows = table_rows(&merged_block_source(&left, &right));
+    assert_eq!(
+        rows,
+        [
+            vec!["Item", "Amount", "Item", "Amount"],
+            vec!["Cash", "9", "Debts", "8"],
+            vec!["Loans", "7", "Bonds", "6"],
+            vec!["Bonds", "5", "Equity", "10"],
+            vec!["Land", "3", "", ""],
+        ]
+    );
+}
+
+/// 2 行に折り返した科目の高さの中ほどに金額を置いた行は、科目の 2 行と金額を一つの行にする。
+#[test]
+fn an_amount_centred_beside_a_wrapped_name_stays_with_both_lines() {
+    let mut content = String::from(
+        "0.5 w 20 180 m 220 180 l S 20 165 m 220 165 l S 20 60 m 220 60 l S
+         20 60 m 20 180 l S 120 60 m 120 180 l S 220 60 m 220 180 l S
+         BT /F1 10 Tf 25 169 Td (Item) Tj ET BT /F1 10 Tf 125 169 Td (Amount) Tj ET",
+    );
+    for (y, label, amount) in [
+        (150, "Cash", "9,000"),
+        (136, "Loans", "7,000"),
+        (122, "Bonds", "5,000"),
+        (108, "Unrealized", ""),
+        (94, "gains", ""),
+    ] {
+        content.push_str(&format!(" BT /F1 10 Tf 25 {y} Td ({label}) Tj ET"));
+        if !amount.is_empty() {
+            content.push_str(&format!(" BT /F1 10 Tf 160 {y} Td ({amount}) Tj ET"));
+        }
+    }
+    content.push_str(" BT /F1 10 Tf 160 101 Td (3,000) Tj ET");
+    let rows = table_rows(&owned_pdf_with_layout(&content, "300 200", "Courier"));
+    assert_eq!(
+        rows,
+        [
+            vec!["Item", "Amount"],
+            vec!["Cash", "9,000"],
+            vec!["Loans", "7,000"],
+            vec!["Bonds", "5,000"],
+            vec!["Unrealizedgains", "3,000"],
+        ]
+    );
+}
+
+/// 金額の欄が空の様式で、左の科目の欄が右の欄の区分（罫線で分けた二つの区分）をまたいで結合
+/// しても、区分ごとに分けてから科目を 1 行ずつの行に置く。
+#[test]
+fn a_blank_form_merged_across_two_blocks_gets_one_row_per_item() {
+    let mut content = String::from(
+        "0.5 w 20 180 m 420 180 l S 20 165 m 420 165 l S 20 25 m 420 25 l S
+         220 101 m 420 101 l S
+         20 25 m 20 180 l S 120 25 m 120 180 l S 220 25 m 220 180 l S
+         320 25 m 320 180 l S 420 25 m 420 180 l S
+         BT /F1 10 Tf 25 169 Td (Item) Tj ET BT /F1 10 Tf 125 169 Td (Amount) Tj ET
+         BT /F1 10 Tf 225 169 Td (Item) Tj ET BT /F1 10 Tf 325 169 Td (Amount) Tj ET",
+    );
+    let left = [
+        "Assets", "Cash", "Loans", "Bonds", "Land", "Other", "Goods", "Tools", "Shares",
+    ];
+    let right = [
+        "Debts", "Deposits", "Bonds", "Loans", "Equity", "Capital", "Surplus", "Reserve",
+    ];
+    for (index, label) in left.iter().enumerate() {
+        let y = 150 - 14 * index as i32;
+        content.push_str(&format!(" BT /F1 10 Tf 25 {y} Td ({label}) Tj ET"));
+    }
+    for (index, label) in right.iter().enumerate() {
+        let y = 150 - 14 * index as i32;
+        content.push_str(&format!(" BT /F1 10 Tf 225 {y} Td ({label}) Tj ET"));
+    }
+    let rows = table_rows(&owned_pdf_with_layout(&content, "440 200", "Courier"));
+    let names = rows
+        .iter()
+        .map(|row| (row[0].as_str(), row[2].as_str()))
+        .collect::<Vec<_>>();
+    let expected = [("Item", "Item")]
+        .into_iter()
+        .chain(
+            left.iter()
+                .enumerate()
+                .map(|(index, name)| (*name, right.get(index).copied().unwrap_or_default())),
+        )
+        .collect::<Vec<_>>();
+    assert_eq!(names, expected);
+}
+
 /// 同期する反復行を持たない複数行のセルは、他列の一行と推測で分割しない。
 #[test]
 fn unmatched_multiline_cells_keep_the_original_grid_rows() {
