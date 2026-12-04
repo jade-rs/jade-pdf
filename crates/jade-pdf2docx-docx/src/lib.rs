@@ -2557,60 +2557,99 @@ fn split_band_columns(
     if !heads_side_by_side_tables(heads, edges, &tables_below) {
         return None;
     }
-    let (upper, lower) = parts_at(page, positioned_tables, range, cut)?;
-    if lower.is_empty() {
-        return None;
-    }
-    if upper.is_empty() {
-        let cut = heads
-            .iter()
-            .map(|&(_, _, _, bottom)| bottom)
-            .fold(f32::INFINITY, f32::min)
-            - SPLIT_SLACK_PT;
-        let (heading, rest) = parts_at(page, positioned_tables, range, cut)?;
-        if rest.is_empty() {
-            return None;
+    let parts =
+        parts_at(page, positioned_tables, range, cut).filter(|(_, lower)| !lower.is_empty());
+    if let Some((upper, lower)) = parts {
+        if upper.is_empty() {
+            return heading_above_bands(
+                parsed,
+                page,
+                positioned_tables,
+                edges,
+                range,
+                heads,
+                false,
+            );
         }
-        let layout = band_columns(
+        let banded_upper = band_columns(
             parsed,
-            &sub_page(page, &rest),
+            &sub_page(page, &upper),
             positioned_tables,
             edges,
             Some(BandRange {
-                y1: cut,
+                y0: cut,
                 ..range.unwrap_or(UNBOUNDED_BAND)
             }),
-        )?;
-        let mut above = heading;
-        above.extend(layout.above.iter().map(|&index| rest[index]));
-        above.sort_unstable();
-        return Some(BandLayout {
-            above,
-            below: layout.below.iter().map(|&index| rest[index]).collect(),
-            ..layout
-        });
+        )
+        .filter(|layout| layout.below.is_empty() && layout.split.is_none());
+        if let Some(layout) = banded_upper {
+            return Some(BandLayout {
+                above: layout.above.iter().map(|&index| upper[index]).collect(),
+                below: lower,
+                bottom: cut,
+                split: Some(cut),
+                ..layout
+            });
+        }
+    }
+    // 見出しの一部の行だけが区切り線をまたぐ囲み（縦書きの公告を組み直したもの）は、見出しの
+    // 左右の範囲に収まる上の行を見出しとまとめる。
+    heading_above_bands(parsed, page, positioned_tables, edges, range, heads, true)
+}
+
+/// 一番下のまたぐ行の下で分け、上（見出し）を全幅の `above` に、下を段にした分け方。
+/// `within` のときは、上の行がどれも見出しの左右の範囲に収まるときだけ。
+fn heading_above_bands(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    positioned_tables: &[PositionedTable],
+    edges: &[f32],
+    range: Option<BandRange>,
+    heads: &[(f32, f32, f32, f32)],
+    within: bool,
+) -> Option<BandLayout> {
+    let cut = heads
+        .iter()
+        .map(|&(_, _, _, bottom)| bottom)
+        .fold(f32::INFINITY, f32::min)
+        - SPLIT_SLACK_PT;
+    let (heading, rest) = parts_at(page, positioned_tables, range, cut)?;
+    let (left, right) = heads.iter().fold(
+        (f32::INFINITY, f32::NEG_INFINITY),
+        |(left, right), &(x0, x1, _, _)| (left.min(x0), right.max(x1)),
+    );
+    let outside = |index: &usize| {
+        let line = &page.lines[*index];
+        let size = structured_line_max_font_size(line);
+        line.left_x < left - HEADING_SPAN_SLACK_EM * size
+            || line.right_x > right + HEADING_SPAN_SLACK_EM * size
+    };
+    if rest.is_empty() || (within && heading.iter().any(outside)) {
+        return None;
     }
     let layout = band_columns(
         parsed,
-        &sub_page(page, &upper),
+        &sub_page(page, &rest),
         positioned_tables,
         edges,
         Some(BandRange {
-            y0: cut,
+            y1: cut,
             ..range.unwrap_or(UNBOUNDED_BAND)
         }),
     )?;
-    if !layout.below.is_empty() || layout.split.is_some() {
-        return None;
-    }
+    let mut above = heading;
+    above.extend(layout.above.iter().map(|&index| rest[index]));
+    above.sort_unstable();
     Some(BandLayout {
-        above: layout.above.iter().map(|&index| upper[index]).collect(),
-        below: lower,
-        bottom: cut,
-        split: Some(cut),
+        above,
+        below: layout.below.iter().map(|&index| rest[index]).collect(),
         ..layout
     })
 }
+
+/// 見出しとまとめる上の行の、またぐ行の左右の範囲からのはみ出しの上限（字の大きさに対する比。
+/// 組み直した縦書きの公告の行は長さがそろわない）。
+const HEADING_SPAN_SLACK_EM: f32 = 4.0;
 
 /// 上下の範囲を限らない、段に分ける範囲。
 const UNBOUNDED_BAND: BandRange = BandRange {
@@ -2930,8 +2969,9 @@ fn add_band_columns<C: StructuredPageContainer>(
                 band: Some(BandRange {
                     x0,
                     x1,
-                    y0: layout.split.unwrap_or(outer_y0),
-                    y1: outer_y1,
+                    // 段の中身の上下の範囲の表だけ（上下の全幅の部分や、範囲の外の表は入れない）。
+                    y0: layout.split.unwrap_or(layout.bottom - 1.0).max(outer_y0),
+                    y1: (layout.top + 1.0).min(outer_y1),
                     left,
                     flat: false,
                 }),
@@ -3058,13 +3098,51 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 区切り線でさらに分ける）。
     // ページの高さの大半にわたる区切り線に加えて、一部の高さだけを区切る縦罫線も段の区切りの
     // 候補にする（上の段の下に全幅の表がある財務表など）。
-    let candidate_edges = if vertical.is_none() && section_refs.band.is_none() {
+    // 段のセルの中（段を上下に分けた下の部分、まとめた段など）も、ページと同じ候補で分ける。
+    // ただしセルの中では、表の中を通る一部の高さの縦罫線（表の列の区切り）は使わず、左右の
+    // どちらにもセルの中の表がある縦罫線（横に並ぶ囲みの間の区切り）だけを使う。
+    let full_width_range = section_refs
+        .band
+        .is_none_or(|range| range.x0 == f32::NEG_INFINITY && range.x1 == f32::INFINITY);
+    let inside_table = |rule: &ParsedBounds| {
+        positioned_tables.iter().any(|table| {
+            let bounds = normalized_bounds(table.bounds);
+            table.page == page.page
+                && bounds.x0 + 2.0 < rule.x0
+                && rule.x0 < bounds.x1 - 2.0
+                && bounds.y0 < rule.y1
+                && rule.y0 < bounds.y1
+        })
+    };
+    let tables_beside = |rule: &ParsedBounds| {
+        let in_range = |bounds: &ParsedBounds| {
+            section_refs
+                .band
+                .is_none_or(|range| range.holds_table(bounds))
+        };
+        let side = |left: bool| {
+            positioned_tables.iter().any(|table| {
+                let bounds = normalized_bounds(table.bounds);
+                table.page == page.page
+                    && in_range(&bounds)
+                    && if left {
+                        bounds.x1 <= rule.x0 + 2.0
+                    } else {
+                        bounds.x0 >= rule.x0 - 2.0
+                    }
+            })
+        };
+        side(true) && side(false)
+    };
+    let candidate_edges = if vertical.is_none() && section_refs.band.is_none_or(|range| !range.flat)
+    {
         // 全高の区切り線を優先し、その近くにない一部の高さの区切り線だけを加える。
         let mut xs = band_edges.clone();
         for rule in column_bands::partial_band_rules(parsed, page.page, positioned_tables) {
-            if !xs
-                .iter()
-                .any(|edge| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
+            if (full_width_range || (!inside_table(&rule) && tables_beside(&rule)))
+                && !xs
+                    .iter()
+                    .any(|edge| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
             {
                 xs.push(rule.x0);
             }
