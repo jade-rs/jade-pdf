@@ -1226,6 +1226,11 @@ fn extract_graphics_and_diagonals_with_resources(
                     name,
                 )
             },
+            // 横に倒して刷った横長のページだけ、clip で隠れた罫線の先を切り詰める。
+            viewports.iter().any(|viewport| {
+                viewport.page.page_number == *page
+                    && matches!(viewport.page.rotation.rem_euclid(360), 90 | 270)
+            }),
         )
         .is_none()
         {

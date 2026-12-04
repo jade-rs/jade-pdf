@@ -7860,6 +7860,105 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     }
 }
 
+/// 上下に積んだ二つの表を、上の表の下辺（全幅の横罫線）で分ける。その辺を縦罫線が通るのは
+/// 辺の両端（共通の外枠）だけで、内側の縦罫線は辺で終わるか辺から始まるときだけ分ける。
+/// 辺は上下のどちらにも入れ、辺を通る外枠の縦罫線は辺で上下に分ける。
+fn stacked_table_parts(
+    component: &[ParsedGraphicElement],
+) -> Option<Vec<Vec<ParsedGraphicElement>>> {
+    let bounds = component
+        .iter()
+        .map(|rule| normalized_bounds(rule.bounds))
+        .collect::<Vec<_>>();
+    let verticals = bounds
+        .iter()
+        .filter(|b| is_vertical_line(b))
+        .collect::<Vec<_>>();
+    let (left, right) = verticals
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, r), v| {
+            (l.min(v.x0), r.max(v.x0))
+        });
+    let edge = |x: f32| (x - left).abs() <= STACK_TOUCH_PT || (x - right).abs() <= STACK_TOUCH_PT;
+    let cuts = bounds
+        .iter()
+        .filter(|b| {
+            is_horizontal_line(b) && b.x0 <= left + STACK_TOUCH_PT && b.x1 >= right - STACK_TOUCH_PT
+        })
+        .map(|b| b.y0)
+        .filter(|&y| {
+            let inner = verticals.iter().filter(|v| !edge(v.x0)).collect::<Vec<_>>();
+            let above = inner
+                .iter()
+                .any(|v| (v.y0 - y).abs() <= STACK_TOUCH_PT && v.y1 > y + 1.0);
+            let below = inner
+                .iter()
+                .any(|v| (v.y1 - y).abs() <= STACK_TOUCH_PT && v.y0 < y - 1.0);
+            let crossing = inner
+                .iter()
+                .any(|v| v.y0 < y - STACK_TOUCH_PT && v.y1 > y + STACK_TOUCH_PT);
+            above && below && !crossing
+        })
+        .collect::<Vec<_>>();
+    let [cut] = cuts.as_slice() else {
+        return None;
+    };
+    let cut = *cut;
+    let mut upper = Vec::new();
+    let mut lower = Vec::new();
+    for rule in component {
+        let b = normalized_bounds(rule.bounds);
+        if b.y0 >= cut - STACK_TOUCH_PT {
+            upper.push(rule.clone());
+        }
+        if b.y1 <= cut + STACK_TOUCH_PT {
+            lower.push(rule.clone());
+        }
+        if is_vertical_line(&b) && b.y0 < cut - STACK_TOUCH_PT && b.y1 > cut + STACK_TOUCH_PT {
+            let mut top = rule.clone();
+            top.bounds = ParsedBounds { y0: cut, ..b };
+            let mut bottom = rule.clone();
+            bottom.bounds = ParsedBounds { y1: cut, ..b };
+            upper.push(top);
+            lower.push(bottom);
+        }
+    }
+    (upper.len() >= 4 && lower.len() >= 4).then(|| vec![upper, lower])
+}
+
+/// 縦罫線を、成分の横罫線の上下の範囲に切り詰める（隣の表へ続く共通の外枠の縦罫線を、この表の
+/// 高さに収める）。
+fn within_row_rules(component: &[ParsedGraphicElement]) -> Vec<ParsedGraphicElement> {
+    let (low, high) = component
+        .iter()
+        .map(|rule| normalized_bounds(rule.bounds))
+        .filter(is_horizontal_line)
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), b| {
+            (low.min(b.y0), high.max(b.y0))
+        });
+    if !(low.is_finite() && high > low) {
+        return component.to_vec();
+    }
+    component
+        .iter()
+        .filter_map(|rule| {
+            let b = normalized_bounds(rule.bounds);
+            if !is_vertical_line(&b) {
+                return Some(rule.clone());
+            }
+            let (y0, y1) = (b.y0.max(low), b.y1.min(high));
+            (y1 - y0 >= 1.0).then(|| {
+                let mut trimmed = rule.clone();
+                trimmed.bounds = ParsedBounds { y0, y1, ..b };
+                trimmed
+            })
+        })
+        .collect()
+}
+
+/// 上の表の下辺と下の表の縦罫線の端を、接しているとみなす間隔（pt）。
+const STACK_TOUCH_PT: f32 = 4.0;
+
 /// 罫線連結成分ごとの表候補を抽出する。
 fn positioned_table_candidates_from_graphic_components(
     parsed: &ParsedDocument,
@@ -7869,7 +7968,14 @@ fn positioned_table_candidates_from_graphic_components(
     table_text: &native_table_text::TableTextSource<'_>,
 ) -> Vec<PositionedTable> {
     let mut candidates = Vec::new();
-    for source_component in &components {
+    // 表にならない成分の、分けたり縦罫線を切り詰めたりした代わりの成分（代わりの成分はもう
+    // 分けない）。
+    let mut queue = components
+        .iter()
+        .map(|component| (component.clone(), true))
+        .collect::<std::collections::VecDeque<_>>();
+    while let Some((source_component, may_split)) = queue.pop_front() {
+        let source_component = &source_component;
         let expanded =
             partially_ruled_amount_table::with_detached_label_frame(source_component, &components);
         let with_labels = expanded.as_deref().and_then(|graphics| {
@@ -7892,6 +7998,17 @@ fn positioned_table_candidates_from_graphic_components(
             )
             .map(|table| (table, source_component.as_slice()))
         }) else {
+            // 上の表の下辺で下の表と接しているだけの成分（外枠の縦罫線だけが続く）は、その辺で
+            // 上下の表に分け、だめなら縦罫線を横罫線の上下の範囲に切り詰めて、もう一度試す。
+            if may_split {
+                let alternatives = stacked_table_parts(source_component).unwrap_or_else(|| {
+                    Some(within_row_rules(source_component))
+                        .filter(|rows| rows != source_component)
+                        .into_iter()
+                        .collect()
+                });
+                queue.extend(alternatives.into_iter().map(|part| (part, false)));
+            }
             continue;
         };
         let component_table = positioned_table_with_cell_underlines(

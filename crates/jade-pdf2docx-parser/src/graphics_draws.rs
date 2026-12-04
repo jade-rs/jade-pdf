@@ -20,6 +20,8 @@ struct State {
     white_fill: bool,
     /// 現在の塗り色（RGB）。
     fill: [u8; 3],
+    /// 矩形の clip（ページ空間の x0, y0, x1, y1）。矩形でない clip は追わない。
+    clip: Option<[f32; 4]>,
 }
 
 /// q保存の全slotを検査するための実際の状態容量。
@@ -35,6 +37,7 @@ impl Default for State {
             dashed: false,
             white_fill: false,
             fill: [0, 0, 0],
+            clip: None,
         }
     }
 }
@@ -121,7 +124,51 @@ fn emit_fill(
     )
 }
 
-/// 有限座標だけを結果へ保存し、全slotを確保前に予約する。
+/// 軸に平行な線を矩形の clip の内側に切り詰める。clip の外の線は `None`。
+fn clipped(bounds: ParsedBounds, clip: Option<[f32; 4]>) -> Option<ParsedBounds> {
+    let Some([cx0, cy0, cx1, cy1]) = clip else {
+        return Some(bounds);
+    };
+    let b = normalized_bounds(bounds);
+    let (x0, x1) = (b.x0.max(cx0 - CLIP_SLACK_PT), b.x1.min(cx1 + CLIP_SLACK_PT));
+    let (y0, y1) = (b.y0.max(cy0 - CLIP_SLACK_PT), b.y1.min(cy1 + CLIP_SLACK_PT));
+    let vertical = (b.x0 - b.x1).abs() < f32::EPSILON;
+    let horizontal = (b.y0 - b.y1).abs() < f32::EPSILON;
+    if (vertical && (x0 > x1 + f32::EPSILON || y1 - y0 < MIN_CLIPPED_PT))
+        || (horizontal && (y0 > y1 + f32::EPSILON || x1 - x0 < MIN_CLIPPED_PT))
+    {
+        return None;
+    }
+    if vertical {
+        Some(ParsedBounds {
+            x0: b.x0,
+            y0,
+            x1: b.x1,
+            y1,
+        })
+    } else if horizontal {
+        Some(ParsedBounds {
+            x0,
+            y0: b.y0,
+            x1,
+            y1: b.y1,
+        })
+    } else {
+        Some(bounds)
+    }
+}
+
+/// clip の端に接する線を残すゆとりと、切り詰めた線を残す長さの下限（pt）。
+const CLIP_SLACK_PT: f32 = 0.5;
+const MIN_CLIPPED_PT: f32 = 1.0;
+
+/// clip で見えない部分のある罫線（結果配列の位置と、clip の内側の範囲。見えなければ `None`）。
+type Trim = (usize, Option<ParsedBounds>);
+
+/// 有限座標だけを結果へ保存し、全slotを確保前に予約する。clip で見えない部分のある罫線は、
+/// 元の長さのまま保存して `trims` に記録する（見えない部分が他の罫線をまたぐときだけ、後で
+/// 切り詰める）。
+#[allow(clippy::too_many_arguments)]
 fn emit(
     budget: &DecodeBudget,
     output: &mut Vec<ParsedGraphicElement>,
@@ -129,7 +176,13 @@ fn emit(
     bounds: ParsedBounds,
     width: f32,
     dashed: bool,
+    clip: Option<[f32; 4]>,
+    trims: &mut Vec<Trim>,
 ) -> Option<()> {
+    let visible = clipped(bounds, clip);
+    if visible != Some(bounds) && clip.is_some() {
+        push(budget, trims, (output.len(), visible))?;
+    }
     if [bounds.x0, bounds.y0, bounds.x1, bounds.y1, width]
         .iter()
         .all(|v| v.is_finite())
@@ -308,6 +361,7 @@ pub(super) fn append(
         |_| false,
         || false,
         |_, _| None,
+        false,
     )
 }
 
@@ -322,6 +376,7 @@ pub(super) fn append_filtered(
     mut confirmed_white: impl FnMut(usize) -> bool,
     mut may_define_stroke: impl FnMut() -> bool,
     mut resolve_stroke: impl FnMut(usize, &[u8]) -> Option<StrokeUpdate>,
+    trim_hidden: bool,
 ) -> Option<()> {
     if budget.is_stopped() {
         return None;
@@ -345,6 +400,10 @@ pub(super) fn append_filtered(
     let mut rectangles = Vec::new();
     // 曲線を直線近似しない。途中の線分だけから罫線を推測することも避ける。
     let mut curved = false;
+    // W・W* で予約した clip（次のpath終端で効く）。矩形 1 つでない clip は `Some(None)`。
+    let mut pending_clip: Option<Option<[f32; 4]>> = None;
+    let first_output = output.len();
+    let mut trims = Vec::new();
     while let Some(token) = lexer.next() {
         match token {
             Token::Open(dictionary) => {
@@ -453,6 +512,15 @@ pub(super) fn append_filtered(
             b"cm" if count == 6 => {
                 state.matrix = concat_matrix(state.matrix, operands);
             }
+            b"W" | b"W*" => {
+                // 面積の無い clip（描画を消すためでなく置かれたもの）は追わない。
+                pending_clip = Some(match (rectangles.as_slice(), segments.is_empty(), curved) {
+                    ([[x, y, w, h]], true, false) if w.abs() >= 1.0 && h.abs() >= 1.0 => {
+                        Some([x.min(x + w), y.min(y + h), x.max(x + w), y.max(y + h)])
+                    }
+                    _ => None,
+                });
+            }
             b"q" => push(budget, &mut saved, state)?,
             b"Q" => {
                 if let Some(previous) = saved.pop() {
@@ -525,6 +593,8 @@ pub(super) fn append_filtered(
                                 normalized_bounds(segment),
                                 width,
                                 state.dashed,
+                                state.clip,
+                                &mut trims,
                             )?;
                         }
                     }
@@ -543,7 +613,9 @@ pub(super) fn append_filtered(
                     }
                     if let Some((bounds, width)) = thin_rect_to_line(x, y, w, h) {
                         if !(state.white_fill && confirmed_white(lexer.cursor)) {
-                            emit(budget, output, page, bounds, width, false)?;
+                            emit(
+                                budget, output, page, bounds, width, false, state.clip, &mut trims,
+                            )?;
                         }
                         if budget.is_stopped() {
                             return None;
@@ -554,7 +626,9 @@ pub(super) fn append_filtered(
                 }
                 if !curved && let Some((bounds, width)) = thin_path_segments_to_line(&segments) {
                     if !(state.white_fill && confirmed_white(lexer.cursor)) {
-                        emit(budget, output, page, bounds, width, false)?;
+                        emit(
+                            budget, output, page, bounds, width, false, state.clip, &mut trims,
+                        )?;
                     }
                     if budget.is_stopped() {
                         return None;
@@ -576,12 +650,90 @@ pub(super) fn append_filtered(
             b"BI" => break,
             _ => {}
         }
+        // path終端で、予約した矩形の clip を今の clip と重ねる。
+        if matches!(
+            word,
+            b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" | b"f" | b"f*" | b"F" | b"n"
+        ) && let Some(clip) = pending_clip.take()
+            && let Some([x0, y0, x1, y1]) = clip
+        {
+            state.clip = Some(match state.clip {
+                Some([a0, b0, a1, b1]) => [x0.max(a0), y0.max(b0), x1.min(a1), y1.min(b1)],
+                None => [x0, y0, x1, y1],
+            });
+        }
         count = 0;
         dash_operand = None;
         name_operand = None;
     }
+    if trim_hidden {
+        apply_crossing_trims(output, first_output, &trims);
+    }
     Some(())
 }
+
+/// clip で見えない部分が、このstreamの他の罫線をまたぐ（別の表の中まで伸びて隠された）罫線だけを
+/// 見える範囲に切り詰める。何もまたがない見えない部分（ページの余白へ伸びた表の縦罫線など）は
+/// 元の長さのまま残す。
+fn apply_crossing_trims(output: &mut Vec<ParsedGraphicElement>, first: usize, trims: &[Trim]) {
+    let crosses_hidden_part = |index: usize, visible: Option<ParsedBounds>| {
+        let rule = normalized_bounds(output[index].bounds);
+        let vertical = (rule.x0 - rule.x1).abs() < f32::EPSILON;
+        let (start, end) = if vertical {
+            (rule.y0, rule.y1)
+        } else {
+            (rule.x0, rule.x1)
+        };
+        let hidden = |at: f32| match visible {
+            Some(v) => {
+                let (from, to) = if vertical { (v.y0, v.y1) } else { (v.x0, v.x1) };
+                at < from - CROSS_SLACK_PT || at > to + CROSS_SLACK_PT
+            }
+            None => true,
+        };
+        output[first..].iter().enumerate().any(|(offset, other)| {
+            let other_index = first + offset;
+            let o = normalized_bounds(other.bounds);
+            if other_index == index {
+                return false;
+            }
+            if vertical {
+                (o.y0 - o.y1).abs() < f32::EPSILON
+                    && o.y0 > start
+                    && o.y0 < end
+                    && hidden(o.y0)
+                    && o.x0 < rule.x0 - CROSS_SLACK_PT
+                    && o.x1 > rule.x0 + CROSS_SLACK_PT
+            } else {
+                (o.x0 - o.x1).abs() < f32::EPSILON
+                    && o.x0 > start
+                    && o.x0 < end
+                    && hidden(o.x0)
+                    && o.y0 < rule.y0 - CROSS_SLACK_PT
+                    && o.y1 > rule.y0 + CROSS_SLACK_PT
+            }
+        })
+    };
+    let decisions = trims
+        .iter()
+        .filter(|&&(index, visible)| index < output.len() && crosses_hidden_part(index, visible))
+        .copied()
+        .collect::<Vec<_>>();
+    let mut removed = Vec::new();
+    for (index, visible) in decisions {
+        match visible {
+            Some(bounds) => output[index].bounds = bounds,
+            None => removed.push(index),
+        }
+    }
+    removed.sort_unstable();
+    for index in removed.into_iter().rev() {
+        output.remove(index);
+    }
+}
+
+/// 隠れた部分が他の罫線をまたぐとみなす、交点の罫線の端からのゆとり（pt）。
+const CROSS_SLACK_PT: f32 = 1.0;
 
 #[cfg(test)]
 #[path = "graphics_draws_tests.rs"]
