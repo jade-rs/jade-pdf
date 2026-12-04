@@ -3135,6 +3135,8 @@ fn extract_text_elements_with_matrices<'clip>(
     let mut elements = Vec::<ParsedTextElement>::new();
     let mut last_sequence = None;
     let mut last_draw = None;
+    // 同じ要素へ追記するとき、最後に数えたbyte位置とUnicode文字数を再利用する。
+    let mut merged_draw_offset = (0usize, 0usize);
     let mut last_overprint = None::<crate::text_overprint::Draw>;
     let mut opaque_stream = None;
     let mut last_derived = false;
@@ -3613,11 +3615,12 @@ fn extract_text_elements_with_matrices<'clip>(
             .then(|| text.chars().count())
             .filter(|count| *count >= 2);
             // 最後の字の幅（字送りの向きの長さ。半角は半em、全角は1em）。
-            let last_glyph = text
-                .chars()
-                .last()
-                .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
-                * font_size;
+            let last_glyph = spaced_chars.map_or(0., |_| {
+                text.chars()
+                    .next_back()
+                    .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
+                    * font_size
+            });
             let mut draw_base: u32 = 0;
             if merge && let Some(previous) = elements.last_mut() {
                 if separator
@@ -3627,16 +3630,20 @@ fn extract_text_elements_with_matrices<'clip>(
                 }
                 // つないだ描画の始まり（列をまたいで一つのTJに組んだ表の行を、罫線で分けるため）。
                 if budget.capture_character_spacing
-                    && let Ok(offset) = u32::try_from(previous.text.chars().count())
                     && let Some(index) =
                         last_element.and_then(|last| pending.offset.checked_add(last))
                 {
-                    let _ = crate::metadata_workspace::try_push(
-                        budget,
-                        &mut pending.draws,
-                        (index, offset, bounds),
-                    );
-                    draw_base = offset;
+                    let (bytes, chars) = merged_draw_offset;
+                    let offset = chars + previous.text[bytes..].chars().count();
+                    merged_draw_offset = (previous.text.len(), offset);
+                    if let Ok(offset) = u32::try_from(offset) {
+                        let _ = crate::metadata_workspace::try_push(
+                            budget,
+                            &mut pending.draws,
+                            (index, offset, bounds),
+                        );
+                        draw_base = offset;
+                    }
                 }
                 if crate::text_result_storage::extend(budget, &mut previous.text, &text).is_none() {
                     return 0.;
@@ -3646,6 +3653,7 @@ fn extract_text_elements_with_matrices<'clip>(
                 previous.bounds.x1 = previous.bounds.x1.max(bounds.x1);
                 previous.bounds.y1 = previous.bounds.y1.max(bounds.y1);
             } else {
+                merged_draw_offset = (0, 0);
                 let Some(font_name) = crate::text_result_storage::copy(budget, font_name) else {
                     return 0.;
                 };
