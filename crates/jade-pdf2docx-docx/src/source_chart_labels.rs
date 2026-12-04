@@ -11,6 +11,8 @@ pub(super) struct Layout {
     independent_scales: bool,
     /// 下軸の実線に十二個の月表示を照合できるプロット。
     month_axes: Vec<MonthAxis>,
+    /// 連番の図見出しを確認できた、グラフの上の範囲。
+    title_bands: Vec<ParsedBounds>,
 }
 
 struct MonthAxis {
@@ -36,6 +38,7 @@ pub(super) fn detect(
             bands: vec![frame],
             independent_scales: true,
             month_axes: Vec::new(),
+            title_bands: Vec::new(),
         });
     }
     let first = grids.first()?;
@@ -86,6 +89,7 @@ pub(super) fn detect(
         bands,
         independent_scales: false,
         month_axes: Vec::new(),
+        title_bands: Vec::new(),
     })
 }
 
@@ -94,7 +98,9 @@ impl Layout {
     pub(super) fn from_tick_plots(
         axes: &jade_pdf2docx_parser::SourceTickChartAxes,
         graphics: &[ParsedGraphicElement],
-        tables: &[&PositionedTable],
+        obstacles: impl Iterator<Item = ParsedBounds>,
+        texts: &[&ParsedTextElement],
+        spacing: &SourceCharacterSpacing,
     ) -> Option<Self> {
         let bands = axes
             .plot_bounds()
@@ -105,15 +111,28 @@ impl Layout {
                 y1: plot.y1 + 4.,
             })
             .collect::<Vec<_>>();
-        if bands.windows(2).any(|pair| pair[0].x1 >= pair[1].x0)
-            || tables.iter().any(|table| {
-                let table = positioned_table_layout_bounds(table);
-                bands
-                    .iter()
-                    .any(|band| bounds_overlap_with_tolerance(*band, table, 0.))
-            })
-        {
+        if bands.windows(2).any(|pair| pair[0].x1 >= pair[1].x0) {
             return None;
+        }
+        let mut title_bands = bands
+            .iter()
+            .map(|&band| ParsedBounds {
+                y0: band.y1 + 10.,
+                y1: band.y1 + 42.,
+                ..band
+            })
+            .collect::<Vec<_>>();
+        for obstacle in obstacles {
+            let overlaps = |band: &ParsedBounds| bounds_overlap_with_tolerance(*band, obstacle, 0.);
+            if bands.iter().any(overlaps) {
+                return None;
+            }
+            if title_bands.iter().any(overlaps) {
+                title_bands.clear();
+            }
+        }
+        if !confirmed_title_row(&title_bands, texts, spacing) {
+            title_bands.clear();
         }
         Some(Self {
             grids: Vec::new(),
@@ -123,7 +142,37 @@ impl Layout {
                 .plot_bounds()
                 .filter_map(|plot| MonthAxis::detect(plot, graphics))
                 .collect(),
+            title_bands,
         })
+    }
+
+    /// 一つの文字要素に結合された別々の図見出しを、実測断片の座標へ戻す。
+    pub(super) fn split_title_fragments<'a>(
+        &self,
+        texts: &mut Vec<&'a ParsedTextElement>,
+        spacing: &'a SourceCharacterSpacing,
+    ) {
+        if self.title_bands.is_empty() {
+            return;
+        }
+        let before = std::mem::take(texts);
+        texts.reserve(before.len());
+        for text in before {
+            if let Some(parts) = spacing.measured_text_fragments(text).filter(|parts| {
+                parts.iter().all(|part| {
+                    self.title_bands
+                        .iter()
+                        .any(|band| title_contains(*band, part))
+                }) && parts
+                    .iter()
+                    .flat_map(|part| visible_chars(&part.text))
+                    .eq(visible_chars(&text.text))
+            }) {
+                texts.extend(parts);
+            } else {
+                texts.push(text);
+            }
+        }
     }
 
     /// 月表示の文字列と外接矩形を、十二本の原本目盛りへ対応させる。
@@ -201,6 +250,10 @@ impl Layout {
         };
         (valid
             && (enclosed
+                || self
+                    .title_bands
+                    .iter()
+                    .any(|band| title_contains(*band, text))
                 || self.grids.iter().any(|grid| {
                     grid.left - 0.25 <= anchor.x0
                         && anchor.x1 <= grid.right + 27.
@@ -208,6 +261,68 @@ impl Layout {
                 })))
         .then_some(anchor)
     }
+}
+
+fn visible_chars(text: &str) -> impl Iterator<Item = char> + '_ {
+    text.chars().filter(|ch| !ch.is_whitespace())
+}
+
+fn title_contains(band: ParsedBounds, text: &ParsedTextElement) -> bool {
+    text.baseline_y.is_some_and(|baseline| {
+        band.x0 <= text.bounds.x0
+            && text.bounds.x1 <= band.x1
+            && (band.y0..=band.y1).contains(&baseline)
+            && (7. ..=18.).contains(&text.font_size)
+    })
+}
+
+/// グラフごとに一つずつ、同じ基線で昇順の「図n」を照合する。
+fn confirmed_title_row(
+    bands: &[ParsedBounds],
+    texts: &[&ParsedTextElement],
+    spacing: &SourceCharacterSpacing,
+) -> bool {
+    let Some(first) = bands.first() else {
+        return false;
+    };
+    let mut markers = Vec::new();
+    for &text in texts {
+        if !text
+            .baseline_y
+            .is_some_and(|y| (first.y0 - 1. ..=first.y1 + 1.).contains(&y))
+        {
+            continue;
+        }
+        let parts = spacing
+            .measured_text_fragments(text)
+            .unwrap_or_else(|| std::slice::from_ref(text));
+        for part in parts {
+            let mut chars = visible_chars(&part.text);
+            let (Some('図'), Some(number), None) = (chars.next(), chars.next(), chars.next())
+            else {
+                continue;
+            };
+            let value = match number {
+                '1'..='9' => number as u32 - '0' as u32,
+                '１'..='９' => number as u32 - '０' as u32,
+                _ => continue,
+            };
+            if let Some(index) = bands.iter().position(|band| title_contains(*band, part))
+                && let Some(baseline) = part.baseline_y
+            {
+                markers.push((index, value, baseline));
+            }
+        }
+    }
+    markers.sort_unstable_by_key(|marker| marker.0);
+    markers.len() == bands.len()
+        && markers
+            .iter()
+            .enumerate()
+            .all(|(index, marker)| index == marker.0)
+        && markers
+            .windows(2)
+            .all(|pair| pair[0].1 + 1 == pair[1].1 && (pair[0].2 - pair[1].2).abs() <= 1.)
 }
 
 impl MonthAxis {

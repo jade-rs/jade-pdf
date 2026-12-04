@@ -8,6 +8,8 @@ pub(super) struct Grid {
     pub(super) xs: Vec<f32>,
     /// 下から上への原本横罫線座標。
     pub(super) ys: Vec<f32>,
+    /// 右の全高枠と左の見出し罫線から、疎な本文の列を照合した表。
+    pub(super) right_framed_body: bool,
 }
 
 /// 整数座標も含め、原本の罫線中心を一意に確認したgridを返す。
@@ -30,7 +32,11 @@ pub(super) fn physical_grid(
             return None;
         }
     }
-    Some(Grid { xs: x, ys: y })
+    Some(Grid {
+        xs: x,
+        ys: y,
+        right_framed_body: false,
+    })
 }
 
 #[cfg(test)]
@@ -332,7 +338,7 @@ mod tests {
         fn cumulative_widths_preserve_each_source_endpoint(gaps in proptest::collection::vec(105u16..999,1..20), offset in -100i16..100) {
             let mut xs=vec![f32::from(offset)/10.];
             for gap in gaps {xs.push(xs.last().unwrap()+f32::from(gap)/100.);}
-            let grid=Grid {xs,ys:vec![0.,10.]};
+            let grid=Grid {xs,ys:vec![0.,10.],right_framed_body:false};
             let mut actual=0usize;
             for (width,edge) in grid.widths().into_iter().zip(grid.xs.iter().skip(1)) {
                 prop_assert!(width>0);actual+=width;
