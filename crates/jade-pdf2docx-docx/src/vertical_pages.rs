@@ -1202,9 +1202,10 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
                     let bounds = normalized_bounds(text.bounds);
                     (left.min(bounds.x0), right.max(bounds.x1))
                 });
+        // 柱は 1・2 字ずつの文字片（「号)」など）か、縦長の文字片。
         let sideways = texts.iter().all(|text| {
             let bounds = normalized_bounds(text.bounds);
-            char_count(text) < 2 || bounds.y1 - bounds.y0 >= ASPECT * (bounds.x1 - bounds.x0)
+            char_count(text) <= 2 || bounds.y1 - bounds.y0 >= ASPECT * (bounds.x1 - bounds.x0)
         });
         if texts.len() < 2 || !sideways || size <= 0.0 || right - left > 2.0 * size {
             continue;
