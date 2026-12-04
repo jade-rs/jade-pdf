@@ -3444,7 +3444,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .map_or(origin_x, |(x0, _)| *x0)
     };
     let mut leading_tier_gap = vertical.is_some();
-    for (block_index, block) in blocks.into_iter().enumerate() {
+    let mut blocks = blocks.into_iter().enumerate().peekable();
+    while let Some((mut block_index, block)) = blocks.next() {
         // 縦書きの最初の段が、ほかの段より下から始まるときは（題字の図の下から始まる目次など）、
         // その空きを空きの高さの空の段落で置く（LibreOffice は縦書きの section の最初の段落の
         // 段落前の空きを、ほかの段の頭にも足してしまう）。
@@ -3799,8 +3800,45 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .pages
                     .iter()
                     .find(|page| page.page_number == image.page);
-                let paragraph = Paragraph::new()
-                    .add_run(Run::new().add_image(image_anchor::picture(image, source_page)));
+                // 同じ高さに横に並ぶ図は、1 つの段落に並べる（左の図の右に、原本の左端のタブ位置で）。
+                let mut row = vec![image];
+                while let Some((
+                    next_block,
+                    StructuredBlock::Image {
+                        image: next,
+                        image_index: next_image,
+                        ..
+                    },
+                )) = blocks.peek()
+                    && row.iter().all(|image| images_side_by_side(image, next))
+                {
+                    let mut next = next.clone();
+                    if let Some(payloads) = image_payloads {
+                        next.png_bytes = std::mem::take(&mut payloads[*next_image]);
+                    }
+                    block_index = *next_block;
+                    row.push(next);
+                    blocks.next();
+                }
+                row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
+                let mut paragraph = Paragraph::new();
+                for (position, image) in row.into_iter().enumerate() {
+                    if position > 0 {
+                        let stop = pdf_points_to_floor_twips(image.bounds.x0 - origin_x)
+                            .and_then(|twips| usize::try_from(twips).ok())
+                            .unwrap_or(0);
+                        paragraph = paragraph
+                            .add_tab(Tab::new().val(TabValueType::Left).pos(stop))
+                            .add_run(Run::new().add_tab());
+                    }
+                    previous_nonparagraph_bottom_y = Some(
+                        previous_nonparagraph_bottom_y
+                            .unwrap_or(f32::INFINITY)
+                            .min(image.bounds.y0.min(image.bounds.y1)),
+                    );
+                    paragraph = paragraph
+                        .add_run(Run::new().add_image(image_anchor::picture(image, source_page)));
+                }
                 let paragraph = page_end::paragraph(
                     paragraph,
                     section_refs.page_end,
@@ -5136,6 +5174,23 @@ fn pdf_vertical_blank_gap_from_line_to_y(
 ) -> Option<u32> {
     let line_bottom = line.top_y - structured_line_max_font_size(line);
     pdf_vertical_blank_gap_between_y(line_bottom, next_top_y)
+}
+
+/// 2 つの図が同じ高さに横に並ぶか（高さの半分以上が重なり、左右に重ならない）。
+/// 位置を決めて浮かせる図や回した図は並べない。
+fn images_side_by_side(image: &ParsedImageElement, next: &ParsedImageElement) -> bool {
+    let (a, b) = (
+        normalized_bounds(image.bounds),
+        normalized_bounds(next.bounds),
+    );
+    let overlap = a.y1.min(b.y1) - a.y0.max(b.y0);
+    let shorter = (a.y1 - a.y0).min(b.y1 - b.y0);
+    [image, next]
+        .iter()
+        .all(|image| !image.floating && image.rotation_degrees == 0)
+        && shorter > 0.0
+        && overlap >= 0.5 * shorter
+        && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
 }
 
 /// 先行 block 下端と次 block 上端の PDF 座標差を twips へ変換する。
