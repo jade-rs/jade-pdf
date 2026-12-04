@@ -3387,21 +3387,26 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .enumerate()
         .map(|(index, _)| matches!(blocks.get(index + 1), Some(StructuredBlock::Table { .. })))
         .collect::<Vec<_>>();
+    // 表・画像の前の段落の後の空きは、それまでに組んだブロックの一番下から測る（前の図の横に
+    // ある行の後に、図の高さを重ねて空けない）。
     let paragraph_after_spacing = blocks
         .iter()
         .enumerate()
-        .map(|(index, block)| match block {
-            StructuredBlock::Paragraph { line, .. }
-                if matches!(
-                    blocks.get(index + 1),
-                    Some(StructuredBlock::Table { .. } | StructuredBlock::Image { .. })
-                ) =>
-            {
-                blocks
-                    .get(index + 1)
-                    .and_then(|next| pdf_vertical_blank_gap_from_line_to_y(line, next.top_y()))
-            }
-            _ => None,
+        .scan(f32::INFINITY, |lowest, (index, block)| {
+            *lowest = lowest.min(block.bottom_y());
+            Some(match block {
+                StructuredBlock::Paragraph { .. }
+                    if matches!(
+                        blocks.get(index + 1),
+                        Some(StructuredBlock::Table { .. } | StructuredBlock::Image { .. })
+                    ) =>
+                {
+                    blocks
+                        .get(index + 1)
+                        .and_then(|next| pdf_vertical_blank_gap_between_y(*lowest, next.top_y()))
+                }
+                _ => None,
+            })
         })
         .collect::<Vec<_>>();
     let leading_table_spacings = (parsed.page_count == 1
@@ -6110,6 +6115,17 @@ impl StructuredBlock {
             StructuredBlock::Paragraph { top_y, .. }
             | StructuredBlock::Table { top_y, .. }
             | StructuredBlock::Image { top_y, .. } => *top_y,
+        }
+    }
+
+    /// ブロック下端の PDF y 座標を返す。
+    fn bottom_y(&self) -> f32 {
+        match self {
+            StructuredBlock::Paragraph { line, .. } => {
+                line.top_y - structured_line_max_font_size(line)
+            }
+            StructuredBlock::Table { table, .. } => normalized_bounds(table.bounds).y0,
+            StructuredBlock::Image { image, .. } => normalized_bounds(image.bounds).y0,
         }
     }
 
