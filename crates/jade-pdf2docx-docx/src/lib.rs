@@ -5329,6 +5329,15 @@ fn structured_text_runs_with_guides(
                     .last()
                     .is_some_and(|run: &StructuredTextRun| run.text.ends_with(char::is_whitespace))
             {
+                // 前の金額の末尾に付いた減の印（「565,691△」）は、続く金額の印として空白の後へ移す。
+                if let Some(mark) = numeric_word_gap::trailing_minus_mark(
+                    runs.last().map(|run: &StructuredTextRun| run.text.as_str()),
+                    &value,
+                ) && let Some(last) = runs.last_mut()
+                {
+                    last.text.pop();
+                    value.insert(0, mark);
+                }
                 value.insert(0, ' ');
                 synthetic_separator = true;
             }

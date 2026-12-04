@@ -61,6 +61,17 @@ pub(super) fn split_by_rule(
     })
 }
 
+/// 前の文字片が数字の後に減の印（△・▲）で終わり、次の文字片が数字で始まるとき、その印。
+/// 印は続く金額のもの（縦に組んだ表を読み直すと、印が前の金額の後に来る）。
+pub(super) fn trailing_minus_mark(previous: Option<&str>, next: &str) -> Option<char> {
+    let previous = previous?;
+    let mut chars = previous.chars().rev();
+    let mark = chars.next().filter(|ch| matches!(ch, '△' | '▲'))?;
+    (chars.next().is_some_and(|ch| ch.is_ascii_digit())
+        && next.chars().next().is_some_and(|ch| ch.is_ascii_digit()))
+    .then_some(mark)
+}
+
 /// 数値の端から縦罫線までとみなす距離（pt）。
 const RULE_REACH_PT: f32 = 1.0;
 
@@ -186,6 +197,19 @@ mod tests {
         // 行の高さにかからない罫線や、離れた罫線は数えない。
         assert!(!split_by_rule(&left, &right, &[rule(412.5, 290., 300.)]));
         assert!(!split_by_rule(&left, &right, &[rule(430., 200., 300.)]));
+    }
+
+    /// 前の金額の末尾の減の印は、続く金額の印として移す。数字に挟まれない印は動かさない。
+    #[test]
+    fn a_trailing_minus_mark_belongs_to_the_next_amount() {
+        assert_eq!(
+            trailing_minus_mark(Some("565,691△"), "148,095,996"),
+            Some('△')
+        );
+        assert_eq!(trailing_minus_mark(Some("565,691▲"), "148"), Some('▲'));
+        assert_eq!(trailing_minus_mark(Some("合計△"), "148"), None);
+        assert_eq!(trailing_minus_mark(Some("565,691△"), "合計"), None);
+        assert_eq!(trailing_minus_mark(None, "148"), None);
     }
 
     /// 減の印の付いた金額も、接する数値とのあいだの語間を保つ（官報 0788 の
