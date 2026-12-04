@@ -33,7 +33,7 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
         .map(|page| page.page_number)
         .collect::<Vec<_>>();
     for page in pages {
-        for block in merged(blocks(parsed, page)) {
+        for block in merged(as_one_table(parsed, page, blocks(parsed, page))) {
             transpose_block(parsed, &block);
             // 組み直した範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
             for x in [
@@ -152,6 +152,99 @@ fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
     }
     out
 }
+
+/// 縦書きの表（項目ごとの列の欄に縦の字を組んだもの）は、欄ごとの字の集まりが細切れに見つかる。
+/// 集まりが [`MIN_TABLE_BLOCKS`] 個以上あり、それらを囲む範囲に横書きの字も罫線も無いとき
+/// （欄の罫線を背景の画像に描いた表）は、範囲の
+/// 字をまとめて一つの集まりにする（項目の列が一つの行になる）。細切れのまま回すと、隣の項目の
+/// 字が同じ行に混ざる。
+fn as_one_table(parsed: &ParsedDocument, page: usize, blocks: Vec<Block>) -> Vec<Block> {
+    if blocks.len() < MIN_TABLE_BLOCKS {
+        return blocks;
+    }
+    // 欄の帯は共通する横の範囲にあり、縦に近接する。別々の公告を一つの範囲にしない。
+    let mut bands: Vec<_> = blocks.iter().map(|block| block.bounds).collect();
+    bands.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+    let mut left = bands[0].x0;
+    let mut right = bands[0].x1;
+    let mut high = bands[0].y1;
+    for band in &bands[1..] {
+        left = left.max(band.x0);
+        right = right.min(band.x1);
+        if left >= right || band.y0 - high > TABLE_REACH_PT {
+            return blocks;
+        }
+        high = high.max(band.y1);
+    }
+    let Some(bounds) = blocks
+        .iter()
+        .map(|block| block.bounds)
+        .reduce(|a, b| ParsedBounds {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        })
+    else {
+        return blocks;
+    };
+    // 範囲を、範囲に接する縦の字の列（字数の少ない欄の列）まで広げる。
+    let bounds = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page && chars(text) >= 2)
+        .map(|text| normalized_bounds(text.bounds))
+        .filter(|b| {
+            b.y1 - b.y0 >= ASPECT * (b.x1 - b.x0)
+                && b.x0 >= bounds.x0 - TABLE_REACH_PT
+                && b.x1 <= bounds.x1 + TABLE_REACH_PT
+                && b.y0 >= bounds.y0 - TABLE_REACH_PT
+                && b.y1 <= bounds.y1 + TABLE_REACH_PT
+        })
+        .fold(bounds, |a, b| ParsedBounds {
+            x0: a.x0.min(b.x0),
+            y0: a.y0.min(b.y0),
+            x1: a.x1.max(b.x1),
+            y1: a.y1.max(b.y1),
+        });
+    let inside = parsed
+        .text_elements
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.page == page && chars(text) > 0)
+        .filter(|(_, text)| {
+            let b = normalized_bounds(text.bounds);
+            let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+            x > bounds.x0 && x < bounds.x1 && y > bounds.y0 && y < bounds.y1
+        })
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let horizontal = inside.iter().any(|&index| {
+        let text = &parsed.text_elements[index];
+        let b = normalized_bounds(text.bounds);
+        chars(text) >= HORIZONTAL_CHARS && b.x1 - b.x0 >= ASPECT * (b.y1 - b.y0)
+    });
+    // 罫線の無い範囲だけ（罫線で囲んだ公告や横書きの表の囲みを含む範囲はまとめない）。
+    let ruled = parsed.graphics.iter().any(|graphic| {
+        let b = normalized_bounds(graphic.bounds);
+        graphic.page == page
+            && b.x0 < bounds.x1 - 1.0
+            && b.x1 > bounds.x0 + 1.0
+            && b.y0 < bounds.y1 - 1.0
+            && b.y1 > bounds.y0 + 1.0
+    });
+    if horizontal || ruled {
+        return blocks;
+    }
+    vec![Block {
+        bounds,
+        members: inside,
+    }]
+}
+
+/// 縦書きの表とみなす、字の集まりの数の下限と、表の範囲に加える縦の字の列の距離（pt）。
+const MIN_TABLE_BLOCKS: usize = 4;
+const TABLE_REACH_PT: f32 = 60.0;
 
 /// 範囲の中の文字片を、範囲の外接矩形の中で回す（右の列を上の行に、列の上端を行の左端に）。
 /// ほかの縦の字の列の集まりの範囲に収まる集まりは、その集まりに入れる（字は一度だけ組み直す）。
@@ -444,6 +537,98 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+        }
+    }
+
+    /// 罫線の無い縦書きの表（欄ごとに字の集まりが細切れになるもの）は、表全体で回して、項目の
+    /// 列を一つの行にする（官報 0197 の登録の一覧）。隣の項目の字は別の行。
+    #[test]
+    fn a_ruleless_vertical_table_turns_each_entry_into_one_line() {
+        let mut texts = Vec::new();
+        // 4 項目（右から）、各項目に 4 つの欄の帯、各欄は 2 列。
+        for entry in 0..4 {
+            let x = 500.0 - 22.0 * entry as f32;
+            for (band, (y0, y1)) in [
+                (740.0, 780.0),
+                (680.0, 730.0),
+                (620.0, 670.0),
+                (560.0, 610.0),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                texts.push(text(&format!("項目{entry}欄{band}右"), x, y0, x + 8.0, y1));
+                texts.push(text(
+                    &format!("項目{entry}欄{band}左"),
+                    x - 10.0,
+                    y0,
+                    x - 2.0,
+                    y1,
+                ));
+            }
+        }
+        let mut parsed = document(texts);
+        let found = blocks(&parsed, 0);
+        assert!(found.len() >= MIN_TABLE_BLOCKS, "{}", found.len());
+        transpose(&mut parsed);
+        let centre = |body: &str| {
+            let text = parsed
+                .text_elements
+                .iter()
+                .find(|t| t.text == body)
+                .unwrap();
+            let b = normalized_bounds(text.bounds);
+            (b.y0 + b.y1) / 2.0
+        };
+        // 同じ項目の右の列は、欄が違っても同じ高さの行。
+        let first = centre("項目0欄0右");
+        for band in 1..4 {
+            assert!((centre(&format!("項目0欄{band}右")) - first).abs() < 1.0);
+        }
+        // 隣の項目は別の行。
+        assert!((centre("項目1欄0右") - first).abs() > 8.0);
+    }
+
+    #[test]
+    fn four_separate_vertical_notices_keep_their_own_bounds() {
+        for stacked in [false, true] {
+            let bounds_of_notice = |notice: usize| {
+                if stacked {
+                    (30.0, 90.0 + notice as f32 * 180.0)
+                } else {
+                    (30.0 + notice as f32 * 140.0, 500.0)
+                }
+            };
+            let title = text("横書きの題字", 40.0, 790.0, 400.0, 805.0);
+            let mut texts = vec![title];
+            for notice in 0..4 {
+                let (left, bottom) = bounds_of_notice(notice);
+                for column in 0..4 {
+                    let x = left + column as f32 * 14.0;
+                    texts.push(text(
+                        &format!("公告{notice}第{column}列本文"),
+                        x,
+                        bottom,
+                        x + 8.0,
+                        bottom + 100.0,
+                    ));
+                }
+            }
+            let mut parsed = document(texts);
+            assert_eq!(blocks(&parsed, 0).len(), 4);
+            transpose(&mut parsed);
+            for (notice, entries) in parsed.text_elements[1..].chunks_exact(4).enumerate() {
+                let (left, bottom) = bounds_of_notice(notice);
+                for entry in entries {
+                    let bounds = normalized_bounds(entry.bounds);
+                    assert!(bounds.x0 >= left && bounds.x1 <= left + 50.0, "{bounds:?}");
+                    assert!(
+                        bounds.y0 >= bottom && bounds.y1 <= bottom + 100.0,
+                        "{bounds:?}"
+                    );
+                }
+            }
+            assert_eq!(parsed.graphics.len(), 8);
         }
     }
 
