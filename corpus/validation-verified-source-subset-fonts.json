@@ -1,0 +1,188 @@
+{
+  "time_utc": "2026-11-27T13:50:22.481690+00:00",
+  "head": "e01db4a4ef3f2fa9dacfcf375daa6c3003f02d7c",
+  "Rust_files": 840,
+  "full_default": {
+    "passed": 2853,
+    "failed": 0,
+    "ignored": 42,
+    "groups": 181,
+    "log_sha256": "a32444847297556f77fef2f4c0b80ea5633af4a87c7e23d36193fe2adc265363",
+    "receipt_sha256": "ea645e6987d1e610321574dfa2797a2c8a1ad5183612bc179a1db112d9868ce2"
+  },
+  "all10_sequential_phases_closed_success": true,
+  "source_archive_sha256": "50633725a71e97dc6e6583c9081c274207d7ca2fb9626d8b0caa021a3bf6d5e4",
+  "native": {
+    "outcomes": 252,
+    "success": 222,
+    "rejected": 30,
+    "all252_RAW_or_errors_exact_reviewed640": true
+  },
+  "browsers": [
+    {
+      "engine": "chromium",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all_RAW_or_errors_exact_reviewed640": true,
+      "all130_inspections_exact640": true,
+      "receipt_sha256": "6a028875462a4a0926a1ed0bb9ac06307bb05441819517baf46a3fc31ffa65c0"
+    },
+    {
+      "engine": "webkit",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all_RAW_or_errors_exact_reviewed640": true,
+      "all130_inspections_exact640": true,
+      "receipt_sha256": "a1d8dc8692cbfbef34c2fb00344c6a90c1d248a6590beb8a7746e72e8ea1344a"
+    }
+  ],
+  "fixed_outcomes": 772,
+  "success": 666,
+  "rejected": 106,
+  "all772_statuses_exact_qualified510_parent": true,
+  "RAW_exact_qualified510": 768,
+  "changed_vs_qualified510": 4,
+  "all772_RAW_or_errors_exact_reviewed640": true,
+  "all_changed_output_pages_bound_by_RAW_identity": true,
+  "changed_native_bindings": [
+    {
+      "id": "BIPM-SI-prefixes",
+      "current_DOCX": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/qualified-native252-v2-actual-usage/BIPM-SI-prefixes-default.docx",
+      "DOCX_sha256": "4af3c9595c0a95455a9f72ec51c47dc68453d3138ea2856abc2cb8af554710fd",
+      "reviewed640_DOCX": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/qualified-native252-v1/BIPM-SI-prefixes-default.docx",
+      "all_individually_viewed_pages": [
+        {
+          "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-two-native-renders-v1/BIPM-SI-prefixes-candidate/render/page-1.png",
+          "sha256": "8988a72624f072b562759655d7e003283e00ca7b87c9ab2b11abae900fbdbe4a"
+        },
+        {
+          "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-two-native-renders-v1/BIPM-SI-prefixes-candidate/render/page-2.png",
+          "sha256": "6b4814c5b198f3eec44135c65c6a78f410a4f811d889cd59ffc6b9aab2a72322"
+        }
+      ],
+      "rendered_PDF": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-two-native-renders-v1/BIPM-SI-prefixes-candidate/render/BIPM-SI-prefixes-default.pdf",
+        "sha256": "1beb64f881e63e5ef43716a4ff1f6983a84190570018dadff34cb9e2a7cdb4cb"
+      },
+      "original_gold_audit": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-original-Kanpo52-and-BIPM7-audit-v2/receipt.json"
+    },
+    {
+      "id": "Kanpo-public-article-guide",
+      "current_DOCX": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/qualified-native252-v2-actual-usage/Kanpo-public-article-guide-default.docx",
+      "DOCX_sha256": "8a62b63de2c6afef4ceb8031dd251441afb67395eefc80ebc39ca4f762e0ef7e",
+      "reviewed640_DOCX": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/qualified-native252-v1/Kanpo-public-article-guide-default.docx",
+      "all_individually_viewed_pages": [
+        {
+          "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-two-native-renders-v1/Kanpo-public-article-guide-candidate/render/page-1.png",
+          "sha256": "d1a1cf3e42e78b8141ac5bd50f308ede16e02c2b0b693c9dba47012601c0ff37"
+        },
+        {
+          "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-two-native-renders-v1/Kanpo-public-article-guide-candidate/render/page-2.png",
+          "sha256": "863c469db35ca7b21ebac47adfe88690432a2bea782ddac16f65595fa5a00c2c"
+        }
+      ],
+      "rendered_PDF": {
+        "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-two-native-renders-v1/Kanpo-public-article-guide-candidate/render/Kanpo-public-article-guide-default.pdf",
+        "sha256": "5f94077ed9dcaf1d748e00da54ae532b9706cf74cbf78696963008acbb9d2c93"
+      },
+      "original_gold_audit": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/changed-original-Kanpo52-and-BIPM7-audit-v2/receipt.json"
+    }
+  ],
+  "BIPM_all3_native_Chromium_WebKit_DOCX_RAW_exact_one_reviewed_candidate": true,
+  "fonts": [
+    {
+      "id": "BIPM-SI-prefixes",
+      "DOCX_font": "RSAJDP+Calibri",
+      "PDF_font": "/RSAJDP+Calibri",
+      "bytes": 95725,
+      "sha256": "899d5fafbb5240c2aa2e9872451248d85a36d3f5760bc693a3b3f7c37068c24a",
+      "full_deobfuscated_font_program_RAW_exact_original": true
+    },
+    {
+      "id": "Kanpo-public-article-guide",
+      "DOCX_font": "CCDROE+MS-Mincho",
+      "PDF_font": "/CCDROE+MS-Mincho",
+      "bytes": 195113,
+      "sha256": "27ce26e9851c614c70eee1f2aebd6b279ba70928c3a7dec871aed9aca3272a13",
+      "full_deobfuscated_font_program_RAW_exact_original": true
+    },
+    {
+      "id": "Kanpo-public-article-guide",
+      "DOCX_font": "XLGYWO+MS-PGothic",
+      "PDF_font": "/XLGYWO+MS-PGothic",
+      "bytes": 218854,
+      "sha256": "1472f62a15e468c998e452336d9241bfe2c44a2f4a54b84b17f4780c6f3b71c3",
+      "full_deobfuscated_font_program_RAW_exact_original": true
+    }
+  ],
+  "W3C12_receipt_sha256": "f4e31b70f9724bd369ac4cc3f8dad0f1efcb195115281051edab86126947cf4d",
+  "W3C_complex_original_first": [
+    181,
+    193
+  ],
+  "W3C_complex_known": [
+    191,
+    193
+  ],
+  "W3C_simple_original_first": [
+    92,
+    125
+  ],
+  "W3C_simple_font_only_HELD": [
+    86,
+    125
+  ],
+  "W3C_simple_known": [
+    123,
+    125
+  ],
+  "original_golds_unchanged": true,
+  "original_Kanpo52_parent_and_candidate": [
+    40,
+    9,
+    3
+  ],
+  "original_BIPM7_parent_and_candidate": [
+    4,
+    3,
+    0
+  ],
+  "original_changed_gold_audit_sha256": "7633ef0233452ea2115da27972fb3a14ffc93fb79a48cf137b03ecdf914d36cb",
+  "BIPM641_glyph_records_expand_to646_codepoints_NOT_five_missing": true,
+  "Kanpo_new_fonts_only_ASCII_NOT_CJK_restoration": true,
+  "component_qualified": true,
+  "component_scope": "Untouched original sparse WinAnsi ASCII TrueType subsets after declared and actual glyph-coverage checks; fractional frame origin only for isolated fully verified single-page grid.",
+  "Microsoft_Word_verified": false,
+  "published": false,
+  "remote_PR85_parent_pending": true,
+  "whole_document_accepted": false,
+  "production_ready": false,
+  "remaining": [
+    "W3C simple header-row semantics absent and glyph baseline error5.56pt exceeds original0.5pt.",
+    "W3C complex original two coordinate criteria remain unmet.",
+    "BIPM source1page becomes2 and actual exponent relative baseline error1.256pt exceeds0.5pt; chart colors/borders/media placement remain unmet.",
+    "Kanpo source52:40 verified,9unmet,3unverified; four OOXML diagonals omitted by LibreOffice; original footer positions and typography remain unmet.",
+    "NTA original6of62 and long Japanese/math/pagination limitations retained."
+  ],
+  "qualification_manifest": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/qualification-manifest-as-of-e01db4a.json",
+    "sha256": "37878253cfb13065fd72f20c693fff7ec5eecfe44095f5a30c64db48133a2020",
+    "files": 4806,
+    "bytes": 866174568
+  },
+  "qualification_receipt": {
+    "path": "/Users/bokuweb/.codex/worktrees/pdf-source-subset-unicode-cmap/jade-pdf/corpus/wasm-runtime/source-subset-unicode-cmap-qualification/final-runtime-and-font-binding-v1/receipt.json",
+    "sha256": "ee3c818b701d71020b8d393980ac541893bd4dce57d9565d9aaed79897d63a4a"
+  },
+  "original_source_URL": "https://www.w3.org/WAI/WCAG21/working-examples/pdf-table-headers/table-example-repaired.pdf",
+  "original_source_sha256": "45defa986c7f576d1243928126ad7dddc5deb915490a4b42d31c963076cffbe6",
+  "original125_gold_sha256": "0f4e4f5a9a19b2245646960f2231c93d5aa9af529ea90e6ac1d43f6860ad9335",
+  "no_new_dependencies_public_API_or_CLI": true,
+  "no_source_font_program_bytes_modified": true,
+  "prior_HELD_and_failure_phases_preserved": true,
+  "original_manifest_count": 90,
+  "original_file_checks": 94063,
+  "unique_original_files_rehashed": 93285
+}

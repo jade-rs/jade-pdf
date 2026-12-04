@@ -32,6 +32,10 @@ pub(super) struct PreparedDocx {
     /// 途中の section の header に置いた図の関係 ID と中身（docx-rs は最終 section の header の
     /// 図だけを部品に登録するので、梱包のときに足す）。
     pub(super) header_media: Vec<(String, Vec<u8>)>,
+    /// 原本の保存量以内で生成した、本文専用の縦metrics face。未確認なら元fontを梱包する。
+    pub(super) source_fonts: Option<Vec<jade_pdf2docx_parser::ParsedEmbeddedFont>>,
+    /// 原本THと全セルを照合済みの、先頭見出し行。
+    pub(super) header_rows: Vec<crate::tagged_table_headers::Plan>,
 }
 
 impl PreparedDocx {
@@ -50,6 +54,8 @@ impl PreparedDocx {
             column_frames,
             vertical_tiers: Vec::new(),
             header_media: Vec::new(),
+            source_fonts: None,
+            header_rows: Vec::new(),
         }
     }
 
@@ -62,6 +68,21 @@ impl PreparedDocx {
     /// 途中の section の header の図を添える。
     pub(super) fn with_header_media(mut self, header_media: Vec<(String, Vec<u8>)>) -> Self {
         self.header_media = header_media;
+        self
+    }
+
+    /// 原本と区別した生成faceを、同じ本文とともに梱包へ渡す。
+    pub(super) fn with_source_fonts(
+        mut self,
+        fonts: Option<Vec<jade_pdf2docx_parser::ParsedEmbeddedFont>>,
+    ) -> Self {
+        self.source_fonts = fonts;
+        self
+    }
+
+    /// 通常の表と区別し、原本タグで確定した行だけを同じ本文と梱包する。
+    pub(super) fn with_header_rows(mut self, rows: Vec<crate::tagged_table_headers::Plan>) -> Self {
+        self.header_rows = rows;
         self
     }
 }

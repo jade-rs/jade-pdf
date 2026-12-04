@@ -102,6 +102,7 @@ mod source_widget_text;
 mod stream_index;
 mod structure;
 mod syntax;
+mod tagged_table_headers;
 #[cfg(test)]
 #[path = "pdfium_need_allocations.rs"]
 mod test_allocations;
@@ -136,7 +137,7 @@ pub use limits::ParseLimits;
 pub use model::{
     ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedFillElement,
     ParsedGraphicElement, ParsedImageElement, ParsedPage, ParsedSourceDiagonal,
-    ParsedTextBackground, ParsedTextElement, PdfVersion,
+    ParsedTableHeaderRow, ParsedTextBackground, ParsedTextElement, PdfVersion,
 };
 /// ToUnicode の無い Identity 符号化の CID フォントの字を移す私用面の先頭（U+F0000 + CID）。
 pub const RAW_CID_BASE: u32 = 0xF0000;

@@ -509,14 +509,18 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &page_viewports,
     );
     decode_budget.check()?;
+    let mut headers =
+        crate::tagged_table_headers::Headers::read(decode_budget, bytes, &tree_source);
     let mut pending = crate::source_character_spacing::Pending::default();
     pending.chart_grids = label_grids;
     let mut text_elements = extract_text_elements_with_paint_resources(
         decode_budget,
         &bytes,
         &tree_source,
+        &mut headers,
         &mut pending,
     );
+    let mut source_table_header_rows = headers.finish(decode_budget);
     decode_budget.check()?;
     let form_text = extract_form_text_elements(
         decode_budget,
@@ -560,7 +564,26 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     spacing.chart_vectors = chart_vectors;
     spacing.body_rules = body_rules;
     source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
+    for row in &mut source_table_header_rows {
+        for cell in &mut row.cells {
+            normalize_elements_to_page_viewports(
+                decode_budget,
+                &page_viewports,
+                &mut Vec::new(),
+                cell,
+                &mut Vec::new(),
+                Default::default(),
+            );
+        }
+    }
+    source_table_header_rows.retain(|row| row.cells.iter().all(|cell| !cell.is_empty()));
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
+    embedded_fonts::retain_actual_subset_coverage(
+        decode_budget,
+        &mut embedded_fonts,
+        &text_elements,
+    );
+    decode_budget.check()?;
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));
     if !outlines.is_empty() {
         let count = embedded_fonts.len().saturating_add(outlines.len());
@@ -590,6 +613,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         graphics,
         fills,
         source_diagonals,
+        source_table_header_rows,
         text_elements,
         image_elements,
         embedded_fonts,
@@ -1261,7 +1285,13 @@ fn extract_text_elements_from_pdf_bytes(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
 ) -> Vec<ParsedTextElement> {
-    extract_text_elements_with_paint_resources(decode_budget, bytes, bytes, &mut Default::default())
+    extract_text_elements_with_paint_resources(
+        decode_budget,
+        bytes,
+        bytes,
+        &mut Default::default(),
+        &mut Default::default(),
+    )
 }
 
 /// 文字本文と、検証済み展開metadataから得るpaintの根拠を分けて借用する。
@@ -1269,6 +1299,7 @@ fn extract_text_elements_with_paint_resources(
     decode_budget: &DecodeBudget,
     bytes: &[u8],
     resource_source: &[u8],
+    headers: &mut crate::tagged_table_headers::Headers,
     pending: &mut crate::source_character_spacing::Pending,
 ) -> Vec<ParsedTextElement> {
     let mut type3_rule_pages = Vec::new();
@@ -1329,6 +1360,7 @@ fn extract_text_elements_with_paint_resources(
         let page_font_cmaps = page_resources
             .map(|resources| &resources.cmaps as &dyn crate::metadata_map::Lookup<ToUnicodeCMap>)
             .unwrap_or(&font_cmaps);
+        let mut header_text = headers.page(decode_budget, page, stream);
         pending.offset = elements.len();
         let page_chart_grids = source_chart_vectors::label_grids_for_page(&chart_grids, page);
         let type3_fonts = type3_rule_pages
@@ -1389,6 +1421,7 @@ fn extract_text_elements_with_paint_resources(
                 }
                 _ => Default::default(),
             },
+            header_text.as_mut(),
         );
         if texts.iter().any(|t| t.source_background.is_some())
             && !page_background_group::supported(decode_budget, resource_source, page)
@@ -1586,6 +1619,7 @@ fn extract_form_text_elements(
                             .clipped(clips.get(prefix.len()))
                     })
                 },
+                None,
             );
             if crate::text_result_storage::append(budget, &mut elements, texts).is_none() {
                 elements.clear();
@@ -3049,7 +3083,7 @@ fn one_pixel_png_bytes() -> &'static [u8] {
     ]
 }
 
-/// content stream から座標付き text element を抽出する。
+/// 通常の文字抽出を保ち、確認済みの見出しページだけ描画のbyte位置も対応させる。
 #[allow(clippy::too_many_arguments)]
 fn extract_text_elements_from_content_stream(
     budget: &DecodeBudget,
@@ -3065,6 +3099,7 @@ fn extract_text_elements_from_content_stream(
     outlines: &dyn crate::metadata_map::Lookup<std::sync::Arc<type1_fonts::Routes>>,
     type3_fonts: Option<type3_rules::Page<'_>>,
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
+    header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
 ) -> Vec<ParsedTextElement> {
     let matrices = crate::form_content::text_matrices(budget, content, [1., 0., 0., 1., 0., 0.]);
     let clips = crate::content_clip::scan(budget, content, [1., 0., 0., 1., 0., 0.]);
@@ -3098,6 +3133,7 @@ fn extract_text_elements_from_content_stream(
                     .clipped(clips.get(prefix.len()))
             })
         },
+        header_text,
     )
 }
 
@@ -3121,6 +3157,7 @@ fn extract_text_elements_with_matrices<'clip>(
     alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
     overprint_frame: Option<[f32; 4]>,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
+    mut header_text: Option<&mut crate::tagged_table_headers::PageText<'_>>,
 ) -> Vec<ParsedTextElement> {
     let backgrounds = inherited_fonts
         .is_none()
@@ -3539,6 +3576,12 @@ fn extract_text_elements_with_matrices<'clip>(
                     .all(|ch| ch.is_whitespace() && !ch.is_control())))
             && let Some(bounds) = bounds
         {
+            if let Some(header) = header_text.as_deref_mut() {
+                header.record(budget, sequence, bounds, source_baseline, font_size, &text);
+                if budget.is_stopped() {
+                    return 0.;
+                }
+            }
             if is_footer && source_baseline.is_some() && !text.trim().is_empty() {
                 footer_bounds = Some(match footer_bounds {
                     Some(previous) => ParsedBounds {

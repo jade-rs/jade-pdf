@@ -274,6 +274,7 @@ mod tests {
     fn parsed() -> ParsedDocument {
         ParsedDocument {
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
             quality: Default::default(),
             path: "owned-style-identity.pdf".into(),
             byte_len: 1,
