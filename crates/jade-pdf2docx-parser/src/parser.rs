@@ -183,6 +183,9 @@ mod compressed_objects;
 #[path = "embedded_fonts.rs"]
 mod embedded_fonts;
 #[cfg(test)]
+#[path = "embedded_identity_cid_tests.rs"]
+mod embedded_identity_cid_tests;
+#[cfg(test)]
 #[path = "embedded_symbolic_mac_tests.rs"]
 mod embedded_symbolic_mac_tests;
 #[path = "font_descriptor_cmaps.rs"]

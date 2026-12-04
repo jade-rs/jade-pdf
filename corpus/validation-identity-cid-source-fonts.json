@@ -1,0 +1,154 @@
+{
+  "time_utc": "2026-11-29T13:15:35.968598+00:00",
+  "head": "8f23d9e85e8049ea2a9774c856f8bc1a25b3c88d",
+  "parent_qualified506": "5064e87be10b7febdc6dd4590fba6be87bfa3faf",
+  "parent_source201": "201f92f0ff9943d238eac3f8eb295e89d7204681",
+  "Rust_files": 880,
+  "full_default": {
+    "passed": 2967,
+    "failed": 0,
+    "ignored": 42,
+    "groups": 190,
+    "receipt_sha256": "a341acae951318c8eb7fd85c9c42046265a9e2ad38da5c3e1450fc9a810573e3",
+    "log_sha256": "46787ca73862fdba9f708e05a215b5f68f2b533dace48767491adce12c3652b0"
+  },
+  "CID_tests": 17,
+  "CID_property_tests": 6,
+  "property_cases_each": 32,
+  "same_name_descriptor_semantic_Red_then_Green": true,
+  "source_archive_sha256": "5f10affb0c3e51be070bef22110b8e8de47aa7b5a5a1af4c7116a58a9af21c8a",
+  "executed_source_history_sha256": "7f8be04aa1f05b5ce950308ac15e0892039ea1b31bec9bf51bf7b92ea001a233",
+  "executions": 33,
+  "source_archives": 15,
+  "all_features_all_targets_compilation_passed": true,
+  "format_and_fixture_hygiene_passed": true,
+  "sequential9_phase_receipt_sha256": "7c705d5284034d04070c09f8a543c38f4294515a699eb2012291144fdb220cbe",
+  "failed_feature_v2_ENOSPC_retained": true,
+  "failed_attempt_NOT_semantic_test_failure": true,
+  "native": {
+    "receipt_sha256": "75f6010732eb8823e0b694b9274df4bc305f9719ad48f79f09f37b2852dfab72",
+    "outcomes": 252,
+    "success": 222,
+    "rejected": 30,
+    "all_RAW_or_errors_exact_parent506": true
+  },
+  "browsers": [
+    {
+      "engine": "chromium",
+      "receipt_sha256": "4fa0f7cd9eebcb8cd406d9a09085202b761c6d716823d9861526dd5d49e041e8",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all_RAW_or_errors_exact_parent506": true,
+      "all130_inspections_exact_parent506": true
+    },
+    {
+      "engine": "webkit",
+      "receipt_sha256": "2ddc017204d70d47446e43225730a117a5336c360ac947db3544e2b07331f2a2",
+      "outcomes": 260,
+      "success": 222,
+      "rejected": 38,
+      "all_RAW_or_errors_exact_parent506": true,
+      "all130_inspections_exact_parent506": true
+    }
+  ],
+  "fixed_outcomes": 772,
+  "success_outputs": 666,
+  "expected_rejections": 106,
+  "all772_RAW_or_errors_exact_parent506": true,
+  "changed_outcomes_against506": 0,
+  "inherited_qualified506_receipt_sha256": "7ab381713b6814a29fc258a59b608548b1608bf18c324e68e7fb6a91419efc71",
+  "inherited_by_complete_RAW_identity": {
+    "six_original_font_program_proofs": {
+      "receipt_sha256": "b9a60a76e95119b29a9a0844e9da29c3fca5fcbb83909b92a5d0607b5f623240",
+      "fonts": 6,
+      "Unicode_CID_gid_mappings": 711,
+      "all_original_tables_preserved_except_head_checksum": true,
+      "only_cmap_added": true,
+      "all_gids_and_embedding_permissions_preserved": true
+    },
+    "source_font_nonwhite_glyph_records_in_native": {
+      "Statistics-Japan-CPI-2026-10": {
+        "NHJKGN+MS-PGothic": 26,
+        "NHJKIO+MS-Mincho": 892
+      },
+      "Statistics-Japan-Labour-Recent-Trends-2026-09": {
+        "LFBEGG+MS-Mincho": 163,
+        "LFKPBC+MS-Gothic": 7,
+        "LFLAIK+MS-PMincho": 102
+      },
+      "Kanpo-public-article-guide": {
+        "ITYWUS+MS-PGothic": 1591
+      }
+    },
+    "changed_render_review": {
+      "receipt_sha256": "fc3c4d09fd470d3ec466ff84c640ecfd8ec27757c77dce2ff717d17f05e4780d",
+      "all70_pages_bound_to27_individually_viewed_PNGs": true,
+      "Kanpo_RAW_exact_prior_reviewed_b3_pair": true,
+      "all_changed_editable_text_and_table_owners_exact_parent201": true
+    },
+    "relative_to_source201": {
+      "all772_status_exact": true,
+      "RAW_or_error_results_exact": 765,
+      "changed_outcomes": 7,
+      "changed_source_PDFs": 3,
+      "changed_candidate_DOCX_unique": 4
+    }
+  },
+  "W3C_known12": {
+    "receipt_sha256": "810d204ba6061429ccffec9beaef846230f3628ce98f3cfeacfb5ed8e8642a96",
+    "all_source201_RAW_bytes_preserved": true,
+    "known_original125_and193_reviews_inherited_by_RAW_identity": true,
+    "no_new_renderer_score_claimed": true
+  },
+  "original_golds": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-japanese-cpi-table-holdout/jade-pdf/corpus/wasm-runtime/japanese-cpi-table-holdout-qualification/official-source-before-any-product/original-source-gold-before-any-product.json",
+      "sha256": "bbbb44065fe0e7c40d1755c0e200e36ed01457b8a19c37638a0c5490570e67f4",
+      "original_criteria": 107,
+      "first_scores_NOT_relabelled": true
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-japanese-labour-trends-holdout/jade-pdf/corpus/wasm-runtime/japanese-labour-trends-holdout-qualification/original-source-before-first-conversion/original-source-gold-before-any-product.json",
+      "sha256": "2d3be17a60b9dc91a20acc863ec3d3cfc2439160b4175dc4d72bb7c70652fdd2",
+      "original_criteria": 57,
+      "first_scores_NOT_relabelled": true
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-page-viewport-text-baselines/jade-pdf/corpus/wasm-runtime/kanpo-public-article-guide-before-any-product-20261126/original-source-gold-before-any-product.json",
+      "sha256": "a8ab7ce04b409134d3a2bd61fb74a1aca974fd761cd9099c7f0ba3e9c39f5815",
+      "original_criteria": 52,
+      "first_scores_NOT_relabelled": true
+    }
+  ],
+  "original_CPI107_and_Labour57_NOT_rescored": true,
+  "known_whole_document_failures": [
+    "CPI12 source pages remain16, including a blank page",
+    "CPI plotted curves remain absent and250 source characters remain unrendered",
+    "CPI merged/misaligned table headers and row/column layout remain",
+    "Labour2 source pages remain3; vector graph absent and inherited right/bottom clipping remains",
+    "Kanpo4 diagonals, exact font-size classes and source anchors remain unmet"
+  ],
+  "verified_parent_manifests": [
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification/local772-manifest-as-of-5064e87-v1.json",
+      "sha256": "046fb19824ff6479d763c8a7879366e1c26d98663e2dbcc357efa8068ad61b42",
+      "files_rehashed": 2640
+    },
+    {
+      "path": "/Users/bokuweb/.codex/worktrees/pdf-source-fonts-tagged-headers-main131/jade-pdf/corpus/wasm-runtime/source-fonts-tagged-headers-main131-qualification/local772-manifest-as-of-201f92f-v1.json",
+      "sha256": "14bc8de5cedc819b6bead6417e1968cb96393eeccceb1f7fcf9306d0ecc4b65d",
+      "files_rehashed": 4885
+    }
+  ],
+  "working_tree_documentation_update_pending": true,
+  "local_component_validation_complete": true,
+  "remote_CID_PR_not_yet_published": true,
+  "remote_CI_pending": true,
+  "component_qualified": false,
+  "Microsoft_Word_verified": false,
+  "whole_document_accepted": false,
+  "production_ready": false,
+  "local_as_of_receipt_sha256": "e3f21ca60752c290bb5a7a524b9e88571f36e2eff67b63293d5ae2f8cb9d10bd",
+  "local_evidence_root": "/Users/bokuweb/.codex/worktrees/pdf-source-identity-cid-font-cmap/jade-pdf/corpus/wasm-runtime/source-identity-cid-font-cmap-qualification"
+}

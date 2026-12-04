@@ -5180,6 +5180,10 @@ fn docx_font_name_from_pdf_font_name(font_name: &str) -> String {
         .unwrap_or(font_name)
         .trim();
     let lower = stripped.to_ascii_lowercase();
+    // Word が解決できる MS 明朝のファミリー名を保持する。
+    if matches!(lower.as_str(), "ms-mincho" | "ms mincho" | "msmincho") {
+        return "MS Mincho".to_string();
+    }
     if pdf_font_name_is_mincho(&lower) {
         return "Hiragino Mincho ProN".to_string();
     }
@@ -9940,6 +9944,10 @@ mod tests {
         assert_eq!(
             docx_font_name_from_pdf_font_name("AAAAAC+YuMincho-Regular"),
             "Hiragino Mincho ProN"
+        );
+        assert_eq!(
+            docx_font_name_from_pdf_font_name("BCDFEE+MS-Mincho"),
+            "MS Mincho"
         );
         assert_eq!(docx_font_name_from_pdf_font_name("ArialMT"), "Arial");
         assert_eq!(docx_font_name_from_pdf_font_name("Helvetica-Bold"), "Arial");
