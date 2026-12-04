@@ -25,8 +25,10 @@ pub(super) fn needs_separator(
         && (left.font_size - right.font_size).abs() < 0.001
         && left_y.is_finite()
         && right_y.is_finite()
-        && (left_y - right_y).abs() <= size * 0.05
-        && gap >= size * 0.2
+        // 同じ基線で 0.2em 以上離れた数値か、基線が字の大きさの 1/4 以上ずれた（別の行の欄から
+        // 同じ行に集めた）同じ大きさの数値。基線のずれた数値は一つの値ではない。
+        && (((left_y - right_y).abs() <= size * 0.05 && gap >= size * 0.2)
+            || ((left_y - right_y).abs() >= size * 0.25 && gap >= 0.0))
         && !left.text.ends_with(char::is_whitespace)
         && !right.text.starts_with(char::is_whitespace)
         && super::text_row_segments::numeric_pair(last_word(&left.text), first_word(&right.text))
@@ -101,9 +103,19 @@ mod tests {
         left.baseline_y = None;
         right.baseline_y = None;
         assert!(needs_separator(&left, &right, 10.));
-        right.bounds.y0 += 5.;
-        right.bounds.y1 += 5.;
-        assert!(!needs_separator(&left, &right, 10.));
+        // 枠の重なる数値（字の間の空きの無いもの）には補わない。
+        assert!(!needs_separator(&left, &right, -1.));
+    }
+
+    /// 基線のずれた同じ大きさの数値は、近くても一つの値にしない（官報 0520 の「527」と、4pt 下の
+    /// 「11」）。重なった字には補わない。
+    #[test]
+    fn numbers_on_different_baselines_are_kept_apart() {
+        let left = field("527");
+        let mut right = field("11");
+        right.baseline_y = right.baseline_y.map(|y| y - 4.);
+        assert!(needs_separator(&left, &right, 2.));
+        assert!(!needs_separator(&left, &right, -1.));
     }
 
     /// 数値欄を並べた文字片どうしは、接する語が数値なら語間を保つ（官報 0788 の
