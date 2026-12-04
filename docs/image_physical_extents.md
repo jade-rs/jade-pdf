@@ -34,6 +34,14 @@ RGB PDF. A 125.25 × 173.5 pt image must produce 1,590,675 × 2,203,450 EMUs. A
 50 × 40 pt CTM regression now expects 635,000 × 508,000 EMUs directly, replacing
 its former 67 × 53 display-pixel expectation.
 
+## Page backgrounds
+
+Word conversion can anchor a page-sized image behind the text on a horizontal
+page when the PDF parser verifies that the image was drawn first. The
+Word-specific parser exposes that evidence through
+`ParsedImageElement::first_page_paint`. Callers constructing images from other
+sources can set the field to `false` when the source paint order is unknown.
+
 ## Reviewed USGS scan
 
 The previously registered five-page USGS conversion-factor scan has five

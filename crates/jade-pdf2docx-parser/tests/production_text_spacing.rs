@@ -147,7 +147,7 @@ fn table_rows_in_one_tj_keep_columns_apart_after_ditto_marks_and_amounts() {
 #[test]
 fn merged_draws_keep_their_start_positions() {
     let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
-    objects[4] = stream("BT /F 10 Tf 10 10 Td [(AB) -2000 (C)] TJ ET");
+    objects[4] = stream("BT /F 10 Tf 10 10 Td [(AB) -2000 (C) -2000 (AB)] TJ ET");
     objects[5] = stream("");
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 67 /Widths [1000 1000 1000] /ToUnicode 11 0 R >>".into());
     objects.push(stream(
@@ -162,10 +162,33 @@ fn merged_draws_keep_their_start_positions() {
     let [element] = parsed.text_elements.as_slice() else {
         panic!("{:?}", parsed.text_elements);
     };
-    assert_eq!(element.text, "科目金");
+    assert_eq!(element.text, "科目金科目");
     assert_eq!(
         spacing.draw_starts(element),
-        Some([(0, 10.0), (2, 50.0)].as_slice())
+        Some([(0, 10.0), (2, 50.0), (3, 80.0)].as_slice())
+    );
+}
+
+/// 合成した語間も、連続する描画の文字位置に含める。
+#[test]
+fn merged_draw_starts_include_inferred_word_spaces() {
+    let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+    objects[4] = stream("BT /F 10 Tf 10 10 Td [(Alpha) -600 (Beta) -600 (Gamma)] TJ ET");
+    objects[5] = stream("");
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into());
+    let (parsed, spacing) = jade_pdf2docx_parser::parse_pdf_bytes_for_word_with_spacing(
+        "draw-word-spaces.pdf",
+        &pdf(&objects),
+        &Default::default(),
+    )
+    .unwrap();
+    let [element] = parsed.text_elements.as_slice() else {
+        panic!("{:?}", parsed.text_elements);
+    };
+    assert_eq!(element.text, "Alpha Beta Gamma");
+    assert_eq!(
+        spacing.draw_starts(element),
+        Some([(0, 10.0), (6, 46.0), (11, 76.0)].as_slice())
     );
 }
 

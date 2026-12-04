@@ -1806,6 +1806,7 @@ fn extract_image_elements_for_layout(
                         y1: stream.height as f32,
                     },
                     floating: false,
+                    first_page_paint: false,
                     rotation_degrees: 0,
                     matrix: [1., 0., 0., 1., 0., 0.],
                     paint: image_draws::ImagePaint::default(),
@@ -2056,6 +2057,7 @@ impl ImageStreamEntry {
             width_px: display_width,
             height_px: display_height,
             floating,
+            first_page_paint: placement.first_page_paint && self.decoded && !self.stencil,
             rotation_degrees: if has_shear || placement.clip.is_some() {
                 0
             } else {
@@ -2264,6 +2266,8 @@ struct ImagePlacement {
     bounds: ParsedBounds,
     /// 回転または傾き CTM から floating 配置が必要か。
     floating: bool,
+    /// 全てのContentsを読み、他の描画より先に描いた正立画像だと確認できたか。
+    first_page_paint: bool,
     /// CTM から推定した時計回り回転角度。
     rotation_degrees: u16,
     /// PDF の画像描画 CTM。
@@ -2308,11 +2312,16 @@ fn extract_image_placements_from_pdf_bytes(
             else {
                 return Some(());
             };
-            paint.first_unclipped_draw = decode_budget.omit_white_page_images
-                && paint.first_unclipped_draw
+            let first_page_paint = paint.first_unclipped_draw
+                && decode_budget.has_page_tree()
                 && paint.opacity == Some(1.0)
-                && white_page_image::covers_media_box(decode_budget, page, matrix)
+                && matrix[0] > 0.0
+                && matrix[1] == 0.0
+                && matrix[2] == 0.0
+                && matrix[3] > 0.0
                 && white_page_image::has_all_contents(page, &references, &contents);
+            paint.first_unclipped_draw =
+                first_page_paint && white_page_image::covers_media_box(decode_budget, page, matrix);
             crate::metadata_workspace::try_push(
                 decode_budget,
                 &mut placements,
@@ -2323,6 +2332,7 @@ fn extract_image_placements_from_pdf_bytes(
                     object_number: *object_number,
                     bounds: bounds_from_unit_square_matrix(matrix),
                     floating: matrix_has_rotation_or_skew(matrix),
+                    first_page_paint,
                     rotation_degrees: rotation_degrees_from_matrix(matrix),
                     matrix,
                 },
@@ -3135,6 +3145,8 @@ fn extract_text_elements_with_matrices<'clip>(
     let mut elements = Vec::<ParsedTextElement>::new();
     let mut last_sequence = None;
     let mut last_draw = None;
+    // 同じ要素へ追記するとき、最後に数えたbyte位置とUnicode文字数を再利用する。
+    let mut merged_draw_offset = (0usize, 0usize);
     let mut last_overprint = None::<crate::text_overprint::Draw>;
     let mut opaque_stream = None;
     let mut last_derived = false;
@@ -3613,11 +3625,12 @@ fn extract_text_elements_with_matrices<'clip>(
             .then(|| text.chars().count())
             .filter(|count| *count >= 2);
             // 最後の字の幅（字送りの向きの長さ。半角は半em、全角は1em）。
-            let last_glyph = text
-                .chars()
-                .last()
-                .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
-                * font_size;
+            let last_glyph = spaced_chars.map_or(0., |_| {
+                text.chars()
+                    .next_back()
+                    .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
+                    * font_size
+            });
             let mut draw_base: u32 = 0;
             if merge && let Some(previous) = elements.last_mut() {
                 if separator
@@ -3627,16 +3640,20 @@ fn extract_text_elements_with_matrices<'clip>(
                 }
                 // つないだ描画の始まり（列をまたいで一つのTJに組んだ表の行を、罫線で分けるため）。
                 if budget.capture_character_spacing
-                    && let Ok(offset) = u32::try_from(previous.text.chars().count())
                     && let Some(index) =
                         last_element.and_then(|last| pending.offset.checked_add(last))
                 {
-                    let _ = crate::metadata_workspace::try_push(
-                        budget,
-                        &mut pending.draws,
-                        (index, offset, bounds),
-                    );
-                    draw_base = offset;
+                    let (bytes, chars) = merged_draw_offset;
+                    let offset = chars + previous.text[bytes..].chars().count();
+                    merged_draw_offset = (previous.text.len(), offset);
+                    if let Ok(offset) = u32::try_from(offset) {
+                        let _ = crate::metadata_workspace::try_push(
+                            budget,
+                            &mut pending.draws,
+                            (index, offset, bounds),
+                        );
+                        draw_base = offset;
+                    }
                 }
                 if crate::text_result_storage::extend(budget, &mut previous.text, &text).is_none() {
                     return 0.;
@@ -3646,6 +3663,7 @@ fn extract_text_elements_with_matrices<'clip>(
                 previous.bounds.x1 = previous.bounds.x1.max(bounds.x1);
                 previous.bounds.y1 = previous.bounds.y1.max(bounds.y1);
             } else {
+                merged_draw_offset = (0, 0);
                 let Some(font_name) = crate::text_result_storage::copy(budget, font_name) else {
                     return 0.;
                 };

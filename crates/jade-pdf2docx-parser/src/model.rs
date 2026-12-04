@@ -146,6 +146,8 @@ pub struct ParsedImageElement {
     pub height_px: u32,
     /// DOCX で floating picture として配置するか。
     pub floating: bool,
+    /// Word用解析で、用紙上の他の描画より前の画像だと確認できたか。
+    pub first_page_paint: bool,
     /// CTM由来の回転角度。検証済みpageとの厳密な相殺を確認した場合は0。
     pub rotation_degrees: u16,
 }

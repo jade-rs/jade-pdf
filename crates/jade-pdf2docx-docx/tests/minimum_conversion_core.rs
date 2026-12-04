@@ -4347,6 +4347,7 @@ fn text_element_on_page(page: usize, x: f32, y: f32, value: &str) -> ParsedTextE
 fn image_element_on_page(page: usize) -> ParsedImageElement {
     ParsedImageElement {
         page,
+        first_page_paint: false,
         bounds: ParsedBounds {
             x0: 0.0,
             y0: 0.0,

@@ -162,3 +162,18 @@ fn a_page_background_goes_behind_the_body() {
     );
     assert!(actual.contains("Visible body"));
 }
+
+/// 本文の後に描かれた画像は、紙面全体を覆っていても本文の背面へ移さない。
+#[test]
+fn a_page_sized_later_image_does_not_move_behind_the_body() {
+    let actual = convert(&source(
+        &format!("{BODY} {PAGE_IMAGE}"),
+        &[0, 255, 255, 255, 255, 255],
+    ));
+    assert!(actual.contains("<w:drawing>"), "the foreground is kept");
+    assert!(
+        actual.contains("<wp:inline"),
+        "the original inline fallback is used"
+    );
+    assert!(!actual.contains("behindDoc=\"1\""), "{actual}");
+}
