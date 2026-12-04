@@ -101,6 +101,7 @@ mod tests {
                     order_index: 0,
                     top_y: table.bounds.y1,
                     table,
+                    band_rank: (false, 0),
                 })
                 .collect();
             let calls = std::cell::Cell::new(0);

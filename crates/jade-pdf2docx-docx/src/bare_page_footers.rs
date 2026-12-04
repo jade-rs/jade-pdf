@@ -215,6 +215,7 @@ mod tests {
             image_elements: Vec::new(),
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
+            fills: Vec::new(),
         };
         let mut pages = Vec::new();
         for page in 0..4 {

@@ -94,6 +94,112 @@ fn cjk_tracking_keeps_original_word_boundaries() {
     assert_eq!(parsed.text_elements[0].bounds.x1, 36.);
 }
 
+/// 字間（Tc）を 1em 以上空けた漢字の描画（列ごとに字間を空けた見出しを一つの TJ に並べたもの）
+/// は描画ごとに分け（区分の番号のローマ数字の後ろでは分けない）、字間の狭い描画は従来どおりつなぐ。
+#[test]
+fn widely_tracked_cjk_draws_keep_their_own_bounds() {
+    let parse = |spacing: u32| {
+        let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+        objects[4] = stream(&format!(
+            "BT /F 10 Tf {spacing} Tc 10 10 Td [(AB) (C) (D) (E)] TJ ET"
+        ));
+        objects[5] = stream("");
+        objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 69 /Widths [1000 1000 1000 1000 1000] /ToUnicode 11 0 R >>".into());
+        objects.push(stream(
+            "5 beginbfchar\n<41> <79D1>\n<42> <76EE>\n<43> <91D1>\n<44> <2161>\n<45> <8CC7>\nendbfchar",
+        ));
+        parse_pdf_bytes("cjk-wide-tracking.pdf", &pdf(&objects)).unwrap()
+    };
+    let wide = parse(30);
+    let texts = wide
+        .text_elements
+        .iter()
+        .map(|element| element.text.as_str())
+        .collect::<Vec<_>>();
+    // 区分の番号のローマ数字の前では分け、番号と名前の間では分けない。
+    assert_eq!(texts, ["科目", "金", "Ⅱ資"]);
+    assert_eq!(wide.text_elements[1].bounds.x0, 90.);
+    let narrow = parse(2);
+    assert_eq!(narrow.text_elements[0].text, "科目金Ⅱ資");
+}
+
+/// 一つのTJに組んだ表の行で、同上の「〃」の後ろと、金額の「円」の後ろの数字は、3em 以上
+/// 空いていれば別の描画として保つ（つなぐと列の境界で分けられない）。
+#[test]
+fn table_rows_in_one_tj_keep_columns_apart_after_ditto_marks_and_amounts() {
+    let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+    objects[4] = stream("BT /F 10 Tf 10 10 Td [(A) -4000 (B) -4000 (C) -4000 (D)] TJ ET");
+    objects[5] = stream("");
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 68 /Widths [1000 1000 1000 500] /ToUnicode 11 0 R >>".into());
+    objects.push(stream(
+        "4 beginbfchar\n<41> <3003>\n<42> <682A>\n<43> <5186>\n<44> <0031>\nendbfchar",
+    ));
+    let parsed = parse_pdf_bytes("ditto-columns.pdf", &pdf(&objects)).unwrap();
+    let texts = parsed
+        .text_elements
+        .iter()
+        .map(|element| element.text.trim())
+        .collect::<Vec<_>>();
+    assert_eq!(texts, ["〃", "株円", "1"]);
+}
+
+/// 一つの要素へつないだ描画ごとの始まり（字の位置と表示座標の左端）を、要素と照合して返す。
+#[test]
+fn merged_draws_keep_their_start_positions() {
+    let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+    objects[4] = stream("BT /F 10 Tf 10 10 Td [(AB) -2000 (C)] TJ ET");
+    objects[5] = stream("");
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 67 /Widths [1000 1000 1000] /ToUnicode 11 0 R >>".into());
+    objects.push(stream(
+        "3 beginbfchar\n<41> <79D1>\n<42> <76EE>\n<43> <91D1>\nendbfchar",
+    ));
+    let (parsed, spacing) = jade_pdf2docx_parser::parse_pdf_bytes_for_word_with_spacing(
+        "draw-starts.pdf",
+        &pdf(&objects),
+        &Default::default(),
+    )
+    .unwrap();
+    let [element] = parsed.text_elements.as_slice() else {
+        panic!("{:?}", parsed.text_elements);
+    };
+    assert_eq!(element.text, "科目金");
+    assert_eq!(
+        spacing.draw_starts(element),
+        Some([(0, 10.0), (2, 50.0)].as_slice())
+    );
+}
+
+/// 字間を 1em 以上空けた描画は、字ごとの始まりも記録する（字ごとに別の欄へ置いた数字）。
+#[test]
+fn widely_spaced_draws_record_each_character_start() {
+    let mut objects = pages("/MediaBox [0 0 500 500] /Resources << /Font << /F 10 0 R >> >>");
+    objects[4] = stream("BT /F 10 Tf 50 Tc 10 10 Td (ABC) Tj ET");
+    objects[5] = stream("");
+    objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Custom /FirstChar 65 /LastChar 67 /Widths [500 500 500] /ToUnicode 11 0 R >>".into());
+    objects.push(stream(
+        "3 beginbfchar\n<41> <0039>\n<42> <0030>\n<43> <0030>\nendbfchar",
+    ));
+    let (parsed, spacing) = jade_pdf2docx_parser::parse_pdf_bytes_for_word_with_spacing(
+        "spaced-digits.pdf",
+        &pdf(&objects),
+        &Default::default(),
+    )
+    .unwrap();
+    let [element] = parsed.text_elements.as_slice() else {
+        panic!("{:?}", parsed.text_elements);
+    };
+    assert_eq!(element.text, "900");
+    let starts = spacing.draw_starts(element).unwrap();
+    assert_eq!(
+        starts.iter().map(|(offset, _)| *offset).collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert!(
+        starts.windows(2).all(|pair| pair[1].1 - pair[0].1 > 40.0),
+        "{starts:?}"
+    );
+}
+
 /// 別のTj命令の隣接描画は従来どおり結合し、TJ配列内の推論を適用しない。
 #[test]
 fn separate_show_operators_do_not_gain_inferred_tj_spaces() {

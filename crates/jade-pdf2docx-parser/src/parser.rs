@@ -20,8 +20,8 @@ use crate::{
     image_filter::ImageFilter,
     limits::{ParseLimits, check_limit},
     model::{
-        ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
-        ParsedImageElement, ParsedPage, ParsedTextElement, PdfVersion,
+        ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedFillElement,
+        ParsedGraphicElement, ParsedImageElement, ParsedPage, ParsedTextElement, PdfVersion,
     },
     object_bytes::ObjectBytes,
     text::{
@@ -501,6 +501,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
             body_rules,
             label_grids,
         },
+        mut fills,
     ) = extract_graphics_and_diagonals_with_resources(
         decode_budget,
         &bytes,
@@ -549,6 +550,8 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &mut quality,
     );
     decode_budget.check()?;
+    fills
+        .retain_mut(|fill| normalize_bounds_for_page(fill.page, &mut fill.bounds, &page_viewports));
     let mut spacing = normalize_elements_to_page_viewports(
         decode_budget,
         &page_viewports,
@@ -608,6 +611,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         page_count,
         pages,
         graphics,
+        fills,
         source_diagonals,
         source_table_header_rows,
         text_elements,
@@ -780,6 +784,10 @@ fn parse_page_viewports(decode_budget: &DecodeBudget, bytes: &[u8]) -> Vec<Parse
 }
 
 #[cfg(test)]
+#[path = "blank_png_tests.rs"]
+mod blank_png_tests;
+
+#[cfg(test)]
 #[path = "legacy_page_geometry_tests.rs"]
 mod legacy_page_geometry_tests;
 
@@ -856,9 +864,21 @@ fn normalize_elements_to_page_viewports(
                 .then_with(|| a.origin[0].total_cmp(&b.origin[0]))
         });
     }
-    let normalize = |text: &mut ParsedTextElement| {
-        viewport_for_page(viewports, text.page)
-            .is_none_or(|viewport| normalize_text_for_viewport(text, viewport))
+    // つないだ描画の矩形も要素と同じく表示座標へ移す（要素番号は正規化前のまま）。
+    let mut draws = pending.draws;
+    draws.retain_mut(|(index, _, bounds)| {
+        text_elements
+            .get(*index)
+            .is_some_and(|text| normalize_bounds_for_page(text.page, bounds, viewports))
+    });
+    let mut kept = Vec::new();
+    let mut normalize = |text: &mut ParsedTextElement| {
+        let retained = viewport_for_page(viewports, text.page)
+            .is_none_or(|viewport| normalize_text_for_viewport(text, viewport));
+        if !draws.is_empty() {
+            kept.push(retained);
+        }
+        retained
     };
     if pending.entries.is_empty() && pending.chart_breaks.is_empty() {
         text_elements.retain_mut(normalize);
@@ -884,6 +904,40 @@ fn normalize_elements_to_page_viewports(
             retained
         });
         spacing.keep_unique(budget, text_elements);
+    }
+    if !draws.is_empty() && kept.len() >= draws.iter().map(|(i, _, _)| i + 1).max().unwrap_or(0) {
+        // 正規化前の要素番号から、残った要素の番号へ。
+        let mut renumber = Vec::with_capacity(kept.len());
+        let mut next = 0usize;
+        for retained in &kept {
+            renumber.push(retained.then_some(next));
+            next += usize::from(*retained);
+        }
+        let mut position = 0;
+        while position < draws.len() {
+            let index = draws[position].0;
+            let end = position
+                + draws[position..]
+                    .iter()
+                    .take_while(|d| d.0 == index)
+                    .count();
+            if let Some(Some(element)) = renumber.get(index).copied()
+                && let Some(text) = text_elements.get(element)
+            {
+                let mut starts = Vec::with_capacity(end - position + 1);
+                starts.push((0, text.bounds.x0));
+                starts.extend(
+                    draws[position..end]
+                        .iter()
+                        .map(|(_, offset, bounds)| (*offset, bounds.x0.min(bounds.x1))),
+                );
+                if spacing.push_draw_starts(budget, text, starts).is_none() {
+                    break;
+                }
+            }
+            position = end;
+        }
+        spacing.sort_draw_starts();
     }
     image_elements
         .retain_mut(|image| normalize_bounds_for_page(image.page, &mut image.bounds, viewports));
@@ -1107,28 +1161,30 @@ fn extract_graphics_and_diagonals_with_resources(
     Vec<ParsedGraphicElement>,
     Vec<crate::ParsedSourceDiagonal>,
     source_chart_vectors::Collection,
+    Vec<ParsedFillElement>,
 ) {
     let stroke_definition = std::cell::OnceCell::new();
     let rule_objects = std::cell::OnceCell::new();
     let rule_resources = std::cell::OnceCell::new();
     let mut rule_resolver = None;
     let mut segments = Vec::new();
+    let mut fills = Vec::new();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
-            return (Vec::new(), Vec::new(), Default::default());
+            return (Vec::new(), Vec::new(), Default::default(), Vec::new());
         }
         extract_flate_streams(decode_budget, bytes)
     } else {
         streams
     };
     if stroked_rectangles::append(decode_budget, bytes, &streams, &mut segments).is_none() {
-        return (Vec::new(), Vec::new(), Default::default());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let mut diagonals = Vec::new();
     if source_diagonals::append(decode_budget, resource_source, &streams, &mut diagonals).is_none()
     {
-        return (Vec::new(), Vec::new(), Default::default());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let mut proof_page = None;
     let mut proof = None;
@@ -1152,6 +1208,7 @@ fn extract_graphics_and_diagonals_with_resources(
             *page,
             stream,
             &mut segments,
+            &mut fills,
             &mut confirmed_white,
             || {
                 *stroke_definition
@@ -1196,15 +1253,15 @@ fn extract_graphics_and_diagonals_with_resources(
         )
         .is_none()
         {
-            return (Vec::new(), Vec::new(), Default::default());
+            return (Vec::new(), Vec::new(), Default::default(), Vec::new());
         }
         offset = match offset.checked_add(stream.len()) {
             Some(offset) => offset,
-            None => return (Vec::new(), Vec::new(), Default::default()),
+            None => return (Vec::new(), Vec::new(), Default::default(), Vec::new()),
         };
     }
     if decode_budget.is_stopped() {
-        return (Vec::new(), Vec::new(), Default::default());
+        return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let graphics = merge_axis_aligned_segments(segments);
     let vectors = if decode_budget.capture_character_spacing {
@@ -1219,7 +1276,7 @@ fn extract_graphics_and_diagonals_with_resources(
     } else {
         Default::default()
     };
-    (graphics, diagonals, vectors)
+    (graphics, diagonals, vectors, fills)
 }
 
 /// PDFの座標付き本文を抽出し、空のページFont対応も全体fallbackより優先する。
@@ -2050,6 +2107,22 @@ fn pdf_points_to_display_px(points: f32) -> Option<u32> {
         return None;
     }
     Some((points * 96.0 / 72.0).round() as u32)
+}
+
+/// parser が出力した PNG が、白（または完全透明）だけで塗られた画像か判定する。
+///
+/// 解読できない PNG や上限を超える画像は `false`（内容あり）として扱う。
+pub fn png_is_blank_white(png: &[u8]) -> bool {
+    let budget = DecodeBudget::new(&ParseLimits::default());
+    let Some(image) = decode_filter0_png_to_rgba(&budget, png) else {
+        return false;
+    };
+    image.width > 0
+        && image.height > 0
+        && image
+            .rgba
+            .chunks_exact(4)
+            .all(|pixel| pixel[3] == 0 || pixel[..3].iter().all(|channel| *channel >= 250))
 }
 
 /// RGBA8 の PNG pixel buffer。
@@ -3364,10 +3437,62 @@ fn extract_text_elements_with_matrices<'clip>(
                         })
                 })
             });
+        // 字間（Tc）を 1em 以上空けた漢字・かなの描画（罫線の列ごとに字間を空けて組んだ見出し「科　目」
+        // 「金　額」を一つの TJ に並べたもの）は、描画ごとの矩形を保つ。字の位置は描画の中でしか
+        // 分からないため、つなぐと列の境界で分けられない。
+        // 数字（字間を空けた合計の金額）は分けない。区分の番号のローマ数字（「Ⅱ資本剰余金」）の
+        // 前では分け、後ろ（番号と区分の名前の間）では分けない。
+        let cjk = |ch: char| {
+            matches!(
+                ch as u32,
+                0x3041..=0x30FA
+                    | 0x3400..=0x4DBF
+                    | 0x4E00..=0x9FFF
+                    | 0xF900..=0xFAFF
+                    | 0xFF08
+                    | 0xFF09
+            )
+        };
+        let separate_spaced_draw = state.size.abs() > 0.
+            && state.character_spacing.abs() >= state.size.abs()
+            && text
+                .trim_start()
+                .chars()
+                .next()
+                .is_some_and(|ch| cjk(ch) || matches!(ch as u32, 0x2160..=0x217F))
+            && elements
+                .last()
+                .is_some_and(|previous| previous.text.trim_end().chars().last().is_some_and(cjk));
+        // 同じTJの中で 3em 以上空けて金額・回号の後ろに数字が続く描画、同上の「〃」に続く描画
+        // （一つのTJに組んだ表の行の「〃　第144回　791,710,000円　790,574,542円」）は、描画ごとの
+        // 矩形を保つ。つなぐと字の
+        // 位置が分からず、列の境界で分けられない。
+        let separate_amount_column = measured
+            && last_measured
+            && state.size.abs() > 0.
+            && elements.last().is_some_and(|previous| {
+                let previous = previous.text.trim_end();
+                // 同上の「〃」の欄の後ろの字も、別の欄の字。
+                previous.ends_with('〃') && !text.trim().is_empty()
+                    || previous.ends_with(['円', '回', '号'])
+                        && text
+                            .trim_start()
+                            .starts_with(|ch: char| ch.is_ascii_digit())
+            })
+            && page_matrix.is_some_and(|current| {
+                last_draw.is_some_and(|(last_begin, matrix, width)| {
+                    last_begin == begin
+                        && last_sequence == Some(sequence)
+                        && crate::text_draws::gap(matrix, width, current)
+                            .is_some_and(|gap| gap >= state.size.abs() * 3.)
+                })
+            });
         let merge = !positioned
             && !last_positioned
             && last_footer == is_footer
             && !separate_numeric_position
+            && !separate_amount_column
+            && !separate_spaced_draw
             && (last_sequence == Some(sequence) || adjacent)
             && elements.last().is_some_and(|previous| {
                 previous.font_size == font_size
@@ -3522,11 +3647,39 @@ fn extract_text_elements_with_matrices<'clip>(
                     }
                 }
             }
+            let last_element = elements.len().checked_sub(1);
+            // 字間を 1em 以上空けた描画（字ごとに別の欄へ置いた数字「9　0　0」など）は、字ごとの
+            // 始まりも記録する（描画の矩形を字送りの向きに字数で等分する）。
+            let spaced_chars = (budget.capture_character_spacing
+                && state.size.abs() > 0.
+                && state.character_spacing.abs() >= state.size.abs())
+            .then(|| text.chars().count())
+            .filter(|count| *count >= 2);
+            // 最後の字の幅（字送りの向きの長さ。半角は半em、全角は1em）。
+            let last_glyph = text
+                .chars()
+                .last()
+                .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
+                * font_size;
+            let mut draw_base: u32 = 0;
             if merge && let Some(previous) = elements.last_mut() {
                 if separator
                     && crate::text_result_storage::extend(budget, &mut previous.text, " ").is_none()
                 {
                     return 0.;
+                }
+                // つないだ描画の始まり（列をまたいで一つのTJに組んだ表の行を、罫線で分けるため）。
+                if budget.capture_character_spacing
+                    && let Ok(offset) = u32::try_from(previous.text.chars().count())
+                    && let Some(index) =
+                        last_element.and_then(|last| pending.offset.checked_add(last))
+                {
+                    let _ = crate::metadata_workspace::try_push(
+                        budget,
+                        &mut pending.draws,
+                        (index, offset, bounds),
+                    );
+                    draw_base = offset;
                 }
                 if crate::text_result_storage::extend(budget, &mut previous.text, &text).is_none() {
                     return 0.;
@@ -3563,6 +3716,45 @@ fn extract_text_elements_with_matrices<'clip>(
                 .is_none()
                 {
                     return 0.;
+                }
+            }
+            if let Some(count) = spaced_chars
+                && let Some(index) = elements
+                    .len()
+                    .checked_sub(1)
+                    .and_then(|last| pending.offset.checked_add(last))
+            {
+                let [a, b, ..] = page_matrix.unwrap_or([1., 0., 0., 1., 0., 0.]);
+                for char_index in 1..count {
+                    // 字送り（最後の字の幅を除いた長さを、字の間の数で等分する）。
+                    let along = |low: f32, high: f32, forward: bool| {
+                        let pitch = ((high - low) - last_glyph).max(0.) / (count - 1) as f32;
+                        let start = pitch * char_index as f32;
+                        if forward {
+                            (low + start, (low + start + pitch).min(high))
+                        } else {
+                            ((high - start - pitch).max(low), high - start)
+                        }
+                    };
+                    let part = if a.abs() >= b.abs() {
+                        let (x0, x1) = along(bounds.x0, bounds.x1, a > 0.);
+                        crate::ParsedBounds { x0, x1, ..bounds }
+                    } else {
+                        let (y0, y1) = along(bounds.y0, bounds.y1, b > 0.);
+                        crate::ParsedBounds { y0, y1, ..bounds }
+                    };
+                    let Ok(offset) = u32::try_from(char_index) else {
+                        break;
+                    };
+                    if crate::metadata_workspace::try_push(
+                        budget,
+                        &mut pending.draws,
+                        (index, draw_base + offset, part),
+                    )
+                    .is_none()
+                    {
+                        break;
+                    }
                 }
             }
             if chart_break
