@@ -1,5 +1,5 @@
 //! 横幅を縮めた別々の数値欄を、本文runの結合で一つの値へ変えない。
-use jade_pdf2docx_parser::ParsedTextElement;
+use jade_pdf2docx_parser::{ParsedGraphicElement, ParsedTextElement};
 
 /// 同じsizeと正立baseline（どちらにも無ければ字の枠の下端）を持つ数値欄に、解析側と同じ
 /// 0.2em以上の語間を保持する。
@@ -31,12 +31,47 @@ pub(super) fn needs_separator(
             || ((left_y - right_y).abs() >= size * 0.25 && gap >= 0.0))
         && !left.text.ends_with(char::is_whitespace)
         && !right.text.starts_with(char::is_whitespace)
-        && super::text_row_segments::numeric_pair(last_word(&left.text), first_word(&right.text))
+        && super::text_row_segments::numeric_pair(
+            without_minus_marks(last_word(&left.text)),
+            without_minus_marks(first_word(&right.text)),
+        )
 }
+
+/// 二つの数値の間を縦罫線が通る（表の隣の欄の数値）か。字の高さの中ほどを通る罫線だけ。
+pub(super) fn split_by_rule(
+    left: &ParsedTextElement,
+    right: &ParsedTextElement,
+    graphics: &[ParsedGraphicElement],
+) -> bool {
+    let (l, r) = (
+        super::normalized_bounds(left.bounds),
+        super::normalized_bounds(right.bounds),
+    );
+    let middle = (l.y0 + l.y1 + r.y0 + r.y1) / 4.0;
+    super::text_row_segments::numeric_pair(
+        without_minus_marks(last_word(&left.text)),
+        without_minus_marks(first_word(&right.text)),
+    ) && graphics.iter().any(|graphic| {
+        let rule = super::normalized_bounds(graphic.bounds);
+        (rule.x1 - rule.x0) <= 1.0
+            && rule.x0 >= l.x1 - RULE_REACH_PT
+            && rule.x0 <= r.x0 + RULE_REACH_PT
+            && rule.y0 < middle
+            && rule.y1 > middle
+    })
+}
+
+/// 数値の端から縦罫線までとみなす距離（pt）。
+const RULE_REACH_PT: f32 = 1.0;
 
 /// 文字片の最後の語（空白で区切った末尾。数値欄を並べた文字片の、隣に接する数値）。
 fn last_word(text: &str) -> &str {
     text.rsplit(char::is_whitespace).next().unwrap_or(text)
+}
+
+/// 金額の前後に付く減の印（△・▲・全角の負号）を除いた語。
+fn without_minus_marks(word: &str) -> &str {
+    word.trim_matches(['△', '▲', '－'])
 }
 
 /// 文字片の最初の語。
@@ -116,6 +151,58 @@ mod tests {
         right.baseline_y = right.baseline_y.map(|y| y - 4.);
         assert!(needs_separator(&left, &right, 2.));
         assert!(!needs_separator(&left, &right, -1.));
+    }
+
+    /// 表の欄を区切る縦罫線が間を通る数値は、近くても一つの値にしない（官報 0322 の
+    /// 「3,016,865」と、1.5pt 右の「350,955,645」）。
+    #[test]
+    fn numbers_split_by_a_column_rule_stay_apart() {
+        let mut left = field("3,016,865");
+        left.bounds = jade_pdf2docx_parser::ParsedBounds {
+            x0: 381.,
+            y0: 276.,
+            x1: 412.5,
+            y1: 284.,
+        };
+        let mut right = field("350,955,645");
+        right.bounds = jade_pdf2docx_parser::ParsedBounds {
+            x0: 414.,
+            y0: 276.,
+            x1: 454.5,
+            y1: 284.,
+        };
+        let rule = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: jade_pdf2docx_parser::ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        assert!(split_by_rule(&left, &right, &[rule(412.5, 200., 300.)]));
+        // 行の高さにかからない罫線や、離れた罫線は数えない。
+        assert!(!split_by_rule(&left, &right, &[rule(412.5, 290., 300.)]));
+        assert!(!split_by_rule(&left, &right, &[rule(430., 200., 300.)]));
+    }
+
+    /// 減の印の付いた金額も、接する数値とのあいだの語間を保つ（官報 0788 の
+    /// 「…96,215,365,975」と「110,469,009,455△」）。
+    #[test]
+    fn numbers_with_minus_marks_keep_their_gap() {
+        assert!(needs_separator(
+            &field("96,215,365,975"),
+            &field("110,469,009,455△"),
+            5.
+        ));
+        assert!(needs_separator(
+            &field("△4,635,784,843"),
+            &field("97.8"),
+            5.
+        ));
+        assert!(!needs_separator(&field("△"), &field("97.8"), 5.));
     }
 
     /// 数値欄を並べた文字片どうしは、接する語が数値なら語間を保つ（官報 0788 の

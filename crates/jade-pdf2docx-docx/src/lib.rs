@@ -5321,6 +5321,7 @@ fn structured_text_runs_with_guides(
             let avg_height = height_sum / index as f32;
             if (gap > avg_height * 0.8
                 || numeric_word_gap::needs_separator(previous, text, gap)
+                || numeric_word_gap::split_by_rule(previous, text, page_graphics)
                 || table_monospace_spacing::between(previous, text)
                     == Some(table_monospace_spacing::Spacing::OneSpace))
                 && !value.starts_with(char::is_whitespace)
