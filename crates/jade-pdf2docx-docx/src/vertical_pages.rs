@@ -1151,6 +1151,83 @@ fn nearest_tier(tiers: &[(f32, f32)], x0: f32, x1: f32) -> usize {
 /// 回した座標では原本の上下の段が左右に並ぶ。段ごとに 1 段の高さずつ下へずらして積むと、
 /// 行の組み立て・表の推定は段をまたがず、上から下への読み順が段の順になる。横の位置は
 /// 原本のまま（段の左端が Word の段の左端に当たる）。
+/// 横に倒して刷った横長のページ（ページを回して見るページ）の、左の余白に縦に組んだ柱を、
+/// ページの上端近くの横組みの 1 行の座標に移す（横書きのページの柱と同じく、本文の先頭の行に
+/// なる）。
+///
+/// 柱は、左端近くのページの高さの大半にわたる縦罫線より左にある文字片で、どれも縦長の 1 列の
+/// ものとする。移さないと、柱の字が左の段の本文に混ざり、段の高さを狂わせる。header にすると、
+/// 上の余白の無いページでは本文が header の高さだけ下がり、ページからあふれる。
+pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
+    let pages = parsed
+        .pages
+        .iter()
+        .filter(|page| !is_vertical(page) && matches!(page.rotation.rem_euclid(360), 90 | 270))
+        .map(|page| (page.page_number, parsed_page_display_size_points(page)))
+        .collect::<Vec<_>>();
+    for (page, (width, height)) in pages {
+        let Some(rule) = parsed
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.page == page)
+            .map(|graphic| normalized_bounds(graphic.bounds))
+            .filter(|bounds| {
+                bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
+                    && bounds.y1 - bounds.y0 >= LANDSCAPE_HEAD_RULE_SPAN * height
+                    && bounds.x1 <= RUNNING_HEAD_ZONE * width
+            })
+            .map(|bounds| bounds.x0)
+            .reduce(f32::min)
+        else {
+            continue;
+        };
+        let head = |text: &ParsedTextElement| {
+            text.page == page
+                && !text.text.trim().is_empty()
+                && normalized_bounds(text.bounds).x1 <= rule + 1.0
+        };
+        let texts = parsed
+            .text_elements
+            .iter()
+            .filter(|text| head(text))
+            .collect::<Vec<_>>();
+        let size = texts
+            .iter()
+            .map(|text| text.font_size)
+            .fold(0.0f32, f32::max);
+        let (left, right) =
+            texts
+                .iter()
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), text| {
+                    let bounds = normalized_bounds(text.bounds);
+                    (left.min(bounds.x0), right.max(bounds.x1))
+                });
+        let sideways = texts.iter().all(|text| {
+            let bounds = normalized_bounds(text.bounds);
+            char_count(text) < 2 || bounds.y1 - bounds.y0 >= ASPECT * (bounds.x1 - bounds.x0)
+        });
+        if texts.len() < 2 || !sideways || size <= 0.0 || right - left > 2.0 * size {
+            continue;
+        }
+        // 下から上へ読む列を、左から右へ読む行にする。行はページの上端の上に置き、本文の
+        // どの段・表（上端の外まで縦罫線の続く表など）よりも前の行にする。
+        for text in parsed.text_elements.iter_mut().filter(|text| head(text)) {
+            let bounds = normalized_bounds(text.bounds);
+            let top = height + size - (bounds.x0 - left);
+            text.bounds = ParsedBounds {
+                x0: bounds.y0,
+                y0: top - text.font_size,
+                x1: bounds.y1,
+                y1: top,
+            };
+            text.baseline_y = None;
+        }
+    }
+}
+
+/// 横長のページの柱の縦罫線とみなす、ページの高さに対する長さの割合。
+const LANDSCAPE_HEAD_RULE_SPAN: f32 = 0.6;
+
 pub(super) fn rotate(parsed: &mut ParsedDocument) {
     let pages = parsed
         .pages
@@ -1659,6 +1736,88 @@ mod tests {
             text_elements,
             source_diagonals: Vec::new(),
         }
+    }
+
+    /// 横長のページ（回して見るページ）の左の余白の縦罫線より左に縦に組んだ柱は、上端近くの
+    /// 横の行にする（官報 0959 の座標）。本文の字はそのまま。
+    #[test]
+    fn a_landscape_page_running_head_becomes_a_line_at_the_top() {
+        let mut parsed = document(vec![
+            text("令和８年７月17日金曜日", 41.6, 87.5, 51.6, 230.0),
+            text("官報", 39.3, 267.5, 51.3, 327.5),
+            text("100", 41.6, 527.5, 51.6, 557.5),
+            text("営業外収益", 73.0, 537.5, 113.0, 545.5),
+        ]);
+        parsed.pages[0] = ParsedPage {
+            page_number: 0,
+            width: 595.0,
+            height: 842.0,
+            rotation: 270,
+        };
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 57.0,
+                y0: 37.5,
+                x1: 57.0,
+                y1: 557.5,
+            },
+            stroke_width: 0.6,
+            dashed: false,
+        });
+        place_landscape_running_heads(&mut parsed);
+        let head = &parsed.text_elements[..3];
+        // 下から上へ読む列は、左から右へ読む上端近くの行になる。
+        let first = normalized_bounds(head[0].bounds);
+        assert_eq!((first.x0, first.x1), (87.5, 230.0));
+        // ページの上端より上の行（表示の高さは 595pt）。
+        assert!(
+            head.iter()
+                .all(|text| normalized_bounds(text.bounds).y0 >= 590.0)
+        );
+        let tops = head
+            .iter()
+            .map(|text| normalized_bounds(text.bounds).y1)
+            .collect::<Vec<_>>();
+        assert!(
+            tops.iter().all(|top| (top - tops[0]).abs() <= 3.0),
+            "{tops:?}"
+        );
+        // 本文の字は動かさない。
+        assert_eq!(normalized_bounds(parsed.text_elements[3].bounds).x0, 73.0);
+    }
+
+    /// 回していないページや、余白に横組みの字があるページの左端の字は外さない。
+    #[test]
+    fn a_running_head_is_taken_only_from_sideways_landscape_pages() {
+        let rule = ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 57.0,
+                y0: 37.5,
+                x1: 57.0,
+                y1: 557.5,
+            },
+            stroke_width: 0.6,
+            dashed: false,
+        };
+        let mut upright = document(vec![
+            text("令和８年７月17日金曜日", 41.6, 87.5, 51.6, 230.0),
+            text("官報", 39.3, 267.5, 51.3, 327.5),
+        ]);
+        upright.graphics.push(rule.clone());
+        let before = upright.text_elements.clone();
+        place_landscape_running_heads(&mut upright);
+        assert_eq!(upright.text_elements, before);
+        let mut across = document(vec![
+            text("令和８年７月17日金曜日", 10.0, 87.5, 50.0, 95.5),
+            text("官報", 10.0, 267.5, 26.0, 275.5),
+        ]);
+        across.pages[0].rotation = 270;
+        across.graphics.push(rule);
+        let before = across.text_elements.clone();
+        place_landscape_running_heads(&mut across);
+        assert_eq!(across.text_elements, before);
     }
 
     /// 縦の行のページは、右の行が上の横の行になるように回し、縦書きの印を付ける。

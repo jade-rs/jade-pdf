@@ -461,6 +461,7 @@ fn convert_pdf_file_with_check(
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     vertical_pages::rotate(&mut parsed);
+    vertical_pages::place_landscape_running_heads(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
@@ -597,6 +598,7 @@ fn convert_pdf_bytes_with_check(
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     vertical_pages::rotate(&mut parsed);
+    vertical_pages::place_landscape_running_heads(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
