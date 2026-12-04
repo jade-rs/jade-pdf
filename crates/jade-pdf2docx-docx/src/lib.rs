@@ -2931,6 +2931,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     }
     // 縦書きのページの画像は本文の行の送りに入れず、原本の位置に浮かせて置く。
     let mut vertical_images = Vec::new();
+    // 横書きのページ全体を覆う画像（背景）は、本文の行の送りに入れず、本文の背面に置く（行の
+    // 送りに入れると、その画像だけで一ページを使い、本文が次のページへ送られる）。
+    let mut page_backgrounds = Vec::new();
     for (image_index, image) in parsed
         .image_elements
         .iter()
@@ -2949,6 +2952,13 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     {
         if vertical.is_some() {
             vertical_images.push((image_index, image.clone()));
+            continue;
+        }
+        if is_page_background(parsed, image)
+            && image_inside_table != Some(image_index)
+            && !anchored_images.contains(&image_index)
+        {
+            page_backgrounds.push(image_index);
             continue;
         }
         if image_inside_table == Some(image_index) || anchored_images.contains(&image_index) {
@@ -2995,6 +3005,22 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             paragraph.children.clear();
             container.add_structured_paragraph(runs.into_iter().fold(paragraph, Paragraph::add_run))
         };
+    }
+    for index in page_backgrounds {
+        let mut image = parsed.image_elements[index].clone();
+        if let Some(payloads) = image_payloads.as_deref_mut() {
+            image.png_bytes = std::mem::take(&mut payloads[index]);
+        }
+        image.floating = true;
+        let source = parsed
+            .pages
+            .iter()
+            .find(|source| source.page_number == image.page);
+        let picture = image_anchor::picture(image, source)
+            .relative_height(vertical_pages::FLOATING_PICTURE_MARK);
+        container = container.add_structured_paragraph(
+            page_end::empty_page(None).add_run(Run::new().add_image(picture)),
+        );
     }
     if blocks.is_empty() {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));

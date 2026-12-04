@@ -142,3 +142,23 @@ fn file_conversion_omits_the_verified_white_background() {
     .unwrap();
     assert_eq!(std::fs::read(output).unwrap(), normal);
 }
+
+/// 本文の前に描いた白以外のページ全体の画像は、本文の行の送りに入れず、本文の背面に置く
+/// （行の送りに入れると画像だけで一ページを使い、本文が次のページへ送られる）。
+#[test]
+fn a_page_background_goes_behind_the_body() {
+    let actual = convert(&source(
+        &format!("{PAGE_IMAGE} {BODY}"),
+        &[0, 255, 255, 255, 255, 255],
+    ));
+    assert!(actual.contains("<w:drawing>"), "the background is kept");
+    assert!(
+        !actual.contains("<wp:inline"),
+        "the background is not inline"
+    );
+    assert!(
+        actual.contains("behindDoc=\"1\""),
+        "the background is behind the body"
+    );
+    assert!(actual.contains("Visible body"));
+}
