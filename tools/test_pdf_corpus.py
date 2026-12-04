@@ -109,6 +109,22 @@ class FetchTests(unittest.TestCase):
         self.assertEqual((self.root / 'fixture.pdf').read_bytes(), self.data)
         self.assertFalse((self.root / 'fixture.pdf.part').exists())
 
+    def test_connection_reset_retries_open_and_read_with_the_same_hash_pin(self):
+        reset = ConnectionResetError('connection reset by peer')
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.side_effect = reset
+        for first in (urllib.error.URLError(reset), response):
+            with self.subTest(first=first), patch(
+                'urllib.request.urlopen', side_effect=[first, io.BytesIO(self.data)]
+            ) as opening:
+                self.assertIn('downloaded and verified', fetch(self.entry, self.root))
+                self.assertEqual(opening.call_count, 2)
+                path = self.root / 'fixture.pdf'
+                self.assertEqual(path.read_bytes(), self.data)
+                path.unlink()
+        response.__exit__.assert_called_once()
+
     def test_timeout_retry_is_bounded_and_preserves_final_error(self):
         error = urllib.error.URLError(TimeoutError('handshake timed out'))
         with patch('urllib.request.urlopen', side_effect=error) as opening:

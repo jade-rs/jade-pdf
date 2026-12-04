@@ -202,6 +202,7 @@ fn insufficient_new_capacity_keeps_all_previous_heights() {
     table.source_rule_grid = Some(fractional_table_rules::Grid {
         xs: vec![0., 80., 160.],
         ys: vec![0., 20., 40.],
+        right_framed_body: false,
     });
     table.row_heights_twips = vec![810., 810.];
     verified_source_grid_heights::apply(&mut table, &parsed.graphics, &[0, 80, 160], &[0, 40, 80]);
