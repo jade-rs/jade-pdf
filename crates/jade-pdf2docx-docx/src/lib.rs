@@ -8324,8 +8324,18 @@ fn infer_positioned_table_from_graphics_with_table_text(
     xs.dedup();
     ys.sort();
     ys.dedup();
-    let unruled_labels =
+    let mut unruled_labels =
         partially_ruled_amount_table::matches_frame(&xs, &ys, &vertical, &horizontal);
+    if unruled_labels {
+        ys = partially_ruled_amount_table::with_frame_ends(&ys, &vertical);
+    }
+    if !unruled_labels
+        && let Some((framed_xs, framed_ys)) =
+            partially_ruled_amount_table::framed_amount_grid(&vertical, &horizontal)
+    {
+        (xs, ys) = (framed_xs, framed_ys);
+        unruled_labels = true;
+    }
     if horizontal_only {
         xs = horizontal_rule_table::columns(parsed, page, &full_horizontal, &ys)?;
     } else if xs.len() < 2
