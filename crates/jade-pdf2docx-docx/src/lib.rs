@@ -8271,6 +8271,167 @@ thread_local! {
     static GRAPHIC_TABLE_INFERENCE_PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// 外枠の縦罫線だけが表の下の注記まで続き、列の縦罫線が注記の上で終わる表（表の下に備考の
+/// 欄を同じ枠で囲んだもの）の、列の縦罫線の位置と、それらの上下の範囲。外枠の間に、同じ
+/// 上下の端を持つ縦罫線が [`MIN_SHORTER_COLUMN_RULES`] 本以上あり、枠の高さの半分以上に
+/// わたるときだけ返す。
+fn shorter_column_rules(
+    vertical: &[ParsedBounds],
+    frame: &[i32],
+    frame_len: f32,
+) -> Option<(Vec<i32>, ParsedBounds)> {
+    let [left, right] = frame else {
+        return None;
+    };
+    let mut groups = BTreeMap::<(i32, i32), Vec<i32>>::new();
+    for rule in vertical {
+        let x = rule.x0.round() as i32;
+        // 外枠のすぐ内側の線（二重の枠の内側の線）は列の区切りではない。
+        if x > *left + MIN_COLUMN_WIDTH_PT
+            && x < *right - MIN_COLUMN_WIDTH_PT
+            && rule.y1 - rule.y0 >= 0.5 * frame_len
+        {
+            groups
+                .entry((rule.y0.round() as i32, rule.y1.round() as i32))
+                .or_default()
+                .push(x);
+        }
+    }
+    groups
+        .into_iter()
+        .filter(|(_, xs)| xs.len() >= MIN_SHORTER_COLUMN_RULES)
+        .max_by_key(|(_, xs)| xs.len())
+        .map(|((y0, y1), xs)| {
+            let extent = ParsedBounds {
+                x0: xs[0] as f32,
+                y0: y0 as f32,
+                x1: xs[0] as f32,
+                y1: y1 as f32,
+            };
+            (xs, extent)
+        })
+}
+
+/// 列の縦罫線がどれも一番上・下の横罫線より先まで続き（前・次のページへ続く表の、切り取った
+/// 縦罫線）、その間に半分以上の列の字がある行を、表の行に加える。
+fn rows_past_open_ends(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    table_text: &native_table_text::TableTextSource<'_>,
+    page: usize,
+) -> Vec<i32> {
+    let (first, last) = (ys[0] as f32, ys[ys.len() - 1] as f32);
+    let column_rules = xs
+        .iter()
+        .map(|&x| {
+            vertical
+                .iter()
+                .filter(|rule| (rule.x0 - x as f32).abs() <= 1.0)
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), rule| {
+                    (low.min(rule.y0), high.max(rule.y1))
+                })
+        })
+        .collect::<Vec<_>>();
+    let reach_low = column_rules
+        .iter()
+        .map(|&(low, _)| low)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let reach_high = column_rules
+        .iter()
+        .map(|&(_, high)| high)
+        .fold(f32::INFINITY, f32::min);
+    let filled = |low: f32, high: f32| {
+        let mut columns = BTreeSet::new();
+        for text in table_text.nonempty_texts(page) {
+            let bounds = normalized_bounds(text.bounds);
+            let (x, y) = ((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
+            if y > low
+                && y < high
+                && let Some(column) = column_index_for_x(x, xs)
+            {
+                columns.insert(column);
+            }
+        }
+        2 * columns.len() >= xs.len() - 1
+    };
+    let mut ys = ys.to_vec();
+    // 切り取った縦罫線は、どの列も同じ高さで終わる。
+    let even = |end: fn(&(f32, f32)) -> f32| {
+        let (low, high) = column_rules
+            .iter()
+            .map(end)
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(low, high), y| {
+                (low.min(y), high.max(y))
+            });
+        high - low <= 1.0
+    };
+    // 足すのは、切り取られた 1 行分の高さまで（ほかの表に続く長い縦罫線の先は足さない）。
+    let mut heights = ys
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .collect::<Vec<_>>();
+    heights.sort_unstable();
+    let row = heights.get(heights.len() / 2).copied().unwrap_or(0) as f32;
+    let one_row = |from: f32, to: f32| to - from <= MAX_OPEN_END_ROWS * row;
+    if reach_high > last + OPEN_END_ROW_PT
+        && one_row(last, reach_high)
+        && even(|&(_, high)| high)
+        && filled(last, reach_high)
+    {
+        ys.push(reach_high.round() as i32);
+    }
+    if reach_low < first - OPEN_END_ROW_PT
+        && one_row(reach_low, first)
+        && even(|&(low, _)| low)
+        && filled(reach_low, first)
+    {
+        ys.insert(0, reach_low.round() as i32);
+    }
+    ys
+}
+
+/// 二重の枠の外側と内側の線の間や、表の外の余白の罫線との間の、字の無い狭い両端の列を除く
+/// （内側の線を表の端にする）。
+fn without_empty_frame_gaps(
+    xs: &[i32],
+    ys: &[i32],
+    table_text: &native_table_text::TableTextSource<'_>,
+    page: usize,
+) -> Vec<i32> {
+    let (bottom, top) = (ys[0] as f32, ys[ys.len() - 1] as f32);
+    let empty = |x0: i32, x1: i32| {
+        !table_text.nonempty_texts(page).any(|text| {
+            let bounds = normalized_bounds(text.bounds);
+            let (x, y) = ((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
+            x > x0 as f32 && x < x1 as f32 && y > bottom && y < top
+        })
+    };
+    let mut xs = xs.to_vec();
+    if xs.len() > 3 && xs[1] - xs[0] <= MAX_FRAME_GAP_PT && empty(xs[0], xs[1]) {
+        xs.remove(0);
+    }
+    let last = xs.len() - 1;
+    if xs.len() > 3 && xs[last] - xs[last - 1] <= MAX_FRAME_GAP_PT && empty(xs[last - 1], xs[last])
+    {
+        xs.pop();
+    }
+    xs
+}
+
+/// 二重の枠の線の間の列とみなす幅の上限（pt）。
+const MAX_FRAME_GAP_PT: i32 = 14;
+
+/// 切り取った縦罫線の先を行とみなす、表の行の高さの中央値に対する長さの上限。
+const MAX_OPEN_END_ROWS: f32 = 1.5;
+/// 切り取った縦罫線の先を行とみなす、横罫線からの長さの下限（pt）。
+const OPEN_END_ROW_PT: f32 = 4.0;
+
+/// 外枠から列の縦罫線までの間隔の下限（pt）。
+const MIN_COLUMN_WIDTH_PT: i32 = 8;
+/// 注記の上で終わる列の縦罫線とみなす本数の下限。
+const MIN_SHORTER_COLUMN_RULES: usize = 3;
+
 /// 指定 graphics 群を位置付き `OcrTable` へ変換する。
 fn infer_positioned_table_from_graphics_with_table_text(
     parsed: &ParsedDocument,
@@ -8326,6 +8487,18 @@ fn infer_positioned_table_from_graphics_with_table_text(
     xs.dedup();
     ys.sort();
     ys.dedup();
+    let mut framed_columns = false;
+    if xs.len() == 2
+        && let Some((columns, extent)) = shorter_column_rules(&vertical, &xs, max_vertical_len)
+    {
+        framed_columns = true;
+        xs.extend(columns);
+        xs.sort();
+        xs.dedup();
+        // 列の縦罫線の端までを行にする（注記の欄は表の外に残す）。
+        ys = partially_ruled_amount_table::with_frame_ends(&ys, &[extent]);
+    }
+
     let mut unruled_labels =
         partially_ruled_amount_table::matches_frame(&xs, &ys, &vertical, &horizontal);
     if unruled_labels {
@@ -8416,6 +8589,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         || ys.len() < 2
         || (!open_side_rows
             && !unruled_labels
+            && !framed_columns
             && (graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
                 || (!horizontal_only
                     && !has_grid_lines(&page_graphics, &xs, &ys)
@@ -8428,6 +8602,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
         return None;
     }
 
+    // 確かめた格子に、切り取った縦罫線の先の行を足す（罫線の無い行で格子の判定を外さない）。
+    if !horizontal_only && xs.len() >= 3 {
+        ys = rows_past_open_ends(&xs, &ys, &vertical, table_text, page);
+        xs = without_empty_frame_gaps(&xs, &ys, table_text, page);
+    }
     let rows = ys.len() - 1;
     let cols = xs.len() - 1;
     let mut cells = vec![vec![String::new(); cols]; rows];
@@ -9735,6 +9914,31 @@ fn is_vertical_line(bounds: &ParsedBounds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 外枠だけが表の下の備考まで続く表は、外枠の内側で同じ上下の端を持つ縦罫線を列にする
+    /// （官報 0495 の右の表の座標）。外枠のすぐ内側の線や、本数の足りない線は列にしない。
+    #[test]
+    fn column_rules_that_stop_above_a_notes_block_split_the_table() {
+        let v = |x: f32, y0: f32, y1: f32| ParsedBounds {
+            x0: x,
+            y0,
+            x1: x,
+            y1,
+        };
+        let mut vertical = vec![v(437.5, 46.0, 595.0), v(780.5, 46.0, 595.0)];
+        vertical.extend([468.5, 500.0, 531.5, 563.0].map(|x| v(x, 173.5, 595.0)));
+        let (columns, extent) = shorter_column_rules(&vertical, &[438, 781], 549.0).unwrap();
+        assert_eq!(columns, vec![469, 500, 532, 563]);
+        assert_eq!((extent.y0, extent.y1), (174.0, 595.0));
+        let doubled = [
+            v(437.5, 46.0, 595.0),
+            v(442.0, 173.5, 595.0),
+            v(776.0, 173.5, 595.0),
+            v(610.0, 173.5, 595.0),
+            v(780.5, 46.0, 595.0),
+        ];
+        assert!(shorter_column_rules(&doubled, &[438, 781], 549.0).is_none());
+    }
 
     /// 広い箱の見出し（区切り線をまたぐ行）は、その下で区切り線の両側に表があるときだけ見出しと
     /// みなす（官報 0021 の座標）。
