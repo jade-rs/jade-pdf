@@ -4588,3 +4588,99 @@ fn verify_mixed_chrome_references(sizes: &[(u32, u32)]) {
     assert!(!xml.contains("Owned common header"));
     assert!(!xml.contains("Owned common footer"));
 }
+
+/// 変換した DOCX の本文 XML。
+fn converted_document_xml(name: &str, content: &[u8]) -> String {
+    let pdf_bytes = flate_pdf_with_page_contents_base_fonts_and_page_sizes(
+        &[content],
+        &[("F1", "Helvetica")],
+        &[(612, 792)],
+    );
+    let docx_bytes =
+        convert_minimum_pdf_bytes_to_docx_bytes(name, &pdf_bytes).expect("conversion succeeds");
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(docx_bytes)).unwrap();
+    let mut xml = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut xml)
+        .unwrap();
+    xml
+}
+
+/// 最初の表の、行ごとのセルの数。
+fn first_table_row_widths(xml: &str) -> Vec<usize> {
+    let table = xml
+        .split_once("<w:tbl>")
+        .expect("expected a table")
+        .1
+        .split_once("</w:tbl>")
+        .unwrap()
+        .0;
+    table
+        .split("<w:tr>")
+        .skip(1)
+        .map(|row| row.matches("<w:tc>").count())
+        .collect()
+}
+
+/// 縦罫線が一番上の横罫線より上まで続く表（前のページから続き、上を切り取った表）は、その間の
+/// 1 行も表の行にする。
+#[test]
+fn byte_conversion_keeps_the_row_above_the_last_rule_of_a_cut_table() {
+    let content = b"
+        0.36 w
+        83 400 m 83 548 l S 165 400 m 165 548 l S 247 400 m 247 548 l S
+        329 400 m 329 548 l S 411 400 m 411 548 l S
+        83 530 m 411 530 l S 83 500 m 411 500 l S 83 470 m 411 470 l S
+        83 440 m 411 440 l S 83 400 m 411 400 l S
+        BT /F1 9 Tf 1 0 0 1 90 536 Tm (2023) Tj ET
+        BT /F1 9 Tf 1 0 0 1 172 536 Tm (2.17) Tj ET
+        BT /F1 9 Tf 1 0 0 1 254 536 Tm (2.27) Tj ET
+        BT /F1 9 Tf 1 0 0 1 336 536 Tm (2.40) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 510 Tm (2024) Tj ET
+        BT /F1 9 Tf 1 0 0 1 172 510 Tm (1.93) Tj ET
+        BT /F1 9 Tf 1 0 0 1 254 510 Tm (2.06) Tj ET
+        BT /F1 9 Tf 1 0 0 1 336 510 Tm (2.16) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 480 Tm (2025) Tj ET
+        BT /F1 9 Tf 1 0 0 1 172 480 Tm (1.71) Tj ET
+        BT /F1 9 Tf 1 0 0 1 254 480 Tm (1.83) Tj ET
+        BT /F1 9 Tf 1 0 0 1 336 480 Tm (1.93) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 450 Tm (2026) Tj ET
+        BT /F1 9 Tf 1 0 0 1 172 450 Tm (1.66) Tj ET
+        BT /F1 9 Tf 1 0 0 1 254 450 Tm (1.79) Tj ET
+        BT /F1 9 Tf 1 0 0 1 336 450 Tm (1.88) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 415 Tm (2027) Tj ET
+        BT /F1 9 Tf 1 0 0 1 172 415 Tm (1.66) Tj ET
+        BT /F1 9 Tf 1 0 0 1 254 415 Tm (1.79) Tj ET
+        BT /F1 9 Tf 1 0 0 1 336 415 Tm (1.87) Tj ET
+    ";
+    let xml = converted_document_xml("cut-table-top-row.pdf", content);
+    let table = xml.split_once("<w:tbl>").expect("expected a table").1;
+    let table = table.split_once("</w:tbl>").unwrap().0;
+    for text in ["2023", "2.17", "2.40", "2027"] {
+        assert!(table.contains(text), "{text} not in the table: {xml}");
+    }
+}
+
+/// 二重の枠の外側と内側の線の間の、字の無い狭い両端の列は表の列にしない。
+#[test]
+fn byte_conversion_drops_empty_gaps_between_double_frame_lines() {
+    let content = b"
+        0.36 w
+        80 400 m 80 500 l S 86 400 m 86 500 l S 246 400 m 246 500 l S
+        406 400 m 406 500 l S 412 400 m 412 500 l S
+        80 400 m 412 400 l S 80 450 m 412 450 l S 80 470 m 412 470 l S 80 500 m 412 500 l S
+        BT /F1 9 Tf 1 0 0 1 95 480 Tm (Amended) Tj ET
+        BT /F1 9 Tf 1 0 0 1 255 480 Tm (Current) Tj ET
+        BT /F1 9 Tf 1 0 0 1 95 458 Tm (Article 1 new text) Tj ET
+        BT /F1 9 Tf 1 0 0 1 255 458 Tm (Article 1 old text) Tj ET
+        BT /F1 9 Tf 1 0 0 1 95 420 Tm (Article 2 new text) Tj ET
+        BT /F1 9 Tf 1 0 0 1 255 420 Tm (Article 2 old text) Tj ET
+    ";
+    let xml = converted_document_xml("double-frame-gaps.pdf", content);
+    assert!(
+        first_table_row_widths(&xml).iter().all(|&width| width == 2),
+        "{xml}"
+    );
+}
