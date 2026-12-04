@@ -1806,6 +1806,7 @@ fn extract_image_elements_for_layout(
                         y1: stream.height as f32,
                     },
                     floating: false,
+                    first_page_paint: false,
                     rotation_degrees: 0,
                     matrix: [1., 0., 0., 1., 0., 0.],
                     paint: image_draws::ImagePaint::default(),
@@ -2056,6 +2057,7 @@ impl ImageStreamEntry {
             width_px: display_width,
             height_px: display_height,
             floating,
+            first_page_paint: placement.first_page_paint && self.decoded && !self.stencil,
             rotation_degrees: if has_shear || placement.clip.is_some() {
                 0
             } else {
@@ -2264,6 +2266,8 @@ struct ImagePlacement {
     bounds: ParsedBounds,
     /// 回転または傾き CTM から floating 配置が必要か。
     floating: bool,
+    /// 全てのContentsを読み、他の描画より先に描いた正立画像だと確認できたか。
+    first_page_paint: bool,
     /// CTM から推定した時計回り回転角度。
     rotation_degrees: u16,
     /// PDF の画像描画 CTM。
@@ -2308,11 +2312,16 @@ fn extract_image_placements_from_pdf_bytes(
             else {
                 return Some(());
             };
-            paint.first_unclipped_draw = decode_budget.omit_white_page_images
-                && paint.first_unclipped_draw
+            let first_page_paint = paint.first_unclipped_draw
+                && decode_budget.has_page_tree()
                 && paint.opacity == Some(1.0)
-                && white_page_image::covers_media_box(decode_budget, page, matrix)
+                && matrix[0] > 0.0
+                && matrix[1] == 0.0
+                && matrix[2] == 0.0
+                && matrix[3] > 0.0
                 && white_page_image::has_all_contents(page, &references, &contents);
+            paint.first_unclipped_draw =
+                first_page_paint && white_page_image::covers_media_box(decode_budget, page, matrix);
             crate::metadata_workspace::try_push(
                 decode_budget,
                 &mut placements,
@@ -2323,6 +2332,7 @@ fn extract_image_placements_from_pdf_bytes(
                     object_number: *object_number,
                     bounds: bounds_from_unit_square_matrix(matrix),
                     floating: matrix_has_rotation_or_skew(matrix),
+                    first_page_paint,
                     rotation_degrees: rotation_degrees_from_matrix(matrix),
                     matrix,
                 },

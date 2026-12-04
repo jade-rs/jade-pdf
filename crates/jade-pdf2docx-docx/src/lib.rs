@@ -2280,7 +2280,7 @@ struct BandLayout {
 }
 
 /// ページ全体を覆う画像（段の中に置く画像ではない）か。
-fn is_page_background(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+fn is_page_sized_image(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
     let Some(page) = parsed
         .pages
         .iter()
@@ -2325,7 +2325,7 @@ fn band_columns(
         || parsed
             .image_elements
             .iter()
-            .any(|image| image.page == page.page && !is_page_background(parsed, image))
+            .any(|image| image.page == page.page && !is_page_sized_image(parsed, image))
     {
         return None;
     }
@@ -2344,6 +2344,7 @@ fn band_columns(
         })
         .map(|table| normalized_bounds(table.bounds))
         .collect::<Vec<_>>();
+    let original_edges = edges.to_vec();
     let mut edges = edges.to_vec();
     loop {
         if edges.is_empty() {
@@ -2462,6 +2463,11 @@ fn band_columns(
         // 段の中で行と表が横に並ぶ（表の高さの範囲に表の外の行がある）ときは、セルの中で縦に
         // 積むと原本より高くなり、行の高さがページを越えるので、段を並べない。
         let taken = above.iter().chain(&below).copied().collect::<BTreeSet<_>>();
+        let removed = original_edges
+            .iter()
+            .copied()
+            .filter(|edge| !edges.contains(edge))
+            .collect::<Vec<_>>();
         let mut beside_counts = BTreeMap::<usize, usize>::new();
         for (index, line) in page.lines.iter().enumerate() {
             if taken.contains(&index) {
@@ -2473,7 +2479,7 @@ fn band_columns(
                 band_of(table.x0 + 1.0) == band
                     && y > table.y0
                     && y < table.y1
-                    && (line.right_x <= table.x0 || line.left_x >= table.x1)
+                    && stands_beside_table(line.left_x, line.right_x, table, &removed)
             }) {
                 *beside_counts.entry(band).or_default() += 1;
             }
@@ -2501,6 +2507,15 @@ fn band_columns(
             bottom: banded_bottom,
         });
     }
+}
+
+/// 段の中の行が表の左右に並ぶか。外した区切り線（段の一部の高さだけをまたぐ行のために外した
+/// もの）が行と表の間にあれば、段のセルの中でその区切り線で分けるので、表の横の行ではない。
+fn stands_beside_table(left_x: f32, right_x: f32, table: &ParsedBounds, removed: &[f32]) -> bool {
+    let removed_between =
+        |from: f32, to: f32| removed.iter().any(|edge| (from..=to).contains(edge));
+    (right_x <= table.x0 && !removed_between(right_x, table.x0))
+        || (left_x >= table.x1 && !removed_between(table.x1, left_x))
 }
 
 /// ページの端の狭い帯にある、字数に比べて幅のごく狭い行（横に倒して組んだ柱の字を縦に
@@ -2608,7 +2623,7 @@ fn add_band_columns<C: StructuredPageContainer>(
     let has_background = parsed
         .image_elements
         .iter()
-        .any(|image| image.page == page.page && is_page_background(parsed, image));
+        .any(|image| image.page == page.page && is_page_sized_image(parsed, image));
     if !layout.above.is_empty() || has_table_in(&above_range) || has_background {
         container = add_structured_page_blocks(
             container,
@@ -2931,6 +2946,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     }
     // 縦書きのページの画像は本文の行の送りに入れず、原本の位置に浮かせて置く。
     let mut vertical_images = Vec::new();
+    // 横書きのページ全体を覆う画像（背景）は、本文の行の送りに入れず、本文の背面に置く（行の
+    // 送りに入れると、その画像だけで一ページを使い、本文が次のページへ送られる）。
+    let mut page_backgrounds = Vec::new();
     for (image_index, image) in parsed
         .image_elements
         .iter()
@@ -2943,12 +2961,20 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     || (range.flat
                         && range.y0.is_finite()
                         && range.y1.is_infinite()
-                        && is_page_background(parsed, image))
+                        && is_page_sized_image(parsed, image))
             })
         })
     {
         if vertical.is_some() {
             vertical_images.push((image_index, image.clone()));
+            continue;
+        }
+        if image.first_page_paint
+            && is_page_sized_image(parsed, image)
+            && image_inside_table != Some(image_index)
+            && !anchored_images.contains(&image_index)
+        {
+            page_backgrounds.push(image_index);
             continue;
         }
         if image_inside_table == Some(image_index) || anchored_images.contains(&image_index) {
@@ -2995,6 +3021,22 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             paragraph.children.clear();
             container.add_structured_paragraph(runs.into_iter().fold(paragraph, Paragraph::add_run))
         };
+    }
+    for index in page_backgrounds {
+        let mut image = parsed.image_elements[index].clone();
+        if let Some(payloads) = image_payloads.as_deref_mut() {
+            image.png_bytes = std::mem::take(&mut payloads[index]);
+        }
+        image.floating = true;
+        let source = parsed
+            .pages
+            .iter()
+            .find(|source| source.page_number == image.page);
+        let picture = image_anchor::picture(image, source)
+            .relative_height(vertical_pages::FLOATING_PICTURE_MARK);
+        container = container.add_structured_paragraph(
+            page_end::empty_page(None).add_run(Run::new().add_image(picture)),
+        );
     }
     if blocks.is_empty() {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
@@ -9386,6 +9428,26 @@ fn is_vertical_line(bounds: &ParsedBounds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 表の左右の行は表の横に並ぶ行とみなし、外した区切り線の向こうの行（別の箱の中身）は
+    /// 横に並ぶ行に数えない。
+    #[test]
+    fn lines_past_a_removed_band_edge_do_not_stand_beside_a_table() {
+        let table = ParsedBounds {
+            x0: 100.0,
+            y0: 300.0,
+            x1: 300.0,
+            y1: 500.0,
+        };
+        assert!(stands_beside_table(320.0, 360.0, &table, &[]));
+        assert!(stands_beside_table(40.0, 90.0, &table, &[]));
+        assert!(!stands_beside_table(400.0, 500.0, &table, &[383.5]));
+        assert!(!stands_beside_table(20.0, 60.0, &table, &[80.0]));
+        // 外した区切り線が行の向こう側にあれば、行は表の横に並ぶ。
+        assert!(stands_beside_table(320.0, 360.0, &table, &[383.5]));
+        // 表と高さの重なる、表の上の行は横に並ぶ行ではない。
+        assert!(!stands_beside_table(150.0, 250.0, &table, &[]));
+    }
 
     /// 次のページへ続く表は、そろった縦罫線の下端を表の下端とし、開いた枠や欠けた列では返さない。
     #[test]

@@ -1492,7 +1492,7 @@ pub(crate) fn floating_picture(mut image: ParsedImageElement, page: &ParsedPage)
 }
 
 /// 縦書きのページの浮かせた図の印（`relativeHeight`）。梱包時に本文の背面へ回す。
-const FLOATING_PICTURE_MARK: u32 = 190_517;
+pub(crate) const FLOATING_PICTURE_MARK: u32 = 190_517;
 
 /// 縦書きの section の段間の上限（twips）。
 const MAX_COLUMN_SPACE_TWIPS: i64 = 40;
@@ -1505,11 +1505,8 @@ pub(crate) const TEXT_DIRECTION: &str = "tbRl";
 /// `tiers` は本文 XML に現れる縦書きの section の順。段の幅は section の上余白（原本の向き）
 /// から測り、最後の段は下余白までの残りを使う。
 pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
-    if tiers.is_empty() {
-        return;
-    }
     // 浮かせた図は本文の背面に置き、本文を回り込ませない（縦書きでは回り込みの範囲が
-    // 回した向きで計られ、本文の行を途中で切ることがある）。
+    // 回した向きで計られ、本文の行を途中で切ることがある）。横書きのページの背景の画像も同じ。
     let marked = format!(
         "allowOverlap=\"0\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"0\" relativeHeight=\"{FLOATING_PICTURE_MARK}\""
     );
@@ -1520,6 +1517,9 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
             .replace("allowOverlap=\"0\"", "allowOverlap=\"1\"")
             .replace("behindDoc=\"0\"", "behindDoc=\"1\"");
         *document = text.replace(&marked, &behind).into_bytes();
+    }
+    if tiers.is_empty() {
+        return;
     }
     let Ok(text) = std::str::from_utf8(document) else {
         return;
@@ -2004,6 +2004,7 @@ mod tests {
         ]);
         parsed.image_elements.push(ParsedImageElement {
             page: 0,
+            first_page_paint: false,
             bounds: ParsedBounds {
                 x0: 474.0,
                 y0: 638.0,
