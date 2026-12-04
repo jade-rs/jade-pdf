@@ -1,6 +1,9 @@
 //! 結合済みの実測描画を、罫線列と連続した見出しや同期数値行で確認してセルへ戻す。
 use super::*;
 
+#[path = "source_release_schedule.rs"]
+pub(super) mod release_schedule;
+
 /// 同じ原本列へ完全に収まった実測断片の集合。
 struct Group {
     /// 文字から推定していない罫線列の番号。
@@ -21,6 +24,12 @@ pub(super) fn cells(
     xs: &[i32],
     ys: &[i32],
 ) -> Option<Vec<ParsedTextElement>> {
+    if xs.len() == 6
+        && ys.len() == 4
+        && let Some(cells) = release_schedule::cells(text, spacing, fragments, xs, ys)
+    {
+        return Some(cells);
+    }
     check(text, spacing, fragments, xs, ys)?;
     let mut result: Vec<ParsedTextElement> = Vec::new();
     let mut last_col = None;

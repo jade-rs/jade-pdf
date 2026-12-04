@@ -4990,7 +4990,7 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
     source_cell_rule_widths::apply(parsed, &mut tables);
     let mut tables = tables
         .into_iter()
-        .map(native_table_text::refine_logical_rows)
+        .map(|table| native_table_text::refine_logical_rows(table, parsed))
         .collect::<Vec<_>>();
     tables.sort_by(|a, b| {
         a.page
@@ -5177,7 +5177,9 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     type3_pairs: &[[ParsedGraphicElement; 2]],
 ) -> Vec<PositionedTable> {
     let parsed = table_text.parsed;
-    let mut page_graphics = table_text.rules.projected(page);
+    let mut page_graphics = table_text.rules.projected_for_table(page, || {
+        source_measured_table_fragments::release_schedule::has_source_heading(table_text, page)
+    });
     if let Some(table) =
         separated_box_table::infer_with_table_text(parsed, page, &page_graphics, table_text)
     {

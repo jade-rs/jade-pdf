@@ -3,6 +3,9 @@ use std::{cell::OnceCell, collections::BTreeMap};
 
 use super::{ParsedBounds, ParsedDocument, ParsedGraphicElement, normalized_bounds};
 
+#[path = "table_rule_crossings.rs"]
+mod crossings;
+
 #[cfg(test)]
 thread_local! {
     /// ページ別の罫線候補や余白を求める際に参照した文書全体の原本罫線数。
@@ -32,6 +35,24 @@ impl<'a> PageRules<'a> {
             return page(self.parsed, page_number);
         }
         merge(self.rules(page_number).iter().copied().cloned().collect())
+    }
+
+    /// 元の垂直・水平罫線の交差で隙間が実際に埋まる辺も、表の幾何だけに渡す。
+    pub(super) fn projected_for_table(
+        &self,
+        page_number: usize,
+        schedule_heading: impl FnOnce() -> bool,
+    ) -> Vec<ParsedGraphicElement> {
+        let mut lines = if self.parsed.page_count <= 1 {
+            original_rules(self.parsed)
+                .filter(|line| line.page == page_number)
+                .cloned()
+                .collect()
+        } else {
+            self.rules(page_number).iter().copied().cloned().collect()
+        };
+        crossings::add(&mut lines, page_number, schedule_heading);
+        merge(lines)
     }
 
     /// Wordの左余白に使う、指定ページだけの罫線左端。
