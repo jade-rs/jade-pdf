@@ -2277,6 +2277,9 @@ struct BandLayout {
     /// 段の中身の上端・下端（これより上・下の全幅の表は段の外に組む）。
     top: f32,
     bottom: f32,
+    /// 段をまたぐ行で段の中身を上下に分けたとき、その高さ（pt）。`below` の行と、これより下の
+    /// 表は、その範囲の中でさらに段に分ける。
+    split: Option<f32>,
 }
 
 /// ページ全体を覆う画像（段の中に置く画像ではない）か。
@@ -2384,6 +2387,7 @@ fn band_columns(
         }
         // 段の中身と高さが重なる、段をまたぐ行・表がまたぐ区切り線を外して、やり直す。
         let (mut above, mut below, mut merge) = (Vec::new(), Vec::new(), Vec::new());
+        let mut merge_heads = Vec::new();
         // 段の中身の端と 2 行分まで重なる行（表の上の題名など）も、段の外とみなす。
         for index in spanning {
             let line = &page.lines[index];
@@ -2395,6 +2399,7 @@ fn band_columns(
                 below.push(index);
             } else {
                 merge.push((line.left_x, line.right_x));
+                merge_heads.push((line.left_x, line.right_x, line.top_y));
             }
         }
         // 段の外の全幅の行のすぐ上・下で、その行の幅の中に中央がある行（表の題名の下の期間
@@ -2428,6 +2433,14 @@ fn band_columns(
                 .map(|bounds| (bounds.x0, bounds.x1)),
         );
         if !merge.is_empty() {
+            // 段をまたぐ行より上の中身がそこで終わるなら（下の段に掛けた広い箱の見出しなど）、
+            // 区切り線を外さずに、その行の上で上下に分けて、それぞれを段に分ける。
+            if merge.len() == merge_heads.len()
+                && let Some(layout) =
+                    split_band_columns(parsed, page, positioned_tables, &edges, range, &merge_heads)
+            {
+                return Some(layout);
+            }
             let before = edges.len();
             edges.retain(|edge| {
                 !merge
@@ -2505,9 +2518,127 @@ fn band_columns(
             below,
             top: banded_top,
             bottom: banded_bottom,
+            split: None,
         });
     }
 }
+
+/// 段をまたぐ行（左右と上端 `heads`）が、その下で区切り線の両側に並ぶ表の見出しのとき（下の段に
+/// 掛けた広い箱の見出しなど）、一番上のまたぐ行の上で段の中身を上下に分ける。上を段に分けられ、
+/// 上下の境で行・表が重ならないとき、上を段に、下（またぐ行から下）を `below` にした分け方を返す。
+fn split_band_columns(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    positioned_tables: &[PositionedTable],
+    edges: &[f32],
+    range: Option<BandRange>,
+    heads: &[(f32, f32, f32)],
+) -> Option<BandLayout> {
+    let cut = heads
+        .iter()
+        .map(|&(_, _, top)| top)
+        .fold(f32::NEG_INFINITY, f32::max)
+        + SPLIT_SLACK_PT;
+    let tables_below = positioned_tables
+        .iter()
+        .filter(|table| table.page == page.page)
+        .map(|table| normalized_bounds(table.bounds))
+        .filter(|bounds| range.is_none_or(|range| range.holds_table(bounds)) && bounds.y1 <= cut)
+        .collect::<Vec<_>>();
+    if !heads_side_by_side_tables(heads, edges, &tables_below) {
+        return None;
+    }
+    let (upper, lower): (Vec<usize>, Vec<usize>) = (0..page.lines.len()).partition(|&index| {
+        let line = &page.lines[index];
+        line.top_y - 0.5 * structured_line_max_font_size(line) > cut
+    });
+    if upper.is_empty()
+        || lower.is_empty()
+        || upper.iter().any(|&index| {
+            let line = &page.lines[index];
+            line.top_y - structured_line_max_font_size(line) < cut - SPLIT_SLACK_PT
+        })
+        || lower
+            .iter()
+            .any(|&index| page.lines[index].top_y > cut + SPLIT_SLACK_PT)
+    {
+        return None;
+    }
+    let crosses = positioned_tables.iter().any(|table| {
+        let bounds = normalized_bounds(table.bounds);
+        table.page == page.page
+            && range.is_none_or(|range| range.holds_table(&bounds))
+            && bounds.y0 < cut - SPLIT_SLACK_PT
+            && bounds.y1 > cut + SPLIT_SLACK_PT
+    });
+    if crosses {
+        return None;
+    }
+    let upper_page = StructuredTextPage {
+        page: page.page,
+        column_rule_x: page.column_rule_x,
+        has_charts: page.has_charts,
+        positioned_report: page.positioned_report,
+        lines: upper
+            .iter()
+            .map(|&index| page.lines[index].clone())
+            .collect(),
+    };
+    let upper_range = BandRange {
+        y0: cut,
+        ..range.unwrap_or(BandRange {
+            x0: f32::NEG_INFINITY,
+            x1: f32::INFINITY,
+            y0: f32::NEG_INFINITY,
+            y1: f32::INFINITY,
+            left: 0.0,
+            flat: false,
+        })
+    };
+    let layout = band_columns(
+        parsed,
+        &upper_page,
+        positioned_tables,
+        edges,
+        Some(upper_range),
+    )?;
+    if !layout.below.is_empty() || layout.split.is_some() {
+        return None;
+    }
+    Some(BandLayout {
+        above: layout.above.iter().map(|&index| upper[index]).collect(),
+        below: lower,
+        bottom: cut,
+        split: Some(cut),
+        ..layout
+    })
+}
+
+/// 段をまたぐ行が、どれもその下で区切り線の両側の段に並ぶ表の見出しか（またぐ区切り線ごとに、
+/// 左右の段のどちらにも、その段に収まる表がある）。
+fn heads_side_by_side_tables(
+    heads: &[(f32, f32, f32)],
+    edges: &[f32],
+    tables_below: &[ParsedBounds],
+) -> bool {
+    let band_of = |x: f32| column_bands::band_of(x, edges);
+    heads.iter().all(|&(x0, x1, _)| {
+        edges
+            .iter()
+            .enumerate()
+            .filter(|&(_, &edge)| edge > x0 + 1.0 && edge < x1 - 1.0)
+            .all(|(index, _)| {
+                [index, index + 1].iter().all(|&band| {
+                    tables_below.iter().any(|table| {
+                        band_of(table.x0 + 1.0) == band && band_of(table.x1 - 1.0) == band
+                    })
+                })
+            })
+    })
+}
+
+/// 段の中身を上下に分ける高さの、行・表の端とのゆとり（pt）。
+const SPLIT_SLACK_PT: f32 = 1.0;
 
 /// 段の中の行が表の左右に並ぶか。外した区切り線（段の一部の高さだけをまたぐ行のために外した
 /// もの）が行と表の間にあれば、段のセルの中でその区切り線で分けるので、表の横の行ではない。
@@ -2598,11 +2729,17 @@ fn add_band_columns<C: StructuredPageContainer>(
             .map(|&index| page.lines[index].clone())
             .collect(),
     };
+    // 上下に分けた範囲の中の段は、その範囲の上下の中だけの表を組む。
+    let (outer_y0, outer_y1) = section_refs
+        .band
+        .map_or((f32::NEG_INFINITY, f32::INFINITY), |range| {
+            (range.y0, range.y1)
+        });
     let flat = BandRange {
         x0: outer.0,
         x1: outer.1,
-        y0: f32::NEG_INFINITY,
-        y1: f32::INFINITY,
+        y0: outer_y0,
+        y1: outer_y1,
         left: origin,
         flat: true,
     };
@@ -2616,8 +2753,10 @@ fn add_band_columns<C: StructuredPageContainer>(
         y0: layout.top - 1.0,
         ..flat
     };
+    // 段をまたぐ行で上下に分けたときは、下もその範囲の中で段に分ける。
     let below_range = BandRange {
         y1: layout.bottom + 1.0,
+        flat: layout.split.is_none(),
         ..flat
     };
     let has_background = parsed
@@ -2704,8 +2843,8 @@ fn add_band_columns<C: StructuredPageContainer>(
                 band: Some(BandRange {
                     x0,
                     x1,
-                    y0: f32::NEG_INFINITY,
-                    y1: f32::INFINITY,
+                    y0: layout.split.unwrap_or(outer_y0),
+                    y1: outer_y1,
                     left,
                     flat: false,
                 }),
@@ -9427,6 +9566,30 @@ fn is_vertical_line(bounds: &ParsedBounds) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 広い箱の見出し（区切り線をまたぐ行）は、その下で区切り線の両側に表があるときだけ見出しと
+    /// みなす（官報 0021 の座標）。
+    #[test]
+    fn spanning_heads_over_side_by_side_tables() {
+        let b = |x0: f32, x1: f32| ParsedBounds {
+            x0,
+            y0: 58.0,
+            x1,
+            y1: 176.0,
+        };
+        let edges = [213.5, 383.5];
+        let heads = [(367.2, 462.6, 224.6), (376.5, 535.8, 208.3)];
+        let both = [b(57.0, 199.0), b(231.0, 373.0), b(393.0, 536.0)];
+        assert!(heads_side_by_side_tables(&heads, &edges, &both));
+        // 右の段に表が無ければ（段をまたぐ本文の行など）、見出しではない。
+        assert!(!heads_side_by_side_tables(&heads, &edges, &both[..2]));
+        // 段をまたぐ表は、どちらの段の表にも数えない。
+        assert!(!heads_side_by_side_tables(
+            &heads,
+            &edges,
+            &[b(231.0, 536.0)]
+        ));
+    }
 
     /// 表の左右の行は表の横に並ぶ行とみなし、外した区切り線の向こうの行（別の箱の中身）は
     /// 横に並ぶ行に数えない。
