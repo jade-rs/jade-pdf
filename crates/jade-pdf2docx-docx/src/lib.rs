@@ -10120,6 +10120,56 @@ fn is_vertical_line(bounds: &ParsedBounds) -> bool {
 mod tests {
     use super::*;
 
+    fn rule(x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        }
+    }
+
+    /// 上の表の下辺で下の表と接するだけの成分は、その辺で分け、外枠の縦罫線は辺で上下に分ける。
+    /// 内側の縦罫線が辺をまたぐ成分は分けない。
+    #[test]
+    fn stacked_tables_split_at_the_upper_tables_bottom_border() {
+        let mut component = vec![
+            rule(70., 332., 781., 332.),
+            rule(70., 400., 781., 400.),
+            rule(70., 485., 781., 485.),
+            rule(70., 46., 781., 46.),
+            rule(70., 46., 70., 485.),
+            rule(781., 46., 781., 485.),
+            rule(300., 332., 300., 485.),
+            rule(500., 46., 500., 332.),
+        ];
+        let parts = stacked_table_parts(&component).expect("split");
+        let extent = |part: &[ParsedGraphicElement]| {
+            part.iter().fold((f32::MAX, f32::MIN), |(low, high), r| {
+                let b = normalized_bounds(r.bounds);
+                (low.min(b.y0), high.max(b.y1))
+            })
+        };
+        assert_eq!(extent(&parts[0]), (332., 485.));
+        assert_eq!(extent(&parts[1]), (46., 332.));
+        component.push(rule(400., 100., 400., 450.));
+        assert!(stacked_table_parts(&component).is_none());
+    }
+
+    /// 縦罫線は成分の横罫線の上下の範囲に切り詰め、その外だけの縦罫線は除く。
+    #[test]
+    fn vertical_rules_are_trimmed_to_the_rows() {
+        let component = vec![
+            rule(70., 332., 781., 332.),
+            rule(70., 485., 781., 485.),
+            rule(781., 46., 781., 485.),
+            rule(500., 46., 500., 300.),
+        ];
+        let trimmed = within_row_rules(&component);
+        assert_eq!(trimmed.len(), 3);
+        assert_eq!(normalized_bounds(trimmed[2].bounds).y0, 332.);
+    }
+
     /// 外枠だけが表の下の備考まで続く表は、外枠の内側で同じ上下の端を持つ縦罫線を列にする
     /// （官報 0495 の右の表の座標）。外枠のすぐ内側の線や、本数の足りない線は列にしない。
     #[test]
