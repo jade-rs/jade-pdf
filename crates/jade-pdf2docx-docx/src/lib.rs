@@ -2633,7 +2633,23 @@ fn split_band_columns(
         .map(|table| normalized_bounds(table.bounds))
         .filter(|bounds| range.is_none_or(|range| range.holds_table(bounds)) && bounds.y1 <= cut)
         .collect::<Vec<_>>();
-    if !heads_side_by_side_tables(heads, edges, &tables_below) {
+    // 段をまたぐ行の上に横に並んだ表があり、その下に全幅の注記が続くページ（表の下の注記）も、
+    // その行の上で上下に分ける。
+    let lowest_head = heads
+        .iter()
+        .map(|&(_, _, top, _)| top)
+        .fold(f32::INFINITY, f32::min);
+    let tables_above = positioned_tables
+        .iter()
+        .filter(|table| table.page == page.page)
+        .map(|table| normalized_bounds(table.bounds))
+        .filter(|bounds| {
+            range.is_none_or(|range| range.holds_table(bounds)) && bounds.y0 >= lowest_head
+        })
+        .collect::<Vec<_>>();
+    if !heads_side_by_side_tables(heads, edges, &tables_below)
+        && !heads_side_by_side_tables(heads, edges, &tables_above)
+    {
         return None;
     }
     let parts =
