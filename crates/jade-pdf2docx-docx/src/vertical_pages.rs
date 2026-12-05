@@ -624,6 +624,55 @@ fn is_marks(text: &str) -> bool {
         })
 }
 
+/// 同じ行に並んだ横組みの文字片 `group`（`collapsed` の番号、左から順）を、間にほかの字の
+/// ある所で分ける。
+fn runs_without_text_between(
+    parsed: &ParsedDocument,
+    page: usize,
+    collapsed: &[(usize, usize, f32)],
+    group: &[usize],
+    remove: &BTreeSet<usize>,
+) -> Vec<Vec<usize>> {
+    let members = group
+        .iter()
+        .map(|&member| collapsed[member].0)
+        .collect::<Vec<_>>();
+    let between = |left: ParsedBounds, right: ParsedBounds| {
+        parsed
+            .text_elements
+            .iter()
+            .enumerate()
+            .any(|(index, text)| {
+                let b = text.bounds;
+                let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                text.page == page
+                    && char_count(text) > 0
+                    && !remove.contains(&index)
+                    && !members.contains(&index)
+                    && x > left.x1
+                    && x < right.x0
+                    && y >= left.y0.min(right.y0)
+                    && y <= left.y1.max(right.y1)
+            })
+    };
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for &member in group {
+        let bounds = parsed.text_elements[collapsed[member].0].bounds;
+        match runs.last_mut() {
+            Some(run)
+                if !between(
+                    parsed.text_elements[collapsed[run[run.len() - 1]].0].bounds,
+                    bounds,
+                ) =>
+            {
+                run.push(member);
+            }
+            _ => runs.push(vec![member]),
+        }
+    }
+    runs
+}
+
 /// 縦書きのページの中の横組みの文字列（柱・題字の下の発行者など）を、1 行の縦の行にする。
 ///
 /// 回した座標では横組みの文字列は縦に長い文字片になり、行の組み立てでは字の並ぶ長さ分の
@@ -716,15 +765,19 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
             .get(tier)
             .copied()
             .unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
-        let total = group.iter().map(|&member| collapsed[member].2).sum::<f32>();
-        let mut cursor = row.x0.min(tier_end - total).max(tier_start);
-        for member in group {
-            placed[member] = true;
-            let (index, _, length) = collapsed[member];
-            let bounds = &mut parsed.text_elements[index].bounds;
-            bounds.x0 = cursor;
-            bounds.x1 = cursor + length;
-            cursor += length;
+        // 縦の行の中に組んだ横組み（縦中横の単位など）は、間に縦の字があるので続けて組まない。
+        for run in runs_without_text_between(parsed, page, &collapsed, &group, &remove) {
+            let first = parsed.text_elements[collapsed[run[0]].0].bounds;
+            let total = run.iter().map(|&member| collapsed[member].2).sum::<f32>();
+            let mut cursor = first.x0.min(tier_end - total).max(tier_start);
+            for member in run {
+                placed[member] = true;
+                let (index, _, length) = collapsed[member];
+                let bounds = &mut parsed.text_elements[index].bounds;
+                bounds.x0 = cursor;
+                bounds.x1 = cursor + length;
+                cursor += length;
+            }
         }
     }
     let mut index = 0;
@@ -2337,6 +2390,24 @@ mod tests {
             .map(|text| (text.bounds.x0, text.bounds.x1))
             .collect::<Vec<_>>();
         assert_eq!(bounds, vec![(110.0, 150.0), (150.0, 238.0)]);
+    }
+
+    /// 縦の行の中に組んだ縦中横（「MHz」）は、間に縦の字があれば続けて組まずに、それぞれの
+    /// 位置に置く（官報 0047 の座標。続けて組むと行が途中で切れる）。
+    #[test]
+    fn inline_horizontal_units_stay_in_place() {
+        let mut parsed = document(vec![
+            piece("MHz", 100.0, 106.0, 447.9, 466.1),
+            piece("を超え一、二六〇", 108.0, 170.0, 453.0, 461.0),
+            piece("MHz", 180.0, 186.0, 447.9, 466.1),
+        ]);
+        collapse_horizontal_runs(&mut parsed, 0, &[(61.0, 420.0)]);
+        let starts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.bounds.x0)
+            .collect::<Vec<_>>();
+        assert_eq!(starts, vec![100.0, 108.0, 180.0]);
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。
