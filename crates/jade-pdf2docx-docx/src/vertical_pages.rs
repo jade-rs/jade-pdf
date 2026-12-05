@@ -1843,6 +1843,37 @@ mod tests {
         assert!(right.y0 > left.y1);
     }
 
+    /// 用紙全面の画像（官報の背景）は浮かせた図になるので、縦書きの section の余白を決めない。
+    /// 余白が 0 になると、柱（header）の高さの分だけ段が縮み、本文が次のページへあふれる。
+    #[test]
+    fn a_page_sized_picture_does_not_zero_the_vertical_margins() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text(body, 452.0, 400.0, 460.0, 780.0),
+            text(body, 440.0, 400.0, 448.0, 780.0),
+        ]);
+        parsed.image_elements.push(ParsedImageElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 595.0,
+                y1: 842.0,
+            },
+            png_bytes: Vec::new(),
+            width_px: 1,
+            height_px: 1,
+            floating: false,
+            first_page_paint: true,
+            rotation_degrees: 0,
+        });
+        rotate(&mut parsed);
+        let docx = crate::build_structured_docx_from_parsed(&parsed, &None, &[]).unwrap();
+        let margin = &docx.docx.document.section_property.page_margin;
+        // 原本の上端から 62pt（1240 twips）で始まる行の上、右端から 135pt の行の右が余白。
+        assert_eq!((margin.top, margin.right), (1240, 2700), "{margin:?}");
+    }
+
     /// 縦書きの長音記号だけの文字片は、字の枠が前の字に重なっても同じ行につなぐ。
     #[test]
     fn vertical_long_vowel_fragment_joins_its_line() {

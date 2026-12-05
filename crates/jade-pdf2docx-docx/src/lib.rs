@@ -4353,6 +4353,11 @@ fn apply_landscape_orientation_to_section(section: Section, width: u32, height: 
     }
 }
 
+/// 本文の流れに置く画像か（縦書きのページの画像は、どれも用紙の位置に浮かせた図にする）。
+fn flows_as_block(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+    !image.floating && vertical_page(parsed, image.page).is_none()
+}
+
 /// 見出し・画像・図形も含め、実際のセクション左余白に使う最小座標を返す。
 fn structured_page_left_x(
     parsed: &ParsedDocument,
@@ -4369,7 +4374,7 @@ fn structured_page_left_x(
             parsed
                 .image_elements
                 .iter()
-                .filter(|image| image.page == page.page && !image.floating)
+                .filter(|image| image.page == page.page && flows_as_block(parsed, image))
                 .map(|image| image.bounds.x0),
         )
         .chain(source_rule_x)
@@ -4399,7 +4404,7 @@ fn structured_page_layout(
         || parsed
             .image_elements
             .iter()
-            .any(|image| image.page == page.page && !image.floating);
+            .any(|image| image.page == page.page && flows_as_block(parsed, image));
     let display_height = parsed_page_display_size_points(parsed_page).1;
     let min_x = if has_flow {
         structured_page_left_x(
@@ -4421,7 +4426,7 @@ fn structured_page_layout(
                 parsed
                     .image_elements
                     .iter()
-                    .filter(|image| image.page == page.page && !image.floating)
+                    .filter(|image| image.page == page.page && flows_as_block(parsed, image))
                     .map(|image| image.bounds.y1),
             )
             .filter(|value| value.is_finite())
