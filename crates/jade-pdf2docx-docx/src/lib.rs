@@ -172,6 +172,7 @@ mod table_grid;
 mod vertical_blocks;
 mod vertical_forms;
 mod vertical_labels;
+mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
 #[cfg(not(target_arch = "wasm32"))]
@@ -468,6 +469,7 @@ fn convert_pdf_file_with_check(
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed);
+    let notice_tables = vertical_notice_cells::extract(&mut parsed, &character_spacing);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
@@ -483,7 +485,12 @@ fn convert_pdf_file_with_check(
     };
 
     let positioned_tables = if request.ocr_table.is_none() {
-        infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing))
+        let mut tables = infer_positioned_tables_from_pdf_graphics_with_spacing(
+            &parsed,
+            Some(&character_spacing),
+        );
+        tables.extend(notice_tables);
+        tables
     } else {
         Vec::new()
     };
@@ -609,12 +616,14 @@ fn convert_pdf_bytes_with_check(
     let frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed);
+    let notice_tables = vertical_notice_cells::extract(&mut parsed, &character_spacing);
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
     vertical_labels::merge(&mut parsed);
-    let positioned_tables =
+    let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
+    positioned_tables.extend(notice_tables);
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
     let mut request = MinimumPdfToDocxBytesRequest {
         source_pdf_path: source_name,
@@ -6731,6 +6740,8 @@ struct PositionedTable {
     source_cell_runs: Vec<Vec<text_grid_cell_styles::Cell>>,
     /// 外側セル内に含まれる子表。
     nested_tables: Vec<PositionedTable>,
+    /// 横書きのページの縦書きの公告を組んだ、縦書きのセルの表（[`vertical_notice_cells`]）。
+    vertical_notice: Option<Box<Table>>,
 }
 
 /// 本文の挿入順を変えず、Wordの実際の位置・寸法だけへ確認済み原本境界を返す。
@@ -7054,6 +7065,10 @@ fn docx_table_from_structured_table(
     origin_x: f32,
     placement: TablePlacement,
 ) -> Table {
+    if let Some(notice) = &table.vertical_notice {
+        let indent = pdf_points_to_indent_twips((table.bounds.x0 - origin_x).max(0.0)).unwrap_or(0);
+        return notice.as_ref().clone().indent(indent);
+    }
     let row_height_twips = if table.nested_tables.is_empty() {
         positioned_table_row_height_twips(table)
     } else {
@@ -8645,6 +8660,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        vertical_notice: None,
     }
 }
 
@@ -9559,6 +9575,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         native_cells,
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        vertical_notice: None,
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
     (!horizontal_only && !open_side_rows
@@ -10348,6 +10365,7 @@ fn positioned_table_from_text_grid(
         native_cells: Vec::new(),
         source_cell_runs,
         nested_tables: Vec::new(),
+        vertical_notice: None,
     };
     text_grid_ownership::preserves(parsed, &table).then_some(table)
 }

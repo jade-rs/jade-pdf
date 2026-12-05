@@ -199,6 +199,7 @@ pub(super) fn infer_with_table_text(
         native_cells,
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        vertical_notice: None,
     })
 }
 
