@@ -5394,8 +5394,78 @@ fn structured_text_runs_with_guides(
         right = right.max(text.bounds.x1);
         height_sum += (text.bounds.y1 - text.bounds.y0).abs().max(1.0);
     }
+    if compressed_at_punctuation(row) {
+        fit_to_source_extent(&mut runs, right - first.bounds.x0);
+    }
     runs
 }
+
+/// 行の字が詰められているのが、約物の後の文字片の切れ目だけか（各文字片は全角の送りで、
+/// 前の文字片が約物で終わる所だけ次の文字片が前に寄る）。字送り全体を詰めた行（Tc）は
+/// 原本の字間として別に扱う。
+fn compressed_at_punctuation(row: &[&ParsedTextElement]) -> bool {
+    let full = |text: &ParsedTextElement| {
+        let count = text.text.chars().count() as f32;
+        ((text.bounds.x1 - text.bounds.x0) - count * text.font_size).abs()
+            <= FULL_WIDTH_TOLERANCE_PT
+    };
+    row.iter().all(|text| full(text))
+        && row.windows(2).all(|pair| {
+            let gap = pair[1].bounds.x0 - pair[0].bounds.x1;
+            gap >= -FULL_WIDTH_TOLERANCE_PT
+                || pair[0]
+                    .text
+                    .trim_end()
+                    .ends_with(['、', '。', '，', '．', '）', '」', '』', '・', '：', '；'])
+        })
+        && row
+            .windows(2)
+            .any(|pair| pair[1].bounds.x0 < pair[0].bounds.x1 - FULL_WIDTH_TOLERANCE_PT)
+}
+
+/// 全角の送りとみなす文字片の幅の誤差（pt）。
+const FULL_WIDTH_TOLERANCE_PT: f32 = 0.5;
+
+/// 全角の字だけの行で、原本の行の長さが全角の送りの合計より短い分（行に収めるために約物を
+/// 半角に詰めた分）を、行の字に均した負の字間にする。
+///
+/// 官報は行に収まらない約物を半角に詰めて組む（0416 の「，」「．」）。全角で組むと行が
+/// セルや段の幅を越え、最後の字が折り返す。字間を持つ run・字の大きさの違う run のある行、
+/// 詰めた幅が小さすぎる行と大きすぎる行（行の組み立ての誤り）は変えない。
+fn fit_to_source_extent(runs: &mut [StructuredTextRun], extent: f32) {
+    let Some(size) = runs.first().map(|run| run.style.font_size) else {
+        return;
+    };
+    let wide = |ch: char| u32::from(ch) >= 0x3000;
+    let count = runs
+        .iter()
+        .map(|run| run.text.chars().count())
+        .sum::<usize>();
+    if count == 0
+        || !(size.is_finite() && size > 0.0 && extent.is_finite())
+        || runs.iter().any(|run| {
+            run.style.source_spacing.is_some()
+                || run.style.placement.is_some()
+                || run.style.ruby.is_some()
+                || (run.style.font_size - size).abs() > 0.01
+                || !run.text.chars().all(wide)
+        })
+    {
+        return;
+    }
+    let deficit = count as f32 * size - extent;
+    if deficit < MIN_FIT_EMS * size || deficit > MAX_FIT_RATIO * count as f32 * size {
+        return;
+    }
+    let spacing = -((deficit * 20.0 / count as f32).ceil() as i32);
+    for run in runs.iter_mut() {
+        run.style.source_spacing = Some(spacing);
+    }
+}
+
+/// 字間で詰める、行の詰まりの下限（字の大きさに対する比）と上限（行の長さに対する比）。
+const MIN_FIT_EMS: f32 = 0.4;
+const MAX_FIT_RATIO: f32 = 0.15;
 
 /// 行の外側の空白だけを除き、断片間の空白は原文通り返す。
 fn row_fragment_text(text: &str, index: usize, len: usize) -> &str {

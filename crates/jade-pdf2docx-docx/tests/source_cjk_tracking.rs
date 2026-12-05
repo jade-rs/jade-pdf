@@ -109,6 +109,37 @@ fn tj_adjustments_are_distinguished_from_uniform_tracking() {
     }
 }
 
+/// 約物の後だけで半角に詰めた行は、詰めた幅を行の字に均した負の字間で組む
+/// （官報の「，」「．」の詰め。全角で組むと行が長くなり、セルや段の終わりで折り返す）。
+#[test]
+fn lines_compressed_after_punctuation_keep_their_source_length() {
+    // 「、」（10 字目）までを描き、次の文字片を半角（6pt）だけ前から描く（官報は約物の後で
+    // 描画を分ける）。18 字に均して 1 字 7 twips。
+    let pdf = source(|codes| {
+        let (left, right) = codes.split_at(40);
+        format!("BT /F 12 Tf 24 250 Td <{left}> Tj ET BT /F 12 Tf 138 250 Td <{right}> Tj ET")
+    });
+    let docx = convert_minimum_pdf_bytes_to_docx_bytes("owned-cjk-compressed.pdf", &pdf).unwrap();
+    let xml = document_xml(Cursor::new(docx));
+    let runs = xml
+        .split("<w:r>")
+        .skip(1)
+        .filter_map(|run| run.split_once("</w:r>").map(|(run, _)| run))
+        .filter(|run| run.contains("<w:t"))
+        .collect::<Vec<_>>();
+    let text = runs
+        .iter()
+        .filter_map(|run| run.split_once(r#"<w:t xml:space="preserve">"#))
+        .filter_map(|(_, rest)| rest.split_once("</w:t>").map(|(text, _)| text))
+        .collect::<String>();
+    assert_eq!(text, TEXT, "{xml}");
+    assert!(
+        runs.iter()
+            .all(|run| run.contains(r#"<w:spacing w:val="-7""#)),
+        "{xml}"
+    );
+}
+
 /// 同じ原点・本文・fontでも、重ね刷りの複数要素へ字間を誤って再利用しない。
 #[test]
 fn ambiguous_overprint_does_not_reuse_tracking() {
