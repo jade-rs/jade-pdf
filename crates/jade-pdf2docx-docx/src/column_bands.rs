@@ -29,29 +29,56 @@ fn edge_rules(
         return Vec::new();
     };
     let (width, height) = parsed_page_display_size_points(parsed_page);
-    parsed
-        .graphics
-        .iter()
-        .filter(|graphic| graphic.page == page)
-        .map(|graphic| normalized_bounds(graphic.bounds))
-        .filter(is_vertical_line)
-        .chain(frame_gutters(parsed, page, height))
-        .filter(|bounds| bounds.y1 - bounds.y0 >= MIN_RULE_HEIGHT_RATIO * height)
-        .filter(|bounds| {
-            bounds.x0 > EDGE_MARGIN_RATIO * width && bounds.x0 < (1.0 - EDGE_MARGIN_RATIO) * width
+    joined_segments(
+        parsed
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.page == page)
+            .map(|graphic| normalized_bounds(graphic.bounds))
+            .filter(is_vertical_line)
+            .collect(),
+    )
+    .into_iter()
+    .chain(frame_gutters(parsed, page, height))
+    .filter(|bounds| bounds.y1 - bounds.y0 >= MIN_RULE_HEIGHT_RATIO * height)
+    .filter(|bounds| {
+        bounds.x0 > EDGE_MARGIN_RATIO * width && bounds.x0 < (1.0 - EDGE_MARGIN_RATIO) * width
+    })
+    .filter(|bounds| {
+        !tables.iter().any(|table| {
+            let area = normalized_bounds(table.bounds);
+            table.page == page
+                && bounds.x0 > area.x0 - 2.0
+                && bounds.x0 < area.x1 + 2.0
+                && bounds.y0 < area.y1
+                && bounds.y1 > area.y0
         })
-        .filter(|bounds| {
-            !tables.iter().any(|table| {
-                let area = normalized_bounds(table.bounds);
-                table.page == page
-                    && bounds.x0 > area.x0 - 2.0
-                    && bounds.x0 < area.x1 + 2.0
-                    && bounds.y0 < area.y1
-                    && bounds.y1 > area.y0
-            })
-        })
-        .collect()
+    })
+    .collect()
 }
+
+/// 同じ x で上下に続けて引いた縦罫線の切れ端（官報の新旧対照表の区切りは、行の範囲ごとに
+/// 何本かに分けて引かれる）を 1 本にする。
+fn joined_segments(mut segments: Vec<ParsedBounds>) -> Vec<ParsedBounds> {
+    segments.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
+    let mut joined: Vec<ParsedBounds> = Vec::new();
+    for segment in segments {
+        match joined.last_mut() {
+            Some(last)
+                if (segment.x0 - last.x0).abs() <= SEGMENT_SAME_X_PT
+                    && segment.y0 <= last.y1 + SEGMENT_GAP_PT =>
+            {
+                last.y1 = last.y1.max(segment.y1);
+            }
+            _ => joined.push(segment),
+        }
+    }
+    joined
+}
+
+/// 同じ縦罫線の切れ端とみなす横の差と、切れ目の長さ（pt）。
+const SEGMENT_SAME_X_PT: f32 = 0.5;
+const SEGMENT_GAP_PT: f32 = 2.0;
 
 /// 段の区切りの縦罫線が通る高さの範囲（その外の行（柱など）は段で分けない）。
 pub(super) fn band_edge_extent(
@@ -725,6 +752,38 @@ mod frame_gutter_tests {
         let edges = column_band_edges(&parsed, 0, &[]);
         assert_eq!(edges.len(), 1, "{edges:?}");
         assert!(edges[0] > 209.0 && edges[0] < 216.6, "{edges:?}");
+    }
+}
+
+#[cfg(test)]
+mod split_rule_tests {
+    use super::*;
+
+    /// 行の範囲ごとに分けて引いた新旧対照表の区切りの縦罫線は、1 本の区切りとして数える
+    /// （官報 0016 の座標。1 本ずつではページの高さの 6 割に届かない）。
+    #[test]
+    fn abutting_segments_of_one_rule_are_joined() {
+        let segment = |x: f32, y0: f32, y1: f32| ParsedBounds {
+            x0: x,
+            y0,
+            x1: x,
+            y1,
+        };
+        let joined = joined_segments(vec![
+            segment(425.0, 147.0, 486.0),
+            segment(425.0, 46.0, 147.0),
+            segment(425.0, 486.0, 549.0),
+            segment(70.0, 46.0, 147.0),
+            segment(70.0, 160.0, 300.0),
+        ]);
+        assert_eq!(
+            joined,
+            [
+                segment(70.0, 46.0, 147.0),
+                segment(70.0, 160.0, 300.0),
+                segment(425.0, 46.0, 549.0)
+            ]
+        );
     }
 }
 
