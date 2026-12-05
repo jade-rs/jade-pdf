@@ -4760,3 +4760,44 @@ fn byte_conversion_keeps_the_rows_of_a_table_continued_from_the_previous_page() 
     assert!(!table.contains("R0C0"), "{xml}");
     assert!(table.contains("R7C3"), "{xml}");
 }
+
+/// 縦罫線がページの本文の上の端で切れた、横罫線の無い高い本体（新旧対照表など）も、六行分を
+/// 超えて表の行にする（官報 0769・0990 など）。列の罫線をまたぐ文がある帯は表の本体ではない
+/// （官報 0704 の、表の上の告示文）ので、表の行にしない。
+#[test]
+fn byte_conversion_keeps_a_tall_body_cut_at_the_top_of_the_page_body() {
+    let tall_body = |extra: &str| {
+        let mut content = String::from("0.36 w\n");
+        for x in [83, 165, 247, 329, 411] {
+            content.push_str(&format!("{x} 400 m {x} 760 l S\n"));
+        }
+        for y in [530, 500, 470, 440, 400] {
+            content.push_str(&format!("83 {y} m 411 {y} l S\n"));
+        }
+        for (row, y) in [740, 560, 510, 480, 450, 415].iter().enumerate() {
+            for (column, x) in [90, 172, 254, 336].iter().enumerate() {
+                content.push_str(&format!(
+                    "BT /F1 9 Tf 1 0 0 1 {x} {y} Tm (R{row}C{column}) Tj ET\n"
+                ));
+            }
+        }
+        content.push_str(extra);
+        content.into_bytes()
+    };
+    let first_table = |xml: &str| {
+        let table = xml.split_once("<w:tbl>").expect("expected a table").1;
+        table.split_once("</w:tbl>").unwrap().0.to_owned()
+    };
+    let xml = converted_document_xml("tall-continued-body.pdf", &tall_body(""));
+    let table = first_table(&xml);
+    for text in ["R0C0", "R0C3", "R5C3"] {
+        assert!(table.contains(text), "{text} not in the table: {xml}");
+    }
+    let xml = converted_document_xml(
+        "text-across-the-columns.pdf",
+        &tall_body("BT /F1 9 Tf 1 0 0 1 90 650 Tm (ANOTICETHATRUNSACROSSTHECOLUMNRULES) Tj ET\n"),
+    );
+    let table = first_table(&xml);
+    assert!(!table.contains("R0C0"), "{xml}");
+    assert!(table.contains("R5C3"), "{xml}");
+}
