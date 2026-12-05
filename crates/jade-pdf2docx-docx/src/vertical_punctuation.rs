@@ -121,16 +121,21 @@ fn compressed_paragraph(paragraph: &str) -> String {
         from = end;
     }
     let count = halves(&text);
+    // A run with explicit spacing may already account for its punctuation.
+    // Redistributing that adjustment would squeeze the other runs again.
+    if count == 0 || runs.iter().any(|run| run.chars > 0 && run.spaced) {
+        return paragraph.to_string();
+    }
     let eligible = runs
         .iter()
-        .filter(|run| run.chars > 0 && run.size.is_some() && !run.spaced)
+        .filter(|run| run.chars > 0 && run.size.is_some())
         .collect::<Vec<_>>();
     let chars = eligible.iter().map(|run| run.chars).sum::<usize>();
     // 字の大きさの違う run が混ざる段落は、詰める幅を決めない。
     let Some(size) = eligible.first().and_then(|run| run.size) else {
         return paragraph.to_string();
     };
-    if count == 0 || chars == 0 || eligible.iter().any(|run| run.size != Some(size)) {
+    if chars == 0 || eligible.iter().any(|run| run.size != Some(size)) {
         return paragraph.to_string();
     }
     // 半角は字の大きさ（半ポイント）の 5 倍の twips。行が長くならないよう切り上げる。
@@ -139,7 +144,7 @@ fn compressed_paragraph(paragraph: &str) -> String {
     let mut copied = 0;
     for run in runs
         .iter()
-        .filter(|run| run.chars > 0 && run.size.is_some() && !run.spaced)
+        .filter(|run| run.chars > 0 && run.size.is_some())
     {
         out.push_str(&paragraph[copied..run.start]);
         out.push_str(&with_spacing(&paragraph[run.start..run.end], spacing));
@@ -263,6 +268,11 @@ mod tests {
     fn paragraphs_with_their_own_spacing_or_mixed_sizes_stay() {
         let spaced = "<w:p><w:r><w:rPr><w:spacing w:val=\"20\" /><w:sz w:val=\"16\" /></w:rPr><w:t>。）</w:t></w:r></w:p>";
         assert_eq!(compress(spaced), spaced);
+        let partly_spaced = format!(
+            "<w:p><w:r><w:rPr><w:spacing w:val=\"-30\" /><w:sz w:val=\"16\" /></w:rPr><w:t>。）</w:t></w:r>{}</w:p>",
+            run("本文")
+        );
+        assert_eq!(compress(&partly_spaced), partly_spaced);
         let mixed = format!(
             "<w:p>{}{}</w:p>",
             run("。）"),
