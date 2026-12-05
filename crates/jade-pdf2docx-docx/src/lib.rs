@@ -7243,6 +7243,21 @@ fn apply_positioned_table_layout(
         .filter(|font_name| !table.font_embedded && pdf_font_name_is_ms_pgothic(font_name))
         .map(|_| MS_PGOTHIC_TABLE_CELL_HORIZONTAL_MARGIN_TWIPS)
         .unwrap_or(POSITIONED_TABLE_CELL_HORIZONTAL_MARGIN_TWIPS);
+    // 両側の余白を引くと 2 字も入らない細い列があるときは、余白を付けない（縦書きのページの
+    // 正誤表では、列幅が字の行の長さになり、余白を引くと 1 行に 1 字ずつしか入らない）。
+    let two_glyphs = table
+        .font_size
+        .and_then(|size| pdf_points_to_twips(2.0 * size))
+        .unwrap_or(0);
+    let horizontal_cell_margin = if table
+        .column_widths_twips
+        .iter()
+        .any(|&width| width < 2 * horizontal_cell_margin + two_glyphs)
+    {
+        0
+    } else {
+        horizontal_cell_margin
+    };
     let mut docx_table = docx_table
         .align(TableAlignmentType::Left)
         .layout(TableLayoutType::Fixed)

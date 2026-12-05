@@ -4801,3 +4801,45 @@ fn byte_conversion_keeps_a_tall_body_cut_at_the_top_of_the_page_body() {
     assert!(!table.contains("R0C0"), "{xml}");
     assert!(table.contains("R5C3"), "{xml}");
 }
+
+/// 余白を引くと 2 字も入らない細い列がある表は、セルの左右の余白を付けない（縦書きのページの
+/// 正誤表、官報 0233 など。余白を引いた列には 1 行に 1 字しか入らず、表が広がってページから
+/// あふれる）。広い列だけの表は、従来の余白のまま。
+#[test]
+fn byte_conversion_drops_cell_margins_when_a_column_cannot_hold_two_glyphs() {
+    let ruled = |xs: &[u32]| {
+        let mut content = String::from("0.36 w\n");
+        for x in xs {
+            content.push_str(&format!("{x} 400 m {x} 490 l S\n"));
+        }
+        for y in [400, 430, 460, 490] {
+            content.push_str(&format!("{} {y} m {} {y} l S\n", xs[0], xs[xs.len() - 1]));
+        }
+        for y in [410, 440, 470] {
+            for pair in xs.windows(2) {
+                content.push_str(&format!(
+                    "BT /F1 9 Tf 1 0 0 1 {} {y} Tm (A) Tj ET\n",
+                    pair[0] + 4
+                ));
+            }
+        }
+        content.into_bytes()
+    };
+    let margins = |xml: &str| {
+        let margins = xml
+            .split_once("<w:tblCellMar>")
+            .expect("expected cell margins")
+            .1;
+        margins.split_once("</w:tblCellMar>").unwrap().0.to_owned()
+    };
+    let xml = converted_document_xml("narrow-column.pdf", &ruled(&[83, 100, 200, 300]));
+    assert!(
+        margins(&xml).contains(r#"<w:left w:w="0" w:type="dxa" />"#),
+        "{xml}"
+    );
+    let xml = converted_document_xml("wide-columns.pdf", &ruled(&[83, 183, 283, 383]));
+    assert!(
+        margins(&xml).contains(r#"<w:left w:w="108" w:type="dxa" />"#),
+        "{xml}"
+    );
+}
