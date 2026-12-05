@@ -1099,7 +1099,7 @@ const CLOSING_MARKS: [char; 12] = [
 /// 縦組みの括弧・句読点の外接矩形は字の枠の半分ほどしかなく、行頭の始め括弧は行の始まりを
 /// 遅く、行末の約物は行の終わりを早く見せる。字下げや行の長さを字の枠でそろえるため、
 /// 始め括弧で始まる行は始まりを、1 字だけの字は中央を、それ以外は終わりを、字数分の全角の
-/// 送りの位置にする。
+/// 送り（続けて並ぶ約物は半角）の位置にする。
 fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32, f32), pitch: f32) {
     // 原本の文字列の端の半角空白（字間から補われたもの）は、行の中の空きを全角の空白で
     // 埋めるので落とす。
@@ -1114,7 +1114,8 @@ fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32,
     {
         return;
     }
-    let advance = pitch * count as f32;
+    // 続けて並ぶ約物は半角に詰めて組まれる（[`vertical_punctuation`]）。
+    let advance = pitch * (count as f32 - 0.5 * vertical_punctuation::halves(&body) as f32);
     let extent = text.bounds.x1 - text.bounds.x0;
     // 字送りの詰まった行（字の大きさより狭い送り）は戻さない。
     if extent >= advance - 0.25 * pitch || extent < advance - pitch {
@@ -1876,6 +1877,23 @@ mod tests {
         let margin = &docx.docx.document.section_property.page_margin;
         // 原本の上端から 62pt（1240 twips）で始まる行の上、右端から 135pt の行の右が余白。
         assert_eq!((margin.top, margin.right), (1240, 2700), "{margin:?}");
+    }
+
+    /// 続けて並ぶ約物（「（「」）を半角に詰めた行も、始め括弧の字の枠から始める（官報 0633 の
+    /// 座標）。全角で数えると字送りの詰まった行とみなし、括弧の字形の分だけ遅く始まる。
+    #[test]
+    fn a_line_with_compressed_marks_starts_at_its_opening_bracket() {
+        let mut line = text(
+            "（ 「次のとおり」は、省略し、その関係書類を宮",
+            254.74,
+            322.7,
+            420.65,
+            330.5,
+        );
+        restore_em_extent(&mut line, (245.28, 420.65), 7.98);
+        // 21.5 字分の送り（171.6pt）だけ行の終わりから戻る。
+        assert!((line.bounds.x0 - 249.08).abs() < 0.01, "{:?}", line.bounds);
+        assert_eq!(line.text, "（「次のとおり」は、省略し、その関係書類を宮");
     }
 
     /// 縦書きの長音記号だけの文字片は、字の枠が前の字に重なっても同じ行につなぐ。

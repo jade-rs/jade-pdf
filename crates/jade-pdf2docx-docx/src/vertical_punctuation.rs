@@ -28,7 +28,7 @@ fn is_closing(ch: char) -> bool {
 /// 約物が続くとき、次に約物が続く終わりの約物と、始め括弧が続く始め括弧を詰める。終わりの
 /// 約物で始まる 2 字の連なり（「。）」「、「」）は、後ろの字も詰める（官報の組版で 2 字で
 /// 全角 1 字分）。始め括弧の後の終わりの約物（「「、」）は詰めない。
-fn halves(text: &str) -> usize {
+pub(crate) fn halves(text: &str) -> usize {
     let chars = text.chars().collect::<Vec<_>>();
     let mut count = 0;
     let mut start = 0;
