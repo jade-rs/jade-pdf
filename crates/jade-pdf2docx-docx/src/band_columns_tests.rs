@@ -3,7 +3,40 @@ use super::*;
 
 /// 区切り線の左右に表を 1 つずつ置いたページ（2 ページ目は通常の本文）。
 fn banded(full_width_below: bool) -> String {
+    banded_with_picture(full_width_below, None)
+}
+
+/// [`banded`] に、指定の範囲の図を加える。
+fn banded_with_picture(full_width_below: bool, picture: Option<ParsedBounds>) -> String {
+    banded_with_image(full_width_below, picture, false)
+}
+
+/// 指定した図を、行内またはページ位置を保つ浮動図として加える。
+fn banded_with_image(
+    full_width_below: bool,
+    picture: Option<ParsedBounds>,
+    floating: bool,
+) -> String {
     let mut parsed = source(2, &[]);
+    if let Some(bounds) = picture {
+        // 自作の1px白色PNG。
+        let png_bytes = vec![
+            137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
+            8, 2, 0, 0, 0, 144, 119, 83, 222, 0, 0, 0, 12, 73, 68, 65, 84, 120, 156, 99, 248, 255,
+            255, 63, 0, 5, 254, 2, 254, 13, 239, 70, 184, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96,
+            130,
+        ];
+        parsed.image_elements.push(ParsedImageElement {
+            page: 0,
+            first_page_paint: false,
+            bounds,
+            png_bytes,
+            width_px: 64,
+            height_px: 64,
+            floating,
+            rotation_degrees: 0,
+        });
+    }
     parsed.text_elements.retain(|text| text.page != 0);
     parsed.graphics.push(ParsedGraphicElement {
         page: 0,
@@ -85,6 +118,87 @@ fn tables_on_both_sides_of_a_band_rule_sit_side_by_side() {
     let left = xml.find("TABLE PAGE0 R0C0").unwrap();
     let right = xml.find("RIGHT R0C0").unwrap();
     assert!(left < right);
+}
+
+/// 段の中に収まる図があっても段を並べ、図はその段のセルに入れる（官報 0174 の図入りの
+/// 2 段組。段を並べないと右の段が左の段の下に続き、ページからあふれる）。段の区切りを
+/// またぐ図のあるページは並べない。
+#[test]
+fn a_picture_inside_one_band_keeps_the_bands_side_by_side() {
+    let inside = ParsedBounds {
+        x0: 400.,
+        y0: 510.,
+        x1: 450.,
+        y1: 540.,
+    };
+    let xml = banded_with_picture(false, Some(inside));
+    assert_eq!(xml.matches("<w:tbl>").count(), 3, "{xml}");
+    let outer = &xml[xml.find("<w:tbl>").unwrap()..];
+    let cells = outer[..outer.find("</w:tbl>").unwrap()].to_string();
+    assert!(
+        xml.find("<w:drawing>").unwrap() > xml.find("TABLE PAGE0 R0C0").unwrap(),
+        "{cells}"
+    );
+    let across = ParsedBounds {
+        x0: 200.,
+        y0: 510.,
+        x1: 400.,
+        y1: 540.,
+    };
+    let xml = banded_with_picture(false, Some(across));
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+    // 段の中身の下にある図も段に分けない（全幅の部分に行が無いと図が落ちる）。
+    let below = ParsedBounds {
+        x0: 400.,
+        y0: 300.,
+        x1: 450.,
+        y1: 340.,
+    };
+    let xml = banded_with_picture(false, Some(below));
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+    assert!(xml.contains("<w:drawing>"), "{xml}");
+}
+
+/// 段の下端と全幅の本文の範囲が重なっても、図を二重に入れない。
+#[test]
+fn a_picture_at_the_bottom_of_a_band_is_emitted_once() {
+    let picture = ParsedBounds {
+        x0: 400.,
+        y0: 495.5,
+        x1: 450.,
+        y1: 505.5,
+    };
+    let xml = banded_with_picture(true, Some(picture));
+    assert_eq!(xml.matches("<w:drawing>").count(), 1);
+}
+
+/// 段の境界線を中心にした細い図も、どちらの段にも入らずに消えない。
+#[test]
+fn a_picture_centered_on_the_band_rule_is_emitted_once() {
+    let picture = ParsedBounds {
+        x0: 289.5,
+        y0: 510.,
+        x1: 290.5,
+        y1: 540.,
+    };
+    let xml = banded_with_picture(false, Some(picture));
+    assert_eq!(xml.matches("<w:drawing>").count(), 1);
+}
+
+/// ページ基準の浮動図は、セルに閉じ込めず本文に置く。
+#[test]
+fn a_floating_picture_keeps_its_page_anchor_outside_the_bands() {
+    let picture = ParsedBounds {
+        x0: 400.,
+        y0: 510.,
+        x1: 450.,
+        y1: 540.,
+    };
+    let xml = banded_with_image(false, Some(picture), true);
+    assert_eq!(xml.matches("<w:tbl>").count(), 2);
+    assert_eq!(xml.matches("<w:drawing>").count(), 1);
+    assert!(xml.contains("<wp:positionH relativeFrom=\"page\">"));
+    assert!(xml.contains("<wp:positionV relativeFrom=\"page\">"));
 }
 
 /// 両方の段の下にある全幅の行は、段の表の後に全幅の段落として組む。

@@ -2307,6 +2307,43 @@ impl BandRange {
     }
 }
 
+/// ページの図（背景を除く）が、どれも図を組める 1 つの段だけに入るか。
+///
+/// 上下の全幅部分と段セルの組版範囲には重なりがあり、その中の図は二重に出ることがある。
+/// 図の中央がちょうど段の境界線にある場合や、横倒しの柱を置く狭い帯にある場合も、段に分けない。
+/// 浮動図はページの座標を使うため、セルに移すと表示位置がずれたり表示されなくなったりする。
+fn pictures_inside_bands(
+    parsed: &ParsedDocument,
+    page: usize,
+    layout: &BandLayout,
+    range: Option<BandRange>,
+    page_width: f32,
+) -> bool {
+    parsed
+        .image_elements
+        .iter()
+        .filter(|image| image.page == page && !is_page_sized_image(parsed, image))
+        .filter(|image| range.is_none_or(|range| range.holds_table(&image.bounds)))
+        .all(|image| {
+            let bounds = normalized_bounds(image.bounds);
+            let x = (bounds.x0 + bounds.x1) / 2.0;
+            let y = (bounds.y0 + bounds.y1) / 2.0;
+            !image_anchor::uses_floating_anchor(image)
+                && y >= layout.bottom + BAND_VERTICAL_OVERLAP_PT
+                && y <= layout.top - BAND_VERTICAL_OVERLAP_PT
+                && layout.bands.iter().any(|&(x0, x1, _)| {
+                    x > x0
+                        && x < x1
+                        && bounds.x0 >= x0 - 1.0
+                        && bounds.x1 <= x1 + 1.0
+                        && x1.min(page_width) - x0.max(0.0) > MARGIN_BAND_RATIO * page_width
+                })
+        })
+}
+
+/// 段セルと上下の全幅部分の組版範囲を境目から広げる幅（pt）。
+const BAND_VERTICAL_OVERLAP_PT: f32 = 1.0;
+
 /// 段を並べるページの、中身のある段（左右の範囲と左端、pt）と、段の上・下に全幅で組む行の番号。
 struct BandLayout {
     bands: Vec<(f32, f32, f32)>,
@@ -2362,11 +2399,17 @@ fn band_columns(
     edges: &[f32],
     range: Option<BandRange>,
 ) -> Option<BandLayout> {
+    // 段の区切りをまたぐ図（段を並べると切れる）のあるページは段に分けない。段の中に収まる図は、
+    // その段のセルの中に組む。
     if edges.is_empty()
-        || parsed
-            .image_elements
-            .iter()
-            .any(|image| image.page == page.page && !is_page_sized_image(parsed, image))
+        || parsed.image_elements.iter().any(|image| {
+            let bounds = normalized_bounds(image.bounds);
+            image.page == page.page
+                && !is_page_sized_image(parsed, image)
+                && edges
+                    .iter()
+                    .any(|edge| bounds.x0 < edge - 1.0 && bounds.x1 > edge + 1.0)
+        })
     {
         return None;
     }
@@ -2907,12 +2950,12 @@ fn add_band_columns<C: StructuredPageContainer>(
     };
     // 段の中身より上・下の全幅の行と表。
     let above_range = BandRange {
-        y0: layout.top - 1.0,
+        y0: layout.top - BAND_VERTICAL_OVERLAP_PT,
         ..flat
     };
     // 段をまたぐ行で上下に分けたときは、下もその範囲の中で段に分ける。
     let below_range = BandRange {
-        y1: layout.bottom + 1.0,
+        y1: layout.bottom + BAND_VERTICAL_OVERLAP_PT,
         flat: layout.split.is_none(),
         ..flat
     };
@@ -3006,8 +3049,11 @@ fn add_band_columns<C: StructuredPageContainer>(
                     x0,
                     x1,
                     // 段の中身の上下の範囲の表だけ（上下の全幅の部分や、範囲の外の表は入れない）。
-                    y0: layout.split.unwrap_or(layout.bottom - 1.0).max(outer_y0),
-                    y1: (layout.top + 1.0).min(outer_y1),
+                    y0: layout
+                        .split
+                        .unwrap_or(layout.bottom - BAND_VERTICAL_OVERLAP_PT)
+                        .max(outer_y0),
+                    y1: (layout.top + BAND_VERTICAL_OVERLAP_PT).min(outer_y1),
                     left,
                     flat: false,
                 }),
@@ -3208,6 +3254,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             &range_edges,
             section_refs.band,
         )
+        .filter(|layout| {
+            pictures_inside_bands(
+                parsed,
+                page.page,
+                layout,
+                section_refs.band,
+                band_page_width,
+            )
+        })
     {
         return add_band_columns(
             container,
