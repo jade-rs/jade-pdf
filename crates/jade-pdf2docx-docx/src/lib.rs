@@ -7236,6 +7236,17 @@ fn docx_table_from_model_with_row_height_and_nested(
                     if parent.is_some() && !has_native_paragraph {
                         paragraph = paragraph.line_spacing(LineSpacing::new().before(0).after(0));
                     }
+                    // 字の無いセルの段落は行の高さを決めない高さにする（既定の 10.5pt の行の高さの
+                    // ままだと、原本の行の高さより空のセルの行が高くなる。行の高さは原本の罫線で
+                    // 決めてある）。
+                    if parent.is_some()
+                        && !has_native_paragraph
+                        && positioned_nested.is_none()
+                        && cell.vertical_merge.is_none()
+                        && text.trim().is_empty()
+                    {
+                        paragraph = page_end::empty_page(None);
+                    }
                     let (mut table_cell, after_nested) = match positioned_nested {
                         Some((before, table, after)) => (
                             before
