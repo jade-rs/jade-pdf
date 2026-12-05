@@ -9,16 +9,21 @@ mod font_usage;
 mod source_font_names;
 
 /// bytesとファイルで同じXML処理を通し、位置指定をfont幅補正の後・ページ縮小の前に確定する。
-fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertError> {
+fn prepare_package(
+    prepared: PreparedDocx,
+) -> Result<(docx_rs::XMLDocx, Option<Vec<ParsedEmbeddedFont>>), ConvertError> {
     let PreparedDocx {
         chart_drawings,
         docx,
         column_frames,
         vertical_tiers,
         header_media,
+        source_fonts,
+        header_rows,
     } = prepared;
     let mut package = crate::section_chrome_package::build(docx)?;
     add_header_media(&mut package, header_media);
+    crate::tagged_table_headers::apply(&mut package.document, &header_rows)?;
     crate::column_frame::apply(&mut package.document, &column_frames)?;
     crate::vertical_pages::apply_columns(&mut package.document, &vertical_tiers);
     for part in std::iter::once(&mut package.document)
@@ -36,7 +41,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::word_page_fit::fit(&mut package)?;
     crate::ruby::apply_to_document_xml(&mut package.document);
     preserve_source_script_spacing(&mut package.styles)?;
-    Ok(package)
+    Ok((package, source_fonts))
 }
 
 /// PDFの字位置から復元した行に、Wordの和文と欧文・数字の自動字間を加えない。
@@ -93,7 +98,8 @@ pub(super) fn pack_docx_to_bytes(
     docx: impl Into<PreparedDocx>,
     embedded_fonts: &[ParsedEmbeddedFont],
 ) -> Result<Vec<u8>, ConvertError> {
-    let package = prepare_package(docx.into())?;
+    let (package, source_fonts) = prepare_package(docx.into())?;
+    let embedded_fonts = source_fonts.as_deref().unwrap_or(embedded_fonts);
     // Stored ZIPの主要payloadを先に予約し、巨大画像でのVec倍増時の同時保持を避ける。
     // その他のXMLやZIP header用に余裕を持たせ、必要なら通常どおり拡張する。
     let capacity = package
@@ -368,7 +374,8 @@ pub(super) fn pack_docx_to_file(
 ) -> Result<std::fs::File, ConvertError> {
     use std::io::{BufReader, BufWriter};
     let mut output = BufWriter::new(tempfile::tempfile()?);
-    let package = prepare_package(docx.into())?;
+    let (package, source_fonts) = prepare_package(docx.into())?;
+    let embedded_fonts = source_fonts.as_deref().unwrap_or(embedded_fonts);
     package
         .pack(&mut output)
         .map_err(|err| ConvertError::Pack(err.to_string()))?;

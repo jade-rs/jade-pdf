@@ -224,6 +224,7 @@ fn text_elements_discard_partial_results_when_stopped() {
             &BTreeMap::new(),
             None,
             |_| Default::default(),
+            None,
         )
         .is_empty()
     );

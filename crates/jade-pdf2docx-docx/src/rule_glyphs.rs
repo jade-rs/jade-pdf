@@ -140,6 +140,7 @@ mod tests {
                 ),
             ],
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         convert_to_graphics(&mut parsed);
         assert_eq!(parsed.text_elements.len(), 3);

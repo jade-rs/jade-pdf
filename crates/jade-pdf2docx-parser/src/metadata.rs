@@ -287,7 +287,7 @@ fn decoded_name_bytes(raw: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// 次の値の範囲を、入れ子・間接参照を含めて読む。
-fn value_span(lexer: &mut Lexer<'_>) -> Option<std::ops::Range<usize>> {
+pub(crate) fn value_span(lexer: &mut Lexer<'_>) -> Option<std::ops::Range<usize>> {
     let (token, mut span) = lexer.next_spanned()?;
     extend_value_span(lexer, token, &mut span)?;
     Some(span)

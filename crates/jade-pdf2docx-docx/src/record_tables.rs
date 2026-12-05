@@ -540,6 +540,7 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         }
     }
 

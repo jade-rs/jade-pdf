@@ -1841,6 +1841,7 @@ mod tests {
             text_preview: String::new(),
             text_elements,
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         }
     }
 

@@ -17,6 +17,28 @@ struct Candidate {
     descriptor: u32,
 }
 
+/// 新しく再利用できた不完全cmapのsubsetだけに、宣言とは別の実使用文字検査を課す。
+pub(super) fn retain_actual_subset_coverage(
+    budget: &DecodeBudget,
+    fonts: &mut Vec<ParsedEmbeddedFont>,
+    texts: &[crate::ParsedTextElement],
+) {
+    fonts.retain(|font| {
+        if budget.is_stopped() {
+            return false;
+        }
+        font.font_name.as_bytes().get(6) != Some(&b'+')
+            || sfnt_embedding_permission(&font.bytes) != SfntEmbeddingPermission::Allowed
+            || crate::font_validation::subset_unicode_cmap_is_complete(&font.bytes)
+            || crate::font_validation::subset_unicode_cmap_covers_actual_text(
+                budget,
+                &font.bytes,
+                &font.font_name,
+                texts,
+            )
+    });
+}
+
 /// 候補は入力順の初出を選び、完成出力は旧mapと同じ名前順にする。
 #[cfg(test)]
 pub(super) fn build(
@@ -161,6 +183,11 @@ fn reusable(
             if name.as_bytes().get(6) == Some(&b'+')
                 && !crate::font_validation::subset_unicode_cmap_is_complete(&bytes)
             {
+                if crate::font_validation::subset_unicode_cmap_covers_source(
+                    budget, source, descriptor, &bytes, mapping,
+                ) {
+                    return Some(bytes);
+                }
                 return crate::font_repair::repair_symbolic_mac_unicode_cmap(
                     budget, source, descriptor, &bytes, mapping,
                 );
@@ -177,3 +204,7 @@ fn reusable(
 #[cfg(test)]
 #[path = "embedded_fonts_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "embedded_subset_usage_tests.rs"]
+mod subset_usage_tests;

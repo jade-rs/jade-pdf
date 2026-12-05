@@ -760,6 +760,7 @@ mod frame_gutter_tests {
             embedded_fonts: Vec::new(),
             text_preview: String::new(),
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
         };
         let edges = column_band_edges(&parsed, 0, &[]);
         assert_eq!(edges.len(), 1, "{edges:?}");

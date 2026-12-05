@@ -124,6 +124,7 @@ mod tests {
     fn document(pages: Vec<ParsedPage>) -> ParsedDocument {
         ParsedDocument {
             source_diagonals: Vec::new(),
+            source_table_header_rows: Vec::new(),
             quality: QualityReport::default(),
             path: PathBuf::new(),
             byte_len: 0,
