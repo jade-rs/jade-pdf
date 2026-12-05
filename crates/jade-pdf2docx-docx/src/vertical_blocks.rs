@@ -39,11 +39,12 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
                 let b = block.bounds;
                 parsed.graphics.retain(|graphic| {
                     let g = normalized_bounds(graphic.bounds);
+                    // 範囲の外まで伸びる罫線は、隣の本文やページの区切りにも使われる。
                     graphic.page != page
-                        || g.x1 < b.x0 - 1.0
-                        || g.x0 > b.x1 + 1.0
-                        || g.y1 < b.y0 - 1.0
-                        || g.y0 > b.y1 + 1.0
+                        || g.x0 < b.x0 - 1.0
+                        || g.x1 > b.x1 + 1.0
+                        || g.y0 < b.y0 - 1.0
+                        || g.y1 > b.y1 + 1.0
                 });
             }
             // 組み直した範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
@@ -640,6 +641,61 @@ mod tests {
         }
         // 隣の項目は別の行。
         assert!((centre("項目1欄0右") - first).abs() > 8.0);
+    }
+
+    /// 縦書きの表を横に組み直すとき、横切る紙面全体の罫線は残す。
+    #[test]
+    fn transposing_a_ruled_table_preserves_a_rule_crossing_the_page() {
+        let mut texts = Vec::new();
+        for entry in 0..4 {
+            let x = 500.0 - 22.0 * entry as f32;
+            for (y0, y1) in [
+                (740.0, 780.0),
+                (680.0, 730.0),
+                (620.0, 670.0),
+                (560.0, 610.0),
+            ] {
+                texts.push(text("項目の右の本文", x, y0, x + 8.0, y1));
+                texts.push(text("項目の左の本文", x - 10.0, y0, x - 2.0, y1));
+            }
+        }
+        let mut parsed = document(texts);
+        let grid: Vec<_> = (0..12)
+            .map(|index| {
+                let x = 427.0 + index as f32 * 6.0;
+                ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        y0: 570.0,
+                        x1: x,
+                        y1: 770.0,
+                    },
+                    stroke_width: 0.36,
+                    dashed: false,
+                }
+            })
+            .collect();
+        let crossing = ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 65.0,
+                y0: 674.0,
+                x1: 550.0,
+                y1: 674.0,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        parsed.graphics.clone_from(&grid);
+        parsed.graphics.push(crossing.clone());
+        assert!(as_one_table(&parsed, 0, blocks(&parsed, 0))[0].drop_rules);
+        transpose(&mut parsed);
+        assert!(
+            parsed.graphics.contains(&crossing),
+            "a page-wide rule was discarded"
+        );
+        assert!(grid.iter().all(|rule| !parsed.graphics.contains(rule)));
     }
 
     #[test]
