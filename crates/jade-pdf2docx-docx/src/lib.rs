@@ -7203,7 +7203,24 @@ fn docx_table_from_model_with_row_height_and_nested(
                     if let Some(spacing) = source_line_spacing {
                         paragraph = paragraph.line_spacing(spacing);
                     }
-                    paragraph = if let Some(indent) = source_indent {
+                    let numeric_right = source_indent
+                        .and(native_cell)
+                        .and_then(native_table_text::single_line_numeric_right_indent);
+                    let distributed = source_indent
+                        .and(native_cell)
+                        .and_then(native_table_text::distributed_label);
+                    paragraph = if let Some(right) = numeric_right {
+                        paragraph
+                            .align(AlignmentType::Right)
+                            .indent(None, None, Some(right), None)
+                    } else if let Some((left, right)) = distributed {
+                        paragraph.align(AlignmentType::Distribute).indent(
+                            Some(left),
+                            None,
+                            Some(right),
+                            None,
+                        )
+                    } else if let Some(indent) = source_indent {
                         if indent > 0 {
                             paragraph.indent(Some(indent), None, None, None)
                         } else {
