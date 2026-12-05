@@ -34,6 +34,8 @@ const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
 const CROSSING_PT: f32 = 2.0;
 #[cfg(test)]
 thread_local! {
+    /// 小段の行を上下順に並べ直した回数。
+    static SUB_TIER_SORTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// 段の区切り候補に対して、交差する罫線を探した回数。
     static SEPARATOR_CROSSING_CHECKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
@@ -1251,7 +1253,7 @@ pub(super) fn unmark_horizontal_pages(parsed: &mut ParsedDocument) {
 fn align_sub_tier_rows(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)]) {
     for (tier_index, &(start, end)) in tiers.iter().enumerate() {
         let height = end - start;
-        let members = (0..parsed.text_elements.len())
+        let mut members = (0..parsed.text_elements.len())
             .filter(|&index| {
                 let text = &parsed.text_elements[index];
                 text.page == page
@@ -1266,6 +1268,14 @@ fn align_sub_tier_rows(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, 
             .collect::<Vec<_>>();
         candidates.sort_by(f32::total_cmp);
         candidates.dedup_by(|a, b| (*a - *b).abs() < 3.0);
+        if candidates.is_empty() {
+            continue;
+        }
+        #[cfg(test)]
+        SUB_TIER_SORTS.with(|sorts| sorts.set(sorts.get() + 1));
+        members.sort_by(|&a, &b| {
+            sub_tier_row_center(parsed, b).total_cmp(&sub_tier_row_center(parsed, a))
+        });
         let best = candidates
             .into_iter()
             .filter_map(|gap| sub_tier_rows(parsed, page, (start, end), &members, gap + 0.5))
@@ -1290,7 +1300,13 @@ fn align_sub_tier_rows(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, 
     }
 }
 
-/// 段の中の横の位置 `gap` で分けた左右の小段の行（行の中心の高さと文字片の番号、上から）。
+/// 回した座標での文字片の中心の高さ。
+fn sub_tier_row_center(parsed: &ParsedDocument, index: usize) -> f32 {
+    let bounds = parsed.text_elements[index].bounds;
+    (bounds.y0 + bounds.y1) / 2.0
+}
+
+/// 上から並んだ文字片を横の位置 `gap` で分けた、左右の小段の行。
 ///
 /// `gap` を横切る文字片の無い高さの範囲で、左右どちらにも [`MIN_SUB_TIER_ROWS`] 行以上あり、
 /// 行の位置がそろっていない（そろっていれば行の組み立てでつながる）範囲を探す。
@@ -1298,15 +1314,9 @@ fn sub_tier_rows(
     parsed: &ParsedDocument,
     page: usize,
     (start, end): (f32, f32),
-    members: &[usize],
+    ordered: &[usize],
     gap: f32,
 ) -> Option<(Vec<(f32, Vec<usize>)>, Vec<(f32, Vec<usize>)>)> {
-    let centre = |index: usize| {
-        let bounds = parsed.text_elements[index].bounds;
-        (bounds.y0 + bounds.y1) / 2.0
-    };
-    let mut ordered = members.to_vec();
-    ordered.sort_by(|&a, &b| centre(b).total_cmp(&centre(a)));
     let crossing = |index: usize| {
         let bounds = parsed.text_elements[index].bounds;
         bounds.x0 < gap - 1.0 && bounds.x1 > gap + 1.0
@@ -1320,7 +1330,7 @@ fn sub_tier_rows(
                 if (text.bounds.x1 <= gap + 1.0) != left {
                     continue;
                 }
-                let y = centre(index);
+                let y = sub_tier_row_center(parsed, index);
                 match rows.last_mut() {
                     Some((row_y, row)) if (*row_y - y).abs() <= 0.4 * text.font_size.max(1.0) => {
                         row.push(index)
@@ -2701,6 +2711,35 @@ mod tests {
         let before = ruled.text_elements.clone();
         align_sub_tier_rows(&mut ruled, 0, &[(0.0, 360.0)]);
         assert_eq!(ruled.text_elements, before);
+    }
+
+    /// 幅の異なる行で区切り位置の候補が複数あっても、段の行順は一度だけ求める。
+    #[test]
+    fn sub_tier_candidates_share_a_single_row_sort() {
+        let mut texts = Vec::new();
+        for row in 0..5 {
+            let y = 500.0 - 14.0 * row as f32;
+            texts.push(piece(
+                "上の小段の行",
+                0.0,
+                145.0 + 5.0 * row as f32,
+                y - 4.0,
+                y + 4.0,
+            ));
+        }
+        for row in 0..6 {
+            let y = 507.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        SUB_TIER_SORTS.with(|sorts| sorts.set(0));
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let upper = parsed.text_elements[..5]
+            .iter()
+            .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
+        assert_eq!(SUB_TIER_SORTS.with(|sorts| sorts.get()), 1);
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。
