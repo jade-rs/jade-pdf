@@ -61,17 +61,29 @@ fn edge_rules(
 /// 何本かに分けて引かれる）を 1 本にする。
 fn joined_segments(mut segments: Vec<ParsedBounds>) -> Vec<ParsedBounds> {
     segments.sort_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
-    let mut joined: Vec<ParsedBounds> = Vec::new();
-    for segment in segments {
-        match joined.last_mut() {
-            Some(last)
-                if (segment.x0 - last.x0).abs() <= SEGMENT_SAME_X_PT
-                    && segment.y0 <= last.y1 + SEGMENT_GAP_PT =>
-            {
-                last.y1 = last.y1.max(segment.y1);
+    let mut joined = Vec::new();
+    let mut remaining = segments.as_mut_slice();
+    while let Some(first) = remaining.first() {
+        let limit = first.x0 + SEGMENT_SAME_X_PT;
+        let end = remaining.partition_point(|segment| segment.x0 <= limit);
+        let (column, rest) = remaining.split_at_mut(end);
+        // x が少しずれた切れ端も、上下の順に見て隙間を判定する。
+        column.sort_by(|a, b| a.y0.total_cmp(&b.y0));
+        let mut current: Option<ParsedBounds> = None;
+        for &segment in column.iter() {
+            match current.as_mut() {
+                Some(last) if segment.y0 <= last.y1 + SEGMENT_GAP_PT => {
+                    last.y1 = last.y1.max(segment.y1);
+                    if segment.x0 < last.x0 {
+                        last.x0 = segment.x0;
+                        last.x1 = segment.x1;
+                    }
+                }
+                _ => joined.extend(current.replace(segment)),
             }
-            _ => joined.push(segment),
         }
+        joined.extend(current);
+        remaining = rest;
     }
     joined
 }
@@ -758,6 +770,25 @@ mod frame_gutter_tests {
 #[cfg(test)]
 mod split_rule_tests {
     use super::*;
+
+    /// 横位置の微差で上側の切れ端が後に並んでも、全体の高さと隙間を保つ。
+    #[test]
+    fn shifted_segments_are_joined_by_vertical_extent() {
+        let segment = |x, y0, y1| ParsedBounds {
+            x0: x,
+            y0,
+            x1: x,
+            y1,
+        };
+        assert_eq!(
+            joined_segments(vec![
+                segment(425.0, 147.0, 486.0),
+                segment(425.2, 46.0, 147.0),
+                segment(425.1, 10.0, 20.0),
+            ]),
+            [segment(425.1, 10.0, 20.0), segment(425.0, 46.0, 486.0),]
+        );
+    }
 
     /// 行の範囲ごとに分けて引いた新旧対照表の区切りの縦罫線は、1 本の区切りとして数える
     /// （官報 0016 の座標。1 本ずつではページの高さの 6 割に届かない）。
