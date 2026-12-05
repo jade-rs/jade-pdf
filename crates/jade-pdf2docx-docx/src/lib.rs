@@ -8627,8 +8627,8 @@ fn without_empty_frame_gaps(
 /// 二重の枠の線の間の列とみなす幅の上限（pt）。
 const MAX_FRAME_GAP_PT: i32 = 14;
 
-/// 行の横罫線がどれも一番外の縦罫線より先まで同じ位置で伸び（縦罫線の無い外側の欄）、その間に
-/// 半分以上の行の字がある欄を、表の欄に加える。
+/// 行の横罫線がどれも一番外の縦罫線より先まで同じ位置で伸び（縦罫線の無い外側の欄）、表の欄に
+/// 字のある行のどれにも、その間に字がある欄を、表の欄に加える。
 fn columns_past_open_sides(
     xs: &[i32],
     ys: &[i32],
@@ -8655,19 +8655,25 @@ fn columns_past_open_sides(
             });
         (high - low <= 1.0).then_some((low + high) / 2.0)
     };
+    // 表の欄に字のある行（字の高さ）は、どれも外側の欄にも同じ高さの字がある（欠けた行があれば
+    // 欄とはみなさない）。罫線の行は数行の字をまとめることがあるので、字の高さで比べる。
+    let lines_with_text = |x0: f32, x1: f32| {
+        table_text
+            .nonempty_texts(page)
+            .map(|text| normalized_bounds(text.bounds))
+            .filter_map(|b| {
+                let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                (x > x0 && x < x1 && y > bottom && y < top).then_some(y)
+            })
+            .collect::<Vec<_>>()
+    };
+    let table_lines = lines_with_text(first, last);
     let filled = |x0: f32, x1: f32| {
-        let mut filled_rows = BTreeSet::new();
-        for text in table_text.nonempty_texts(page) {
-            let b = normalized_bounds(text.bounds);
-            let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
-            if x > x0
-                && x < x1
-                && let Some(row) = row_index_for_y(y, ys)
-            {
-                filled_rows.insert(row);
-            }
-        }
-        2 * filled_rows.len() >= ys.len() - 1
+        let strip = lines_with_text(x0, x1);
+        !table_lines.is_empty()
+            && table_lines
+                .iter()
+                .all(|y| strip.iter().any(|other| (other - y).abs() <= SAME_LINE_PT))
     };
     let mut xs = xs.to_vec();
     if let Some(left) = reach(|rule| rule.x0)
@@ -8684,6 +8690,9 @@ fn columns_past_open_sides(
     }
     xs
 }
+
+/// 同じ行の字とみなす、字の中央の高さの差（pt）。
+const SAME_LINE_PT: f32 = 3.0;
 
 /// 切り取った縦罫線の先を行とみなす、表の行の高さの中央値に対する長さの上限。
 const MAX_OPEN_END_ROWS: f32 = 1.5;
