@@ -2307,6 +2307,33 @@ impl BandRange {
     }
 }
 
+/// ページの図（背景を除く）が、どれも段の中身の高さの範囲の中で 1 つの段に収まるか。
+///
+/// 段のセルには、そのセルの範囲の図だけが入る。段の中身の上・下にある図は、全幅の部分に
+/// 行や表が無いと組まれずに落ちるので、そのページは段に分けない。
+fn pictures_inside_bands(
+    parsed: &ParsedDocument,
+    page: usize,
+    layout: &BandLayout,
+    range: Option<BandRange>,
+) -> bool {
+    parsed
+        .image_elements
+        .iter()
+        .filter(|image| image.page == page && !is_page_sized_image(parsed, image))
+        .filter(|image| range.is_none_or(|range| range.holds_table(&image.bounds)))
+        .all(|image| {
+            let bounds = normalized_bounds(image.bounds);
+            let y = (bounds.y0 + bounds.y1) / 2.0;
+            y > layout.bottom
+                && y < layout.top
+                && layout
+                    .bands
+                    .iter()
+                    .any(|&(x0, x1, _)| bounds.x0 >= x0 - 1.0 && bounds.x1 <= x1 + 1.0)
+        })
+}
+
 /// 段を並べるページの、中身のある段（左右の範囲と左端、pt）と、段の上・下に全幅で組む行の番号。
 struct BandLayout {
     bands: Vec<(f32, f32, f32)>,
@@ -2362,11 +2389,17 @@ fn band_columns(
     edges: &[f32],
     range: Option<BandRange>,
 ) -> Option<BandLayout> {
+    // 段の区切りをまたぐ図（段を並べると切れる）のあるページは段に分けない。段の中に収まる図は、
+    // その段のセルの中に組む。
     if edges.is_empty()
-        || parsed
-            .image_elements
-            .iter()
-            .any(|image| image.page == page.page && !is_page_sized_image(parsed, image))
+        || parsed.image_elements.iter().any(|image| {
+            let bounds = normalized_bounds(image.bounds);
+            image.page == page.page
+                && !is_page_sized_image(parsed, image)
+                && edges
+                    .iter()
+                    .any(|edge| bounds.x0 < edge - 1.0 && bounds.x1 > edge + 1.0)
+        })
     {
         return None;
     }
@@ -3208,6 +3241,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             &range_edges,
             section_refs.band,
         )
+        .filter(|layout| pictures_inside_bands(parsed, page.page, layout, section_refs.band))
     {
         return add_band_columns(
             container,
