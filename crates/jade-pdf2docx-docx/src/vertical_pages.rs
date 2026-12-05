@@ -1470,13 +1470,20 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
 /// 横長のページの柱の縦罫線とみなす、ページの高さに対する長さの割合。
 const LANDSCAPE_HEAD_RULE_SPAN: f32 = 0.6;
 
-pub(super) fn rotate(parsed: &mut ParsedDocument) {
+/// 横書き表を原本座標で確保し、残る縦書き本文を横向きの解析座標へ回す。
+pub(super) fn rotate(
+    parsed: &mut ParsedDocument,
+    spacing: Option<&SourceCharacterSpacing>,
+) -> source_chart_package::Drawings {
     let pages = parsed
         .pages
         .iter()
         .filter(|page| !is_vertical(page) && page_is_vertical(parsed, page.page_number))
         .map(|page| (page.page_number, parsed_page_display_size_points(page)))
         .collect::<Vec<_>>();
+    let drawings = spacing
+        .map(|spacing| upright_table_frames::extract(parsed, &pages, spacing))
+        .unwrap_or_default();
     for (page, (display_width, display_height)) in pages {
         take_running_head(parsed, page, (display_width, display_height));
         take_captions(parsed, page);
@@ -1561,6 +1568,7 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
             parsed_page.rotation = MARK + 360 * i32::try_from(count).unwrap_or(1);
         }
     }
+    drawings
 }
 
 /// 縦罫線とみなす太さの上限（pt）。
@@ -2079,7 +2087,7 @@ mod tests {
             text(body, 452.0, 400.0, 460.0, 780.0),
             text(body, 440.0, 400.0, 448.0, 780.0),
         ]);
-        rotate(&mut parsed);
+        rotate(&mut parsed, None);
         assert!(is_vertical(&parsed.pages[0]));
         assert_eq!(
             parsed_page_display_size_points(&parsed.pages[0]),
@@ -2117,7 +2125,7 @@ mod tests {
             first_page_paint: true,
             rotation_degrees: 0,
         });
-        rotate(&mut parsed);
+        rotate(&mut parsed, None);
         let docx = crate::build_structured_docx_from_parsed(&parsed, &None, &[]).unwrap();
         let margin = &docx.docx.document.section_property.page_margin;
         // 原本の上端から 62pt（1240 twips）で始まる行の上、右端から 135pt の行の右が余白。
@@ -2154,7 +2162,7 @@ mod tests {
             // 隣の行から測る字送り（8.12pt）。
             text("受信設備の特性を定める", 153.7, 531.5, 161.3, 620.82),
         ]);
-        rotate(&mut parsed);
+        rotate(&mut parsed, None);
         assert!(
             parsed
                 .text_elements
@@ -2192,7 +2200,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut joined = document(fragments());
-        rotate(&mut joined);
+        rotate(&mut joined, None);
         assert!(
             texts(&joined).iter().any(|text| text.starts_with("九上〃")),
             "{:?}",
@@ -2210,7 +2218,7 @@ mod tests {
             stroke_width: 0.36,
             dashed: false,
         }];
-        rotate(&mut ruled);
+        rotate(&mut ruled, None);
         let texts = texts(&ruled);
         assert!(
             texts
@@ -2275,7 +2283,7 @@ mod tests {
             text(body, 540.0, 440.0, 548.0, 780.0),
             text(body, 60.0, 440.0, 68.0, 780.0),
         ]);
-        rotate(&mut parsed);
+        rotate(&mut parsed, None);
         let page = &parsed.pages[0];
         assert_eq!(tier_count(page), 2);
         assert_eq!(parsed_page_display_size_points(page), (842.0, 1190.0));
@@ -2427,7 +2435,7 @@ mod tests {
             stroke_width: 0.6,
             dashed: false,
         });
-        rotate(&mut parsed);
+        rotate(&mut parsed, None);
         let docx = crate::build_structured_docx_from_parsed(&parsed, &None, &[]).unwrap();
         let (_, header) = docx.docx.document.section_property.header.clone().unwrap();
         let xml = String::from_utf8(docx_rs::BuildXML::build(&header)).unwrap();
@@ -2774,7 +2782,7 @@ mod tests {
             text(body, 60.0, 700.0, 440.0, 708.0),
             text(body, 60.0, 688.0, 440.0, 696.0),
         ]);
-        rotate(&mut parsed);
+        rotate(&mut parsed, None);
         assert!(!is_vertical(&parsed.pages[0]));
         assert_eq!(parsed.text_elements[0].bounds.x0, 60.0);
     }
