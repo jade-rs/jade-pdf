@@ -4722,3 +4722,41 @@ fn byte_conversion_keeps_a_column_left_of_the_first_column_rule() {
         "{xml}"
     );
 }
+
+/// 縦罫線と、その先の何行かを持つ表の内容（前のページから続く表の本体を、横罫線の無い行で
+/// 描く）。`top` まで縦罫線を引く。
+fn continued_table_content(top: u32) -> Vec<u8> {
+    let mut content = String::from("0.36 w\n");
+    for x in [83, 165, 247, 329, 411] {
+        content.push_str(&format!("{x} 400 m {x} {top} l S\n"));
+    }
+    for y in [530, 500, 470, 440, 400] {
+        content.push_str(&format!("83 {y} m 411 {y} l S\n"));
+    }
+    for (row, y) in [640, 610, 580, 550, 510, 480, 450, 415].iter().enumerate() {
+        for (column, x) in [90, 172, 254, 336].iter().enumerate() {
+            content.push_str(&format!(
+                "BT /F1 9 Tf 1 0 0 1 {x} {y} Tm (R{row}C{column}) Tj ET\n"
+            ));
+        }
+    }
+    content.into_bytes()
+}
+
+/// 前のページから続き、ページの本文の上の端で切れた表の本体（横罫線の無い数行）も表の行に
+/// する（官報 0320 の財務表。表にしないと本文の行として組まれ、ページからあふれる）。
+/// 用紙の端まで引いた縦罫線の先は、表の行にしない。
+#[test]
+fn byte_conversion_keeps_the_rows_of_a_table_continued_from_the_previous_page() {
+    let xml = converted_document_xml("continued-table.pdf", &continued_table_content(655));
+    let table = xml.split_once("<w:tbl>").expect("expected a table").1;
+    let table = table.split_once("</w:tbl>").unwrap().0;
+    for text in ["R0C0", "R2C3", "R7C3"] {
+        assert!(table.contains(text), "{text} not in the table: {xml}");
+    }
+    let xml = converted_document_xml("ruled-to-the-edge.pdf", &continued_table_content(792));
+    let table = xml.split_once("<w:tbl>").expect("expected a table").1;
+    let table = table.split_once("</w:tbl>").unwrap().0;
+    assert!(!table.contains("R0C0"), "{xml}");
+    assert!(table.contains("R7C3"), "{xml}");
+}
