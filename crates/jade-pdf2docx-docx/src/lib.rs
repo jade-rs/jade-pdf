@@ -172,6 +172,7 @@ mod vertical_blocks;
 mod vertical_forms;
 mod vertical_labels;
 mod vertical_pages;
+mod vertical_punctuation;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
 
@@ -4353,6 +4354,11 @@ fn apply_landscape_orientation_to_section(section: Section, width: u32, height: 
     }
 }
 
+/// 本文の流れに置く画像か（縦書きのページの画像は、どれも用紙の位置に浮かせた図にする）。
+fn flows_as_block(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+    !image.floating && vertical_page(parsed, image.page).is_none()
+}
+
 /// 見出し・画像・図形も含め、実際のセクション左余白に使う最小座標を返す。
 fn structured_page_left_x(
     parsed: &ParsedDocument,
@@ -4369,7 +4375,7 @@ fn structured_page_left_x(
             parsed
                 .image_elements
                 .iter()
-                .filter(|image| image.page == page.page && !image.floating)
+                .filter(|image| image.page == page.page && flows_as_block(parsed, image))
                 .map(|image| image.bounds.x0),
         )
         .chain(source_rule_x)
@@ -4399,7 +4405,7 @@ fn structured_page_layout(
         || parsed
             .image_elements
             .iter()
-            .any(|image| image.page == page.page && !image.floating);
+            .any(|image| image.page == page.page && flows_as_block(parsed, image));
     let display_height = parsed_page_display_size_points(parsed_page).1;
     let min_x = if has_flow {
         structured_page_left_x(
@@ -4421,7 +4427,7 @@ fn structured_page_layout(
                 parsed
                     .image_elements
                     .iter()
-                    .filter(|image| image.page == page.page && !image.floating)
+                    .filter(|image| image.page == page.page && flows_as_block(parsed, image))
                     .map(|image| image.bounds.y1),
             )
             .filter(|value| value.is_finite())
@@ -6047,13 +6053,38 @@ fn repeated_header(chrome: &RepeatedPageChrome, layout: &SectionProperty) -> Opt
         .header
         .as_ref()
         .map(|line| {
-            Header::new().add_paragraph(paragraph_from_repeated_page_chrome_line(line, layout))
+            let paragraph = paragraph_from_repeated_page_chrome_line(line, layout);
+            Header::new().add_paragraph(vertical_running_head(paragraph, line, layout))
         })
         .or_else(|| {
             chrome
                 .clear_header
                 .then(|| Header::new().add_paragraph(Paragraph::new()))
         })
+}
+
+/// 縦書きのページの柱を、字の大きさの行の高さで組む。
+///
+/// 縦書きの section の上余白は最初の段の上端（段を区切る罫線）で、柱のすぐ下にある。柱の行を
+/// 既定の行の高さで組むと（ヒラギノでは字の大きさの 1.5 倍ほど）header が上余白より下まで伸び、
+/// LibreOffice は本文をその分下げるので、どの段も短くなって行が折り返す。
+fn vertical_running_head(
+    paragraph: Paragraph,
+    line: &RepeatedPageChromeLine,
+    layout: &SectionProperty,
+) -> Paragraph {
+    let size = structured_line_max_font_size(&line.line);
+    if layout.text_direction != vertical_pages::TEXT_DIRECTION || size <= 0.0 {
+        return paragraph;
+    }
+    let Some(height) = pdf_points_to_twips_f32(size).map(|twips| twips.ceil() as u32) else {
+        return paragraph;
+    };
+    paragraph.line_spacing(
+        LineSpacing::new()
+            .line_rule(docx_rs::LineSpacingType::Exact)
+            .line(height as i32),
+    )
 }
 
 /// 原本見出しか、先行ページからの継承を解除する空footerを作る。

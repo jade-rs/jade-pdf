@@ -1099,7 +1099,7 @@ const CLOSING_MARKS: [char; 12] = [
 /// 縦組みの括弧・句読点の外接矩形は字の枠の半分ほどしかなく、行頭の始め括弧は行の始まりを
 /// 遅く、行末の約物は行の終わりを早く見せる。字下げや行の長さを字の枠でそろえるため、
 /// 始め括弧で始まる行は始まりを、1 字だけの字は中央を、それ以外は終わりを、字数分の全角の
-/// 送りの位置にする。
+/// 送り（続けて並ぶ約物は半角）の位置にする。
 fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32, f32), pitch: f32) {
     // 原本の文字列の端の半角空白（字間から補われたもの）は、行の中の空きを全角の空白で
     // 埋めるので落とす。
@@ -1114,7 +1114,8 @@ fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32,
     {
         return;
     }
-    let advance = pitch * count as f32;
+    // 続けて並ぶ約物は半角に詰めて組まれる（[`vertical_punctuation`]）。
+    let advance = pitch * (count as f32 - 0.5 * vertical_punctuation::halves(&body) as f32);
     let extent = text.bounds.x1 - text.bounds.x0;
     // 字送りの詰まった行（字の大きさより狭い送り）は戻さない。
     if extent >= advance - 0.25 * pitch || extent < advance - pitch {
@@ -1580,6 +1581,9 @@ pub(crate) const TEXT_DIRECTION: &str = "tbRl";
 
 /// 縦書きの section の `w:cols` を、段の範囲（回した座標、pt）に合わせた幅に書き換える。
 ///
+/// 縦書きの section の本文の約物の連なりは、原本の組版のとおり詰める
+/// （[`vertical_punctuation`]）。
+///
 /// `tiers` は本文 XML に現れる縦書きの section の順。段の幅は section の上余白（原本の向き）
 /// から測り、最後の段は下余白までの残りを使う。
 pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
@@ -1611,8 +1615,8 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
         };
         let end = start + length + "</w:sectPr>".len();
         let section = &rest[start..end];
-        out.push_str(&rest[..start]);
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
+            out.push_str(&vertical_punctuation::compress(&rest[..start]));
             match tiers
                 .get(index)
                 .and_then(|tiers| section_with_columns(section, tiers))
@@ -1622,6 +1626,7 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
             }
             index += 1;
         } else {
+            out.push_str(&rest[..start]);
             out.push_str(section);
         }
         rest = &rest[end..];
@@ -1841,6 +1846,54 @@ mod tests {
         assert_eq!((right.x0, right.x1), (62.0, 442.0));
         // 右の縦の行は上の横の行になる。
         assert!(right.y0 > left.y1);
+    }
+
+    /// 用紙全面の画像（官報の背景）は浮かせた図になるので、縦書きの section の余白を決めない。
+    /// 余白が 0 になると、柱（header）の高さの分だけ段が縮み、本文が次のページへあふれる。
+    #[test]
+    fn a_page_sized_picture_does_not_zero_the_vertical_margins() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text(body, 452.0, 400.0, 460.0, 780.0),
+            text(body, 440.0, 400.0, 448.0, 780.0),
+        ]);
+        parsed.image_elements.push(ParsedImageElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 0.0,
+                y0: 0.0,
+                x1: 595.0,
+                y1: 842.0,
+            },
+            png_bytes: Vec::new(),
+            width_px: 1,
+            height_px: 1,
+            floating: false,
+            first_page_paint: true,
+            rotation_degrees: 0,
+        });
+        rotate(&mut parsed);
+        let docx = crate::build_structured_docx_from_parsed(&parsed, &None, &[]).unwrap();
+        let margin = &docx.docx.document.section_property.page_margin;
+        // 原本の上端から 62pt（1240 twips）で始まる行の上、右端から 135pt の行の右が余白。
+        assert_eq!((margin.top, margin.right), (1240, 2700), "{margin:?}");
+    }
+
+    /// 続けて並ぶ約物（「（「」）を半角に詰めた行も、始め括弧の字の枠から始める（官報 0633 の
+    /// 座標）。全角で数えると字送りの詰まった行とみなし、括弧の字形の分だけ遅く始まる。
+    #[test]
+    fn a_line_with_compressed_marks_starts_at_its_opening_bracket() {
+        let mut line = text(
+            "（ 「次のとおり」は、省略し、その関係書類を宮",
+            254.74,
+            322.7,
+            420.65,
+            330.5,
+        );
+        restore_em_extent(&mut line, (245.28, 420.65), 7.98);
+        // 21.5 字分の送り（171.6pt）だけ行の終わりから戻る。
+        assert!((line.bounds.x0 - 249.08).abs() < 0.01, "{:?}", line.bounds);
+        assert_eq!(line.text, "（「次のとおり」は、省略し、その関係書類を宮");
     }
 
     /// 縦書きの長音記号だけの文字片は、字の枠が前の字に重なっても同じ行につなぐ。
@@ -2078,6 +2131,40 @@ mod tests {
         upright.graphics.push(rule);
         take_running_head(&mut upright, 0, (595.0, 842.0));
         assert!(upright.text_elements.iter().all(|text| text.page == 0));
+    }
+
+    /// 縦書きのページの柱は字の大きさの行の高さで組み、header を上余白（最初の段の上端）より
+    /// 下へ伸ばさない（伸ばすと LibreOffice が本文を下げ、どの段も短くなる）。
+    #[test]
+    fn the_vertical_running_head_is_set_on_its_font_size() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text("令和八年", 88.0, 788.0, 120.0, 798.0),
+            text("官報", 268.0, 786.0, 292.0, 798.0),
+            text(body, 452.0, 400.0, 460.0, 780.0),
+            text(body, 440.0, 400.0, 448.0, 780.0),
+        ]);
+        parsed.text_elements[1].font_size = 12.0;
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 38.0,
+                y0: 785.0,
+                x1: 558.0,
+                y1: 785.0,
+            },
+            stroke_width: 0.6,
+            dashed: false,
+        });
+        rotate(&mut parsed);
+        let docx = crate::build_structured_docx_from_parsed(&parsed, &None, &[]).unwrap();
+        let (_, header) = docx.docx.document.section_property.header.clone().unwrap();
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&header)).unwrap();
+        assert!(xml.contains("官報"), "{xml}");
+        assert!(
+            xml.contains("<w:spacing w:line=\"240\" w:lineRule=\"exact\" />"),
+            "{xml}"
+        );
     }
 
     /// 両端だけを網掛けした見出しの囲みは、中の線を除いて両端を閉じた枠にする。字の間にも

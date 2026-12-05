@@ -34,8 +34,8 @@ fn single_glyph(code: u32) -> Option<String> {
     let text = match code {
         // 目次のページ番号の数字（〇〜九）
         0x639F..=0x63A8 => nth("〇一二三四五六七八九", code - 0x639F)?.to_string(),
-        // (1)〜(10)
-        0x630E..=0x6317 => format!("（{}）", full_width(code - 0x630D)),
+        // ⑴〜⑽（原本は 1 字の枠の字形。括弧と数字の 3 字にすると行が 2 字分長くなる）
+        0x630E..=0x6317 => char::from_u32(0x2474 + code - 0x630E)?.to_string(),
         // ⑪〜⑯（⑩に続く）
         0x6318..=0x631D => char::from_u32(0x246A + code - 0x6318)?.to_string(),
         // ①〜⑳
@@ -45,8 +45,8 @@ fn single_glyph(code: u32) -> Option<String> {
             const ROMAN: [&str; 10] = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
             format!("（{}）", ROMAN[(code - 0x6395) as usize])
         }
-        // ㈠〜㈩
-        0x63B4..=0x63BD => format!("（{}）", nth("一二三四五六七八九十", code - 0x63B4)?),
+        // ㈠〜㈩（1 字の枠の字形）
+        0x63B4..=0x63BD => char::from_u32(0x3220 + code - 0x63B4)?.to_string(),
         // (十一)〜(十五)
         0x63BF..=0x63C3 => format!("（十{}）", nth("一二三四五", code - 0x63BF)?),
         // (ア)〜(ワ)
@@ -186,7 +186,8 @@ mod tests {
     /// 項目記号・目次の数字・負の数の印を戻し、括弧の部品は落とす。
     #[test]
     fn restores_known_dynafont_glyphs() {
-        assert_eq!(restore(&raw(&[0x630E]), false), "（１）");
+        assert_eq!(restore(&raw(&[0x630E]), false), "⑴");
+        assert_eq!(restore(&raw(&[0x63B4, 0x63BD]), false), "㈠㈩");
         assert_eq!(restore(&raw(&[0x632D, 0x6340]), false), "①⑳");
         assert_eq!(restore(&raw(&[0x63A0, 0x63A2]), false), "一三");
         assert_eq!(restore(&format!("{}100", raw(&[0x624D])), false), "△100");
