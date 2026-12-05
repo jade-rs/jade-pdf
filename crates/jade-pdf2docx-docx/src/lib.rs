@@ -2558,6 +2558,10 @@ fn band_columns(
             edges.remove(if band == 0 { 0 } else { band - 1 });
             continue;
         }
+        // 日付などの同じ行が段の上下の両方に寄せられると二重に出るため、通常の順に組む。
+        if above.iter().any(|index| below.binary_search(index).is_ok()) {
+            return None;
+        }
         // 段の中で行と表が横に並ぶ（表の高さの範囲に表の外の行がある）ときは、セルの中で縦に
         // 積むと原本より高くなり、行の高さがページを越えるので、段を並べない。
         let taken = above.iter().chain(&below).copied().collect::<BTreeSet<_>>();
@@ -2633,7 +2637,23 @@ fn split_band_columns(
         .map(|table| normalized_bounds(table.bounds))
         .filter(|bounds| range.is_none_or(|range| range.holds_table(bounds)) && bounds.y1 <= cut)
         .collect::<Vec<_>>();
-    if !heads_side_by_side_tables(heads, edges, &tables_below) {
+    // 段をまたぐ行の上に横に並んだ表があり、その下に全幅の注記が続くページ（表の下の注記）も、
+    // その行の上で上下に分ける。
+    let lowest_head = heads
+        .iter()
+        .map(|&(_, _, top, _)| top)
+        .fold(f32::INFINITY, f32::min);
+    let tables_above = positioned_tables
+        .iter()
+        .filter(|table| table.page == page.page)
+        .map(|table| normalized_bounds(table.bounds))
+        .filter(|bounds| {
+            range.is_none_or(|range| range.holds_table(bounds)) && bounds.y0 >= lowest_head
+        })
+        .collect::<Vec<_>>();
+    if !heads_side_by_side_tables(heads, edges, &tables_below)
+        && !heads_side_by_side_tables(heads, edges, &tables_above)
+    {
         return None;
     }
     let parts =

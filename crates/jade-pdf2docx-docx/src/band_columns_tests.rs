@@ -17,6 +17,21 @@ fn banded_with_image(
     picture: Option<ParsedBounds>,
     floating: bool,
 ) -> String {
+    let (parsed, tables) = banded_source_with(full_width_below, picture, floating);
+    packaged(parsed, &tables)
+}
+
+/// [`banded`] の解析結果と表。
+fn banded_source(full_width_below: bool) -> (ParsedDocument, Vec<PositionedTable>) {
+    banded_source_with(full_width_below, None, false)
+}
+
+/// [`banded_with_image`] の解析結果と表。
+fn banded_source_with(
+    full_width_below: bool,
+    picture: Option<ParsedBounds>,
+    floating: bool,
+) -> (ParsedDocument, Vec<PositionedTable>) {
     let mut parsed = source(2, &[]);
     if let Some(bounds) = picture {
         // 自作の1px白色PNG。
@@ -99,7 +114,7 @@ fn banded_with_image(
         vec!["RIGHT R0C0".into(), "RIGHT R0C1".into()],
         vec!["RIGHT R1C0".into(), "RIGHT R1C1".into()],
     ]);
-    packaged(parsed, &[left, right])
+    (parsed, vec![left, right])
 }
 
 /// 区切り線の左右の表は、罫線の無い 1 行の表のセルに入れて横に並べる。
@@ -199,6 +214,98 @@ fn a_floating_picture_keeps_its_page_anchor_outside_the_bands() {
     assert_eq!(xml.matches("<w:drawing>").count(), 1);
     assert!(xml.contains("<wp:positionH relativeFrom=\"page\">"));
     assert!(xml.contains("<wp:positionV relativeFrom=\"page\">"));
+}
+
+/// 横に並んだ表の下で区切り線をまたぐ注記（表の下の注記）があっても、段の中身がその下まで
+/// 続くとき（右下の小さな表）は、注記の上で上下に分けて表を横に並べる（官報 1096。分けないと
+/// 区切りを外して表を縦に積み、ページからあふれる）。
+#[test]
+fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
+    let (mut parsed, mut tables) = banded_source(false);
+    parsed.text_elements.push(ParsedTextElement {
+        baseline_y: Some(600.),
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 52.,
+            y0: 600.,
+            x1: 200.,
+            y1: 608.,
+        },
+        font_size: 8.,
+        font_name: Some("Helvetica".into()),
+        fill_color: None,
+        text: "HEADING OVER THE LEFT TABLE".into(),
+        source_background: None,
+        fill_stroke_width: None,
+        font_weight: None,
+    });
+    parsed.text_elements.push(ParsedTextElement {
+        baseline_y: Some(450.),
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 48.,
+            y0: 450.,
+            x1: 400.,
+            y1: 458.,
+        },
+        font_size: 8.,
+        font_name: Some("Helvetica".into()),
+        fill_color: None,
+        text: "NOTE UNDER THE LEFT TABLE THAT RUNS PAST THE RULE".into(),
+        source_background: None,
+        fill_stroke_width: None,
+        font_weight: None,
+    });
+    let mut small = positioned_table(0);
+    small.bounds = ParsedBounds {
+        x0: 330.,
+        y0: 210.,
+        x1: 450.,
+        y1: 240.,
+    };
+    small.table = OcrTable::new(vec![vec!["SMALL A".into(), "SMALL B".into()]]);
+    tables.push(small);
+    let xml = packaged(parsed, &tables);
+    // 段のセルを並べる外の表と、左右の表・右下の表。
+    assert_eq!(xml.matches("<w:tbl>").count(), 4, "{xml}");
+    let note = xml.find("NOTE UNDER THE LEFT TABLE").unwrap();
+    assert!(note > xml.find("RIGHT R1C1").unwrap(), "{xml}");
+}
+
+/// 段の上下にある全幅行に同じ日付が近くても、日付を両方へ割り当てない。
+#[test]
+fn a_date_close_to_both_full_width_groups_is_only_assigned_once() {
+    let mut page = StructuredTextPage {
+        page: 0,
+        column_rule_x: None,
+        has_charts: false,
+        positioned_report: false,
+        lines: Vec::new(),
+    };
+    for (left, right, top, size, text) in [
+        (52., 100., 505., 6., "LEFT BAND"),
+        (334., 410., 505., 6., "RIGHT BAND"),
+        (86., 166., 470., 8., "Dated August 28"),
+        (48., 540., 484., 18., "FULL WIDTH LEAD"),
+        (48., 540., 455., 10., "FULL WIDTH CONTINUATION"),
+    ] {
+        let mut line = region_ocr::structured_line(
+            ParsedBounds {
+                x0: left,
+                x1: right,
+                y0: top - size,
+                y1: top,
+            },
+            text.into(),
+        );
+        line.runs[0].style.font_size = size;
+        page.lines.push(line);
+    }
+    let layout = band_columns(&source(2, &[]), &page, &[], &[290.], None);
+    assert!(
+        layout.is_none_or(|layout| !layout.above.contains(&2) || !layout.below.contains(&2)),
+        "the date belongs to both full-width groups"
+    );
 }
 
 /// 両方の段の下にある全幅の行は、段の表の後に全幅の段落として組む。
