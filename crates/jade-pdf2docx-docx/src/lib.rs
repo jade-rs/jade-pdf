@@ -8828,7 +8828,21 @@ fn rows_past_open_ends(
         .collect::<Vec<_>>();
     heights.sort_unstable();
     let row = heights.get(heights.len() / 2).copied().unwrap_or(0) as f32;
-    let one_row = |from: f32, to: f32| to - from <= MAX_OPEN_END_ROWS * row;
+    // 前後のページへ続く表の、ページの本文の端で切れた本体は、数行分まで行とみなす。用紙の端
+    // まで引いた罫線（表の外の枠や、紙の端まで続く線）の先は数行分を足さない。
+    let paper_height = table_text
+        .parsed
+        .pages
+        .iter()
+        .find(|candidate| candidate.page_number == page)
+        .map(|candidate| parsed_page_display_size_points(candidate).1);
+    let inside_paper = |from: f32, to: f32| {
+        paper_height.is_some_and(|height| from > PAPER_EDGE_PT && to < height - PAPER_EDGE_PT)
+    };
+    let one_row = |from: f32, to: f32| {
+        to - from <= MAX_OPEN_END_ROWS * row
+            || (to - from <= MAX_CONTINUED_END_ROWS * row && inside_paper(from, to))
+    };
     if reach_high > last + OPEN_END_ROW_PT
         && one_row(last, reach_high)
         && even(|&(_, high)| high)
@@ -8946,6 +8960,11 @@ const SAME_LINE_PT: f32 = 3.0;
 
 /// 切り取った縦罫線の先を行とみなす、表の行の高さの中央値に対する長さの上限。
 const MAX_OPEN_END_ROWS: f32 = 1.5;
+/// ページの本文の端で切れた表の本体の縦罫線の先を行とみなす、行の高さの中央値に対する長さの
+/// 上限。
+const MAX_CONTINUED_END_ROWS: f32 = 6.0;
+/// 用紙の端まで引いた罫線とみなす、用紙の端からの距離（pt）。
+const PAPER_EDGE_PT: f32 = 10.0;
 /// 切り取った縦罫線の先を行とみなす、横罫線からの長さの下限（pt）。
 const OPEN_END_ROW_PT: f32 = 4.0;
 
