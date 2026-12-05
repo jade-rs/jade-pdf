@@ -2,6 +2,7 @@
 
 #[path = "font_subset_usage.rs"]
 mod subset_usage;
+pub(crate) use subset_usage::keeps_fallback as subset_unicode_cmap_keeps_fallback;
 pub(crate) use subset_usage::source_is_complete as subset_unicode_cmap_covers_source;
 pub(crate) use subset_usage::text_is_complete as subset_unicode_cmap_covers_actual_text;
 
@@ -36,6 +37,15 @@ fn complete_codes(
     required_codes: Option<&[bool; 128]>,
     required_count: Option<usize>,
 ) -> Option<bool> {
+    let covered = count_covered_codes(bytes, |code| {
+        required_codes.is_none_or(|codes| codes.get(usize::from(code)).copied().unwrap_or(false))
+    })?;
+    Some(covered > 0 && required_count.is_none_or(|count| covered == count))
+}
+
+/// Returns the number of selected mappings, or fails if a selected
+/// mapping names a missing outline.
+fn count_covered_codes(bytes: &[u8], select: impl Fn(u16) -> bool) -> Option<usize> {
     let cmap = table(bytes, b"cmap")?;
     let head = table(bytes, b"head")?;
     let loca = table(bytes, b"loca")?;
@@ -62,7 +72,6 @@ fn complete_codes(
             return None;
         }
         let segments = segment_count_x2 / 2;
-        let mut mapped = false;
         let mut covered = 0;
         let mut previous_end = None;
         for index in 0..segments {
@@ -76,12 +85,7 @@ fn complete_codes(
             let range_start = 16 + segments * 6 + index * 2;
             let range = usize::from(word(sub, range_start)?);
             for code in first..=end {
-                if code == u16::MAX {
-                    continue;
-                }
-                if required_codes
-                    .is_some_and(|codes| !codes.get(usize::from(code)).copied().unwrap_or(false))
-                {
+                if code == u16::MAX || !select(code) {
                     continue;
                 }
                 let glyph = if range == 0 {
@@ -98,7 +102,7 @@ fn complete_codes(
                     continue;
                 }
                 if glyph >= glyph_count {
-                    return Some(false);
+                    return None;
                 }
                 let offset = |glyph: u16| -> Option<usize> {
                     if long {
@@ -115,15 +119,14 @@ fn complete_codes(
                         && !char::from_u32(u32::from(code))
                             .is_some_and(|c| c.is_whitespace() || c.is_control()))
                 {
-                    return Some(false);
+                    return None;
                 }
-                mapped = true;
                 covered += 1;
             }
         }
-        return Some(mapped && required_count.is_none_or(|count| covered == count));
+        return Some(covered);
     }
-    Some(false)
+    None
 }
 
 /// sfnt directory の指定 table を境界検査して読む。

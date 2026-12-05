@@ -30,12 +30,17 @@ pub(super) fn retain_actual_subset_coverage(
         font.font_name.as_bytes().get(6) != Some(&b'+')
             || sfnt_embedding_permission(&font.bytes) != SfntEmbeddingPermission::Allowed
             || crate::font_validation::subset_unicode_cmap_is_complete(&font.bytes)
-            || crate::font_validation::subset_unicode_cmap_covers_actual_text(
+            || (crate::font_validation::subset_unicode_cmap_covers_actual_text(
                 budget,
                 &font.bytes,
                 &font.font_name,
                 texts,
-            )
+            ) && crate::font_validation::subset_unicode_cmap_keeps_fallback(
+                budget,
+                &font.bytes,
+                &font.font_name,
+                texts,
+            ))
     });
 }
 
