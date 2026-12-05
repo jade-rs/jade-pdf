@@ -2558,6 +2558,10 @@ fn band_columns(
             edges.remove(if band == 0 { 0 } else { band - 1 });
             continue;
         }
+        // 日付などの同じ行が段の上下の両方に寄せられると二重に出るため、通常の順に組む。
+        if above.iter().any(|index| below.binary_search(index).is_ok()) {
+            return None;
+        }
         // 段の中で行と表が横に並ぶ（表の高さの範囲に表の外の行がある）ときは、セルの中で縦に
         // 積むと原本より高くなり、行の高さがページを越えるので、段を並べない。
         let taken = above.iter().chain(&below).copied().collect::<BTreeSet<_>>();

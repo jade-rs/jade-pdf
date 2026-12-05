@@ -272,6 +272,42 @@ fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
     assert!(note > xml.find("RIGHT R1C1").unwrap(), "{xml}");
 }
 
+/// 段の上下にある全幅行に同じ日付が近くても、日付を両方へ割り当てない。
+#[test]
+fn a_date_close_to_both_full_width_groups_is_only_assigned_once() {
+    let mut page = StructuredTextPage {
+        page: 0,
+        column_rule_x: None,
+        has_charts: false,
+        positioned_report: false,
+        lines: Vec::new(),
+    };
+    for (left, right, top, size, text) in [
+        (52., 100., 505., 6., "LEFT BAND"),
+        (334., 410., 505., 6., "RIGHT BAND"),
+        (86., 166., 470., 8., "Dated August 28"),
+        (48., 540., 484., 18., "FULL WIDTH LEAD"),
+        (48., 540., 455., 10., "FULL WIDTH CONTINUATION"),
+    ] {
+        let mut line = region_ocr::structured_line(
+            ParsedBounds {
+                x0: left,
+                x1: right,
+                y0: top - size,
+                y1: top,
+            },
+            text.into(),
+        );
+        line.runs[0].style.font_size = size;
+        page.lines.push(line);
+    }
+    let layout = band_columns(&source(2, &[]), &page, &[], &[290.], None);
+    assert!(
+        layout.is_none_or(|layout| !layout.above.contains(&2) || !layout.below.contains(&2)),
+        "the date belongs to both full-width groups"
+    );
+}
+
 /// 両方の段の下にある全幅の行は、段の表の後に全幅の段落として組む。
 #[test]
 fn a_full_width_line_below_the_bands_follows_the_band_table() {
