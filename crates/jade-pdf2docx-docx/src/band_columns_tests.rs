@@ -272,10 +272,83 @@ fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
     assert!(note > xml.find("RIGHT R1C1").unwrap(), "{xml}");
 }
 
+/// 段内で採用されなかった縦罫線の左右の文字片を、別々の段落に積まない。
+#[test]
+fn fragments_at_an_unused_partial_rule_stay_in_the_same_paragraph() {
+    let (mut parsed, _) = banded_source(false);
+    parsed.graphics.push(ParsedGraphicElement {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 440.0,
+            y0: 315.0,
+            x1: 440.0,
+            y1: 675.0,
+        },
+        stroke_width: 0.5,
+        dashed: false,
+    });
+    /// 原本の行に短い文字片を置く。
+    fn text(body: String, x0: f32, x1: f32, y: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            baseline_y: Some(y),
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: y,
+                x1,
+                y1: y + 6.0,
+            },
+            font_size: 6.0,
+            font_name: Some("Helvetica".into()),
+            fill_color: None,
+            text: body,
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+    for row in 0..6 {
+        let y = 418.0 + row as f32 * 21.0;
+        parsed
+            .text_elements
+            .push(text(format!("PartL{row}"), 413.0, 439.0, y));
+        parsed
+            .text_elements
+            .push(text(format!("PartR{row}"), 443.0, 469.0, y));
+    }
+    parsed
+        .text_elements
+        .push(text("ONE SPANNING PHRASE".into(), 392.0, 525.0, 472.0));
+
+    let xml = packaged(parsed, &[]);
+    assert!(xml.contains("<w:tbl>"));
+    assert!(
+        xml.split("</w:p>")
+            .any(|paragraph| paragraph.contains("PartL1") && paragraph.contains("PartR1")),
+        "同じ行の文字片が別々の段落になっている"
+    );
+}
+
+/// 段の上下の両方に背景の中心を含む範囲があっても、背景を上だけに置く。
+#[test]
+fn a_page_background_is_not_repeated_below_the_bands() {
+    let background = ParsedBounds {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 600.0,
+        y1: 800.0,
+    };
+    let (mut parsed, tables) = banded_source_with(true, Some(background), true);
+    parsed.image_elements[0].first_page_paint = true;
+    let xml = packaged(parsed, &tables);
+    assert_eq!(xml.matches("<w:drawing>").count(), 1);
+}
+
 /// 段の上下にある全幅行に同じ日付が近くても、日付を両方へ割り当てない。
 #[test]
 fn a_date_close_to_both_full_width_groups_is_only_assigned_once() {
     let mut page = StructuredTextPage {
+        band_split_lines: None,
         page: 0,
         column_rule_x: None,
         has_charts: false,

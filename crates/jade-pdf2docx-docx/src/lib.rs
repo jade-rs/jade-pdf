@@ -2307,6 +2307,84 @@ impl BandRange {
     }
 }
 
+/// 段を並べる組み方と、それに使うページの行。
+///
+/// 一部の高さだけを区切る縦罫線でも分けた行（[`StructuredTextPage::band_split_lines`]）で段を
+/// 並べられれば、その行を使う。並べられなければ分けない行で試す（分けた行を段に並べずに
+/// 組むと、つながっていた左右の行が上下に積まれて長くなる）。
+fn band_layout_with_split_lines<'a>(
+    parsed: &ParsedDocument,
+    page: &'a StructuredTextPage,
+    positioned_tables: &[PositionedTable],
+    edges: &[f32],
+    range: Option<BandRange>,
+    band_page_width: f32,
+) -> Option<(std::borrow::Cow<'a, StructuredTextPage>, BandLayout)> {
+    let attempt = |candidate: &StructuredTextPage| {
+        band_columns(parsed, candidate, positioned_tables, edges, range).filter(|layout| {
+            pictures_inside_bands(parsed, candidate.page, layout, range, band_page_width)
+        })
+    };
+    if let Some(split) = &page.band_split_lines {
+        let alternative = StructuredTextPage {
+            page: page.page,
+            lines: split.lines.clone(),
+            band_split_lines: None,
+            column_rule_x: page.column_rule_x,
+            has_charts: page.has_charts,
+            positioned_report: page.positioned_report,
+        };
+        if let Some(layout) = attempt(&alternative)
+            && split_rules_have_bands(page.page, &split.rules, &layout, positioned_tables)
+        {
+            return Some((std::borrow::Cow::Owned(alternative), layout));
+        }
+    }
+    attempt(page).map(|layout| (std::borrow::Cow::Borrowed(page), layout))
+}
+
+/// 行を切った罫線ごとに、採用された段の境界か、段内で横に並べられる表があることを確かめる。
+///
+/// ほかの罫線で段組みが成立しても、外れた罫線をまたぐ文字片は同じ段に積まれてしまう。
+fn split_rules_have_bands(
+    page: usize,
+    rules: &[ParsedBounds],
+    layout: &BandLayout,
+    tables: &[PositionedTable],
+) -> bool {
+    rules.iter().all(|rule| {
+        layout
+            .bands
+            .iter()
+            .skip(1)
+            .any(|&(edge, _, _)| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
+            || layout.bands.iter().any(|&(x0, x1, _)| {
+                x0 < rule.x0 && rule.x0 < x1 && tables_beside_split_rule(page, rule, x0, x1, tables)
+            })
+    })
+}
+
+/// 同じ段の中で、罫線の高さに重なる左右の表を確認する。
+fn tables_beside_split_rule(
+    page: usize,
+    rule: &ParsedBounds,
+    x0: f32,
+    x1: f32,
+    tables: &[PositionedTable],
+) -> bool {
+    let in_band = |table: &PositionedTable| {
+        let bounds = normalized_bounds(table.bounds);
+        (table.page == page && bounds.x0 >= x0 - 2.0 && bounds.x1 <= x1 + 2.0).then_some(bounds)
+    };
+    tables.iter().filter_map(in_band).any(|left| {
+        left.x1 <= rule.x0 + 2.0
+            && tables.iter().filter_map(in_band).any(|right| {
+                right.x0 >= rule.x0 - 2.0
+                    && left.y0.max(right.y0).max(rule.y0) < left.y1.min(right.y1).min(rule.y1)
+            })
+    })
+}
+
 /// ページの図（背景を除く）が、どれも図を組める 1 つの段だけに入るか。
 ///
 /// 上下の全幅部分と段セルの組版範囲には重なりがあり、その中の図は二重に出ることがある。
@@ -2791,6 +2869,7 @@ fn parts_at(
 /// ページの行のうち `indices` の行だけのページ。
 fn sub_page(page: &StructuredTextPage, indices: &[usize]) -> StructuredTextPage {
     StructuredTextPage {
+        band_split_lines: None,
         page: page.page,
         column_rule_x: page.column_rule_x,
         has_charts: page.has_charts,
@@ -2940,6 +3019,7 @@ fn add_band_columns<C: StructuredPageContainer>(
     // 段の上・下の全幅の行は、この範囲の原点で組む（その中は段に分けない）。
     let mut container = container;
     let full_width = |indices: &[usize]| StructuredTextPage {
+        band_split_lines: None,
         page: page.page,
         column_rule_x: None,
         has_charts: false,
@@ -3021,6 +3101,7 @@ fn add_band_columns<C: StructuredPageContainer>(
             .map_or(right_edge, |&(_, _, next)| next);
         let width = twips(right - left);
         let band_page = StructuredTextPage {
+            band_split_lines: None,
             page: page.page,
             column_rule_x: None,
             has_charts: false,
@@ -3267,27 +3348,19 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && text_column_layout.is_none()
         && !page.has_charts
         && !anchor_chart
-        && let Some(layout) = band_columns(
+        && let Some((band_page, layout)) = band_layout_with_split_lines(
             parsed,
             page,
             positioned_tables,
             &range_edges,
             section_refs.band,
+            band_page_width,
         )
-        .filter(|layout| {
-            pictures_inside_bands(
-                parsed,
-                page.page,
-                layout,
-                section_refs.band,
-                band_page_width,
-            )
-        })
     {
         return add_band_columns(
             container,
             parsed,
-            page,
+            &band_page,
             positioned_tables,
             &layout,
             band_page_width,
@@ -3372,11 +3445,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         // 段ごとに組むときは、その範囲の画像だけ。ページ全体の画像は段の上の全幅の範囲で一度だけ。
         .filter(|(_, image)| {
             section_refs.band.is_none_or(|range| {
-                range.holds_table(&image.bounds)
-                    || (range.flat
-                        && range.y0.is_finite()
-                        && range.y1.is_infinite()
-                        && is_page_sized_image(parsed, image))
+                let top_flat_range =
+                    range.flat && range.y0.is_finite() && range.y1 == f32::INFINITY;
+                let page_sized = is_page_sized_image(parsed, image);
+                if page_sized && image.first_page_paint {
+                    full_width_range && top_flat_range
+                } else {
+                    range.holds_table(&image.bounds) || (page_sized && top_flat_range)
+                }
             })
         })
     {
@@ -4877,6 +4953,7 @@ fn text_lines_with_source_layout<'a>(
                 let lines = vertical.margin_lines();
                 plans.insert(page, vertical);
                 return Some(StructuredTextPage {
+                    band_split_lines: None,
                     page,
                     lines,
                     column_rule_x: None,
@@ -5016,74 +5093,139 @@ fn text_lines_with_source_layout<'a>(
                 }
             }
             let footer_limit = page_height(parsed, page).map(|height| height * 0.12);
-            let lines = rows
-                .iter()
-                .zip(&cuts)
-                .flat_map(|(row, cuts)| {
-                    text_row_segments::split(row, gutter, cuts)
-                        .into_iter()
-                        .filter_map(|segment| {
-                            structured_text_line_with_guides(
-                                &segment,
-                                &page_graphics,
-                                page_width,
-                                Some(&guides),
-                                character_spacing,
-                                chart_layout
-                                    .as_ref()
-                                    .map(|layout| (layout, positioned_report)),
-                            )
-                            .map(|mut line| {
-                                mark_embedded_fonts_in_line(
-                                    &mut line,
-                                    &parsed.embedded_fonts,
-                                    &space_family,
-                                );
-                                line
+            let make_lines = |cuts: &[Vec<f32>]| -> Vec<StructuredTextLine> {
+                let lines = rows
+                    .iter()
+                    .zip(cuts)
+                    .flat_map(|(row, cuts)| {
+                        text_row_segments::split(row, gutter, cuts)
+                            .into_iter()
+                            .filter_map(|segment| {
+                                structured_text_line_with_guides(
+                                    &segment,
+                                    &page_graphics,
+                                    page_width,
+                                    Some(&guides),
+                                    character_spacing,
+                                    chart_layout
+                                        .as_ref()
+                                        .map(|layout| (layout, positioned_report)),
+                                )
+                                .map(|mut line| {
+                                    mark_embedded_fonts_in_line(
+                                        &mut line,
+                                        &parsed.embedded_fonts,
+                                        &space_family,
+                                    );
+                                    line
+                                })
                             })
-                        })
-                })
-                .collect::<Vec<_>>();
-            // ページ番号は行に単独で置く。同じ高さに別の字がある数字（「未収入金 3,186」の
-            // 「3」のように字間で分かれた数の一部）はページ番号として除かない。
-            let lines = lines
-                .iter()
-                .enumerate()
-                .filter(|(index, line)| {
-                    !is_pdf_page_number_line(parsed, page, footer_limit, line)
-                        || lines.iter().enumerate().any(|(other, sibling)| {
-                            other != *index && (sibling.top_y - line.top_y).abs() <= 2.0
-                        })
-                })
-                .map(|(_, line)| line.clone())
-                .collect::<Vec<_>>();
-            // 縦罫線で段を区切るページは、左の段から順に読む。
-            let lines = if band_edges.is_empty() {
+                    })
+                    .collect::<Vec<_>>();
+                // ページ番号は行に単独で置く。同じ高さに別の字がある数字（「未収入金 3,186」の
+                // 「3」のように字間で分かれた数の一部）はページ番号として除かない。
+                let lines = lines
+                    .iter()
+                    .enumerate()
+                    .filter(|(index, line)| {
+                        !is_pdf_page_number_line(parsed, page, footer_limit, line)
+                            || lines.iter().enumerate().any(|(other, sibling)| {
+                                other != *index && (sibling.top_y - line.top_y).abs() <= 2.0
+                            })
+                    })
+                    .map(|(_, line)| line.clone())
+                    .collect::<Vec<_>>();
+                // 縦罫線で段を区切るページは、左の段から順に読む。
+                let lines = if band_edges.is_empty() {
+                    lines
+                } else {
+                    column_bands::merge_margin_band_lines(
+                        column_bands::order_lines_by_band(
+                            lines,
+                            &band_edges,
+                            page_width,
+                            band_extent,
+                        ),
+                        &band_edges,
+                        page_width,
+                        parsed
+                            .pages
+                            .iter()
+                            .find(|parsed_page| parsed_page.page_number == page)
+                            .is_some_and(|parsed_page| parsed_page.rotation.rem_euclid(180) == 90),
+                    )
+                };
+                // 囲みの間の溝・区切りの点線の高さの中は、段ごとに、溝で分けた列ごとに読む。
+                let lines =
+                    column_bands::order_lines_by_gutters(lines, &partial_rules, &band_edges);
                 lines
-            } else {
-                column_bands::merge_margin_band_lines(
-                    column_bands::order_lines_by_band(lines, &band_edges, page_width, band_extent),
-                    &band_edges,
-                    page_width,
-                    parsed
-                        .pages
-                        .iter()
-                        .find(|parsed_page| parsed_page.page_number == page)
-                        .is_some_and(|parsed_page| parsed_page.rotation.rem_euclid(180) == 90),
-                )
             };
-            // 囲みの間の溝・区切りの点線の高さの中は、段ごとに、溝で分けた列ごとに読む。
-            let lines = column_bands::order_lines_by_gutters(lines, &partial_rules, &band_edges);
+            let lines = make_lines(&cuts);
+            // 一部の高さだけの段の区切りの縦罫線でも行を分けた行（段を並べられるときだけ使う）。
+            let band_split_lines = band_split_cuts(
+                &rows,
+                &cuts,
+                &column_bands::partial_band_rules(parsed, page, positioned_tables),
+            )
+            .map(|(cuts, rules)| BandSplitLines {
+                lines: make_lines(&cuts),
+                rules,
+            });
             // DOCX本文は原本の行順を保持し、実段組が採用された区間だけを出力時に並べ替える。
             (!lines.is_empty() || has_tables || has_images).then_some(StructuredTextPage {
                 page,
                 lines,
+                band_split_lines,
                 column_rule_x,
                 has_charts: chart_layout.is_some(),
                 positioned_report,
             })
         })
         .collect()
+}
+
+/// 一部の高さだけを区切る縦罫線（段の区切り）の位置を、その高さの範囲の行の切れ目に加える。
+///
+/// 罫線の左右の文字片が同じ行に並ぶと、行の組み立てで 1 行につながり、段を並べて組めない。
+/// 切れ目の増えた行が無ければ `None`。
+fn band_split_cuts(
+    rows: &[Vec<&ParsedTextElement>],
+    cuts: &[Vec<f32>],
+    rules: &[ParsedBounds],
+) -> Option<(Vec<Vec<f32>>, Vec<ParsedBounds>)> {
+    if rules.is_empty() {
+        return None;
+    }
+    let mut split: Option<Vec<Vec<f32>>> = None;
+    let mut used_rules = Vec::new();
+    for (index, (row, original)) in rows.iter().zip(cuts).enumerate() {
+        for rule in rules {
+            let x = rule.x0;
+            let existing = split.as_ref().map_or(original, |split| &split[index]);
+            if existing.iter().any(|cut| (cut - x).abs() <= 1.0) {
+                continue;
+            }
+            let crosses = row.windows(2).any(|pair| {
+                let y = (pair[0].bounds.y0 + pair[0].bounds.y1) / 2.0;
+                y > rule.y0
+                    && y < rule.y1
+                    && pair[0].bounds.x1 <= x + 1.0
+                    && pair[1].bounds.x0 >= x - 1.0
+            });
+            if crosses {
+                split.get_or_insert_with(|| cuts.to_vec())[index].push(x);
+                if !used_rules.contains(rule) {
+                    used_rules.push(*rule);
+                }
+            }
+        }
+    }
+    split.map(|mut split| {
+        for cuts in &mut split {
+            cuts.sort_by(f32::total_cmp);
+        }
+        (split, used_rules)
+    })
 }
 
 /// page width を layout 推定に使える値として取得する。
@@ -6058,12 +6200,24 @@ struct StructuredTextPage {
     page: usize,
     /// page 内の上から下へ並ぶ段落行。
     lines: Vec<StructuredTextLine>,
+    /// 一部の高さだけを区切る縦罫線でも分けた行（段を並べて組めるときだけ [`Self::lines`] の
+    /// 代わりに使う）。分けた行が無ければ `None`。
+    band_split_lines: Option<BandSplitLines>,
     /// 左右の本文を分ける原本の独立した縦罫線の横位置。
     column_rule_x: Option<f32>,
     /// 座標を確認したグラフのラベルを持つ。
     has_charts: bool,
     /// 原本の複数パネルに合わせ、同じページのフォーム行も用紙に固定する。
     positioned_report: bool,
+}
+
+/// 追加の罫線で分けた行と、実際に切れ目を足した罫線。
+#[derive(Debug, Clone, PartialEq)]
+struct BandSplitLines {
+    /// 段組みに使う行。
+    lines: Vec<StructuredTextLine>,
+    /// 採用する段の境界を確認するための罫線。
+    rules: Vec<ParsedBounds>,
 }
 
 /// 単一ページ内で検出した段組本文と、その前後にある全幅行を表す。
@@ -11123,5 +11277,57 @@ mod tests {
             common_usable_pdf_font_name(["YuMincho-Regular", "YuGothic-Regular"]),
             None
         );
+    }
+}
+
+#[cfg(test)]
+mod band_split_cut_tests {
+    use super::*;
+
+    fn text(body: &str, x0: f32, x1: f32, y: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            baseline_y: Some(y),
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: y,
+                x1,
+                y1: y + 8.0,
+            },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    /// 一部の高さだけを区切る縦罫線の左右に並んだ文字片は、その高さの中でだけ行を分ける
+    /// （官報 0769 の財務表の段。分けないと左右の段の行が 1 行につながる）。
+    #[test]
+    fn rows_crossing_a_partial_band_rule_get_a_cut_inside_its_height() {
+        let rule = ParsedBounds {
+            x0: 241.0,
+            y0: 46.0,
+            x1: 241.0,
+            y1: 362.0,
+        };
+        let (left, right) = (
+            text("左の段の行", 90.0, 230.0, 357.0),
+            text("右の段の行", 250.0, 293.0, 357.0),
+        );
+        let (above_left, above_right) = (
+            text("上の行", 90.0, 230.0, 380.0),
+            text("続き", 250.0, 300.0, 380.0),
+        );
+        let rows = vec![vec![&left, &right], vec![&above_left, &above_right]];
+        let cuts = vec![Vec::new(), Vec::new()];
+        let (split, rules) =
+            band_split_cuts(&rows, &cuts, &[rule]).expect("one row crosses the rule");
+        assert_eq!(split, vec![vec![241.0], Vec::new()]);
+        assert_eq!(rules, vec![rule]);
+        assert_eq!(band_split_cuts(&rows[1..], &cuts[1..], &[rule]), None);
     }
 }
