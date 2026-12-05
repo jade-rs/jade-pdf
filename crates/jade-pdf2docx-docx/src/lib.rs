@@ -8993,9 +8993,49 @@ fn rows_past_open_ends(
     let inside_paper = |from: f32, to: f32| {
         paper_height.is_some_and(|height| from > PAPER_EDGE_PT && to < height - PAPER_EDGE_PT)
     };
+    // ページの本文の上・下の端（用紙の端から [`BODY_EDGE_PT`] まで）で切れた本体は、行の数に
+    // かかわらず足す（新旧対照表の本体は、横罫線の無い高い 1 行）。
+    let at_body_edge = |from: f32, to: f32| {
+        paper_height.is_some_and(|height| {
+            (from > PAPER_EDGE_PT && from <= BODY_EDGE_PT)
+                || (to < height - PAPER_EDGE_PT && to >= height - BODY_EDGE_PT)
+        })
+    };
+    // 表の本体なら、字は列の中に収まる。列の罫線をまたいで続く文（同じ行で、罫線の左右の字が
+    // 間を空けずに並ぶ）は、表の上や下の別の文。
+    let within_columns = |low: f32, high: f32| {
+        let glyphs = table_text
+            .nonempty_texts(page)
+            .map(|text| normalized_bounds(text.bounds))
+            .filter(|bounds| {
+                let y = (bounds.y0 + bounds.y1) / 2.0;
+                y > low && y < high
+            })
+            .collect::<Vec<_>>();
+        let across = |x: f32| {
+            glyphs.iter().any(|left| {
+                let height = left.y1 - left.y0;
+                (left.x0 < x - RUN_ACROSS_RULE_PT && left.x1 > x + RUN_ACROSS_RULE_PT)
+                    || (left.x0 < x
+                        && left.x1 <= x + RUN_ACROSS_RULE_PT
+                        && glyphs.iter().any(|right| {
+                            right.x1 > x
+                                && right.x0 >= x - RUN_ACROSS_RULE_PT
+                                && right.x0 - left.x1 < RUN_GLYPH_GAP_RATIO * height
+                                && ((right.y0 + right.y1) - (left.y0 + left.y1)).abs()
+                                    < height / 2.0
+                        }))
+            })
+        };
+        !xs[1..xs.len() - 1].iter().any(|&x| across(x as f32))
+    };
     let one_row = |from: f32, to: f32| {
         to - from <= MAX_OPEN_END_ROWS * row
             || (to - from <= MAX_CONTINUED_END_ROWS * row && inside_paper(from, to))
+            || (inside_paper(from, to)
+                && at_body_edge(from, to)
+                && within_columns(from, to)
+                && paper_height.is_some_and(|height| to - from <= MAX_BODY_EDGE_ROW_RATIO * height))
     };
     if reach_high > last + OPEN_END_ROW_PT
         && one_row(last, reach_high)
@@ -9119,6 +9159,16 @@ const MAX_OPEN_END_ROWS: f32 = 1.5;
 const MAX_CONTINUED_END_ROWS: f32 = 6.0;
 /// 用紙の端まで引いた罫線とみなす、用紙の端からの距離（pt）。
 const PAPER_EDGE_PT: f32 = 10.0;
+/// 列の罫線をまたぐ字とみなす、罫線を越えた幅（pt）。
+const RUN_ACROSS_RULE_PT: f32 = 2.0;
+/// 同じ文の続きとみなす、隣の字との間の、字の高さに対する割合。罫線の位置で切った字の間に
+/// 残る隙間（2pt ほど）は越え、表の枠の内側の余白より狭い。
+const RUN_GLYPH_GAP_RATIO: f32 = 0.3;
+/// ページの本文の上・下の端とみなす、用紙の端からの距離の上限（pt）。
+const BODY_EDGE_PT: f32 = 80.0;
+/// ページの本文の端で切れた本体を 1 行とする、行の高さの用紙の高さに対する上限（それより高い
+/// 行は分けられず、表がまるごと次のページへ送られる）。
+const MAX_BODY_EDGE_ROW_RATIO: f32 = 0.35;
 /// 切り取った縦罫線の先を行とみなす、横罫線からの長さの下限（pt）。
 const OPEN_END_ROW_PT: f32 = 4.0;
 
