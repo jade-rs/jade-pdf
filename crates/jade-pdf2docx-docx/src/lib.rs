@@ -2312,47 +2312,77 @@ impl BandRange {
 /// 一部の高さだけを区切る縦罫線でも分けた行（[`StructuredTextPage::band_split_lines`]）で段を
 /// 並べられれば、その行を使う。並べられなければ分けない行で試す（分けた行を段に並べずに
 /// 組むと、つながっていた左右の行が上下に積まれて長くなる）。
-fn band_layout_with_split_lines(
+fn band_layout_with_split_lines<'a>(
     parsed: &ParsedDocument,
-    page: &StructuredTextPage,
+    page: &'a StructuredTextPage,
     positioned_tables: &[PositionedTable],
     edges: &[f32],
     range: Option<BandRange>,
     band_page_width: f32,
-) -> Option<(StructuredTextPage, BandLayout)> {
+) -> Option<(std::borrow::Cow<'a, StructuredTextPage>, BandLayout)> {
     let attempt = |candidate: &StructuredTextPage| {
         band_columns(parsed, candidate, positioned_tables, edges, range).filter(|layout| {
             pictures_inside_bands(parsed, candidate.page, layout, range, band_page_width)
         })
     };
-    let split = page
-        .band_split_lines
-        .as_ref()
-        .map(|lines| StructuredTextPage {
+    if let Some(split) = &page.band_split_lines {
+        let alternative = StructuredTextPage {
             page: page.page,
-            lines: lines.clone(),
+            lines: split.lines.clone(),
             band_split_lines: None,
             column_rule_x: page.column_rule_x,
             has_charts: page.has_charts,
             positioned_report: page.positioned_report,
-        });
-    if let Some(split) = split
-        && let Some(layout) = attempt(&split)
-    {
-        return Some((split, layout));
+        };
+        if let Some(layout) = attempt(&alternative)
+            && split_rules_have_bands(page.page, &split.rules, &layout, positioned_tables)
+        {
+            return Some((std::borrow::Cow::Owned(alternative), layout));
+        }
     }
-    let layout = attempt(page)?;
-    Some((
-        StructuredTextPage {
-            page: page.page,
-            lines: page.lines.clone(),
-            band_split_lines: None,
-            column_rule_x: page.column_rule_x,
-            has_charts: page.has_charts,
-            positioned_report: page.positioned_report,
-        },
-        layout,
-    ))
+    attempt(page).map(|layout| (std::borrow::Cow::Borrowed(page), layout))
+}
+
+/// 行を切った罫線ごとに、採用された段の境界か、段内で横に並べられる表があることを確かめる。
+///
+/// ほかの罫線で段組みが成立しても、外れた罫線をまたぐ文字片は同じ段に積まれてしまう。
+fn split_rules_have_bands(
+    page: usize,
+    rules: &[ParsedBounds],
+    layout: &BandLayout,
+    tables: &[PositionedTable],
+) -> bool {
+    rules.iter().all(|rule| {
+        layout
+            .bands
+            .iter()
+            .skip(1)
+            .any(|&(edge, _, _)| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
+            || layout.bands.iter().any(|&(x0, x1, _)| {
+                x0 < rule.x0 && rule.x0 < x1 && tables_beside_split_rule(page, rule, x0, x1, tables)
+            })
+    })
+}
+
+/// 同じ段の中で、罫線の高さに重なる左右の表を確認する。
+fn tables_beside_split_rule(
+    page: usize,
+    rule: &ParsedBounds,
+    x0: f32,
+    x1: f32,
+    tables: &[PositionedTable],
+) -> bool {
+    let in_band = |table: &PositionedTable| {
+        let bounds = normalized_bounds(table.bounds);
+        (table.page == page && bounds.x0 >= x0 - 2.0 && bounds.x1 <= x1 + 2.0).then_some(bounds)
+    };
+    tables.iter().filter_map(in_band).any(|left| {
+        left.x1 <= rule.x0 + 2.0
+            && tables.iter().filter_map(in_band).any(|right| {
+                right.x0 >= rule.x0 - 2.0
+                    && left.y0.max(right.y0).max(rule.y0) < left.y1.min(right.y1).min(rule.y1)
+            })
+    })
 }
 
 /// ページの図（背景を除く）が、どれも図を組める 1 つの段だけに入るか。
@@ -3415,11 +3445,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         // 段ごとに組むときは、その範囲の画像だけ。ページ全体の画像は段の上の全幅の範囲で一度だけ。
         .filter(|(_, image)| {
             section_refs.band.is_none_or(|range| {
-                range.holds_table(&image.bounds)
-                    || (range.flat
-                        && range.y0.is_finite()
-                        && range.y1.is_infinite()
-                        && is_page_sized_image(parsed, image))
+                let top_flat_range =
+                    range.flat && range.y0.is_finite() && range.y1 == f32::INFINITY;
+                let page_sized = is_page_sized_image(parsed, image);
+                if page_sized && image.first_page_paint {
+                    full_width_range && top_flat_range
+                } else {
+                    range.holds_table(&image.bounds) || (page_sized && top_flat_range)
+                }
             })
         })
     {
@@ -5134,7 +5167,10 @@ fn text_lines_with_source_layout<'a>(
                 &cuts,
                 &column_bands::partial_band_rules(parsed, page, positioned_tables),
             )
-            .map(|cuts| make_lines(&cuts));
+            .map(|(cuts, rules)| BandSplitLines {
+                lines: make_lines(&cuts),
+                rules,
+            });
             // DOCX本文は原本の行順を保持し、実段組が採用された区間だけを出力時に並べ替える。
             (!lines.is_empty() || has_tables || has_images).then_some(StructuredTextPage {
                 page,
@@ -5156,32 +5192,40 @@ fn band_split_cuts(
     rows: &[Vec<&ParsedTextElement>],
     cuts: &[Vec<f32>],
     rules: &[ParsedBounds],
-) -> Option<Vec<Vec<f32>>> {
-    let mut changed = false;
-    let split = rows
-        .iter()
-        .zip(cuts)
-        .map(|(row, cuts)| {
-            let mut cuts = cuts.clone();
-            for rule in rules {
-                let x = rule.x0;
-                let crosses = row.windows(2).any(|pair| {
-                    let y = (pair[0].bounds.y0 + pair[0].bounds.y1) / 2.0;
-                    y > rule.y0
-                        && y < rule.y1
-                        && pair[0].bounds.x1 <= x + 1.0
-                        && pair[1].bounds.x0 >= x - 1.0
-                });
-                if crosses && !cuts.iter().any(|cut| (cut - x).abs() <= 1.0) {
-                    cuts.push(x);
-                    changed = true;
+) -> Option<(Vec<Vec<f32>>, Vec<ParsedBounds>)> {
+    if rules.is_empty() {
+        return None;
+    }
+    let mut split: Option<Vec<Vec<f32>>> = None;
+    let mut used_rules = Vec::new();
+    for (index, (row, original)) in rows.iter().zip(cuts).enumerate() {
+        for rule in rules {
+            let x = rule.x0;
+            let existing = split.as_ref().map_or(original, |split| &split[index]);
+            if existing.iter().any(|cut| (cut - x).abs() <= 1.0) {
+                continue;
+            }
+            let crosses = row.windows(2).any(|pair| {
+                let y = (pair[0].bounds.y0 + pair[0].bounds.y1) / 2.0;
+                y > rule.y0
+                    && y < rule.y1
+                    && pair[0].bounds.x1 <= x + 1.0
+                    && pair[1].bounds.x0 >= x - 1.0
+            });
+            if crosses {
+                split.get_or_insert_with(|| cuts.to_vec())[index].push(x);
+                if !used_rules.contains(rule) {
+                    used_rules.push(*rule);
                 }
             }
+        }
+    }
+    split.map(|mut split| {
+        for cuts in &mut split {
             cuts.sort_by(f32::total_cmp);
-            cuts
-        })
-        .collect::<Vec<_>>();
-    changed.then_some(split)
+        }
+        (split, used_rules)
+    })
 }
 
 /// page width を layout 推定に使える値として取得する。
@@ -6158,13 +6202,22 @@ struct StructuredTextPage {
     lines: Vec<StructuredTextLine>,
     /// 一部の高さだけを区切る縦罫線でも分けた行（段を並べて組めるときだけ [`Self::lines`] の
     /// 代わりに使う）。分けた行が無ければ `None`。
-    band_split_lines: Option<Vec<StructuredTextLine>>,
+    band_split_lines: Option<BandSplitLines>,
     /// 左右の本文を分ける原本の独立した縦罫線の横位置。
     column_rule_x: Option<f32>,
     /// 座標を確認したグラフのラベルを持つ。
     has_charts: bool,
     /// 原本の複数パネルに合わせ、同じページのフォーム行も用紙に固定する。
     positioned_report: bool,
+}
+
+/// 追加の罫線で分けた行と、実際に切れ目を足した罫線。
+#[derive(Debug, Clone, PartialEq)]
+struct BandSplitLines {
+    /// 段組みに使う行。
+    lines: Vec<StructuredTextLine>,
+    /// 採用する段の境界を確認するための罫線。
+    rules: Vec<ParsedBounds>,
 }
 
 /// 単一ページ内で検出した段組本文と、その前後にある全幅行を表す。
@@ -11271,8 +11324,10 @@ mod band_split_cut_tests {
         );
         let rows = vec![vec![&left, &right], vec![&above_left, &above_right]];
         let cuts = vec![Vec::new(), Vec::new()];
-        let split = band_split_cuts(&rows, &cuts, &[rule]).expect("one row crosses the rule");
+        let (split, rules) =
+            band_split_cuts(&rows, &cuts, &[rule]).expect("one row crosses the rule");
         assert_eq!(split, vec![vec![241.0], Vec::new()]);
+        assert_eq!(rules, vec![rule]);
         assert_eq!(band_split_cuts(&rows[1..], &cuts[1..], &[rule]), None);
     }
 }
