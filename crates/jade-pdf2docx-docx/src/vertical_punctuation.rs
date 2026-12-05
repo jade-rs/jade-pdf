@@ -1,4 +1,5 @@
-//! 縦書きの section の約物の連なりを、原本の組版と同じ長さに詰める。
+//! 縦書きの section の本文 XML を、原本の組版と同じ長さに組む（約物の連なりの詰め、
+//! 縦中横、行送りの無い段落のベタ組み）。
 //!
 //! 官報などの縦組みでは、続けて並ぶ約物（「。）」「、「」など）を半角に詰めて組む。Word や
 //! LibreOffice は約物をどれも全角で組むので、行が字の枠の分だけ長くなり、段やセルの終わりで
@@ -195,6 +196,39 @@ fn split_tate_chu_yoko(run: &str) -> String {
     out
 }
 
+/// 行送りの決まっていない段落（表のセルの中で折り返す段落）を、字の大きさの行送り
+/// （ベタ組み）にする。
+///
+/// 官報の縦組みの表はベタ組みで、既定の行送り（ヒラギノでは字の大きさの 1.5 倍ほど）の
+/// ままだと、折り返したセルの行の分だけ表の行が広がり、段からあふれる。字の大きさの
+/// 違う run やルビのある段落は変えない。
+fn solid_lines(paragraph: &str) -> String {
+    const UNSET: &str = "<w:spacing w:before=\"0\" w:after=\"0\" />";
+    if !paragraph.contains(UNSET) || paragraph.contains("<w:ruby>") {
+        return paragraph.to_string();
+    }
+    let mut sizes = paragraph
+        .match_indices("<w:sz w:val=\"")
+        .filter_map(|(at, tag)| {
+            let value = &paragraph[at + tag.len()..];
+            value[..value.find('"')?].parse::<usize>().ok()
+        });
+    let Some(size) = sizes.next() else {
+        return paragraph.to_string();
+    };
+    if sizes.any(|other| other != size) {
+        return paragraph.to_string();
+    }
+    paragraph.replacen(
+        UNSET,
+        &format!(
+            "<w:spacing w:before=\"0\" w:after=\"0\" w:line=\"{}\" w:lineRule=\"exact\" />",
+            size * 10
+        ),
+        1,
+    )
+}
+
 /// 縦書きの section の本文 XML の各段落に、約物を詰めた分の負の字間を付ける。
 pub(crate) fn compress(xml: &str) -> String {
     let mut out = String::with_capacity(xml.len());
@@ -205,9 +239,9 @@ pub(crate) fn compress(xml: &str) -> String {
         };
         let end = start + length + "</w:p>".len();
         out.push_str(&rest[..start]);
-        out.push_str(&compressed_paragraph(&tate_chu_yoko_runs(
+        out.push_str(&solid_lines(&compressed_paragraph(&tate_chu_yoko_runs(
             &rest[start..end],
-        )));
+        ))));
         rest = &rest[end..];
     }
     out.push_str(rest);
@@ -440,6 +474,21 @@ mod tests {
         assert!(
             out.contains(">1086</w:t>") && out.contains(">から</w:t>") && out.contains(">90</w:t>")
         );
+    }
+
+    /// 行送りの無い段落は字の大きさの行送りにし、行送りのある段落は変えない。
+    #[test]
+    fn paragraphs_without_line_pitch_are_set_solid() {
+        let unset = format!(
+            "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" /></w:pPr>{}</w:p>",
+            run("自由民主党")
+        );
+        assert!(compress(&unset).contains("w:line=\"160\" w:lineRule=\"exact\""));
+        let set = format!(
+            "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"280\" w:lineRule=\"exact\" /></w:pPr>{}</w:p>",
+            run("その他告示")
+        );
+        assert_eq!(compress(&set), set);
     }
 
     /// 字間を持つ run、字の大きさの違う run の混ざる段落は変えない。
