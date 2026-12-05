@@ -30,6 +30,8 @@ const MIN_TIER_GAP: f32 = 4.0;
 /// 段を区切る罫線（ページの幅いっぱいの横の線、回した座標では縦の線）とみなす長さの割合と太さ。
 const SEPARATOR_SPAN: f32 = 0.8;
 const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
+/// 段を区切る罫線を横切るとみなす、罫線の両側へ出る長さ（pt）。
+const CROSSING_PT: f32 = 2.0;
 /// 柱（ページの上端の、罫線の上に横組みで置いた日付・紙名・号数）を探す、ページの上からの
 /// 範囲（表示の高さ比）。
 const RUNNING_HEAD_ZONE: f32 = 0.15;
@@ -595,11 +597,29 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
         bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
             && bounds.y1 - bounds.y0 >= SEPARATOR_SPAN * height
     };
+    // 表の行の罫線（回した座標では段の高さいっぱいの縦の線）は、表の列の罫線が横切る。
+    // 段を区切る罫線は、どの罫線にも横切られない。
+    let crossed = |bounds: ParsedBounds| {
+        let x = (bounds.x0 + bounds.x1) / 2.0;
+        parsed
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.page == page)
+            .map(|graphic| normalized_bounds(graphic.bounds))
+            .any(|rule| {
+                rule.y1 - rule.y0 <= MAX_SEPARATOR_THICKNESS
+                    && rule.x0 < x - CROSSING_PT
+                    && rule.x1 > x + CROSSING_PT
+                    && rule.y0 >= bounds.y0
+                    && rule.y1 <= bounds.y1
+            })
+    };
     parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| graphic.bounds)
+        .filter(|bounds| !crossed(*bounds))
         .chain(
             parsed
                 .text_elements
@@ -2406,6 +2426,26 @@ mod tests {
             .map(|text| text.bounds.x0)
             .collect::<Vec<_>>();
         assert_eq!(starts, vec![100.0, 108.0, 180.0]);
+    }
+
+    /// 段の高さいっぱいの表の行の罫線は、表の列の罫線が横切るので段を区切る罫線にしない
+    /// （官報 0223 の回した座標。区切りにすると段が細く分かれ、表が組めない）。
+    #[test]
+    fn table_row_rules_crossed_by_column_rules_do_not_separate_tiers() {
+        let line = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(Vec::new());
+        parsed.graphics = vec![
+            line(425.0, 46.0, 425.0, 549.0),
+            line(189.0, 0.0, 189.0, 549.0),
+            line(69.5, 0.0, 69.5, 549.0),
+            line(69.5, 100.0, 412.5, 100.0),
+        ];
+        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 69.5]);
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。
