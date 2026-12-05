@@ -30,6 +30,8 @@ const MIN_TIER_GAP: f32 = 4.0;
 /// 段を区切る罫線（ページの幅いっぱいの横の線、回した座標では縦の線）とみなす長さの割合と太さ。
 const SEPARATOR_SPAN: f32 = 0.8;
 const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
+/// 段を区切る罫線を横切るとみなす、罫線の両側へ出る長さ（pt）。
+const CROSSING_PT: f32 = 2.0;
 /// 柱（ページの上端の、罫線の上に横組みで置いた日付・紙名・号数）を探す、ページの上からの
 /// 範囲（表示の高さ比）。
 const RUNNING_HEAD_ZONE: f32 = 0.15;
@@ -595,11 +597,29 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
         bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
             && bounds.y1 - bounds.y0 >= SEPARATOR_SPAN * height
     };
+    // 表の行の罫線（回した座標では段の高さいっぱいの縦の線）は、表の列の罫線が横切る。
+    // 段を区切る罫線は、どの罫線にも横切られない。
+    let crossed = |bounds: ParsedBounds| {
+        let x = (bounds.x0 + bounds.x1) / 2.0;
+        parsed
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.page == page)
+            .map(|graphic| normalized_bounds(graphic.bounds))
+            .any(|rule| {
+                rule.y1 - rule.y0 <= MAX_SEPARATOR_THICKNESS
+                    && rule.x0 < x - CROSSING_PT
+                    && rule.x1 > x + CROSSING_PT
+                    && rule.y0 >= bounds.y0
+                    && rule.y1 <= bounds.y1
+            })
+    };
     parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| graphic.bounds)
+        .filter(|bounds| !crossed(*bounds))
         .chain(
             parsed
                 .text_elements
@@ -622,6 +642,55 @@ fn is_marks(text: &str) -> bool {
                 '（' | '）' | '(' | ')' | '「' | '」' | '〔' | '〕' | '［' | '］' | '、' | '。'
             )
         })
+}
+
+/// 同じ行に並んだ横組みの文字片 `group`（`collapsed` の番号、左から順）を、間にほかの字の
+/// ある所で分ける。
+fn runs_without_text_between(
+    parsed: &ParsedDocument,
+    page: usize,
+    collapsed: &[(usize, usize, f32)],
+    group: &[usize],
+    remove: &BTreeSet<usize>,
+) -> Vec<Vec<usize>> {
+    let members = group
+        .iter()
+        .map(|&member| collapsed[member].0)
+        .collect::<Vec<_>>();
+    let between = |left: ParsedBounds, right: ParsedBounds| {
+        parsed
+            .text_elements
+            .iter()
+            .enumerate()
+            .any(|(index, text)| {
+                let b = text.bounds;
+                let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                text.page == page
+                    && char_count(text) > 0
+                    && !remove.contains(&index)
+                    && !members.contains(&index)
+                    && x > left.x1
+                    && x < right.x0
+                    && y >= left.y0.min(right.y0)
+                    && y <= left.y1.max(right.y1)
+            })
+    };
+    let mut runs: Vec<Vec<usize>> = Vec::new();
+    for &member in group {
+        let bounds = parsed.text_elements[collapsed[member].0].bounds;
+        match runs.last_mut() {
+            Some(run)
+                if !between(
+                    parsed.text_elements[collapsed[run[run.len() - 1]].0].bounds,
+                    bounds,
+                ) =>
+            {
+                run.push(member);
+            }
+            _ => runs.push(vec![member]),
+        }
+    }
+    runs
 }
 
 /// 縦書きのページの中の横組みの文字列（柱・題字の下の発行者など）を、1 行の縦の行にする。
@@ -684,6 +753,10 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
         let size = text.font_size.max(1.0);
         let center = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let tier = nearest_tier(tiers, text.bounds.x0, text.bounds.x1);
+        // 縦の行の中の短い英数字（「MHz」「1135」）は縦中横で 1 字の枠に組む。
+        if vertical_punctuation::is_tate_chu_yoko(&text.text) {
+            text.text = vertical_punctuation::mark_tate_chu_yoko(text.text.trim());
+        }
         let length = set_width(text);
         text.bounds.y0 = center - size / 2.0;
         text.bounds.y1 = center + size / 2.0;
@@ -716,15 +789,19 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
             .get(tier)
             .copied()
             .unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
-        let total = group.iter().map(|&member| collapsed[member].2).sum::<f32>();
-        let mut cursor = row.x0.min(tier_end - total).max(tier_start);
-        for member in group {
-            placed[member] = true;
-            let (index, _, length) = collapsed[member];
-            let bounds = &mut parsed.text_elements[index].bounds;
-            bounds.x0 = cursor;
-            bounds.x1 = cursor + length;
-            cursor += length;
+        // 縦の行の中に組んだ横組み（縦中横の単位など）は、間に縦の字があるので続けて組まない。
+        for run in runs_without_text_between(parsed, page, &collapsed, &group, &remove) {
+            let first = parsed.text_elements[collapsed[run[0]].0].bounds;
+            let total = run.iter().map(|&member| collapsed[member].2).sum::<f32>();
+            let mut cursor = first.x0.min(tier_end - total).max(tier_start);
+            for member in run {
+                placed[member] = true;
+                let (index, _, length) = collapsed[member];
+                let bounds = &mut parsed.text_elements[index].bounds;
+                bounds.x0 = cursor;
+                bounds.x1 = cursor + length;
+                cursor += length;
+            }
         }
     }
     let mut index = 0;
@@ -1062,13 +1139,7 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
 
 /// 文字片を組んだときの長さ（全角の字は 1 字、ほかの字は半角とみなす）。
 fn set_width(text: &ParsedTextElement) -> f32 {
-    let ems = text
-        .text
-        .trim()
-        .chars()
-        .map(|ch| if u32::from(ch) >= 0x2E80 { 1.0 } else { 0.5 })
-        .sum::<f32>();
-    ems * text.font_size.max(1.0)
+    vertical_punctuation::set_ems(text.text.trim()) * text.font_size.max(1.0)
 }
 
 /// 全角の字の間の半角空白を除く（縦組みの約物の外接矩形の間から補われた空白）。
@@ -1115,7 +1186,8 @@ fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32,
         return;
     }
     // 続けて並ぶ約物は半角に詰めて組まれる（[`vertical_punctuation`]）。
-    let advance = pitch * (count as f32 - 0.5 * vertical_punctuation::halves(&body) as f32);
+    let advance = pitch
+        * (vertical_punctuation::set_ems(&body) - 0.5 * vertical_punctuation::halves(&body) as f32);
     let extent = text.bounds.x1 - text.bounds.x0;
     // 字送りの詰まった行（字の大きさより狭い送り）は戻さない。
     if extent >= advance - 0.25 * pitch || extent < advance - pitch {
@@ -1144,6 +1216,23 @@ fn nearest_tier(tiers: &[(f32, f32)], x0: f32, x1: f32) -> usize {
             distance(a).total_cmp(&distance(b))
         })
         .map_or(0, |(index, _)| index)
+}
+
+/// 縦書きでないページの文字片から、縦中横に組む印を外す（印は縦書きの section でだけ使う）。
+pub(super) fn unmark_horizontal_pages(parsed: &mut ParsedDocument) {
+    let horizontal = parsed
+        .pages
+        .iter()
+        .filter(|page| !is_vertical(page))
+        .map(|page| page.page_number)
+        .collect::<BTreeSet<_>>();
+    for text in parsed
+        .text_elements
+        .iter_mut()
+        .filter(|text| horizontal.contains(&text.page))
+    {
+        vertical_punctuation::unmark(&mut text.text);
+    }
 }
 
 /// 縦書きのページを時計回りに 90 度回し、段を上から下へ積んだ座標にして、ページに縦書きの
@@ -1609,6 +1698,7 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut index = 0usize;
+    let mut next_tate_id = 1;
     while let Some(start) = rest.find("<w:sectPr") {
         let Some(length) = rest[start..].find("</w:sectPr>") else {
             break;
@@ -1616,7 +1706,10 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
         let end = start + length + "</w:sectPr>".len();
         let section = &rest[start..end];
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
-            out.push_str(&vertical_punctuation::compress(&rest[..start]));
+            out.push_str(&vertical_punctuation::compress(
+                &rest[..start],
+                &mut next_tate_id,
+            ));
             match tiers
                 .get(index)
                 .and_then(|tiers| section_with_columns(section, tiers))
@@ -2057,6 +2150,32 @@ mod tests {
         assert!(document.contains("<w:cols w:num=\"2\" w:space=\"40\" w:equalWidth=\"0\"><w:col w:w=\"7560\" w:space=\"40\"/><w:col w:w=\"8000\" w:space=\"0\"/></w:cols>"), "{document}");
     }
 
+    /// 同じ文書を繰り返し組んでも縦中横の ID は変わらず、文書内の別の run とは重ならない。
+    #[test]
+    fn tate_chu_yoko_ids_are_stable_and_distinct_across_sections() {
+        let section = r#"<w:sectPr><w:textDirection w:val="tbRl" /></w:sectPr>"#;
+        let source = format!(
+            "<w:body><w:p><w:r><w:t>{}</w:t></w:r></w:p>{section}<w:p><w:r><w:t>{}</w:t></w:r></w:p>{section}</w:body>",
+            vertical_punctuation::mark_tate_chu_yoko("1086"),
+            vertical_punctuation::mark_tate_chu_yoko("2097"),
+        );
+        let render = || {
+            let mut output = source.as_bytes().to_vec();
+            apply_columns(&mut output, &[vec![(0.0, 500.0)], vec![(0.0, 500.0)]]);
+            String::from_utf8(output).unwrap()
+        };
+        let first = render();
+        assert_eq!(first, render());
+        assert!(
+            first.contains("<w:eastAsianLayout w:id=\"1\" w:vert=\"1\""),
+            "{first}"
+        );
+        assert!(
+            first.contains("<w:eastAsianLayout w:id=\"2\" w:vert=\"1\""),
+            "{first}"
+        );
+    }
+
     /// 回した座標の文字片（行の高さ 8pt）。
     fn piece(body: &str, x0: f32, x1: f32, y0: f32, y1: f32) -> ParsedTextElement {
         text(body, x0, y0, x1, y1)
@@ -2337,6 +2456,44 @@ mod tests {
             .map(|text| (text.bounds.x0, text.bounds.x1))
             .collect::<Vec<_>>();
         assert_eq!(bounds, vec![(110.0, 150.0), (150.0, 238.0)]);
+    }
+
+    /// 縦の行の中に組んだ縦中横（「MHz」）は、間に縦の字があれば続けて組まずに、それぞれの
+    /// 位置に置く（官報 0047 の座標。続けて組むと行が途中で切れる）。
+    #[test]
+    fn inline_horizontal_units_stay_in_place() {
+        let mut parsed = document(vec![
+            piece("MHz", 100.0, 106.0, 447.9, 466.1),
+            piece("を超え一、二六〇", 108.0, 170.0, 453.0, 461.0),
+            piece("MHz", 180.0, 186.0, 447.9, 466.1),
+        ]);
+        collapse_horizontal_runs(&mut parsed, 0, &[(61.0, 420.0)]);
+        let starts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.bounds.x0)
+            .collect::<Vec<_>>();
+        assert_eq!(starts, vec![100.0, 108.0, 180.0]);
+    }
+
+    /// 段の高さいっぱいの表の行の罫線は、表の列の罫線が横切るので段を区切る罫線にしない
+    /// （官報 0223 の回した座標。区切りにすると段が細く分かれ、表が組めない）。
+    #[test]
+    fn table_row_rules_crossed_by_column_rules_do_not_separate_tiers() {
+        let line = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(Vec::new());
+        parsed.graphics = vec![
+            line(425.0, 46.0, 425.0, 549.0),
+            line(189.0, 0.0, 189.0, 549.0),
+            line(69.5, 0.0, 69.5, 549.0),
+            line(69.5, 100.0, 412.5, 100.0),
+        ];
+        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 69.5]);
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。

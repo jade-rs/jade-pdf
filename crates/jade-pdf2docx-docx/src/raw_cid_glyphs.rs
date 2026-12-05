@@ -29,6 +29,12 @@ fn nth(s: &str, index: u32) -> Option<char> {
     s.chars().nth(index as usize)
 }
 
+/// 1 字の枠に組まれた括弧付きの字。縦書きのページでは縦中横に組む印を付ける（横書きの
+/// ページでは [`crate::vertical_pages::rotate`] の後に印を外す）。
+fn one_em(text: &str) -> String {
+    crate::vertical_punctuation::mark_tate_chu_yoko(text)
+}
+
 /// 1 字の CID（Pdfium が符号位置として返した値）に対応する文字列。
 fn single_glyph(code: u32) -> Option<String> {
     let text = match code {
@@ -49,23 +55,23 @@ fn single_glyph(code: u32) -> Option<String> {
         0x63B4..=0x63BD => char::from_u32(0x3220 + code - 0x63B4)?.to_string(),
         // (十一)〜(十五)
         0x63BF..=0x63C3 => format!("（十{}）", nth("一二三四五", code - 0x63BF)?),
-        // (ア)〜(ワ)
-        0x6541..=0x656C => format!(
+        // (ア)〜(ワ)（1 字の枠の字形。縦書きのページでは縦中横に組む）
+        0x6541..=0x656C => one_em(&format!(
             "（{}）",
             nth(
                 "アイウエオカキクケコサシスセソタチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワ",
                 code - 0x6541
             )?
-        ),
+        )),
         // (あ)〜(わ)
-        0x650E..=0x6538 => format!(
+        0x650E..=0x6538 => one_em(&format!(
             "（{}）",
             nth(
                 "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめもやゆよらりるれろわ",
                 code - 0x650E
             )?
-        ),
-        0x6570 => "（ヲ）".to_string(),
+        )),
+        0x6570 => one_em("（ヲ）"),
         // 縦組み数字の小数点
         0x65E0 => "・".to_string(),
         // 横組み数字の小数点・桁区切り（CID 26064・26065）
@@ -76,10 +82,10 @@ fn single_glyph(code: u32) -> Option<String> {
         // 化学名のプライム
         0x65C9 => "′".to_string(),
         // ㊟
-        0x629D => "（注）".to_string(),
+        0x629D => one_em("（注）"),
         // (Ⅰ)・(Ⅱ)
-        0x638B => "（Ⅰ）".to_string(),
-        0x638C => "（Ⅱ）".to_string(),
+        0x638B => one_em("（Ⅰ）"),
+        0x638C => one_em("（Ⅱ）"),
         // 負の数の印（縦組み用の字形）
         0x624D => "△".to_string(),
         // 2 行以上にまたがる大きな括弧の部品。最初の部品だけを括弧にする
@@ -192,6 +198,15 @@ mod tests {
         assert_eq!(restore(&raw(&[0x63A0, 0x63A2]), false), "一三");
         assert_eq!(restore(&format!("{}100", raw(&[0x624D])), false), "△100");
         assert_eq!(restore(&raw(&[0x6300, 0x668D, 0x668A, 0x6301]), false), "");
+    }
+
+    /// 1 字の枠の括弧付きの字は縦中横の印を付けて戻し、印を外せば括弧付きの字になる。
+    #[test]
+    fn one_em_parenthesized_letters_are_marked() {
+        let mut restored = restore(&raw(&[0x6541]), false);
+        assert_ne!(restored, "（ア）");
+        crate::vertical_punctuation::unmark(&mut restored);
+        assert_eq!(restored, "（ア）");
     }
 
     /// 2 字で組んだ (11)〜(99) を 1 つの項目記号に戻す。
