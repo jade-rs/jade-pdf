@@ -276,6 +276,7 @@ fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
 #[test]
 fn a_date_close_to_both_full_width_groups_is_only_assigned_once() {
     let mut page = StructuredTextPage {
+        band_split_lines: None,
         page: 0,
         column_rule_x: None,
         has_charts: false,

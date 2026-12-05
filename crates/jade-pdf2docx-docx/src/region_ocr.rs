@@ -202,6 +202,7 @@ pub(super) fn merge_lines(
                 pages.insert(
                     index,
                     StructuredTextPage {
+                        band_split_lines: None,
                         page,
                         lines: Vec::new(),
                         column_rule_x: None,

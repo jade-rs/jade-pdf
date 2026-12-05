@@ -226,6 +226,7 @@ mod tests {
             });
             let text = format!("Body{page}");
             pages.push(StructuredTextPage {
+                band_split_lines: None,
                 page,
                 column_rule_x: None,
                 has_charts: false,
