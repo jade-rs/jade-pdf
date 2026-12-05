@@ -30,7 +30,8 @@ fn is_closing(ch: char) -> bool {
 /// 約物で始まる 2 字の連なり（「。）」「、「」）は、後ろの字も詰める（官報の組版で 2 字で
 /// 全角 1 字分）。始め括弧の後の終わりの約物（「「、」）は詰めない。
 pub(crate) fn halves(text: &str) -> usize {
-    let chars = text.chars().collect::<Vec<_>>();
+    // 縦中横に組む括弧付きの字は 1 字の字として数える（中の括弧は詰めない）。
+    let chars = without_tate_chu_yoko(text).chars().collect::<Vec<_>>();
     let mut count = 0;
     let mut start = 0;
     while start < chars.len() {
@@ -81,6 +82,43 @@ pub(crate) fn mark_tate_chu_yoko(text: &str) -> String {
     format!("{TATE_CHU_YOKO_OPEN}{text}{TATE_CHU_YOKO_CLOSE}")
 }
 
+/// 縦中横に組む印を外す（縦書きでないページの字、XML に残った印）。
+pub(crate) fn unmark(text: &mut String) {
+    if text.contains([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE]) {
+        *text = text.replace([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE], "");
+    }
+}
+
+/// 縦中横に組む範囲を、1 字の漢字に置き換えた文字列（約物の詰めを数えるため）。
+fn without_tate_chu_yoko(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut inside = false;
+    for ch in text.chars() {
+        match ch {
+            TATE_CHU_YOKO_OPEN => {
+                inside = true;
+                out.push('字');
+            }
+            TATE_CHU_YOKO_CLOSE => inside = false,
+            _ if inside => {}
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+/// DOCX の部品の XML に残った縦中横の印を外す。
+pub(crate) fn strip_markers(part: &mut Vec<u8>) {
+    let Ok(text) = std::str::from_utf8(part) else {
+        return;
+    };
+    if text.contains([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE]) {
+        *part = text
+            .replace([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE], "")
+            .into_bytes();
+    }
+}
+
 /// 縦書きで組んだときの長さ（全角の字の数。縦中横は 1 字、ほかの全角の字は 1 字、
 /// それ以外の字は半角）。
 pub(crate) fn set_ems(text: &str) -> f32 {
@@ -127,11 +165,16 @@ fn tate_chu_yoko_runs(paragraph: &str) -> String {
 /// 3 字以上の英数字は 1 字の枠より広く、LibreOffice は行の高さを固定した行で枠の外を
 /// 切り落とす（「1086」が「08」に見える）。
 fn squeezed(head: &str, text: &str) -> String {
-    let count = text.chars().count().max(1);
-    if count <= 2 {
+    // 半角の字は 1、全角の字は 2 と数え、2（1 字の枠）に収める。
+    let units = text
+        .chars()
+        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
+        .sum::<usize>()
+        .max(1);
+    if units <= 2 {
         return head.to_string();
     }
-    let scale = 200 / count;
+    let scale = 200 / units;
     let Some(properties) = head.find("<w:rPr>") else {
         return head.to_string();
     };
@@ -186,8 +229,9 @@ fn split_tate_chu_yoko(run: &str) -> String {
             out.push_str(&piece(head, &rest[..open]));
         }
         let id = NEXT_TATE_CHU_YOKO_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let text = &after[..close];
-        out.push_str(&piece(&squeezed(&tate_head(id), text), text));
+        // 縦中横の中の括弧は半角にする（全角の括弧で 1 字の枠に収めると字が細くなりすぎる）。
+        let text = after[..close].replace('（', "(").replace('）', ")");
+        out.push_str(&piece(&squeezed(&tate_head(id), &text), &text));
         rest = &after[close + TATE_CHU_YOKO_CLOSE.len_utf8()..];
     }
     if !rest.is_empty() {
@@ -489,6 +533,17 @@ mod tests {
             run("その他告示")
         );
         assert_eq!(compress(&set), set);
+    }
+
+    /// 縦中横の括弧付きの字は半角の括弧で 1 字の枠に収め、約物の詰めには数えない。
+    #[test]
+    fn marked_parenthesized_letters_fit_one_em() {
+        let line = format!("次の{}から", mark_tate_chu_yoko("（ア）"));
+        assert_eq!(halves(&line), 0);
+        assert_eq!(set_ems(&line), 5.0);
+        let out = compress(&format!("<w:p>{}</w:p>", run(&line)));
+        assert!(out.contains("<w:w w:val=\"50\" />"), "{out}");
+        assert!(out.contains(">(ア)</w:t>"), "{out}");
     }
 
     /// 字間を持つ run、字の大きさの違う run の混ざる段落は変えない。

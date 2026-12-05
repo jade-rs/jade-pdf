@@ -1186,7 +1186,8 @@ fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32,
         return;
     }
     // 続けて並ぶ約物は半角に詰めて組まれる（[`vertical_punctuation`]）。
-    let advance = pitch * (count as f32 - 0.5 * vertical_punctuation::halves(&body) as f32);
+    let advance = pitch
+        * (vertical_punctuation::set_ems(&body) - 0.5 * vertical_punctuation::halves(&body) as f32);
     let extent = text.bounds.x1 - text.bounds.x0;
     // 字送りの詰まった行（字の大きさより狭い送り）は戻さない。
     if extent >= advance - 0.25 * pitch || extent < advance - pitch {
@@ -1215,6 +1216,23 @@ fn nearest_tier(tiers: &[(f32, f32)], x0: f32, x1: f32) -> usize {
             distance(a).total_cmp(&distance(b))
         })
         .map_or(0, |(index, _)| index)
+}
+
+/// 縦書きでないページの文字片から、縦中横に組む印を外す（印は縦書きの section でだけ使う）。
+pub(super) fn unmark_horizontal_pages(parsed: &mut ParsedDocument) {
+    let horizontal = parsed
+        .pages
+        .iter()
+        .filter(|page| !is_vertical(page))
+        .map(|page| page.page_number)
+        .collect::<BTreeSet<_>>();
+    for text in parsed
+        .text_elements
+        .iter_mut()
+        .filter(|text| horizontal.contains(&text.page))
+    {
+        vertical_punctuation::unmark(&mut text.text);
+    }
 }
 
 /// 縦書きのページを時計回りに 90 度回し、段を上から下へ積んだ座標にして、ページに縦書きの

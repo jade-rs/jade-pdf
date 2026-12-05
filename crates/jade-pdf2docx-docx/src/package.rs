@@ -21,6 +21,13 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     add_header_media(&mut package, header_media);
     crate::column_frame::apply(&mut package.document, &column_frames)?;
     crate::vertical_pages::apply_columns(&mut package.document, &vertical_tiers);
+    for part in std::iter::once(&mut package.document)
+        .chain(package.headers.iter_mut())
+        .chain(package.footers.iter_mut())
+        .chain(std::iter::once(&mut package.footnotes))
+    {
+        crate::vertical_punctuation::strip_markers(part);
+    }
     crate::layout_space::preserve_advance(&mut package)?;
     crate::inline_baseline::apply(&mut package)?;
     crate::normal_weight_package::apply(&mut package)?;
