@@ -8,6 +8,15 @@ fn banded(full_width_below: bool) -> String {
 
 /// [`banded`] に、指定の範囲の図を加える。
 fn banded_with_picture(full_width_below: bool, picture: Option<ParsedBounds>) -> String {
+    banded_with_image(full_width_below, picture, false)
+}
+
+/// 指定した図を、行内またはページ位置を保つ浮動図として加える。
+fn banded_with_image(
+    full_width_below: bool,
+    picture: Option<ParsedBounds>,
+    floating: bool,
+) -> String {
     let mut parsed = source(2, &[]);
     if let Some(bounds) = picture {
         // 自作の1px白色PNG。
@@ -24,7 +33,7 @@ fn banded_with_picture(full_width_below: bool, picture: Option<ParsedBounds>) ->
             png_bytes,
             width_px: 64,
             height_px: 64,
-            floating: false,
+            floating,
             rotation_degrees: 0,
         });
     }
@@ -148,6 +157,48 @@ fn a_picture_inside_one_band_keeps_the_bands_side_by_side() {
     let xml = banded_with_picture(false, Some(below));
     assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
     assert!(xml.contains("<w:drawing>"), "{xml}");
+}
+
+/// 段の下端と全幅の本文の範囲が重なっても、図を二重に入れない。
+#[test]
+fn a_picture_at_the_bottom_of_a_band_is_emitted_once() {
+    let picture = ParsedBounds {
+        x0: 400.,
+        y0: 495.5,
+        x1: 450.,
+        y1: 505.5,
+    };
+    let xml = banded_with_picture(true, Some(picture));
+    assert_eq!(xml.matches("<w:drawing>").count(), 1);
+}
+
+/// 段の境界線を中心にした細い図も、どちらの段にも入らずに消えない。
+#[test]
+fn a_picture_centered_on_the_band_rule_is_emitted_once() {
+    let picture = ParsedBounds {
+        x0: 289.5,
+        y0: 510.,
+        x1: 290.5,
+        y1: 540.,
+    };
+    let xml = banded_with_picture(false, Some(picture));
+    assert_eq!(xml.matches("<w:drawing>").count(), 1);
+}
+
+/// ページ基準の浮動図は、セルに閉じ込めず本文に置く。
+#[test]
+fn a_floating_picture_keeps_its_page_anchor_outside_the_bands() {
+    let picture = ParsedBounds {
+        x0: 400.,
+        y0: 510.,
+        x1: 450.,
+        y1: 540.,
+    };
+    let xml = banded_with_image(false, Some(picture), true);
+    assert_eq!(xml.matches("<w:tbl>").count(), 2);
+    assert_eq!(xml.matches("<w:drawing>").count(), 1);
+    assert!(xml.contains("<wp:positionH relativeFrom=\"page\">"));
+    assert!(xml.contains("<wp:positionV relativeFrom=\"page\">"));
 }
 
 /// 両方の段の下にある全幅の行は、段の表の後に全幅の段落として組む。

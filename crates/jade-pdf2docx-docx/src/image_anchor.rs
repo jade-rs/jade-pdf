@@ -2,6 +2,11 @@
 use super::{ParsedImageElement, ParsedPage, parsed_page_display_size_points, pdf_points_to_emu};
 use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
+/// 図を段落の行内ではなく、描画アンカーで配置するか。
+pub(super) fn uses_floating_anchor(image: &ParsedImageElement) -> bool {
+    image.floating || image.rotation_degrees != 0
+}
+
 /// 確認済み表示ページの高さから画像上端を求め、余白に依存しない位置を保存する。
 /// 寸法不明・ページ回転が未解決の場合は従来の配置を保つ。
 pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) -> Pic {
@@ -13,7 +18,7 @@ pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) 
     } else {
         Pic::new_with_dimensions(bytes, image.width_px, image.height_px)
     };
-    if image.floating || image.rotation_degrees != 0 {
+    if uses_floating_anchor(&image) {
         let top = page.and_then(|page| page_top(&image, page));
         pic = pic
             .floating()
