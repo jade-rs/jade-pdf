@@ -140,7 +140,10 @@ fn notice_table(
         ..bounds
     };
     let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
-    let (width_twips, height_twips) = (pdf_points_to_twips(width)?, pdf_points_to_twips(height)?);
+    let width_twips = pdf_points_to_twips(width)?;
+    // 文字送りの差で途中の列が折り返すと、後ろの列がセルから切れる。本文を取り込む
+    // 範囲と段落の組み方は保ち、縦書きセルの行長だけにさらに一字半の余裕を足す。
+    let height_twips = pdf_points_to_twips(height + size * 1.5)?;
     if width_twips == 0 || height_twips == 0 {
         return None;
     }
@@ -349,6 +352,8 @@ mod tests {
         assert!((table.bounds.x0 - 472.0).abs() < 0.01 && (table.bounds.x1 - 528.0).abs() < 0.01);
         let xml = String::from_utf8(table.vertical_notice.as_ref().unwrap().build()).unwrap();
         assert!(xml.contains(r#"<w:textDirection w:val="tbRl" />"#), "{xml}");
+        assert!((table.bounds.y1 - table.bounds.y0 - 112.0).abs() < 0.01);
+        assert!(xml.contains(r#"<w:trHeight w:val="2480""#), "{xml}");
         let first = xml.find("左記会社は").expect("first column");
         let last = xml.find("に対し異議").expect("last column");
         assert!(first < last, "{xml}");
