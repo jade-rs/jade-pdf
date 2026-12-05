@@ -88,6 +88,65 @@ fn convert_both(pdf: &[u8]) -> [Vec<u8>; 2] {
     [memory, std::fs::read(output_docx_path).unwrap()]
 }
 
+/// 縦書きページ内の囲みを、元の寸法の表と見出しを含む横書きの本文オブジェクトにする。
+#[test]
+fn vertical_prose_preserves_an_upright_table_and_caption_in_the_body() {
+    let mut first = String::new();
+    for (x, column) in [
+        (515, "ONE"),
+        (487, "TWO"),
+        (459, "THREE"),
+        (431, "FOUR"),
+        (403, "FIVE"),
+    ] {
+        writeln!(first, "BT /F 12 Tf 0 -1 1 0 {x} 744 Tm (VERTICAL DOCUMENT COLUMN {column} TEXT AND NOTES OVER HERE) Tj ET").unwrap();
+    }
+    first.push_str("0.55 w 65 84 235 152 re S\nBT /F 10 Tf 80 224 Td (BALANCE SHEET) Tj ET\n");
+    for y in [90, 132, 174, 216] {
+        writeln!(first, "72 {y} m 294 {y} l S").unwrap();
+    }
+    for x in [72, 186, 294] {
+        writeln!(first, "{x} 90 m {x} 216 l S").unwrap();
+    }
+    for (y, label, amount) in [
+        (190, "CURRENT ASSETS", "15300.00"),
+        (151, "LIABILITIES", "8200.00"),
+        (110, "EQUITY VALUE", "7100.00"),
+    ] {
+        writeln!(first, "BT /F 11 Tf 84 {y} Td ({label}) Tj ET").unwrap();
+        writeln!(first, "BT /F 11 Tf 200 {y} Td ({amount}) Tj ET").unwrap();
+    }
+    let pdf = fixture::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 2 /Kids [3 0 R 6 0 R] /MediaBox [0 0 595 842] /Resources << /Font << /F 5 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into(),
+        fixture::stream(&first),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 7 0 R >>".into(),
+        fixture::stream("BT /F 12 Tf 40 720 Td (Horizontal control page) Tj ET"),
+    ]);
+    for docx in convert_both(&pdf) {
+        let document = xml(&docx, "word/document.xml");
+        assert_eq!(document.matches(r#"w:val="tbRl""#).count(), 1);
+        let (before, content) = document
+            .split_once("<w:txbxContent>")
+            .expect("editable text box for the horizontal table");
+        let (content, after) = content.split_once("</w:txbxContent>").unwrap();
+        assert!(before.contains("<wp:anchor"));
+        assert!(document.contains("vert=\"horz\""));
+        assert!(content.find("BALANCE SHEET").unwrap() < content.find("<w:tbl>").unwrap());
+        assert_eq!(content.matches("<w:tr>").count(), 3);
+        assert_eq!(content.matches("<w:tc>").count(), 6);
+        assert!(content.contains("w:w=\"2280\"") && content.contains("w:w=\"2160\""));
+        for token in ["BALANCE SHEET", "15300.00", "8200.00", "7100.00"] {
+            assert_eq!(document.matches(token).count(), 1, "{token}");
+            assert!(content.contains(token), "{token}");
+        }
+        assert!(after.contains("Horizontal control page"));
+        assert!(!after.contains("<w:txbxContent>"));
+    }
+}
+
 /// PDFの描画順と異なっていても縦の列を右から左へ読み、次ページを横書きで開く。
 #[test]
 fn vertical_prose_keeps_columns_and_does_not_turn_the_next_page() {

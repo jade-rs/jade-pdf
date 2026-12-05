@@ -40,6 +40,7 @@ mod source_cell_tab_stops;
 mod source_chart_labels;
 mod source_chart_package;
 mod source_widget_tabs;
+mod upright_table_frames;
 mod vertical_prose;
 mod visible_source_content;
 use prepared_docx::PreparedDocx;
@@ -461,7 +462,10 @@ fn convert_pdf_file_with_check(
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
-    vertical_pages::rotate(&mut parsed);
+    let preserve_frames =
+        request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
+    let frame_drawings =
+        vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
@@ -491,13 +495,16 @@ fn convert_pdf_file_with_check(
     check(Stage::Layout)?;
     let docx = if request.clean_output
         && request.ocr_text_lines.is_none()
-        && (source_content_removed || has_structured_pdf_content(&parsed, &positioned_tables))
+        && (source_content_removed
+            || !frame_drawings.is_empty()
+            || has_structured_pdf_content(&parsed, &positioned_tables))
     {
-        build_structured_docx_from_owned_images(
+        build_structured_docx_with_drawings(
             &mut parsed,
             &inferred_table,
             &positioned_tables,
             &character_spacing,
+            frame_drawings,
         )?
     } else if request.clean_output && has_body_content(&request.ocr_text_lines, &inferred_table) {
         build_body_docx(&request.ocr_text_lines, &inferred_table)?.into()
@@ -599,7 +606,7 @@ fn convert_pdf_bytes_with_check(
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
-    vertical_pages::rotate(&mut parsed);
+    let frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed);
     vertical_blocks::transpose(&mut parsed);
@@ -619,13 +626,15 @@ fn convert_pdf_bytes_with_check(
     };
     check(Stage::Layout)?;
     let docx = if source_content_removed
+        || !frame_drawings.is_empty()
         || has_structured_pdf_content(&request.parsed, &request.positioned_tables)
     {
-        build_structured_docx_from_owned_images(
+        build_structured_docx_with_drawings(
             &mut request.parsed,
             &request.ocr_table,
             &request.positioned_tables,
             &character_spacing,
+            frame_drawings,
         )?
     } else {
         build_minimum_docx(&request)?
@@ -861,11 +870,29 @@ fn build_structured_docx_from_parsed(
 }
 
 /// 所有する解析画像を移し、構築後の解析結果にPNGのコピーを残さない。
+#[cfg(test)]
 fn build_structured_docx_from_owned_images(
     parsed: &mut ParsedDocument,
     ocr_table: &Option<OcrTable>,
     positioned_tables: &[PositionedTable],
     character_spacing: &SourceCharacterSpacing,
+) -> Result<PreparedDocx, ConvertError> {
+    build_structured_docx_with_drawings(
+        parsed,
+        ocr_table,
+        positioned_tables,
+        character_spacing,
+        Default::default(),
+    )
+}
+
+/// 解析画像を移し、確定済みの本文の図形を対応するページへ渡す。
+fn build_structured_docx_with_drawings(
+    parsed: &mut ParsedDocument,
+    ocr_table: &Option<OcrTable>,
+    positioned_tables: &[PositionedTable],
+    character_spacing: &SourceCharacterSpacing,
+    frame_drawings: source_chart_package::Drawings,
 ) -> Result<PreparedDocx, ConvertError> {
     let mut images = Some(
         parsed
@@ -882,6 +909,7 @@ fn build_structured_docx_from_owned_images(
         &BTreeMap::new(),
         &mut images,
         character_spacing,
+        frame_drawings,
     )
 }
 
@@ -1810,6 +1838,7 @@ fn build_structured_docx_with_page_ocr(
         region_lines,
         &mut None,
         character_spacing,
+        Default::default(),
     )
 }
 
@@ -1822,6 +1851,7 @@ fn build_structured_docx_with_image_payloads(
     region_lines: &BTreeMap<usize, Vec<StructuredTextLine>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     character_spacing: &SourceCharacterSpacing,
+    frame_drawings: source_chart_package::Drawings,
 ) -> Result<PreparedDocx, ConvertError> {
     let mut vertical_pages = BTreeMap::new();
     let use_source_sections = recognized.is_empty()
@@ -1879,7 +1909,7 @@ fn build_structured_docx_with_image_payloads(
             .iter()
             .any(|table| !table.source_cell_runs.is_empty())
             || page_table_bottom::needs_sections(parsed, positioned_tables, &pages));
-    let chart_drawings = source_chart_package::plan(
+    let mut chart_drawings = source_chart_package::plan(
         parsed,
         character_spacing,
         &pages,
@@ -1892,6 +1922,9 @@ fn build_structured_docx_with_image_payloads(
                 && !vertical_pages.contains_key(&number)
         },
     );
+    for (page, drawing) in frame_drawings {
+        chart_drawings.entry(page).or_default().push_str(&drawing);
+    }
     if can_restore_multi_page_text_columns
         || needs_source_table_page_origins
         || !vertical_pages.is_empty()
@@ -7538,12 +7571,22 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
     parsed: &ParsedDocument,
     spacing: Option<&SourceCharacterSpacing>,
 ) -> Vec<PositionedTable> {
+    infer_positioned_tables_for_source_pages(parsed, spacing, |_| true)
+}
+
+/// 指定した原本ページで表を推定し、座標の異なるページを検出から外す。
+fn infer_positioned_tables_for_source_pages(
+    parsed: &ParsedDocument,
+    spacing: Option<&SourceCharacterSpacing>,
+    include_page: impl Fn(usize) -> bool,
+) -> Vec<PositionedTable> {
     let table_text = native_table_text::TableTextSource::new(parsed);
     let pages = parsed
         .graphics
         .iter()
         .map(|graphic| graphic.page)
         .chain(parsed.text_elements.iter().map(|text| text.page))
+        .filter(|page| include_page(*page))
         .collect::<BTreeSet<_>>();
     let graphic_tables = pages
         .into_iter()
@@ -7561,10 +7604,11 @@ fn infer_positioned_tables_from_pdf_graphics_with_spacing(
     // 罫線のない原本の散文列は表へ昇格せず、従来の混在文書の段組条件も維持する。
     let has_graphic_tables = graphic_tables.iter().any(|(_, tables)| !tables.is_empty());
     let needs_column_layout = |page| {
-        !has_graphic_tables
-            || graphic_tables
-                .binary_search_by_key(&page, |(number, _)| *number)
-                .map_or(true, |index| graphic_tables[index].1.is_empty())
+        include_page(page)
+            && (!has_graphic_tables
+                || graphic_tables
+                    .binary_search_by_key(&page, |(number, _)| *number)
+                    .map_or(true, |index| graphic_tables[index].1.is_empty()))
     };
     let body_column_pages = text_lines_for_pages(parsed, &[], needs_column_layout)
         .into_iter()
