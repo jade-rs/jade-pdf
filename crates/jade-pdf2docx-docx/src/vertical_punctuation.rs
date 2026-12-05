@@ -60,9 +60,6 @@ pub(crate) fn halves(text: &str) -> usize {
 /// 縦中横に組む文字列の始まりと終わりの印（Unicode の非文字。本文 XML に残さない）。
 const TATE_CHU_YOKO_OPEN: char = '\u{FDD0}';
 const TATE_CHU_YOKO_CLOSE: char = '\u{FDD1}';
-/// 縦中横の run の番号（`w:eastAsianLayout` の `w:id`。同じ番号の続く run は 1 つの縦中横に
-/// まとめられるので、run ごとに変える）。
-static NEXT_TATE_CHU_YOKO_ID: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
 /// 縦中横に組む英数字の字数の上限。
 const MAX_TATE_CHU_YOKO_CHARS: usize = 4;
 
@@ -140,7 +137,7 @@ pub(crate) fn set_ems(text: &str) -> f32 {
 }
 
 /// 段落の run の中の縦中横の印の範囲を、`w:eastAsianLayout` の縦中横の run に分ける。
-fn tate_chu_yoko_runs(paragraph: &str) -> String {
+fn tate_chu_yoko_runs(paragraph: &str, next_tate_id: &mut u32) -> String {
     if !paragraph.contains(TATE_CHU_YOKO_OPEN) {
         return paragraph.to_string();
     }
@@ -153,7 +150,7 @@ fn tate_chu_yoko_runs(paragraph: &str) -> String {
         };
         let end = start + length + "</w:r>".len();
         out.push_str(&paragraph[from..start]);
-        out.push_str(&split_tate_chu_yoko(&paragraph[start..end]));
+        out.push_str(&split_tate_chu_yoko(&paragraph[start..end], next_tate_id));
         from = end;
     }
     out.push_str(&paragraph[from..]);
@@ -193,7 +190,7 @@ fn squeezed(head: &str, text: &str) -> String {
 }
 
 /// 1 つの run を、縦中横の印の前・中・後の run に分ける（中の run に縦中横を付ける）。
-fn split_tate_chu_yoko(run: &str) -> String {
+fn split_tate_chu_yoko(run: &str, next_tate_id: &mut u32) -> String {
     let (Some(text_start), Some(text_end)) = (run.find("<w:t"), run.rfind("</w:t>")) else {
         return run.to_string();
     };
@@ -228,7 +225,9 @@ fn split_tate_chu_yoko(run: &str) -> String {
         if open > 0 {
             out.push_str(&piece(head, &rest[..open]));
         }
-        let id = NEXT_TATE_CHU_YOKO_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // 連続する同じ ID の run は一つに組まれるため、文書内の run ごとに番号を割り当てる。
+        let id = *next_tate_id;
+        *next_tate_id += 1;
         // 縦中横の中の括弧は半角にする（全角の括弧で 1 字の枠に収めると字が細くなりすぎる）。
         let text = after[..close].replace('（', "(").replace('）', ")");
         out.push_str(&piece(&squeezed(&tate_head(id), &text), &text));
@@ -274,7 +273,8 @@ fn solid_lines(paragraph: &str) -> String {
 }
 
 /// 縦書きの section の本文 XML の各段落に、約物を詰めた分の負の字間を付ける。
-pub(crate) fn compress(xml: &str) -> String {
+/// 縦中横の ID は同じ文書の前の section から引き継いで割り当てる。
+pub(crate) fn compress(xml: &str, next_tate_id: &mut u32) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(start) = find_element(rest, "w:p") {
@@ -285,6 +285,7 @@ pub(crate) fn compress(xml: &str) -> String {
         out.push_str(&rest[..start]);
         out.push_str(&solid_lines(&compressed_paragraph(&tate_chu_yoko_runs(
             &rest[start..end],
+            next_tate_id,
         ))));
         rest = &rest[end..];
     }
@@ -448,6 +449,11 @@ fn with_spacing(run: &str, spacing: usize) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 新しい文書の最初の section として段落を組む。
+    fn compress(xml: &str) -> String {
+        super::compress(xml, &mut 1)
+    }
 
     fn run(text: &str) -> String {
         format!(

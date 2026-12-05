@@ -1698,6 +1698,7 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut index = 0usize;
+    let mut next_tate_id = 1;
     while let Some(start) = rest.find("<w:sectPr") {
         let Some(length) = rest[start..].find("</w:sectPr>") else {
             break;
@@ -1705,7 +1706,10 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
         let end = start + length + "</w:sectPr>".len();
         let section = &rest[start..end];
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
-            out.push_str(&vertical_punctuation::compress(&rest[..start]));
+            out.push_str(&vertical_punctuation::compress(
+                &rest[..start],
+                &mut next_tate_id,
+            ));
             match tiers
                 .get(index)
                 .and_then(|tiers| section_with_columns(section, tiers))
@@ -2144,6 +2148,32 @@ mod tests {
         apply_columns(&mut document, &[vec![(62.0, 402.0), (442.0, 782.0)]]);
         let document = String::from_utf8(document).unwrap();
         assert!(document.contains("<w:cols w:num=\"2\" w:space=\"40\" w:equalWidth=\"0\"><w:col w:w=\"7560\" w:space=\"40\"/><w:col w:w=\"8000\" w:space=\"0\"/></w:cols>"), "{document}");
+    }
+
+    /// 同じ文書を繰り返し組んでも縦中横の ID は変わらず、文書内の別の run とは重ならない。
+    #[test]
+    fn tate_chu_yoko_ids_are_stable_and_distinct_across_sections() {
+        let section = r#"<w:sectPr><w:textDirection w:val="tbRl" /></w:sectPr>"#;
+        let source = format!(
+            "<w:body><w:p><w:r><w:t>{}</w:t></w:r></w:p>{section}<w:p><w:r><w:t>{}</w:t></w:r></w:p>{section}</w:body>",
+            vertical_punctuation::mark_tate_chu_yoko("1086"),
+            vertical_punctuation::mark_tate_chu_yoko("2097"),
+        );
+        let render = || {
+            let mut output = source.as_bytes().to_vec();
+            apply_columns(&mut output, &[vec![(0.0, 500.0)], vec![(0.0, 500.0)]]);
+            String::from_utf8(output).unwrap()
+        };
+        let first = render();
+        assert_eq!(first, render());
+        assert!(
+            first.contains("<w:eastAsianLayout w:id=\"1\" w:vert=\"1\""),
+            "{first}"
+        );
+        assert!(
+            first.contains("<w:eastAsianLayout w:id=\"2\" w:vert=\"1\""),
+            "{first}"
+        );
     }
 
     /// 回した座標の文字片（行の高さ 8pt）。
