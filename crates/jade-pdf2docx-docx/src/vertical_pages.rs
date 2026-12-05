@@ -1580,6 +1580,9 @@ pub(crate) const TEXT_DIRECTION: &str = "tbRl";
 
 /// 縦書きの section の `w:cols` を、段の範囲（回した座標、pt）に合わせた幅に書き換える。
 ///
+/// 縦書きの section の本文の約物の連なりは、原本の組版のとおり詰める
+/// （[`vertical_punctuation`]）。
+///
 /// `tiers` は本文 XML に現れる縦書きの section の順。段の幅は section の上余白（原本の向き）
 /// から測り、最後の段は下余白までの残りを使う。
 pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
@@ -1611,8 +1614,8 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
         };
         let end = start + length + "</w:sectPr>".len();
         let section = &rest[start..end];
-        out.push_str(&rest[..start]);
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
+            out.push_str(&vertical_punctuation::compress(&rest[..start]));
             match tiers
                 .get(index)
                 .and_then(|tiers| section_with_columns(section, tiers))
@@ -1622,6 +1625,7 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
             }
             index += 1;
         } else {
+            out.push_str(&rest[..start]);
             out.push_str(section);
         }
         rest = &rest[end..];
@@ -2109,6 +2113,40 @@ mod tests {
         upright.graphics.push(rule);
         take_running_head(&mut upright, 0, (595.0, 842.0));
         assert!(upright.text_elements.iter().all(|text| text.page == 0));
+    }
+
+    /// 縦書きのページの柱は字の大きさの行の高さで組み、header を上余白（最初の段の上端）より
+    /// 下へ伸ばさない（伸ばすと LibreOffice が本文を下げ、どの段も短くなる）。
+    #[test]
+    fn the_vertical_running_head_is_set_on_its_font_size() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text("令和八年", 88.0, 788.0, 120.0, 798.0),
+            text("官報", 268.0, 786.0, 292.0, 798.0),
+            text(body, 452.0, 400.0, 460.0, 780.0),
+            text(body, 440.0, 400.0, 448.0, 780.0),
+        ]);
+        parsed.text_elements[1].font_size = 12.0;
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 38.0,
+                y0: 785.0,
+                x1: 558.0,
+                y1: 785.0,
+            },
+            stroke_width: 0.6,
+            dashed: false,
+        });
+        rotate(&mut parsed);
+        let docx = crate::build_structured_docx_from_parsed(&parsed, &None, &[]).unwrap();
+        let (_, header) = docx.docx.document.section_property.header.clone().unwrap();
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&header)).unwrap();
+        assert!(xml.contains("官報"), "{xml}");
+        assert!(
+            xml.contains("<w:spacing w:line=\"240\" w:lineRule=\"exact\" />"),
+            "{xml}"
+        );
     }
 
     /// 両端だけを網掛けした見出しの囲みは、中の線を除いて両端を閉じた枠にする。字の間にも
