@@ -177,6 +177,7 @@ pub(super) fn infer(
         native_cells: Vec::new(),
         source_cell_runs: styled_rows,
         nested_tables: Vec::new(),
+        vertical_notice: None,
     };
     text_grid_ownership::preserves(parsed, &table).then_some(table)
 }

@@ -252,6 +252,7 @@ fn table_at(
             native_cells: Vec::new(),
             source_cell_runs: Vec::new(),
             nested_tables: Vec::new(),
+            vertical_notice: None,
         },
         end,
     ))

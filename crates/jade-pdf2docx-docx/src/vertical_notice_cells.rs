@@ -1,0 +1,359 @@
+//! 横書きのページの中の縦書きの公告（決算公告の囲みの横の合併公告など）を、原本の範囲に置いた
+//! 縦書きのセル（`w:textDirection="tbRl"`）の表にする。
+//!
+//! 縦の字の列を横の行に組み直すと（[`vertical_blocks::transpose`]）、範囲の幅に収まらない列
+//! （住所や社名の 1 列）が 2 行に折り返し、範囲からあふれてページが延びる。範囲の字だけを範囲の
+//! 中で 90 度回して横書きの本文として組み、その段落を縦書きのセルに入れる（縦書きのページと
+//! 同じ組み方）。セルは範囲と同じ大きさなので、ほかの本文や表とは重ならない。
+
+use super::*;
+use docx_rs::TextDirectionType;
+
+/// 原本の縦書きの範囲から作った縦書きのセルの表を返す。範囲の字は本文に残す（段の区切りの判定が
+/// 両側の字を数える）。表の範囲の字は表のものとして本文の行から外れる。
+pub(super) fn extract(
+    parsed: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+) -> Vec<PositionedTable> {
+    let pages = parsed
+        .pages
+        .iter()
+        .filter(|page| !vertical_pages::is_vertical(page))
+        .map(|page| page.page_number)
+        .collect::<Vec<_>>();
+    let mut tables = Vec::new();
+    for page in pages {
+        // 段の区切りをまたぐ範囲（囲みの列の間に置いた公告）は、表にすると段が分けられなくなる。
+        // 段の区切りには、縦書きの範囲の脇の区切りの破線（組み直すときに置くもの）も使う。
+        let notices = vertical_blocks::notices(parsed, page);
+        let graphics = parsed.graphics.len();
+        for (bounds, _) in &notices {
+            vertical_blocks::add_separators(parsed, page, *bounds);
+        }
+        let edges = column_bands::column_band_edges(parsed, page, &[]);
+        let extent = column_bands::band_edge_extent(parsed, page, &[]);
+        parsed.graphics.truncate(graphics);
+        let notice_members = notices
+            .iter()
+            .flat_map(|(_, members)| members.iter().copied())
+            .collect::<BTreeSet<_>>();
+        // 重なる範囲（隣の公告の列が食い込んだもの）は、重なりの字が両方の表に入る。
+        let overlapped = |bounds: &ParsedBounds| {
+            notices.iter().any(|(other, _)| {
+                other != bounds
+                    && other.x0 < bounds.x1
+                    && bounds.x0 < other.x1
+                    && other.y0 < bounds.y1
+                    && bounds.y0 < other.y1
+            })
+        };
+        for (bounds, members) in &notices {
+            let (bounds, members) = (*bounds, members.as_slice());
+            if overlapped(&bounds)
+                || has_rules_inside(parsed, page, bounds)
+                || edges
+                    .iter()
+                    .any(|&edge| edge > bounds.x0 + 1.0 && edge < bounds.x1 - 1.0)
+                || !band_of_notices(parsed, page, &edges, extent, bounds, &notice_members)
+            {
+                continue;
+            }
+            let Some(table) = notice_table(parsed, spacing, page, bounds, members) else {
+                continue;
+            };
+            tables.push(table);
+        }
+    }
+    tables
+}
+
+/// 範囲のある段（段の区切りの通る高さの中）の字が、すべて縦書きの範囲の字か。段の中で表と
+/// 横や上下に並ぶ囲みがあると、段のセルの中の順や高さが原本と合わなくなる。
+fn band_of_notices(
+    parsed: &ParsedDocument,
+    page: usize,
+    edges: &[f32],
+    extent: Option<(f32, f32)>,
+    bounds: ParsedBounds,
+    notice_members: &BTreeSet<usize>,
+) -> bool {
+    let Some((bottom, top)) = extent else {
+        return false;
+    };
+    let centre = (bounds.x0 + bounds.x1) / 2.0;
+    let start = edges
+        .iter()
+        .copied()
+        .filter(|&edge| edge <= centre)
+        .fold(f32::NEG_INFINITY, f32::max);
+    let end = edges
+        .iter()
+        .copied()
+        .filter(|&edge| edge > centre)
+        .fold(f32::INFINITY, f32::min);
+    !parsed
+        .text_elements
+        .iter()
+        .enumerate()
+        .any(|(index, text)| {
+            let b = normalized_bounds(text.bounds);
+            let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+            text.page == page
+                && !text.text.trim().is_empty()
+                && x > start
+                && x < end
+                && y > bottom
+                && y < top
+                && !notice_members.contains(&index)
+        })
+}
+
+/// 範囲の中に収まる罫線（縦書きの表の欄の罫線など）があるか。回した字の表には合わない。
+fn has_rules_inside(parsed: &ParsedDocument, page: usize, bounds: ParsedBounds) -> bool {
+    parsed.graphics.iter().any(|graphic| {
+        let g = normalized_bounds(graphic.bounds);
+        graphic.page == page
+            && !graphic.dashed
+            && g.x0 >= bounds.x0 - 1.0
+            && g.x1 <= bounds.x1 + 1.0
+            && g.y0 >= bounds.y0 - 1.0
+            && g.y1 <= bounds.y1 + 1.0
+    })
+}
+
+/// 範囲の字を回した 1 ページの文書を横書きの本文として組み、縦書きのセルの表にする。
+fn notice_table(
+    parsed: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    page: usize,
+    bounds: ParsedBounds,
+    members: &[usize],
+) -> Option<PositionedTable> {
+    // 列の長さは字の外接の長さちょうどなので、Word の字の送りの丸めで最後の字が次の列へ
+    // 折り返さないよう、字 1 つ分の余裕を足す（範囲の下へ延ばす）。
+    let size = members
+        .iter()
+        .map(|&index| parsed.text_elements[index].font_size)
+        .fold(0.0, f32::max);
+    let bounds = ParsedBounds {
+        y0: bounds.y0 - size,
+        ..bounds
+    };
+    let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    let (width_twips, height_twips) = (pdf_points_to_twips(width)?, pdf_points_to_twips(height)?);
+    if width_twips == 0 || height_twips == 0 {
+        return None;
+    }
+    let mut region = ParsedDocument {
+        quality: Default::default(),
+        path: parsed.path.clone(),
+        byte_len: parsed.byte_len,
+        header: parsed.header.clone(),
+        version: parsed.version.clone(),
+        page_count: parsed.page_count,
+        pages: vec![ParsedPage {
+            page_number: page,
+            width: height,
+            height: width,
+            rotation: 0,
+        }],
+        text_elements: members
+            .iter()
+            .map(|&index| {
+                let mut text = parsed.text_elements[index].clone();
+                text.bounds = vertical_blocks::rotate_into(bounds, text.bounds);
+                text.baseline_y = None;
+                text
+            })
+            .collect(),
+        graphics: Vec::new(),
+        fills: Vec::new(),
+        source_diagonals: Vec::new(),
+        image_elements: Vec::new(),
+        embedded_fonts: Vec::new(),
+        text_preview: String::new(),
+    };
+    // 範囲の字も、本文と同じ埋め込みフォントを使う。
+    std::mem::swap(&mut parsed.embedded_fonts, &mut region.embedded_fonts);
+    let cell = notice_cell(&region, spacing, height);
+    std::mem::swap(&mut parsed.embedded_fonts, &mut region.embedded_fonts);
+    let cell = cell?;
+    let text = region
+        .text_elements
+        .iter()
+        .map(|text| text.text.as_str())
+        .collect::<String>();
+    let table = Table::without_borders(vec![
+        TableRow::new(vec![cell])
+            .row_height(height_twips as f32)
+            .height_rule(HeightRule::Exact),
+    ])
+    .set_grid(vec![width_twips])
+    .width(width_twips, WidthType::Dxa)
+    .layout(TableLayoutType::Fixed)
+    .margins(TableCellMargins::new().margin(0, 0, 0, 0));
+    Some(PositionedTable {
+        page,
+        bounds,
+        stroke_width: 0.0,
+        font_name: None,
+        font_embedded: false,
+        embedded_face: None,
+        font_size: None,
+        column_widths_twips: vec![width_twips],
+        source_rule_grid: None,
+        row_heights_twips: vec![height_twips as f32],
+        legacy_source_grid_row_heights: None,
+        source_row_heights_twips: None,
+        table: OcrTable::new(vec![vec![text]]),
+        cell_underlines: Vec::new(),
+        cell_alignments: Vec::new(),
+        plain_source_grid: false,
+        row_heights_are_minimums: false,
+        docx_table: None,
+        native_cells: Vec::new(),
+        source_cell_runs: Vec::new(),
+        nested_tables: Vec::new(),
+        vertical_notice: Some(Box::new(table)),
+    })
+}
+
+/// 回した範囲の字を横書きの本文として組み、縦書きのセルに入れる。
+fn notice_cell(
+    region: &ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    line_length: f32,
+) -> Option<TableCell> {
+    let pages = text_lines_with_source_layout(region, &[], true, None, spacing, |_| true);
+    let [body] = pages.as_slice() else {
+        return None;
+    };
+    let rules = table_rule_topology::PageRules::new(region);
+    let BandCell(cell) = add_structured_page_blocks(
+        BandCell(
+            TableCell::new()
+                .vertical_align(VAlignType::Top)
+                .text_direction(TextDirectionType::TbRl)
+                .clear_all_border(),
+        ),
+        region,
+        body,
+        &[],
+        None,
+        StructuredPageSectionRefs {
+            band: Some(BandRange {
+                x0: 0.0,
+                x1: line_length,
+                y0: f32::NEG_INFINITY,
+                y1: f32::INFINITY,
+                left: 0.0,
+                flat: false,
+            }),
+            ..Default::default()
+        },
+        None,
+        &mut None,
+        false,
+        &source_image_rows::Source::new(region),
+        &rules,
+    )
+    .ok()?;
+    // セルは段落で終える（表だけのセルは Word が開けない）。
+    Some(cell.add_paragraph(page_end::empty_page(None)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docx_rs::BuildXML;
+
+    fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    /// 左の段に横書きの行、区切りの縦罫線の右の段に縦書きの公告の列を置いたページ。
+    fn page_with_notice(extra: Vec<ParsedTextElement>) -> ParsedDocument {
+        let mut texts = (0..8)
+            .map(|row| {
+                let y = 700.0 - 20.0 * row as f32;
+                text("第二十期決算公告の要旨", 60.0, y, 200.0, y + 8.0)
+            })
+            .collect::<Vec<_>>();
+        for (column, body) in [
+            "左記会社は合併して甲は乙の",
+            "権利義務全部を承継して存続",
+            "し乙は解散することにしまし",
+            "たので公告します。この合併",
+            "に対し異議のある債権者は本",
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 520.0 - 12.0 * column as f32;
+            texts.push(text(body, x, 600.0, x + 8.0, 704.0));
+        }
+        texts.extend(extra);
+        ParsedDocument {
+            quality: Default::default(),
+            path: "mixed.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: vec![ParsedPage {
+                page_number: 0,
+                width: 595.0,
+                height: 842.0,
+                rotation: 0,
+            }],
+            graphics: vec![ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: 380.0,
+                    y0: 100.0,
+                    x1: 380.0,
+                    y1: 800.0,
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            }],
+            fills: Vec::new(),
+            text_elements: texts,
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        }
+    }
+
+    /// 段に縦書きの公告だけがあれば、範囲の大きさの縦書きのセルの表にし、右の列から順に組む。
+    /// 段の中に横書きの行が並ぶときは、従来どおり組み直しに任せる。
+    #[test]
+    fn a_band_of_vertical_notices_becomes_a_vertical_cell() {
+        let mut parsed = page_with_notice(Vec::new());
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default());
+        let [table] = tables.as_slice() else {
+            panic!("expected one notice table, got {}", tables.len());
+        };
+        assert!((table.bounds.x0 - 472.0).abs() < 0.01 && (table.bounds.x1 - 528.0).abs() < 0.01);
+        let xml = String::from_utf8(table.vertical_notice.as_ref().unwrap().build()).unwrap();
+        assert!(xml.contains(r#"<w:textDirection w:val="tbRl" />"#), "{xml}");
+        let first = xml.find("左記会社は").expect("first column");
+        let last = xml.find("に対し異議").expect("last column");
+        assert!(first < last, "{xml}");
+
+        let mut parsed = page_with_notice(vec![text("代表取締役", 400.0, 650.0, 480.0, 658.0)]);
+        assert!(extract(&mut parsed, &SourceCharacterSpacing::default()).is_empty());
+    }
+}

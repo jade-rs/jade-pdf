@@ -47,24 +47,46 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
                         || g.y1 > b.y1 + 1.0
                 });
             }
-            // 組み直した範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
-            for x in [
-                block.bounds.x0 - BLOCK_MARGIN_PT,
-                block.bounds.x1 + BLOCK_MARGIN_PT,
-            ] {
-                parsed.graphics.push(ParsedGraphicElement {
-                    page,
-                    bounds: ParsedBounds {
-                        x0: x,
-                        y0: block.bounds.y0,
-                        x1: x,
-                        y1: block.bounds.y1,
-                    },
-                    stroke_width: 0.5,
-                    dashed: true,
-                });
-            }
+            add_separators(parsed, page, block.bounds);
         }
+    }
+}
+
+/// 縦書きの範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
+pub(super) fn add_separators(parsed: &mut ParsedDocument, page: usize, bounds: ParsedBounds) {
+    for x in [bounds.x0 - BLOCK_MARGIN_PT, bounds.x1 + BLOCK_MARGIN_PT] {
+        parsed.graphics.push(ParsedGraphicElement {
+            page,
+            bounds: ParsedBounds {
+                x0: x,
+                y0: bounds.y0,
+                x1: x,
+                y1: bounds.y1,
+            },
+            stroke_width: 0.5,
+            dashed: true,
+        });
+    }
+}
+
+/// 横書きのページの、範囲の中に罫線の無い縦書きの範囲と、その範囲に中心のある文字片の番号。
+pub(super) fn notices(parsed: &ParsedDocument, page: usize) -> Vec<(ParsedBounds, Vec<usize>)> {
+    merged(as_one_table(parsed, page, blocks(parsed, page)))
+        .into_iter()
+        .filter(|block| !block.drop_rules)
+        .map(|block| (block.bounds, block.members))
+        .collect()
+}
+
+/// 縦書きの範囲の中の要素を、原本の中にある縦書きの範囲の右上を原点として 90 度回す（右の列ほど
+/// 上の行、列の上の字ほど行の左）。
+pub(super) fn rotate_into(bounds: ParsedBounds, text: ParsedBounds) -> ParsedBounds {
+    let f = normalized_bounds(text);
+    ParsedBounds {
+        x0: bounds.y1 - f.y1,
+        x1: bounds.y1 - f.y0,
+        y0: f.x0 - bounds.x0,
+        y1: f.x1 - bounds.x0,
     }
 }
 
