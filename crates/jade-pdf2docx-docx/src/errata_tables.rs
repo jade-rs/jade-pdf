@@ -281,6 +281,7 @@ fn table_under(
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        vertical_notice: None,
     })
 }
 

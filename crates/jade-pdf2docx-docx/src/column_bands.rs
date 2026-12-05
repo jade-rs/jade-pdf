@@ -45,9 +45,11 @@ fn edge_rules(
         bounds.x0 > EDGE_MARGIN_RATIO * width && bounds.x0 < (1.0 - EDGE_MARGIN_RATIO) * width
     })
     .filter(|bounds| {
+        // 縦書きの公告のセルの表（罫線の無い範囲）の脇の区切りの破線は、段の区切りにする。
         !tables.iter().any(|table| {
             let area = normalized_bounds(table.bounds);
             table.page == page
+                && table.vertical_notice.is_none()
                 && bounds.x0 > area.x0 - 2.0
                 && bounds.x0 < area.x1 + 2.0
                 && bounds.y0 < area.y1
