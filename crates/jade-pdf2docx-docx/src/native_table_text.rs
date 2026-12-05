@@ -787,9 +787,102 @@ pub(super) fn single_line_paragraph(cell: &Cell) -> Option<Paragraph> {
         return None;
     }
     let spacing = native_line_pitch::spacing(height, 0, 0)?;
+    if distributed_label(cell).is_some() {
+        // 字の間の空白は均等割りの空きなので落とし、均等割りで組む。
+        return Some(
+            cell_line_paragraph(&without_spaces(&cell.single_line_runs), None)
+                .line_spacing(spacing),
+        );
+    }
     Some(
         cell_line_paragraph(&cell.single_line_runs, cell.fitted_source_width).line_spacing(spacing),
     )
+}
+
+/// 右寄せにする金額の字数の下限。
+const MIN_AMOUNT_CHARS: usize = 3;
+
+/// 表示行の文字列。
+fn line_text(line: &StructuredTextLine) -> String {
+    line.runs.iter().map(|run| run.text.as_str()).collect()
+}
+
+/// 一行だけのセルの表示行。
+fn single_line(cell: &Cell) -> Option<&StructuredTextLine> {
+    (cell.lines.len() == 1 && !cell.single_line_runs.is_empty()).then(|| &cell.lines[0])
+}
+
+/// 数字だけの一行（金額）で、原本の右端からセルの右端までの余白（twips）。
+///
+/// 金額は右にそろえて組まれる。左端からの字下げで置くと、原本より字幅の広い代替fontでは
+/// 右の字がセルからはみ出して折り返す（「259」が「25」と「9」に分かれる）。
+fn numeric_right_indent(line: &StructuredTextLine, left: f32, right: f32) -> Option<i32> {
+    let text = line_text(line);
+    let text = text.trim();
+    let digit = |ch: char| ch.is_ascii_digit() || ('０'..='９').contains(&ch);
+    // 3 字以上の金額だけ（2 字の数字は中央にそろえたものが多い）。
+    if text.chars().count() < MIN_AMOUNT_CHARS
+        || !text.chars().any(digit)
+        || !text.chars().all(|ch| {
+            digit(ch) || matches!(ch, ',' | '.' | '，' | '．' | '△' | '▲' | '-' | '－' | '%')
+        })
+    {
+        return None;
+    }
+    let (left_gap, right_gap) = (line.left_x - left, right - line.right_x);
+    if !(right_gap >= 0.0 && right_gap < 0.5 * left_gap) {
+        return None;
+    }
+    pdf_points_to_indent_twips(right_gap)
+}
+
+/// 字の間を空けてセルの幅に割り付けた見出し（「経 常 費 用」）の、原本の左右の余白（twips）。
+///
+/// 空白をそのまま組むと、代替fontの空白の幅で行がセルを越えて折り返す。空白を落とし、
+/// 原本の範囲に均等割りで組む。
+fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Option<(i32, i32)> {
+    let text = line_text(line);
+    let words = text
+        .split(' ')
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>();
+    if words.len() < 2
+        || !words
+            .iter()
+            .all(|word| word.chars().count() == 1 && word.chars().all(|ch| u32::from(ch) >= 0x3000))
+    {
+        return None;
+    }
+    let (left_gap, right_gap) = (line.left_x - left, right - line.right_x);
+    if left_gap < 0.0 || right_gap < 0.0 {
+        return None;
+    }
+    Some((
+        pdf_points_to_indent_twips(left_gap)?,
+        pdf_points_to_indent_twips(right_gap)?,
+    ))
+}
+
+/// 均等割りで組む見出しの、空白を落とした run。
+fn without_spaces(runs: &[StructuredTextRun]) -> Vec<StructuredTextRun> {
+    runs.iter()
+        .map(|run| {
+            let mut run = run.clone();
+            run.text = run.text.replace(' ', "");
+            run
+        })
+        .filter(|run| !run.text.is_empty())
+        .collect()
+}
+
+/// 一行のセルの金額の右の余白（[`numeric_right_indent`]）。
+pub(super) fn single_line_numeric_right_indent(cell: &Cell) -> Option<i32> {
+    numeric_right_indent(single_line(cell)?, cell.left, cell.right)
+}
+
+/// 一行のセルの均等割りの見出しの左右の余白（[`distributed_indents`]）。
+pub(super) fn distributed_label(cell: &Cell) -> Option<(i32, i32)> {
+    distributed_indents(single_line(cell)?, cell.left, cell.right)
 }
 
 /// 複数行boxの配置が失敗しても、照合済みの旧本文を原本runと最大em高の一段落へ保つ。
@@ -967,6 +1060,11 @@ fn positioned_cell(
         });
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let spacing = spacing?;
+        let distributed = cell
+            .source_tabs
+            .is_none()
+            .then(|| distributed_indents(line, cell.left, cell.right))
+            .flatten();
         let paragraph = cell
             .source_tabs
             .as_ref()
@@ -977,15 +1075,38 @@ fn positioned_cell(
                     tabs.alignment,
                 ))
             })
-            .unwrap_or_else(|| cell_line_paragraph(&line.runs, cell.fitted_source_width));
+            .unwrap_or_else(|| {
+                if distributed.is_some() {
+                    cell_line_paragraph(&without_spaces(&line.runs), None)
+                } else {
+                    cell_line_paragraph(&line.runs, cell.fitted_source_width)
+                }
+            });
         let mut paragraph = position_structured_paragraph(paragraph, line, cell.left, None, None)
             .line_spacing(spacing);
+        let numeric_right = cell
+            .source_tabs
+            .is_none()
+            .then(|| numeric_right_indent(line, cell.left, cell.right))
+            .flatten();
         if right_anchors[index] && cell.source_tabs.is_none() {
             let right = pdf_points_to_indent_twips(cell.right - line.right_x)?;
             paragraph =
                 paragraph
                     .align(AlignmentType::Right)
                     .indent(Some(0), None, Some(right), None);
+        } else if let Some(right) = numeric_right {
+            paragraph =
+                paragraph
+                    .align(AlignmentType::Right)
+                    .indent(Some(0), None, Some(right), None);
+        } else if let Some((left, right)) = distributed {
+            paragraph = paragraph.align(AlignmentType::Distribute).indent(
+                Some(left),
+                None,
+                Some(right),
+                None,
+            );
         }
         out = out.add_paragraph(paragraph);
     }
@@ -1258,4 +1379,66 @@ fn is_grid_border(graphic: &ParsedGraphicElement, xs: &[i32], ys: &[i32]) -> boo
         && xs.iter().any(|x| (b.x0 - *x as f32).abs() <= 1.0)
         && xs.iter().any(|x| (b.x1 - *x as f32).abs() <= 1.0)
         && ys.iter().any(|y| (b.y0 - *y as f32).abs() <= 0.5)
+}
+
+#[cfg(test)]
+mod cell_line_alignment_tests {
+    use super::*;
+
+    fn line(text: &str, left_x: f32, right_x: f32) -> StructuredTextLine {
+        StructuredTextLine {
+            top_y: 100.0,
+            left_x,
+            right_x,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: text.to_string(),
+                style: Default::default(),
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.to_string(),
+        }
+    }
+
+    /// 右に寄った金額は、原本の右の余白で右寄せにする（官報 0769 の「259」）。左に寄った
+    /// 数字や字の混ざる行は字下げのまま。
+    #[test]
+    fn right_side_amounts_are_right_aligned() {
+        assert_eq!(
+            numeric_right_indent(&line("259", 190.0, 202.0), 166.0, 204.0),
+            Some(40)
+        );
+        assert_eq!(
+            numeric_right_indent(&line("△1,200", 180.0, 202.0), 166.0, 204.0),
+            Some(40)
+        );
+        assert_eq!(
+            numeric_right_indent(&line("259", 168.0, 180.0), 166.0, 204.0),
+            None
+        );
+        assert_eq!(
+            numeric_right_indent(&line("259円", 190.0, 202.0), 166.0, 204.0),
+            None
+        );
+    }
+
+    /// 字の間を空けて割り付けた見出しは、空白を落として原本の範囲に均等割りで組む
+    /// （官報 0333 の「流 動 資 産」）。
+    #[test]
+    fn spaced_labels_are_distributed_over_their_source_extent() {
+        let label = line("流 動 資 産 ", 72.75, 160.75);
+        assert_eq!(distributed_indents(&label, 70.0, 172.0), Some((55, 225)));
+        assert_eq!(
+            distributed_indents(&line("投資その他の資産", 80.0, 144.0), 70.0, 172.0),
+            None
+        );
+        assert_eq!(
+            distributed_indents(&line("合計 額", 80.0, 144.0), 70.0, 172.0),
+            None
+        );
+        let runs = without_spaces(&label.runs);
+        assert_eq!(runs[0].text, "流動資産");
+    }
 }
