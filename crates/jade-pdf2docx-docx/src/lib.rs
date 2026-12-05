@@ -8627,6 +8627,73 @@ fn without_empty_frame_gaps(
 /// 二重の枠の線の間の列とみなす幅の上限（pt）。
 const MAX_FRAME_GAP_PT: i32 = 14;
 
+/// 行の横罫線がどれも一番外の縦罫線より先まで同じ位置で伸び（縦罫線の無い外側の欄）、表の欄に
+/// 字のある行のどれにも、その間に字がある欄を、表の欄に加える。
+fn columns_past_open_sides(
+    xs: &[i32],
+    ys: &[i32],
+    horizontal: &[ParsedBounds],
+    table_text: &native_table_text::TableTextSource<'_>,
+    page: usize,
+) -> Vec<i32> {
+    let (first, last) = (xs[0] as f32, xs[xs.len() - 1] as f32);
+    let (bottom, top) = (ys[0] as f32, ys[ys.len() - 1] as f32);
+    let rows = horizontal
+        .iter()
+        .filter(|rule| rule.y0 >= bottom - 1.0 && rule.y0 <= top + 1.0)
+        .filter(|rule| rule.x0 <= first + 1.0 && rule.x1 >= last - 1.0)
+        .collect::<Vec<_>>();
+    if rows.len() < 3 {
+        return xs.to_vec();
+    }
+    let reach = |end: fn(&&ParsedBounds) -> f32| {
+        let ends = rows.iter().map(end).collect::<Vec<_>>();
+        let (low, high) = ends
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(l, h), &e| {
+                (l.min(e), h.max(e))
+            });
+        (high - low <= 1.0).then_some((low + high) / 2.0)
+    };
+    // 表の欄に字のある行（字の高さ）は、どれも外側の欄にも同じ高さの字がある（欠けた行があれば
+    // 欄とはみなさない）。罫線の行は数行の字をまとめることがあるので、字の高さで比べる。
+    let lines_with_text = |x0: f32, x1: f32| {
+        table_text
+            .nonempty_texts(page)
+            .map(|text| normalized_bounds(text.bounds))
+            .filter_map(|b| {
+                let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+                (x > x0 && x < x1 && y > bottom && y < top).then_some(y)
+            })
+            .collect::<Vec<_>>()
+    };
+    let table_lines = lines_with_text(first, last);
+    let filled = |x0: f32, x1: f32| {
+        let strip = lines_with_text(x0, x1);
+        !table_lines.is_empty()
+            && table_lines
+                .iter()
+                .all(|y| strip.iter().any(|other| (other - y).abs() <= SAME_LINE_PT))
+    };
+    let mut xs = xs.to_vec();
+    if let Some(left) = reach(|rule| rule.x0)
+        && left < first - OPEN_END_ROW_PT
+        && filled(left, first)
+    {
+        xs.insert(0, left.round() as i32);
+    }
+    if let Some(right) = reach(|rule| rule.x1)
+        && right > last + OPEN_END_ROW_PT
+        && filled(last, right)
+    {
+        xs.push(right.round() as i32);
+    }
+    xs
+}
+
+/// 同じ行の字とみなす、字の中央の高さの差（pt）。
+const SAME_LINE_PT: f32 = 3.0;
+
 /// 切り取った縦罫線の先を行とみなす、表の行の高さの中央値に対する長さの上限。
 const MAX_OPEN_END_ROWS: f32 = 1.5;
 /// 切り取った縦罫線の先を行とみなす、横罫線からの長さの下限（pt）。
@@ -8810,6 +8877,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     // 確かめた格子に、切り取った縦罫線の先の行を足す（罫線の無い行で格子の判定を外さない）。
     if !horizontal_only && xs.len() >= 3 {
         ys = rows_past_open_ends(&xs, &ys, &vertical, table_text, page);
+        xs = columns_past_open_sides(&xs, &ys, &horizontal, table_text, page);
         xs = without_empty_frame_gaps(&xs, &ys, table_text, page);
     }
     let rows = ys.len() - 1;
