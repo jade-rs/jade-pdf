@@ -4684,3 +4684,41 @@ fn byte_conversion_drops_empty_gaps_between_double_frame_lines() {
         "{xml}"
     );
 }
+
+/// 行の横罫線が一番左の縦罫線より先まで伸び、その間に値がある欄（左に縦罫線の無い欄）は、表の
+/// 欄にする（官報 0730 の、上の表の左端の欄）。
+#[test]
+fn byte_conversion_keeps_a_column_left_of_the_first_column_rule() {
+    let content = b"
+        0.36 w
+        150 400 m 150 520 l S 230 400 m 230 520 l S 310 400 m 310 520 l S 390 400 m 390 520 l S
+        70 400 m 390 400 l S 70 430 m 390 430 l S 70 460 m 390 460 l S 70 490 m 390 490 l S
+        70 520 m 390 520 l S
+        BT /F1 9 Tf 1 0 0 1 90 500 Tm (1,000) Tj ET
+        BT /F1 9 Tf 1 0 0 1 170 500 Tm (2,000) Tj ET
+        BT /F1 9 Tf 1 0 0 1 250 500 Tm (3,000) Tj ET
+        BT /F1 9 Tf 1 0 0 1 330 500 Tm (4,000) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 470 Tm (1,100) Tj ET
+        BT /F1 9 Tf 1 0 0 1 170 470 Tm (2,100) Tj ET
+        BT /F1 9 Tf 1 0 0 1 250 470 Tm (3,100) Tj ET
+        BT /F1 9 Tf 1 0 0 1 330 470 Tm (4,100) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 440 Tm (1,200) Tj ET
+        BT /F1 9 Tf 1 0 0 1 170 440 Tm (2,200) Tj ET
+        BT /F1 9 Tf 1 0 0 1 250 440 Tm (3,200) Tj ET
+        BT /F1 9 Tf 1 0 0 1 330 440 Tm (4,200) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 410 Tm (1,300) Tj ET
+        BT /F1 9 Tf 1 0 0 1 170 410 Tm (2,300) Tj ET
+        BT /F1 9 Tf 1 0 0 1 250 410 Tm (3,300) Tj ET
+        BT /F1 9 Tf 1 0 0 1 330 410 Tm (4,300) Tj ET
+    ";
+    let xml = converted_document_xml("open-left-column.pdf", content);
+    let table = xml.split_once("<w:tbl>").expect("expected a table").1;
+    let table = table.split_once("</w:tbl>").unwrap().0;
+    for text in ["1,000", "1,300", "4,300"] {
+        assert!(table.contains(text), "{text} not in the table: {xml}");
+    }
+    assert!(
+        first_table_row_widths(&xml).iter().all(|&width| width == 4),
+        "{xml}"
+    );
+}
