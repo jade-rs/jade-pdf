@@ -35,6 +35,18 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
     for page in pages {
         for block in merged(as_one_table(parsed, page, blocks(parsed, page))) {
             transpose_block(parsed, &block);
+            if block.drop_rules {
+                let b = block.bounds;
+                parsed.graphics.retain(|graphic| {
+                    let g = normalized_bounds(graphic.bounds);
+                    // 範囲の外まで伸びる罫線は、隣の本文やページの区切りにも使われる。
+                    graphic.page != page
+                        || g.x0 < b.x0 - 1.0
+                        || g.x1 > b.x1 + 1.0
+                        || g.y0 < b.y0 - 1.0
+                        || g.y1 > b.y1 + 1.0
+                });
+            }
             // 組み直した範囲の左右に区切りの破線を置く（隣の範囲の同じ高さの行と混ぜない）。
             for x in [
                 block.bounds.x0 - BLOCK_MARGIN_PT,
@@ -60,6 +72,8 @@ pub(super) fn transpose(parsed: &mut ParsedDocument) {
 struct Block {
     bounds: ParsedBounds,
     members: Vec<usize>,
+    /// 回した字に合わなくなる範囲の中の罫線（縦罫線で区切った縦書きの表の欄の罫線）を除くか。
+    drop_rules: bool,
 }
 
 fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
@@ -147,6 +161,7 @@ fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
             out.push(Block {
                 bounds,
                 members: inside,
+                drop_rules: false,
             });
         }
     }
@@ -154,27 +169,18 @@ fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
 }
 
 /// 縦書きの表（項目ごとの列の欄に縦の字を組んだもの）は、欄ごとの字の集まりが細切れに見つかる。
-/// 集まりが [`MIN_TABLE_BLOCKS`] 個以上あり、それらを囲む範囲に横書きの字も罫線も無いとき
-/// （欄の罫線を背景の画像に描いた表）は、範囲の
+/// 集まりが [`MIN_TABLE_BLOCKS`] 個以上あり、それらを囲む範囲に横書きの字が無く、罫線が無いか
+/// 項目の間を区切る縦罫線ばかりのとき（欄の罫線を背景の画像に描いた表、縦罫線で区切った表）は、範囲の
 /// 字をまとめて一つの集まりにする（項目の列が一つの行になる）。細切れのまま回すと、隣の項目の
 /// 字が同じ行に混ざる。
 fn as_one_table(parsed: &ParsedDocument, page: usize, blocks: Vec<Block>) -> Vec<Block> {
     if blocks.len() < MIN_TABLE_BLOCKS {
         return blocks;
     }
-    // 欄の帯は共通する横の範囲にあり、縦に近接する。別々の公告を一つの範囲にしない。
-    let mut bands: Vec<_> = blocks.iter().map(|block| block.bounds).collect();
-    bands.sort_by(|a, b| a.y0.total_cmp(&b.y0));
-    let mut left = bands[0].x0;
-    let mut right = bands[0].x1;
-    let mut high = bands[0].y1;
-    for band in &bands[1..] {
-        left = left.max(band.x0);
-        right = right.min(band.x1);
-        if left >= right || band.y0 - high > TABLE_REACH_PT {
-            return blocks;
-        }
-        high = high.max(band.y1);
+    // 表の欄の集まりは隣どうしが接している（欄の間の罫線の幅ほどの空き）。離れて並ぶ別々の公告
+    // （横に並べたもの、縦に重ねたもの）を一つの範囲にしない。
+    if !touching(&blocks) {
+        return blocks;
     }
     let Some(bounds) = blocks
         .iter()
@@ -224,27 +230,75 @@ fn as_one_table(parsed: &ParsedDocument, page: usize, blocks: Vec<Block>) -> Vec
         let b = normalized_bounds(text.bounds);
         chars(text) >= HORIZONTAL_CHARS && b.x1 - b.x0 >= ASPECT * (b.y1 - b.y0)
     });
-    // 罫線の無い範囲だけ（罫線で囲んだ公告や横書きの表の囲みを含む範囲はまとめない）。
-    let ruled = parsed.graphics.iter().any(|graphic| {
-        let b = normalized_bounds(graphic.bounds);
-        graphic.page == page
-            && b.x0 < bounds.x1 - 1.0
+    // 罫線のある範囲は、項目の間を縦罫線で区切った表（縦罫線が横罫線より十分多い）だけ。
+    // 囲んだ公告を縦に重ねた範囲（枠の横罫線が多い）や、横書きの表の囲みにかかる範囲はまとめない。
+    let overlaps = |b: &ParsedBounds| {
+        b.x0 < bounds.x1 - 1.0
             && b.x1 > bounds.x0 + 1.0
             && b.y0 < bounds.y1 - 1.0
             && b.y1 > bounds.y0 + 1.0
-    });
+    };
+    let rules = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(overlaps)
+        .collect::<Vec<_>>();
+    let vertical_rules = rules.iter().filter(|b| b.x1 - b.x0 < 1.0).count();
+    let gridded = vertical_rules >= MIN_TABLE_VERTICAL_RULES
+        && vertical_rules >= 2 * (rules.len() - vertical_rules);
+    let boxed = upright_boxes(parsed, page).iter().any(overlaps);
+    // 表は欄の帯の高さの範囲に収まる（ページの上下にわたる範囲は、縦に重ねた公告）。
+    let page_height = parsed
+        .pages
+        .iter()
+        .find(|p| p.page_number == page)
+        .map_or(f32::INFINITY, |p| parsed_page_display_size_points(p).1);
+    let ruled = boxed
+        || (!rules.is_empty() && !gridded)
+        || bounds.y1 - bounds.y0 > MAX_TABLE_HEIGHT_RATIO * page_height;
     if horizontal || ruled {
         return blocks;
     }
     vec![Block {
         bounds,
         members: inside,
+        drop_rules: !rules.is_empty(),
     }]
 }
+
+/// どの集まりも、ほかの集まりと [`TABLE_BLOCK_GAP_PT`] 以内でつながり、全体が一つにつながるか。
+fn touching(blocks: &[Block]) -> bool {
+    let near = |a: &ParsedBounds, b: &ParsedBounds| {
+        let dx = (a.x0 - b.x1).max(b.x0 - a.x1).max(0.0);
+        let dy = (a.y0 - b.y1).max(b.y0 - a.y1).max(0.0);
+        dx <= TABLE_BLOCK_GAP_PT && dy <= TABLE_BLOCK_GAP_PT
+    };
+    let mut reached = vec![false; blocks.len()];
+    let mut stack = vec![0];
+    reached[0] = true;
+    while let Some(index) = stack.pop() {
+        for other in 0..blocks.len() {
+            if !reached[other] && near(&blocks[index].bounds, &blocks[other].bounds) {
+                reached[other] = true;
+                stack.push(other);
+            }
+        }
+    }
+    reached.iter().all(|&r| r)
+}
+
+/// 表の欄の集まりどうしを、接しているとみなす空きの上限（pt）。
+const TABLE_BLOCK_GAP_PT: f32 = 70.0;
 
 /// 縦書きの表とみなす、字の集まりの数の下限と、表の範囲に加える縦の字の列の距離（pt）。
 const MIN_TABLE_BLOCKS: usize = 4;
 const TABLE_REACH_PT: f32 = 60.0;
+/// 縦書きの表とみなす範囲の高さの、ページの高さに対する上限。
+const MAX_TABLE_HEIGHT_RATIO: f32 = 0.6;
+/// 項目の間を縦罫線で区切った表とみなす、範囲の中の縦罫線の本数の下限。
+const MIN_TABLE_VERTICAL_RULES: usize = 10;
 
 /// 範囲の中の文字片を、範囲の外接矩形の中で回す（右の列を上の行に、列の上端を行の左端に）。
 /// ほかの縦の字の列の集まりの範囲に収まる集まりは、その集まりに入れる（字は一度だけ組み直す）。
@@ -589,6 +643,61 @@ mod tests {
         assert!((centre("項目1欄0右") - first).abs() > 8.0);
     }
 
+    /// 縦書きの表を横に組み直すとき、横切る紙面全体の罫線は残す。
+    #[test]
+    fn transposing_a_ruled_table_preserves_a_rule_crossing_the_page() {
+        let mut texts = Vec::new();
+        for entry in 0..4 {
+            let x = 500.0 - 22.0 * entry as f32;
+            for (y0, y1) in [
+                (740.0, 780.0),
+                (680.0, 730.0),
+                (620.0, 670.0),
+                (560.0, 610.0),
+            ] {
+                texts.push(text("項目の右の本文", x, y0, x + 8.0, y1));
+                texts.push(text("項目の左の本文", x - 10.0, y0, x - 2.0, y1));
+            }
+        }
+        let mut parsed = document(texts);
+        let grid: Vec<_> = (0..12)
+            .map(|index| {
+                let x = 427.0 + index as f32 * 6.0;
+                ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        y0: 570.0,
+                        x1: x,
+                        y1: 770.0,
+                    },
+                    stroke_width: 0.36,
+                    dashed: false,
+                }
+            })
+            .collect();
+        let crossing = ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 65.0,
+                y0: 674.0,
+                x1: 550.0,
+                y1: 674.0,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        parsed.graphics.clone_from(&grid);
+        parsed.graphics.push(crossing.clone());
+        assert!(as_one_table(&parsed, 0, blocks(&parsed, 0))[0].drop_rules);
+        transpose(&mut parsed);
+        assert!(
+            parsed.graphics.contains(&crossing),
+            "a page-wide rule was discarded"
+        );
+        assert!(grid.iter().all(|rule| !parsed.graphics.contains(rule)));
+    }
+
     #[test]
     fn four_separate_vertical_notices_keep_their_own_bounds() {
         for stacked in [false, true] {
@@ -691,6 +800,7 @@ mod tests {
         let block = |x0: f32, y0: f32, x1: f32, y1: f32, members: Vec<usize>| Block {
             bounds: ParsedBounds { x0, y0, x1, y1 },
             members,
+            drop_rules: false,
         };
         let blocks = merged(vec![
             block(384.0, 613.0, 540.0, 772.0, vec![0, 1, 2]),
