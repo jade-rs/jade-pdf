@@ -198,20 +198,34 @@ fn raw_font_proof_rejects_nonidentity_or_nonbyte_declarations() {
 
 /// 正式なメモリ内PDFで、ToUnicodeの宣言と実際に描いた文字を独立に指定する。
 fn parsed_usage(required: u16, drawn: u16) -> crate::ParsedDocument {
-    let program = font(required, required + 1, 8, false);
+    parsed_usage_with_fallback(required, drawn, required + 1, None)
+}
+
+fn parsed_usage_with_fallback(
+    required: u16,
+    drawn: u16,
+    stale: u16,
+    fallback: Option<u16>,
+) -> crate::ParsedDocument {
+    let program = font(required, stale, 8, false);
     let widths = ["500"; 224].join(" ");
     let mapping = format!(
         "1 begincodespacerange <00> <FF> endcodespacerange 1 beginbfchar <{required:02X}> <{required:04X}> endbfchar"
     );
+    let mut content = format!("BT /F0 10 Tf 20 100 Td <{drawn:02X}> Tj ET");
+    if let Some(code) = fallback {
+        content.push_str(&format!(" BT /F1 10 Tf 20 80 Td <{code:02X}> Tj ET"));
+    }
     let mut bytes = page_attribute_pdf::pdf(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F0 5 0 R >> >> >>".into(),
-        page_attribute_pdf::stream(&format!("BT /F0 10 Tf 20 100 Td <{drawn:02X}> Tj ET")),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R /Resources << /Font << /F0 5 0 R /F1 9 0 R >> >> >>".into(),
+        page_attribute_pdf::stream(&content),
         format!("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Owned /FontDescriptor 6 0 R /Encoding /WinAnsiEncoding /ToUnicode 8 0 R /FirstChar 32 /LastChar 255 /Widths [{widths}] >>"),
         "<< /Type /FontDescriptor /FontName /ABCDEF+Owned /Flags 32 /FontFile2 7 0 R /Ascent 800 /Descent -200 /FontBBox [0 0 1000 1000] >>".into(),
         page_attribute_pdf::stream(&"0".repeat(program.len())),
         page_attribute_pdf::stream(&mapping),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Times-Roman /Encoding /WinAnsiEncoding >>".into(),
     ]);
     // 同長の所有programへ置き換え、既存writerが計算したxrefとLengthを維持する。
     let marker = format!("7 0 obj\n<< /Length {} >>\nstream\n", program.len());
@@ -239,6 +253,26 @@ fn public_parser_checks_actual_text_not_only_declared_subset_mapping() {
     let parsed = parsed_usage(65, 66);
     assert!(parsed.text_elements.iter().any(|t| t.text.contains('B')));
     assert!(parsed.embedded_fonts.is_empty());
+}
+
+#[test]
+fn incomplete_subset_cannot_hide_a_character_drawn_with_another_font() {
+    // WinAnsi 0xB5 is U+00B5, which remains in the subset's cmap with an
+    // empty outline. DOCX font fallback can choose that outline.
+    let parsed = parsed_usage_with_fallback(65, 65, 0xB5, Some(0xB5));
+    assert!(
+        parsed
+            .text_elements
+            .iter()
+            .any(|text| text.text.contains('µ'))
+    );
+    assert!(parsed.embedded_fonts.is_empty());
+
+    // An unused mapping must still allow the byte-exact original program
+    // when a different character relies on fallback.
+    let parsed = parsed_usage_with_fallback(65, 65, 66, Some(0xB5));
+    assert_eq!(parsed.embedded_fonts.len(), 1);
+    assert_eq!(parsed.embedded_fonts[0].bytes, font(65, 66, 8, false));
 }
 
 proptest! {

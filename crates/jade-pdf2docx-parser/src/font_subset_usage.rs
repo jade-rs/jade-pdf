@@ -39,6 +39,41 @@ pub(crate) fn text_is_complete(
         && super::complete_codes(bytes, Some(&required), Some(count)) == Some(true)
 }
 
+/// A DOCX renderer can select an embedded subset when another run's
+/// original font is unavailable. A stale cmap entry for any character
+/// in those runs would then paint a blank.
+pub(crate) fn keeps_fallback(
+    budget: &DecodeBudget,
+    bytes: &[u8],
+    name: &str,
+    texts: &[crate::ParsedTextElement],
+) -> bool {
+    let mut used = [0u64; 1024];
+    for text in texts
+        .iter()
+        .filter(|text| text.font_name.as_deref() != Some(name))
+    {
+        if budget.is_stopped() {
+            return false;
+        }
+        for (index, character) in text.text.chars().enumerate() {
+            if index % 256 == 0 && budget.is_stopped() {
+                return false;
+            }
+            if let Ok(code) = u16::try_from(u32::from(character)) {
+                let code = usize::from(code);
+                used[code / 64] |= 1u64 << (code % 64);
+            }
+        }
+    }
+    !budget.is_stopped()
+        && super::count_covered_codes(bytes, |code| {
+            let code = usize::from(code);
+            used[code / 64] & (1u64 << (code % 64)) != 0
+        })
+        .is_some()
+}
+
 /// 明示ToUnicodeとWinAnsiのASCIIが一致し、必要な全輪郭が残る原本subsetだけを再利用する。
 pub(crate) fn source_is_complete(
     budget: &DecodeBudget,
