@@ -1242,6 +1242,140 @@ pub(super) fn unmark_horizontal_pages(parsed: &mut ParsedDocument) {
     }
 }
 
+/// 段の中で上下に分けて組んだ短い段（小段）の行を、長い方の小段の行にそろえる。
+///
+/// 官報は段の一部を上下 2 つの小段に分けて組むことがある（罫線は無い）。回した座標では
+/// 上の小段と下の小段の行が同じ行に並ぶが、行送りが違うと行が交互に並び、段の行の数が
+/// 倍になって段からあふれる。上下の小段の行を読む順にそろえて同じ行にすると、行の組み
+/// 立てで 1 行につながり、原本と同じく 1 つの行の上と下に組まれる。
+fn align_sub_tier_rows(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)]) {
+    for (tier_index, &(start, end)) in tiers.iter().enumerate() {
+        let height = end - start;
+        let members = (0..parsed.text_elements.len())
+            .filter(|&index| {
+                let text = &parsed.text_elements[index];
+                text.page == page
+                    && char_count(text) > 0
+                    && nearest_tier(tiers, text.bounds.x0, text.bounds.x1) == tier_index
+            })
+            .collect::<Vec<_>>();
+        let mut candidates = members
+            .iter()
+            .map(|&index| parsed.text_elements[index].bounds.x1)
+            .filter(|x| *x > start + 0.3 * height && *x < start + 0.7 * height)
+            .collect::<Vec<_>>();
+        candidates.sort_by(f32::total_cmp);
+        candidates.dedup_by(|a, b| (*a - *b).abs() < 3.0);
+        let best = candidates
+            .into_iter()
+            .filter_map(|gap| sub_tier_rows(parsed, page, (start, end), &members, gap + 0.5))
+            .max_by_key(|(left, right)| left.len() + right.len());
+        let Some((left, right)) = best else {
+            continue;
+        };
+        // 行の多い方の行の位置に、少ない方の行を読む順（回した座標の上から）にそろえる。
+        let (anchor, moved) = if left.len() >= right.len() {
+            (left, right)
+        } else {
+            (right, left)
+        };
+        for (row, target) in moved.iter().zip(&anchor) {
+            for &index in &row.1 {
+                let bounds = &mut parsed.text_elements[index].bounds;
+                let shift = target.0 - row.0;
+                bounds.y0 += shift;
+                bounds.y1 += shift;
+            }
+        }
+    }
+}
+
+/// 段の中の横の位置 `gap` で分けた左右の小段の行（行の中心の高さと文字片の番号、上から）。
+///
+/// `gap` を横切る文字片の無い高さの範囲で、左右どちらにも [`MIN_SUB_TIER_ROWS`] 行以上あり、
+/// 行の位置がそろっていない（そろっていれば行の組み立てでつながる）範囲を探す。
+fn sub_tier_rows(
+    parsed: &ParsedDocument,
+    page: usize,
+    (start, end): (f32, f32),
+    members: &[usize],
+    gap: f32,
+) -> Option<(Vec<(f32, Vec<usize>)>, Vec<(f32, Vec<usize>)>)> {
+    let centre = |index: usize| {
+        let bounds = parsed.text_elements[index].bounds;
+        (bounds.y0 + bounds.y1) / 2.0
+    };
+    let mut ordered = members.to_vec();
+    ordered.sort_by(|&a, &b| centre(b).total_cmp(&centre(a)));
+    let crossing = |index: usize| {
+        let bounds = parsed.text_elements[index].bounds;
+        bounds.x0 < gap - 1.0 && bounds.x1 > gap + 1.0
+    };
+    let mut best: Option<(Vec<(f32, Vec<usize>)>, Vec<(f32, Vec<usize>)>)> = None;
+    for run in ordered.split(|&index| crossing(index)) {
+        let rows = |left: bool| {
+            let mut rows: Vec<(f32, Vec<usize>)> = Vec::new();
+            for &index in run {
+                let text = &parsed.text_elements[index];
+                if (text.bounds.x1 <= gap + 1.0) != left {
+                    continue;
+                }
+                let y = centre(index);
+                match rows.last_mut() {
+                    Some((row_y, row)) if (*row_y - y).abs() <= 0.4 * text.font_size.max(1.0) => {
+                        row.push(index)
+                    }
+                    _ => rows.push((y, vec![index])),
+                }
+            }
+            rows
+        };
+        let (left, right) = (rows(true), rows(false));
+        if left.len() < MIN_SUB_TIER_ROWS || right.len() < MIN_SUB_TIER_ROWS {
+            continue;
+        }
+        let size = parsed.text_elements[run[0]].font_size.max(1.0);
+        let aligned = right
+            .iter()
+            .filter(|(y, _)| {
+                left.iter()
+                    .any(|(other, _)| (other - y).abs() <= 0.3 * size)
+            })
+            .count();
+        if aligned * 2 >= right.len().min(left.len()) {
+            continue;
+        }
+        // 罫線の通る範囲（罫線の無い表、囲み）は小段にしない。
+        let (top, bottom) = run
+            .iter()
+            .fold((f32::MIN, f32::MAX), |(top, bottom), &index| {
+                let bounds = parsed.text_elements[index].bounds;
+                (top.max(bounds.y1), bottom.min(bounds.y0))
+            });
+        if parsed
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.page == page)
+            .any(|graphic| {
+                let b = normalized_bounds(graphic.bounds);
+                b.x1 > start + 1.0 && b.x0 < end - 1.0 && b.y1 > bottom && b.y0 < top
+            })
+        {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|(l, r)| l.len() + r.len() < left.len() + right.len())
+        {
+            best = Some((left, right));
+        }
+    }
+    best
+}
+
+/// 小段とみなす、左右それぞれの行の数の下限。
+const MIN_SUB_TIER_ROWS: usize = 4;
+
 /// 縦書きのページを時計回りに 90 度回し、段を上から下へ積んだ座標にして、ページに縦書きの
 /// 印と段の数を付ける。
 ///
@@ -1368,6 +1502,7 @@ pub(super) fn rotate(parsed: &mut ParsedDocument) {
         // 行の文字片はその段の中だけでつなぐ。
         let tiers = detect_tiers(parsed, page, display_height, display_width);
         let pitches = Pitches::measure(parsed, page);
+        align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
         join_line_fragments(parsed, page, &tiers, &pitches);
         pad_row_gaps(parsed, page, &tiers, &pitches);
@@ -2524,6 +2659,48 @@ mod tests {
         SEPARATOR_CROSSING_CHECKS.with(|count| count.set(0));
         assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 30.0]);
         assert_eq!(SEPARATOR_CROSSING_CHECKS.with(|count| count.get()), 2);
+    }
+
+    /// 罫線の無い上下の小段の行は、行の多い方の行の位置にそろえる（官報 0156。行送りの違う
+    /// 小段の行が交互に並ぶと、段の行の数が倍になる）。
+    #[test]
+    fn sub_tier_rows_are_aligned_to_the_longer_side() {
+        let mut texts = Vec::new();
+        for row in 0..5 {
+            let y = 500.0 - 14.0 * row as f32;
+            texts.push(piece("上の小段の行", 0.0, 170.0, y - 4.0, y + 4.0));
+        }
+        for row in 0..6 {
+            let y = 507.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let upper = parsed.text_elements[..5]
+            .iter()
+            .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
+        // 小段の範囲に罫線が通れば（罫線の無い表でない表）、変えない。
+        let mut ruled = document(parsed.text_elements.clone());
+        for text in &mut ruled.text_elements[..5] {
+            text.bounds.y0 -= 6.0;
+            text.bounds.y1 -= 6.0;
+        }
+        ruled.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 175.0,
+                y0: 440.0,
+                x1: 175.0,
+                y1: 520.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        let before = ruled.text_elements.clone();
+        align_sub_tier_rows(&mut ruled, 0, &[(0.0, 360.0)]);
+        assert_eq!(ruled.text_elements, before);
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。
