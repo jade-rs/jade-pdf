@@ -733,6 +733,10 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
         let size = text.font_size.max(1.0);
         let center = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let tier = nearest_tier(tiers, text.bounds.x0, text.bounds.x1);
+        // 縦の行の中の短い英数字（「MHz」「1135」）は縦中横で 1 字の枠に組む。
+        if vertical_punctuation::is_tate_chu_yoko(&text.text) {
+            text.text = vertical_punctuation::mark_tate_chu_yoko(text.text.trim());
+        }
         let length = set_width(text);
         text.bounds.y0 = center - size / 2.0;
         text.bounds.y1 = center + size / 2.0;
@@ -1115,13 +1119,7 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
 
 /// 文字片を組んだときの長さ（全角の字は 1 字、ほかの字は半角とみなす）。
 fn set_width(text: &ParsedTextElement) -> f32 {
-    let ems = text
-        .text
-        .trim()
-        .chars()
-        .map(|ch| if u32::from(ch) >= 0x2E80 { 1.0 } else { 0.5 })
-        .sum::<f32>();
-    ems * text.font_size.max(1.0)
+    vertical_punctuation::set_ems(text.text.trim()) * text.font_size.max(1.0)
 }
 
 /// 全角の字の間の半角空白を除く（縦組みの約物の外接矩形の間から補われた空白）。
