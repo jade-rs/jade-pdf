@@ -32,35 +32,81 @@ pub(super) fn cuts(
     let dash = |text: &ParsedTextElement| matches!(text.text.trim(), "－" | "―" | "‐" | "—" | "-");
     let filler =
         |text: &ParsedTextElement| matches!(text.text.trim(), "〃" | "同" | "同上") || dash(text);
-    let number = |text: &ParsedTextElement| {
+    let digit = |c: char| c.is_ascii_digit() || ('０'..='９').contains(&c);
+    let number = |text: &ParsedTextElement, accounting: bool| {
         let body = text.text.trim();
         !body.is_empty()
             && body.chars().all(|c| {
-                c.is_ascii_digit()
-                    || ('０'..='９').contains(&c)
+                digit(c)
                     || matches!(c, ',' | '，' | '.' | '．' | '△' | '▲')
+                    || (accounting && matches!(c, '（' | '）' | '(' | ')'))
             })
     };
-    let table_row = row
-        .iter()
-        .filter(|text| filler(text) || number(text))
-        .count()
-        >= MIN_TABLE_ROW_VALUES;
+    let compact_dash =
+        |head: &ParsedTextElement, hyphen: &ParsedTextElement, tail: &ParsedTextElement| {
+            dash(hyphen)
+                && hyphen.bounds.x0 - head.bounds.x1 <= avg_height * 0.5
+                && tail.bounds.x0 - hyphen.bounds.x1 <= avg_height * 0.5
+        };
+    let single = |text: &ParsedTextElement| {
+        let body = text.text.trim();
+        !body.is_empty() && body.chars().nth(1).is_none()
+    };
+    // 「資　金　調　達」のような均等割付は、実際に同じ3文字の組に含まれる間隔だけをつなぐ。
+    let evenly_spaced = |pieces: &[&ParsedTextElement]| {
+        let [first, middle, last] = pieces else {
+            return false;
+        };
+        let first_gap = middle.bounds.x0 - first.bounds.x1;
+        let second_gap = last.bounds.x0 - middle.bounds.x1;
+        first_gap > 0.0
+            && (first_gap - second_gap).abs() <= 0.1 * first_gap.max(second_gap)
+            && pieces
+                .iter()
+                .all(|text| single(text) && !filler(text) && !number(text, true))
+    };
+    let mut accounting = None;
+    let mut table_row = None;
     let mut cuts = Vec::new();
     for (index, text) in row.iter().enumerate().skip(1) {
-        let keep_wide_gap = || {
+        let mut keep_wide_gap = || {
+            if filler(text) {
+                return false;
+            }
+            // 番地つきの一覧では、括弧入りの通番や1文字の断片を数表の欄とみなさない。
+            let accounting = *accounting.get_or_insert_with(|| {
+                !row.windows(3).any(|parts| {
+                    let [head, hyphen, tail] = parts else {
+                        return false;
+                    };
+                    compact_dash(head, hyphen, tail)
+                        && head.text.trim_end().chars().next_back().is_some_and(digit)
+                        && tail.text.trim_start().chars().next().is_some_and(digit)
+                })
+            });
+            let number = |text: &ParsedTextElement| number(text, accounting);
+            let table_row = *table_row.get_or_insert_with(|| {
+                row.iter()
+                    .filter(|text| filler(text) || number(text))
+                    .take(MIN_TABLE_ROW_VALUES)
+                    .count()
+                    == MIN_TABLE_ROW_VALUES
+            });
             // 「12－８」のように密着した番地は一つの値で、左隣の欄まで連結する根拠にしない。
             let compact_identifier = || {
                 row.get(index + 1)
                     .zip(row.get(index + 2))
-                    .is_some_and(|(hyphen, tail)| {
-                        dash(hyphen)
-                            && number(tail)
-                            && hyphen.bounds.x0 - text.bounds.x1 <= avg_height * 0.5
-                            && tail.bounds.x0 - hyphen.bounds.x1 <= avg_height * 0.5
-                    })
+                    .is_some_and(|(hyphen, tail)| compact_dash(text, hyphen, tail) && number(tail))
             };
-            !filler(text) && (!table_row || !number(text) || compact_identifier())
+            let shares_spaced_label = || {
+                index
+                    .checked_sub(2)
+                    .and_then(|left| row.get(left..=index))
+                    .is_some_and(evenly_spaced)
+                    || row.get(index - 1..=index + 1).is_some_and(evenly_spaced)
+            };
+            (!table_row || !(number(text) || (accounting && single(text))) || compact_identifier())
+                && !shares_spaced_label()
         };
         if (text.bounds.x0 - right > avg_height * 8.0 && keep_wide_gap())
             || gutter.is_some_and(|g| {
@@ -220,6 +266,64 @@ mod tests {
         }
         let refs = row.iter().collect::<Vec<_>>();
         assert_eq!(cuts(&refs, None), vec![309.0]);
+    }
+
+    /// 等間隔のラベルが左右に並ぶとき、ラベル内の空白だけをつなぐ。
+    #[test]
+    fn separate_spaced_labels_keep_the_cut_between_them() {
+        let mut row = [61., 161., 261., 411., 511., 611.].map(|x| text(x, x + 8., 700.));
+        for (piece, value) in row.iter_mut().zip(["資", "金", "額", "内", "訳", "欄"]) {
+            piece.text = value.into();
+        }
+        assert_eq!(cuts(&row.iter().collect::<Vec<_>>(), None), vec![340.0]);
+    }
+
+    /// 番地を含む登録一覧では、丸括弧や丸付きの通番を統計表の欄に見立てない。
+    #[test]
+    fn an_address_register_keeps_the_cut_before_its_index() {
+        for index in ["⑵", "（12）"] {
+            let mut row = [
+                text(60., 70., 524.),
+                text(180., 194., 524.),
+                text(194., 220., 524.),
+                text(250., 262., 524.),
+                text(262., 274., 524.),
+                text(274., 290., 524.),
+            ];
+            for (fragment, value) in row
+                .iter_mut()
+                .zip(["会社", index, "0012", "町21", "－", "３"])
+            {
+                fragment.text = value.into();
+            }
+            let refs = row.iter().collect::<Vec<_>>();
+            assert_eq!(cuts(&refs, None), vec![125.0], "{index}");
+        }
+    }
+
+    /// 均等に割り付けた見出しの字（3 字以上同じ間隔）と、統計表の行の 1 字の欄・括弧付きの数値は、
+    /// 離れていても同じ行に残す（官報 0362）。2 字だけ離れた字は従来どおり分ける。
+    #[test]
+    fn spaced_labels_and_table_row_cells_stay_in_their_row() {
+        let mut label = [0., 100., 200., 300.]
+            .into_iter()
+            .map(|x| text(61. + x, 69. + x, 700.))
+            .collect::<Vec<_>>();
+        for (piece, body) in label.iter_mut().zip(["資", "金", "調", "達"]) {
+            piece.text = body.into();
+        }
+        assert!(cuts(&label.iter().collect::<Vec<_>>(), None).is_empty());
+        let pair = &label[..2];
+        assert_eq!(cuts(&pair.iter().collect::<Vec<_>>(), None), vec![115.0]);
+        let mut total = vec![text(61., 69., 700.), text(161., 169., 700.)];
+        total[0].text = "合".into();
+        total[1].text = "計".into();
+        for (index, x) in [260., 360., 460.].into_iter().enumerate() {
+            let mut value = text(x, x + 30., 700.);
+            value.text = ["41,557", "（911,391）", "△217,552"][index].into();
+            total.push(value);
+        }
+        assert!(cuts(&total.iter().collect::<Vec<_>>(), None).is_empty());
     }
 
     /// 本文の外にある全幅数値行は狭い段間で割らず、本文内と従来の広い間隔は分割する。
