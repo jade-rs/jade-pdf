@@ -10046,7 +10046,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
         cell_underlines,
         cell_alignments,
         plain_source_grid,
-        row_heights_are_minimums: open_side_rows,
+        // 上端が開いた一行の本文帯は、セルの折り返しを固定高で切らない。
+        row_heights_are_minimums: open_side_rows || (cut_top.is_some() && rows == 1),
         docx_table,
         native_cells,
         source_cell_runs: Vec::new(),
