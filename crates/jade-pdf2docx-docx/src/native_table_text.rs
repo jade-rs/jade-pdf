@@ -807,6 +807,17 @@ fn line_text(line: &StructuredTextLine) -> String {
     line.runs.iter().map(|run| run.text.as_str()).collect()
 }
 
+/// 揃えの判定では、対応する外側の括弧だけを除く。出力文字はそのまま使う。
+fn without_outer_parentheses(text: &str) -> &str {
+    text.strip_prefix('(')
+        .and_then(|text| text.strip_suffix(')'))
+        .or_else(|| {
+            text.strip_prefix('（')
+                .and_then(|text| text.strip_suffix('）'))
+        })
+        .unwrap_or(text)
+}
+
 /// 一行だけのセルの表示行。
 fn single_line(cell: &Cell) -> Option<&StructuredTextLine> {
     (cell.lines.len() == 1 && !cell.single_line_runs.is_empty()).then(|| &cell.lines[0])
@@ -818,7 +829,7 @@ fn single_line(cell: &Cell) -> Option<&StructuredTextLine> {
 /// 右の字がセルからはみ出して折り返す（「259」が「25」と「9」に分かれる）。
 fn numeric_right_indent(line: &StructuredTextLine, left: f32, right: f32) -> Option<i32> {
     let text = line_text(line);
-    let text = text.trim();
+    let text = without_outer_parentheses(text.trim());
     let digit = |ch: char| ch.is_ascii_digit() || ('０'..='９').contains(&ch);
     // 3 字以上の金額だけ（2 字の数字は中央にそろえたものが多い）。
     if text.chars().count() < MIN_AMOUNT_CHARS
@@ -842,7 +853,7 @@ fn numeric_right_indent(line: &StructuredTextLine, left: f32, right: f32) -> Opt
 /// 原本の範囲に均等割りで組む。
 fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Option<(i32, i32)> {
     let text = line_text(line);
-    let words = text
+    let words = without_outer_parentheses(text.trim())
         .split(' ')
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>();
@@ -1488,6 +1499,31 @@ mod cell_line_alignment_tests {
             numeric_right_indent(&line("259円", 190.0, 202.0), 166.0, 204.0),
             None
         );
+    }
+
+    /// 括弧付きの会計金額も、原本で右に揃うときはセル内の右端を保つ。
+    #[test]
+    fn parenthesized_amounts_keep_their_right_anchor() {
+        assert_eq!(
+            numeric_right_indent(&line("(464,258)", 170.0, 202.0), 152.0, 204.0),
+            Some(40)
+        );
+        assert_eq!(
+            numeric_right_indent(&line("（464,258）", 170.0, 202.0), 152.0, 204.0),
+            Some(40)
+        );
+        assert_eq!(
+            numeric_right_indent(&line("(464,258", 170.0, 202.0), 152.0, 204.0),
+            None
+        );
+    }
+
+    /// 見出しの左右の括弧は、中央の和文を均等配置するための空白と区別する。
+    #[test]
+    fn parenthesized_spaced_labels_keep_one_source_line() {
+        let label = line("(う ち 当 期 純 損 失) ", 75.0, 131.0);
+        assert_eq!(distributed_indents(&label, 70.0, 135.0), Some((100, 80)));
+        assert_eq!(without_spaces(&label.runs)[0].text, "(うち当期純損失)");
     }
 
     /// 字の間を空けて割り付けた見出しは、空白を落として原本の範囲に均等割りで組む
