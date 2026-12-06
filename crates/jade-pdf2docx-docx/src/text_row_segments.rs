@@ -25,7 +25,10 @@ pub(super) fn cuts(
     let numeric_only = numeric_row(row);
     let mut cuts = Vec::new();
     for text in row.iter().skip(1) {
-        if text.bounds.x0 - right > avg_height * 8.0
+        // 一覧の欄の「〃」（上と同じ）は、離れていても同じ行の欄（行を分けると一行ごとに行が
+        // 増える。官報 0678 の型式承認の一覧）。
+        let ditto = matches!(text.text.trim(), "〃" | "同" | "同上");
+        if (text.bounds.x0 - right > avg_height * 8.0 && !ditto)
             || gutter.is_some_and(|g| {
                 g.cuts_row(first) && right < g.x && g.x < text.bounds.x0 && !numeric_only
             })
@@ -128,6 +131,25 @@ mod tests {
                 row
             })
             .collect()
+    }
+
+    /// 一覧の欄の「〃」は、前の欄から離れていても同じ行に残す（官報 0678）。ほかの字は従来どおり
+    /// 広い間隔で分ける。
+    #[test]
+    fn a_distant_ditto_mark_stays_in_its_row() {
+        let mut row = vec![
+            text(61., 101., 700.),
+            text(181., 253., 700.),
+            text(340., 348., 700.),
+        ];
+        row[0].text = "第2822号".into();
+        row[1].text = "ＦＲＮ－ＳＡ－20".into();
+        row[2].text = "〃".into();
+        let refs = row.iter().collect::<Vec<_>>();
+        assert!(cuts(&refs, None).is_empty());
+        row[2].text = "本文".into();
+        let refs = row.iter().collect::<Vec<_>>();
+        assert_eq!(cuts(&refs, None), vec![296.5]);
     }
 
     /// 本文の外にある全幅数値行は狭い段間で割らず、本文内と従来の広い間隔は分割する。
