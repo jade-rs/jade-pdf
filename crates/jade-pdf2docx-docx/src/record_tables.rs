@@ -483,6 +483,7 @@ fn records_table(
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     // 記録の行の左端（次の段へ続くときに欄をそろえる）。

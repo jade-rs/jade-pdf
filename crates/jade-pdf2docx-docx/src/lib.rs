@@ -3706,8 +3706,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         });
     }
     blocks.sort_by(compare_structured_blocks);
+    let has_vertical_images = !vertical_images.is_empty();
     if let Some(vertical) = vertical
-        && !vertical_images.is_empty()
+        && has_vertical_images
     {
         let mut runs = Vec::new();
         for (image_index, mut image) in vertical_images {
@@ -3871,6 +3872,31 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     if block_count == 0 {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
     }
+    if section_refs.band.is_none()
+        && section_refs.mixed_divider.is_none()
+        && section_refs.raster_text.is_empty()
+        && (!has_vertical_images || section_refs.header_pictures)
+        && !page.has_charts
+        && !anchor_chart
+        && let Some(vertical) = vertical
+        && let Some(tiers) = vertical_tiers.as_deref()
+        && let Some(margin) = section_refs.physical_page_margin
+        && let Some(placed) = section_refs.physical_table
+        && let Some(plan) =
+            vertical_comparison_table::page_plan(&blocks, vertical, tiers, margin, page_rules)
+    {
+        for (gap, table) in plan {
+            if gap > 0 {
+                container = container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+            }
+            container = container.add_structured_table(table);
+        }
+        if let Some(boundary) = page_end::after_table(section_refs.page_end, true) {
+            container = container.add_structured_paragraph(boundary);
+        }
+        placed.set(true);
+        return Ok(container);
+    }
     let terminal_gap = uniform_body_margin
         .filter(|_| {
             plain_page
@@ -3902,10 +3928,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .into_iter()
         .peekable();
     let mut pending_field: Option<(repeated_body_fields::Row, StructuredTextLine, u32)> = None;
+    // 縦書きの段の次の段で始まる表の前は改段の段落で区切られるので、空きの段落を足さない
+    // （段の末尾を埋めた表の後の空きの段落が次の段へあふれ、次の表を次のページへ送る）。
     let gap_after_block = blocks
         .iter()
         .enumerate()
-        .map(|(index, _)| matches!(blocks.get(index + 1), Some(StructuredBlock::Table { .. })))
+        .map(|(index, block)| match blocks.get(index + 1) {
+            Some(next @ StructuredBlock::Table { .. }) => vertical.is_none_or(|vertical| {
+                vertical_pages::tier_of(vertical, next.top_y())
+                    <= vertical_pages::tier_of(vertical, block.top_y())
+            }),
+            _ => false,
+        })
         .collect::<Vec<_>>();
     // 表・画像の前の段落の後の空きは、それまでに組んだブロックの一番下から測る（前の図の横に
     // ある行の後に、図の高さを重ねて空けない）。
@@ -4489,6 +4523,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             vertical.height,
                             margin.left as f32 / 20.0,
                             table.docx_table.as_ref(),
+                            table.native_cells.first().map_or(&[], Vec::as_slice),
                         )
                     {
                         output = physical;
@@ -7332,6 +7367,8 @@ struct PositionedTable {
     source_cell_runs: Vec<Vec<text_grid_cell_styles::Cell>>,
     /// 外側セル内に含まれる子表。
     nested_tables: Vec<PositionedTable>,
+    /// 補った罫線を移動する前に原本の表が途切れた位置。回転座標の下端・上端の順。
+    tier_cut_edges: [Option<f32>; 2],
     /// 横書きのページの縦書きの公告を組んだ、縦書きのセルの表（[`vertical_notice_cells`]）。
     vertical_notice: Option<Box<Table>>,
 }
@@ -8275,7 +8312,15 @@ fn docx_table_from_model_with_row_height_and_nested(
             if let Some(row_height_twips) = row_height_twips
                 && row_height_twips > 0.0
             {
+                // 段の端で補った罫線は実際の行高を確定しない。分割できる長い行は、
+                // 読み手の字送りで末尾が収まらない場合に伸ばせるようにする。
+                let continued_row = matches!(positioned, Some((_, TablePlacement::Inline)))
+                    && row_height_twips >= MAX_UNSPLIT_ROW_TWIPS
+                    && native_row.is_some_and(|cells| {
+                        cells.iter().flatten().any(|cell| cell.closes_at_tier_edge)
+                    });
                 let rule = match (native_row, row_anchor) {
+                    _ if continued_row => HeightRule::AtLeast,
                     (Some(native), Some(anchor))
                         if allow_row_growth
                             && native_table_text::can_grow_multiline_row(
@@ -9303,6 +9348,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     }
 }
@@ -10263,6 +10309,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         native_cells,
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
@@ -11198,6 +11245,7 @@ fn positioned_table_from_text_grid(
         native_cells: Vec::new(),
         source_cell_runs,
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     text_grid_ownership::preserves(parsed, &table).then_some(table)
