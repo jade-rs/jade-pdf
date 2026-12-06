@@ -636,12 +636,16 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
                     && rule.y1 <= bounds.y1
             })
     };
+    // 見出しの箱などで途切れた区切り線（同じ位置の短い線の並び）も、合わせてページの高さの大半を
+    // 覆い、どの切れ端も罫線に横切られなければ区切りとする。
+    let segmented = segmented_separators(parsed, page, height, &crossed);
     parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| graphic.bounds)
         .filter(|bounds| is_separator(*bounds) && !crossed(*bounds))
+        .chain(segmented)
         .chain(
             parsed
                 .text_elements
@@ -653,6 +657,73 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
         .map(|bounds| (bounds.x0 + bounds.x1) / 2.0)
         .collect()
 }
+
+/// 同じ x に並ぶ細い縦の線の切れ端を合わせた区切り。切れ端の長さの和がページの高さの
+/// [`SEGMENTED_SEPARATOR_COVERAGE`] 以上で、端から端までが [`SEPARATOR_SPAN`] 以上のもの。
+fn segmented_separators(
+    parsed: &ParsedDocument,
+    page: usize,
+    height: f32,
+    crossed: &dyn Fn(ParsedBounds) -> bool,
+) -> Vec<ParsedBounds> {
+    let mut segments = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|bounds| {
+            bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
+                && bounds.y1 - bounds.y0 >= MIN_SEPARATOR_SEGMENT_RATIO * height
+                && bounds.y1 - bounds.y0 < SEPARATOR_SPAN * height
+        })
+        .collect::<Vec<_>>();
+    segments.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let width = parsed
+        .pages
+        .iter()
+        .find(|p| p.page_number == page)
+        .map_or(f32::INFINITY, |p| p.width);
+    let verticals = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|bounds| bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS && bounds.y1 > bounds.y0)
+        .collect::<Vec<_>>();
+    // 表や囲みの辺（二重の枠や隣の列の線が近くに並ぶ）と、用紙の端寄りの線は区切りではない。
+    let lone = |x: f32| {
+        !verticals
+            .iter()
+            .any(|other| (other.x0 - x).abs() > 1.0 && (other.x0 - x).abs() < SEGMENT_NEIGHBOR_PT)
+    };
+    let inner = |x: f32| x > SEGMENT_EDGE_RATIO * width && x < (1.0 - SEGMENT_EDGE_RATIO) * width;
+    segments
+        .chunk_by(|a, b| (b.x0 - a.x0).abs() <= 1.0)
+        .filter(|group| inner(group[0].x0) && lone(group[0].x0))
+        .filter(|group| group.len() >= 2 && group.iter().all(|segment| !crossed(*segment)))
+        .filter_map(|group| {
+            let covered = group.iter().map(|b| b.y1 - b.y0).sum::<f32>();
+            let y0 = group.iter().map(|b| b.y0).fold(f32::INFINITY, f32::min);
+            let y1 = group.iter().map(|b| b.y1).fold(f32::NEG_INFINITY, f32::max);
+            (covered >= SEGMENTED_SEPARATOR_COVERAGE * height && y1 - y0 >= SEPARATOR_SPAN * height)
+                .then_some(ParsedBounds {
+                    x0: group[0].x0,
+                    y0,
+                    x1: group[0].x1,
+                    y1,
+                })
+        })
+        .collect()
+}
+
+/// 途切れた区切り線の近くに、ほかの縦の線（表・囲みの辺）があってはいけない距離（pt）。
+const SEGMENT_NEIGHBOR_PT: f32 = 30.0;
+/// 途切れた区切り線を探す、ページの幅の両端から除く割合。
+const SEGMENT_EDGE_RATIO: f32 = 0.15;
+/// 途切れた区切り線の切れ端の長さの和の、ページの高さに対する最小の割合。
+const SEGMENTED_SEPARATOR_COVERAGE: f32 = 0.6;
+/// 区切り線の切れ端とみなす線の、ページの高さに対する最小の長さ。
+const MIN_SEPARATOR_SEGMENT_RATIO: f32 = 0.05;
 
 /// 括弧・約物だけの文字片か。
 fn is_marks(text: &str) -> bool {
@@ -2394,6 +2465,37 @@ mod tests {
         let lower = normalized_bounds(parsed.text_elements[0].bounds);
         let upper = normalized_bounds(parsed.text_elements[1].bounds);
         assert_eq!(upper.y1 - lower.y1, 595.0);
+    }
+
+    /// 見出しの箱などで途切れた段の区切り線（官報 0162 など）は合わせて区切りにし、二重の枠の
+    /// 辺（近くに別の縦の線がある）や用紙の端寄りの線は区切りにしない。
+    #[test]
+    fn segmented_tier_divider_is_joined_but_frame_edges_are_not() {
+        let mut parsed = document(Vec::new());
+        parsed.pages[0].width = 842.0;
+        let rule = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        // 段の区切り（途中で途切れる）。
+        parsed.graphics.push(rule(425.0, 46.0, 369.0));
+        parsed.graphics.push(rule(425.0, 380.0, 549.0));
+        // 二重の枠の辺。
+        for x in [600.0, 614.0] {
+            parsed.graphics.push(rule(x, 46.0, 300.0));
+            parsed.graphics.push(rule(x, 310.0, 549.0));
+        }
+        // 用紙の端寄りの線。
+        parsed.graphics.push(rule(69.5, 46.0, 300.0));
+        parsed.graphics.push(rule(69.5, 310.0, 549.0));
+        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0]);
     }
 
     /// 段の範囲に合わせて縦書きの section の段幅を書き換える。
