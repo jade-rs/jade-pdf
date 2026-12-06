@@ -358,6 +358,93 @@ fn vertical_tables_and_side_prose_share_one_source_region() {
     );
 }
 
+/// 原本の段間罫線が本文と片側の表を区切る末尾を、二段のまま組む。
+#[test]
+fn vertical_tail_with_a_source_divider_keeps_both_lanes() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 360;
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 595.;
+    let sample = parsed.text_elements[0].clone();
+    parsed.text_elements.clear();
+    for (x0, x1, top, label) in [
+        (65., 200., 228., "TOP FIRST LINE"),
+        (452., 600., 224., "BOTTOM FIRST LINE"),
+        (72., 400., 202., "TOP SECOND LINE"),
+        (453., 510., 194., "BOTTOM PAIRED"),
+        (620., 770., 194., "BOTTOM FOLLOWER"),
+        (75., 410., 132., "TOP FINAL PROSE"),
+        (460., 775., 105., "BOTTOM WITH SIDE TABLE"),
+        (460., 790., 54., "BOTTOM LAST LINE"),
+    ] {
+        let mut line = sample.clone();
+        line.text = label.into();
+        line.font_size = 8.;
+        line.baseline_y = Some(top - 8.);
+        line.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: top - 8.,
+            y1: top,
+        };
+        parsed.text_elements.push(line);
+    }
+    let tables = [
+        (70., 780., 233., 350., "PRECEDING TABLE"),
+        (70., 413., 46., 108., "UPPER TAIL TABLE"),
+    ]
+    .map(|(x0, x1, y0, y1, name)| {
+        let mut table = positioned_table(0);
+        table.bounds = ParsedBounds { x0, x1, y0, y1 };
+        table.column_widths_twips = vec![((x1 - x0) * 10.0) as usize; 2];
+        table.row_heights_twips = vec![(y1 - y0) * 10.; 2];
+        table.table.rows[0][0] = name.into();
+        table
+    });
+    for table in &tables {
+        let bounds = table.bounds;
+        for x in [bounds.x0, bounds.x1] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    x1: x,
+                    ..bounds
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            });
+        }
+    }
+    parsed.graphics.push(ParsedGraphicElement {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 425.,
+            x1: 425.,
+            y0: 46.,
+            y1: 230.,
+        },
+        stroke_width: 0.36,
+        dashed: false,
+    });
+
+    let xml = packaged(parsed.clone(), &tables);
+    let upper = xml.find("UPPER TAIL TABLE").unwrap();
+    assert!(xml.find("TOP FIRST LINE").unwrap() < upper);
+    assert!(upper < xml.find("BOTTOM FIRST LINE").unwrap());
+    for label in ["BOTTOM PAIRED", "BOTTOM FOLLOWER", "BOTTOM LAST LINE"] {
+        assert_eq!(xml.matches(label).count(), 1);
+    }
+
+    parsed.graphics.pop();
+    let separate = packaged(parsed, &tables);
+    assert!(
+        separate.find("BOTTOM FIRST LINE").unwrap() < separate.find("UPPER TAIL TABLE").unwrap()
+    );
+}
+
 /// 最終ページの表のために前ページの左右段を一つの縦列へ流さない。
 #[test]
 fn table_on_last_page_preserves_earlier_columns_and_cells() {
