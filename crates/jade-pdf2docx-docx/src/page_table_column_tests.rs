@@ -557,6 +557,86 @@ fn aligned_vertical_comparison_keeps_the_prose_around_each_table() {
     );
 }
 
+/// 比較表の前後で同じ高さにある本文を、一つの送り幅に収める。
+#[test]
+fn vertical_comparison_prose_shares_lines_in_a_mixed_page() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 360;
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 595.;
+    let sample = parsed.text_elements[0].clone();
+    parsed.text_elements.clear();
+    for (top, left, right) in [
+        (532., "LEAD A", "LEAD B"),
+        (518., "NEXT A", "NEXT B"),
+        (338., "AFTER A", "AFTER B"),
+        (324., "LAST A", "LAST B"),
+    ] {
+        for (x0, x1, text) in [(83., 245., left), (439., 610., right)] {
+            let mut line = sample.clone();
+            line.text = text.into();
+            line.font_size = 8.;
+            line.baseline_y = Some(top - 8.);
+            line.bounds = ParsedBounds {
+                x0,
+                x1,
+                y0: top - 8.,
+                y1: top,
+            };
+            parsed.text_elements.push(line);
+        }
+    }
+    let tables = [
+        (83., 411., 350., 501., "COMPARISON A"),
+        (439., 767., 350., 501., "COMPARISON B"),
+        (70., 781., 100., 300., "FOLLOWING TABLE"),
+    ]
+    .map(|(x0, x1, y0, y1, text)| {
+        let mut table = positioned_table(0);
+        table.bounds = ParsedBounds { x0, x1, y0, y1 };
+        table.column_widths_twips = vec![((x1 - x0) * 10.) as usize; 2];
+        table.row_heights_twips = vec![(y1 - y0) * 10.; 2];
+        table.table.rows[0][0] = text.into();
+        for x in [x0, x1] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    x1: x,
+                    y0,
+                    y1,
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            });
+        }
+        table
+    });
+    let xml = packaged(parsed.clone(), &tables);
+    for (left, right) in [
+        ("LEAD A", "LEAD B"),
+        ("NEXT A", "NEXT B"),
+        ("AFTER A", "AFTER B"),
+        ("LAST A", "LAST B"),
+    ] {
+        let row = &xml[xml.find(left).unwrap()..xml.find(right).unwrap()];
+        assert!(row.contains("<w:tab />"));
+        assert!(!row.contains("</w:p>"));
+        assert_eq!(xml.matches(left).count(), 1);
+        assert_eq!(xml.matches(right).count(), 1);
+    }
+    assert!(xml.find("LAST B").unwrap() < xml.find("FOLLOWING TABLE").unwrap());
+
+    let shifted = &mut parsed.text_elements[7];
+    shifted.bounds.y0 -= 3.;
+    shifted.bounds.y1 -= 3.;
+    shifted.baseline_y = shifted.baseline_y.map(|y| y - 3.);
+    let separate = packaged(parsed, &tables);
+    assert!(!separate.contains("<w:tab />"));
+}
+
 /// 最終ページの表のために前ページの左右段を一つの縦列へ流さない。
 #[test]
 fn table_on_last_page_preserves_earlier_columns_and_cells() {

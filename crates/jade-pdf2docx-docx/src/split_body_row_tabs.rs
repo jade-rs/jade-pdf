@@ -88,7 +88,12 @@ pub(super) fn combine(
         if count > 0 {
             let (before, rest) = blocks.split_at_mut(index);
             if let Some((_, position)) = right_tabs.next_if(|(row, _)| *row == index)
-                && merge_right_tab(&mut before[count - 1], &mut rest[0], position)
+                && merge_positioned_tab(
+                    &mut before[count - 1],
+                    &mut rest[0],
+                    position,
+                    TabValueType::Right,
+                )
             {
                 continue;
             }
@@ -185,11 +190,12 @@ fn merge(
     true
 }
 
-/// 右注記を行末に置き、さらに別の欄が後ろへ連結されないようにする。
-fn merge_right_tab(
+/// 確定した原本位置に断片を置き、さらに別の欄が後ろへ連結されないようにする。
+pub(super) fn merge_positioned_tab(
     left: &mut StructuredBlock,
     right: &mut StructuredBlock,
     position: usize,
+    alignment: TabValueType,
 ) -> bool {
     let (
         StructuredBlock::Paragraph {
@@ -204,7 +210,7 @@ fn merge_right_tab(
         return false;
     };
     *tabs = Some(Stops {
-        positions: vec![(left.runs.len(), position, TabValueType::Right)],
+        positions: vec![(left.runs.len(), position, alignment)],
         right: f64::from(right.right_x) * 20.,
         continuation: None,
     });
