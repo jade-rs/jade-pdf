@@ -2043,6 +2043,56 @@ mod tests {
         }
     }
 
+    /// 決算公告の枠が複数段に並ぶページで、表の上にある縦書き本文の段間罫を選ぶ。
+    #[test]
+    fn vertical_prose_divider_above_a_grid_of_horizontal_notices() {
+        let prose = "縦書き".repeat(20);
+        let notice = "横書き".repeat(12);
+        let mut parsed = document(vec![
+            text(&prose, 530., 610., 538., 781.),
+            text(&prose, 510., 430., 518., 592.),
+        ]);
+        let rule = |x0, y0, x1, y1| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.5,
+            dashed: false,
+        };
+        for y in [54., 238.] {
+            for x in [48., 218., 388.] {
+                let top = y + 174.;
+                let right = x + 160.;
+                parsed.graphics.extend([
+                    rule(x, y, x, top),
+                    rule(right, y, right, top),
+                    rule(x, y, right, y),
+                    rule(x, top, right, top),
+                ]);
+                parsed
+                    .text_elements
+                    .push(text(&notice, x + 10., y + 10., right - 10., y + 18.));
+            }
+        }
+        let divider = rule(46., 601., 549., 601.);
+        parsed.graphics.push(divider.clone());
+        let selected = |parsed: &ParsedDocument| {
+            vertical_mixed_layout::source_divider(
+                parsed,
+                &parsed.pages[0],
+                (595., 842.),
+                writing_counts(parsed, 0, |_| true),
+            )
+        };
+        assert!(
+            selected(&parsed).is_none(),
+            "the grid needs its own boundary rule"
+        );
+        parsed.graphics.push(rule(46., 417., 549., 417.));
+        assert_eq!(selected(&parsed).map(|b| b.y0), Some(divider.bounds.y0));
+        parsed.graphics.push(rule(46., 650., 549., 650.));
+        assert!(selected(&parsed).is_none(), "ambiguous prose dividers");
+    }
+
     /// 横長のページ（回して見るページ）の左の余白の縦罫線より左に縦に組んだ柱は、上端近くの
     /// 横の行にする（官報 0959 の座標）。本文の字はそのまま。
     #[test]
