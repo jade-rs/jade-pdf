@@ -73,6 +73,23 @@ pub(super) fn closing_edges(graphics: &[ParsedGraphicElement]) -> Vec<ParsedGrap
             .iter()
             .map(|&m| long[m].0.x1)
             .fold(f32::NEG_INFINITY, f32::max);
+        // 外枠の縦線だけでは、同じ高さの二つの表との区別がつかない。
+        // 内側を横切る原本の行罫線で、左右の列が同じ表に属することを確認する。
+        let center = (x0 + x1) * 0.5;
+        let has_shared_row = graphics
+            .iter()
+            .filter(|graphic| !graphic.dashed)
+            .any(|graphic| {
+                let bounds = normalized_bounds(graphic.bounds);
+                bounds.y1 - bounds.y0 <= 0.5
+                    && bounds.y0 >= anchor.y0 - SAME_END_PT
+                    && bounds.y0 <= anchor.y1 + SAME_END_PT
+                    && bounds.x0 < center - SAME_END_PT
+                    && bounds.x1 > center + SAME_END_PT
+            });
+        if !has_shared_row {
+            continue;
+        }
         // 両端の列の罫線は、どの行の罫線にも触れない外枠の線（触れるなら、それぞれの欄の表が
         // 並んでいるだけ）。
         let bare = |x: f32| {
@@ -110,6 +127,7 @@ pub(super) fn closing_edges(graphics: &[ParsedGraphicElement]) -> Vec<ParsedGrap
 mod tests {
     use super::*;
 
+    /// テスト用の分割前の罫線を作る。
     fn rule(x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedGraphicElement {
         ParsedGraphicElement {
             page: 0,
@@ -155,6 +173,19 @@ mod tests {
             .collect::<Vec<_>>();
         graphics.push(rule(70.0, 100.0, 230.0, 100.0));
         graphics.push(rule(422.0, 100.0, 526.0, 100.0));
+        assert!(closing_edges(&graphics).is_empty());
+    }
+
+    /// どちらの欄も外枠だけが離れていて、行の罫線が欄間を渡らない場合は連結しない。
+    #[test]
+    fn side_by_side_tables_with_detached_outer_rules_are_not_joined() {
+        let mut graphics = [70.0, 83.0, 115.0, 411.0, 439.0, 471.0, 767.0, 781.0]
+            .into_iter()
+            .map(|x| rule(x, 46.0, x, 549.0))
+            .collect::<Vec<_>>();
+        graphics.push(rule(83.0, 100.0, 411.0, 100.0));
+        graphics.push(rule(439.0, 100.0, 767.0, 100.0));
+
         assert!(closing_edges(&graphics).is_empty());
     }
 }
