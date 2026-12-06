@@ -1981,6 +1981,7 @@ fn build_structured_docx_with_image_payloads(
             image_payloads,
             &chart_drawings,
             &frame_drawings.mixed,
+            &frame_drawings.connected_dividers,
         )
         .map(|docx| docx.with_chart_drawings(chart_drawings));
     }
@@ -2078,6 +2079,7 @@ fn build_structured_docx_with_image_payloads(
                     StructuredPageSectionRefs {
                         header_pictures: true,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
+                        connected_divider: frame_drawings.connected_dividers.contains(&page.page),
                         ..Default::default()
                     },
                     None,
@@ -2124,6 +2126,7 @@ fn build_structured_docx_with_image_payloads(
                         page_end: None,
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
+                        connected_divider: frame_drawings.connected_dividers.contains(&page.page),
                         ruled_strip_cell: false,
                         vertical_notice_cell: false,
                         raster_text: &[],
@@ -4002,9 +4005,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             band.x1.min(band_page_width),
         ));
     }
-    // 縦書きと囲みが同居する複数段では、ページ全体で推定した寄せを使うと
-    // 段の幅とずれるため、段の原点からの字下げで原本の位置を保つ。
-    let mixed_prose_tiers = section_refs.mixed_divider.is_some()
+    // 原本の罫線で分けた段では、ページ中央への寄せより段の原点からの字下げを優先する。
+    let positioned_vertical_tiers = (section_refs.mixed_divider.is_some()
+        || section_refs.connected_divider)
         && vertical_tiers.as_ref().is_some_and(|tiers| tiers.len() > 1);
     if let Some(divider) = section_refs.mixed_divider {
         tier_table_lanes.extend(vertical_mixed_layout::plans(&blocks, divider, origin_x));
@@ -4165,7 +4168,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 求めると、右の字下げがセルの幅を越える）。
                 if column_layout.is_some()
                     || (section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center)
-                    || mixed_prose_tiers
+                    || positioned_vertical_tiers
                 {
                     line.alignment = ParagraphAlignment::Left;
                 }
@@ -4547,6 +4550,7 @@ fn build_docx_with_page_sections(
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     chart_drawings: &source_chart_package::Drawings,
     mixed_dividers: &BTreeMap<usize, ParsedBounds>,
+    connected_dividers: &BTreeSet<usize>,
 ) -> Result<PreparedDocx, ConvertError> {
     let last_page = pages
         .last()
@@ -4617,6 +4621,7 @@ fn build_docx_with_page_sections(
                 page_end: (!is_last_page).then_some(&sections.final_section),
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
+                connected_divider: connected_dividers.contains(&page.page),
                 ruled_strip_cell: false,
                 vertical_notice_cell: false,
                 raster_text: &[],
@@ -6718,6 +6723,8 @@ struct StructuredPageSectionRefs<'a> {
     band: Option<BandRange>,
     /// 横書きの囲みを復元したページで、縦書き本文の段を分ける原本罫線。
     mixed_divider: Option<ParsedBounds>,
+    /// 分割罫線をつないで段が分かれたページは、段の原点を基準に各行を置く。
+    connected_divider: bool,
     /// 原本の横長枠の内側では、ページ全体の段で表の挿入順を決めない。
     ruled_strip_cell: bool,
     /// 横に回した縦書き公告のセルで、原本の同じ文字列に属する断片をまとめる。
