@@ -377,8 +377,8 @@ const MIN_BOX_CHARS: usize = 30;
 /// 長方形の辺の端を同じ角とみなす差（pt）。
 const BOX_CORNER_PT: f32 = 1.0;
 
-/// 回す前のページで、横書きの字が収まる閉じた長方形（いちばん外側のもの）を返す。
-pub(super) fn upright_boxes(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
+/// 原本の直交する罫線で閉じた長方形を返す。
+pub(super) fn closed_boxes(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
     let rules = parsed
         .graphics
         .iter()
@@ -420,6 +420,12 @@ pub(super) fn upright_boxes(parsed: &ParsedDocument, page: usize) -> Vec<ParsedB
             }
         }
     }
+    boxes
+}
+
+/// 回す前のページで、横書きの字が収まる閉じた長方形（いちばん外側のもの）を返す。
+pub(super) fn upright_boxes(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
+    let boxes = closed_boxes(parsed, page);
     let inside = |outer: &ParsedBounds, b: &ParsedBounds| {
         let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
         x > outer.x0 && x < outer.x1 && y > outer.y0 && y < outer.y1

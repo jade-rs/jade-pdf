@@ -10,6 +10,9 @@ use super::{
 use docx_rs::{BuildXML, DocumentChild, LineSpacing, LineSpacingType};
 use std::collections::{BTreeMap, BTreeSet};
 
+#[path = "mixed_notice_panel_drawings.rs"]
+mod mixed_notice_panels;
+
 /// 接点の罫線の丸め誤差を吸収する幅（pt）。
 const EDGE_TOLERANCE: f32 = 1.0;
 /// 原本グラフと重複しない、横書き枠用のDrawingML IDの始点。
@@ -103,7 +106,16 @@ pub(super) fn extract(
             {
                 tables = inner_tables;
             }
-            let xml = drawing(&mut region, spacing, &tables, bounds, page_size, id);
+            let border = frame_border(&region, &tables, bounds);
+            let xml = drawing(
+                &mut region,
+                spacing,
+                &tables,
+                bounds,
+                page_size,
+                id,
+                (border, false),
+            );
             std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
             if let Some(xml) = xml {
                 id += 1;
@@ -340,9 +352,9 @@ fn drawing(
     bounds: ParsedBounds,
     (page_width, page_height): (f32, f32),
     id: u32,
+    (border, fit_headings): (Option<f32>, bool),
 ) -> Option<String> {
     super::ruby::attach(region);
-    let border = frame_border(region, tables, bounds);
     if tables.iter().any(|table| table.table.validate().is_err()) {
         return None;
     }
@@ -353,7 +365,7 @@ fn drawing(
     let rules = table_rule_topology::PageRules::new(region);
     let (_, margin) =
         structured_page_layout(region, tables, page, &RepeatedPageChrome::default(), &rules)?;
-    let body = add_structured_page_blocks(
+    let mut body = add_structured_page_blocks(
         Docx::new(),
         region,
         page,
@@ -367,6 +379,9 @@ fn drawing(
         &rules,
     )
     .ok()?;
+    if fit_headings {
+        mixed_notice_panels::fit_headings(&mut body, page, bounds.x1);
+    }
     let mut content = String::new();
     for child in body.document.children {
         let xml = match child {
@@ -403,13 +418,32 @@ fn drawing(
         return None;
     }
     let geometry = geometry(bounds, page_height, anchor, width, height, border)?;
+    Some(anchored_box(
+        id,
+        [offset; 2],
+        [width, height],
+        [inset_left, inset_top, inset_right],
+        &geometry,
+        &content,
+    ))
+}
+
+/// テキストと罫線を原本の座標に置く、ページにアンカーしたテキストボックス。
+fn anchored_box(
+    id: u32,
+    [offset_x, offset_y]: [i32; 2],
+    [width, height]: [i32; 2],
+    [left, top, right]: [i32; 3],
+    geometry: &str,
+    content: &str,
+) -> String {
     // 水平・垂直のanchorを同じ距離にし、横幅を左右対称にする。縦書き本文に置く図形の
     // 基準軸が変わる環境でも、テキストボックスの余白で同じ用紙上の位置を指定できる。
     const WPS: &str = "http://schemas.microsoft.com/office/word/2010/wordprocessingShape";
-    Some(format!(
+    format!(
         concat!(
             r#"<w:r><w:drawing xmlns:wps="{wps}"><wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="{id}" behindDoc="0" locked="0" layoutInCell="0" allowOverlap="1">"#,
-            r#"<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{offset}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{offset}</wp:posOffset></wp:positionV>"#,
+            r#"<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="page"><wp:posOffset>{offset_x}</wp:posOffset></wp:positionH><wp:positionV relativeFrom="page"><wp:posOffset>{offset_y}</wp:posOffset></wp:positionV>"#,
             r#"<wp:extent cx="{width}" cy="{height}"/><wp:wrapNone/><wp:docPr id="{id}" name="Horizontal table {id}"/>"#,
             r#"<a:graphic xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><a:graphicData uri="{wps}"><wps:wsp><wps:cNvSpPr txBox="1"/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{width}" cy="{height}"/></a:xfrm>"#,
             r#"{geometry}</wps:spPr><wps:txbx><w:txbxContent>{content}</w:txbxContent></wps:txbx>"#,
@@ -417,13 +451,25 @@ fn drawing(
         ),
         wps = WPS,
         id = id,
-        offset = offset,
+        offset_x = offset_x,
+        offset_y = offset_y,
         width = width,
         height = height,
         content = content,
         geometry = geometry,
-        left = inset_left,
-        top = inset_top,
-        right = inset_right,
-    ))
+        left = left,
+        top = top,
+        right = right,
+    )
+}
+
+/// 正立ページの集合公告を、編集可能な原本位置の図形として確保する。
+pub(super) fn extract_mixed_notice_panels(
+    source: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    page: usize,
+    notices: &[(ParsedBounds, Vec<usize>)],
+    drawings: &mut source_chart_package::Drawings,
+) -> bool {
+    mixed_notice_panels::extract(source, spacing, page, notices, drawings)
 }
