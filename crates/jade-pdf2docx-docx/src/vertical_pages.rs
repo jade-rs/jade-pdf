@@ -29,6 +29,8 @@ const JOIN_GAP_EM: f32 = 0.75;
 const MIN_TIER_GAP: f32 = 4.0;
 /// 段を区切る罫線（ページの幅いっぱいの横の線、回した座標では縦の線）とみなす長さの割合と太さ。
 const SEPARATOR_SPAN: f32 = 0.8;
+/// 切れ端をつないだ区切りの罫線の、段の高さに対する最小の長さ。
+const JOINED_SEPARATOR_SPAN: f32 = 0.72;
 const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
 /// 用紙の端に届いているとみる、端からの距離（pt）。
 const PAGE_EDGE_PT: f32 = 0.5;
@@ -618,9 +620,9 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
     // 行の頭の側の用紙の端まで（読み込みで用紙の端で切られて）続く線は、前のページから続く表
     // （新旧対照表）の行の罫線で、段を区切る罫線ではない。段を区切る罫線は、行の頭の側では余白の
     // 内側で終わる（行の終わりの側は用紙の端まで引くことがある。官報 0223）。
-    let is_separator = |bounds: ParsedBounds| {
+    let is_separator = |bounds: ParsedBounds, span: f32| {
         bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
-            && bounds.y1 - bounds.y0 >= SEPARATOR_SPAN * height
+            && bounds.y1 - bounds.y0 >= span * height
             && bounds.y1 < height - PAGE_EDGE_PT
     };
     // 表の行の罫線（回した座標では段の高さいっぱいの縦の線）は、表の列の罫線が横切る。
@@ -642,22 +644,68 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
                     && rule.y1 <= bounds.y1
             })
     };
-    parsed
+    // 区切りの罫線は、見出しの囲みの所などで切れ端に分けて引かれることがある。同じ位置で続く切れ端は
+    // つないで測り、つないだ線は少し短くても区切りにする（官報 0058）。
+    let pieces = parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
-        .map(|graphic| graphic.bounds)
-        .filter(|bounds| is_separator(*bounds) && !crossed(*bounds))
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|bounds| {
+            bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
+                && bounds.y0.is_finite()
+                && bounds.y1.is_finite()
+        })
+        .collect::<Vec<_>>();
+    join_separator_pieces(pieces)
+        .into_iter()
+        .filter(|(bounds, longest)| {
+            let ratio = if bounds.y1 - bounds.y0 > *longest {
+                JOINED_SEPARATOR_SPAN
+            } else {
+                SEPARATOR_SPAN
+            };
+            is_separator(*bounds, ratio) && !crossed(*bounds)
+        })
+        .map(|(bounds, _)| bounds)
         .chain(
             parsed
                 .text_elements
                 .iter()
                 .filter(|text| text.page == page)
                 .map(|text| text.bounds)
-                .filter(|bounds| is_separator(*bounds)),
+                .filter(|bounds| is_separator(*bounds, SEPARATOR_SPAN)),
         )
         .map(|bounds| (bounds.x0 + bounds.x1) / 2.0)
         .collect()
+}
+
+/// ほぼ同じ位置の切れ端を上下順につなぎ、結合前の最長の罫線も記録する。
+fn join_separator_pieces(mut pieces: Vec<ParsedBounds>) -> Vec<(ParsedBounds, f32)> {
+    pieces.sort_unstable_by(|a, b| a.x0.total_cmp(&b.x0));
+    let mut remaining = pieces.as_mut_slice();
+    let mut joined = Vec::<(ParsedBounds, f32)>::new();
+    while let Some(first) = remaining.first() {
+        let x = first.x0;
+        let count = remaining.partition_point(|piece| piece.x0 <= x + 0.5);
+        let (column, tail) = remaining.split_at_mut(count);
+        remaining = tail;
+        column.sort_unstable_by(|a, b| a.y0.total_cmp(&b.y0));
+        let first_span = joined.len();
+        for &piece in column.iter() {
+            let length = piece.y1 - piece.y0;
+            match joined[first_span..].last_mut() {
+                Some((bounds, longest)) if piece.y0 <= bounds.y1 + CROSSING_PT => {
+                    bounds.x0 = bounds.x0.min(piece.x0);
+                    bounds.x1 = bounds.x1.max(piece.x1);
+                    bounds.y1 = bounds.y1.max(piece.y1);
+                    *longest = longest.max(length);
+                }
+                _ => joined.push((piece, length)),
+            }
+        }
+    }
+    joined
 }
 
 /// 括弧・約物だけの文字片か。
@@ -3083,6 +3131,34 @@ mod tests {
         );
     }
 
+    /// 見出しの囲みの所で切れ端に分けて引いた区切りの罫線は、つないで測り、少し短くても段を
+    /// 区切る（官報 0058。つなぐと 0.75、1 本だけなら 0.8 に満たない線は区切りにしない）。
+    #[test]
+    fn a_separator_drawn_in_pieces_is_joined() {
+        let line = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(Vec::new());
+        parsed.graphics = vec![line(425.0, 101.0, 323.4), line(425.0, 323.4, 549.0)];
+        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0]);
+        parsed.graphics = vec![line(425.0, 101.0, 549.0)];
+        assert!(separators(&parsed, 0, 595.0).is_empty());
+        parsed.graphics.push(line(425.0, 101.0, 549.0));
+        assert!(separators(&parsed, 0, 595.0).is_empty());
+
+        // ほぼ同じ位置で描かれた切れ端は、回転座標での上下順につなぐ。
+        parsed.graphics = vec![line(425.0, 323.4, 549.0), line(425.2, 101.0, 323.4)];
+        assert_eq!(separators(&parsed, 0, 595.0), vec![425.1]);
+    }
+
     /// 段の高さいっぱいの表の行の罫線は、表の列の罫線が横切るので段を区切る罫線にしない
     /// （官報 0223 の回した座標。区切りにすると段が細く分かれ、表が組めない）。
     #[test]
@@ -3100,7 +3176,7 @@ mod tests {
             line(69.5, 0.0, 69.5, 549.0),
             line(69.5, 100.0, 412.5, 100.0),
         ];
-        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 69.5]);
+        assert_eq!(separators(&parsed, 0, 595.0), vec![69.5, 425.0]);
     }
 
     /// 短い罫線が多くても、ほぼ全幅を横切る図形についてだけ交差を調べる。
