@@ -73,7 +73,7 @@ fn plan<'a>(
     page: usize,
     page_width: f32,
     notices: &'a [(ParsedBounds, Vec<usize>)],
-) -> Option<Vec<Panel<'a>>> {
+) -> Option<(Vec<Panel<'a>>, bool)> {
     let all = vertical_blocks::closed_boxes(source, page);
     let frames = all
         .iter()
@@ -84,7 +84,7 @@ fn plan<'a>(
         })
         .collect::<Vec<_>>();
     let top = frames.iter().map(|frame| frame.y1).reduce(f32::max)?;
-    if frames.len() < 6
+    if frames.len() < 5
         || frames
             .iter()
             .enumerate()
@@ -97,7 +97,7 @@ fn plan<'a>(
             t.page == page
                 && !t.text.trim().is_empty()
                 && b.y0 < top
-                && !frames.iter().any(|f| owns(*f, b))
+                && frames.iter().filter(|f| owns(**f, b)).take(2).count() != 1
         })
     {
         return None;
@@ -152,7 +152,28 @@ fn plan<'a>(
             notice,
         });
     }
-    raster_rail.then_some(panels)
+    if raster_rail {
+        if frames.len() < 6 {
+            return None;
+        }
+    } else {
+        // 横書き表が横に並ぶ囲みを繰り返す紙面だけ、画像の欄がなくてもまとめて配置する。
+        let repeated_mixed_frames = panels
+            .iter()
+            .filter(|panel| panel.notice.is_some() && panel.slots.len() > 1)
+            .take(2)
+            .count()
+            == 2;
+        if !repeated_mixed_frames
+            || source
+                .image_elements
+                .iter()
+                .any(|image| image.page == page && !is_page_sized_image(source, image))
+        {
+            return None;
+        }
+    }
+    Some((panels, raster_rail))
 }
 
 /// すべての範囲が重ならないと確認できたら、原本の位置に内容を作る。
@@ -163,7 +184,13 @@ fn compose(
     size: (f32, f32),
     notices: &[(ParsedBounds, Vec<usize>)],
 ) -> Option<(Vec<ParsedBounds>, String)> {
-    let panels = plan(source, spacing, page, size.0, notices)?;
+    let (panels, raster_rail) = plan(source, spacing, page, size.0, notices)?;
+    let page_tables = (!raster_rail).then(|| normalized_page_tables(source, spacing, page, size));
+    if page_tables.as_ref().is_some_and(|tables| {
+        tables.len() != panels.iter().map(|panel| panel.slots.len()).sum::<usize>()
+    }) {
+        return None;
+    }
     let mut frames = Vec::with_capacity(panels.len());
     let mut xml = String::new();
     let mut id =
@@ -183,7 +210,13 @@ fn compose(
         }
         for bounds in slots {
             xml.push_str(&horizontal_drawing(
-                source, spacing, page, size, bounds, id,
+                source,
+                spacing,
+                page,
+                size,
+                bounds,
+                id,
+                page_tables.as_deref(),
             )?);
             id += 1;
         }
@@ -220,7 +253,31 @@ fn horizontal_slots(
     Some(slots)
 }
 
-/// 横書きの範囲をふだんの表推定と同じ手順で組む。
+/// 切り出す前に縦書きセルを整え、狭い囲みでもページ全体の罫線で表を確定する。
+fn normalized_page_tables(
+    source: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    page: usize,
+    size: (f32, f32),
+) -> Vec<PositionedTable> {
+    let bounds = ParsedBounds {
+        x0: 0.,
+        y0: 0.,
+        x1: size.0,
+        y1: size.1,
+    };
+    let mut full_page = region(source, page, size, bounds);
+    std::mem::swap(&mut source.embedded_fonts, &mut full_page.embedded_fonts);
+    vertical_blocks::transpose(&mut full_page);
+    crate::ruby::attach(&mut full_page);
+    split_text_at_vertical_rules(&mut full_page, spacing);
+    vertical_labels::merge(&mut full_page);
+    let tables = infer_positioned_tables_for_source_pages(&full_page, Some(spacing), |_| true);
+    std::mem::swap(&mut source.embedded_fonts, &mut full_page.embedded_fonts);
+    tables
+}
+
+/// 横書きの範囲に、元の文字と確認済みの表を配置する。
 fn horizontal_drawing(
     source: &mut ParsedDocument,
     spacing: &SourceCharacterSpacing,
@@ -228,26 +285,37 @@ fn horizontal_drawing(
     size: (f32, f32),
     bounds: ParsedBounds,
     id: u32,
+    page_tables: Option<&[PositionedTable]>,
 ) -> Option<String> {
     let mut region = region(source, page, size, bounds);
     std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
     vertical_blocks::transpose(&mut region);
     split_text_at_vertical_rules(&mut region, spacing);
     vertical_labels::merge(&mut region);
-    let tables = infer_positioned_tables_for_source_pages(&region, Some(spacing), |_| true);
-    let xml = if tables.len() == 1 && contains(bounds, tables[0].bounds, 0.) {
+    let local_tables;
+    let table = if let Some(tables) = page_tables {
+        let mut within = tables
+            .iter()
+            .filter(|table| contains(bounds, table.bounds, 0.));
+        within.next().filter(|_| within.next().is_none())
+    } else {
+        local_tables = infer_positioned_tables_for_source_pages(&region, Some(spacing), |_| true);
+        match local_tables.as_slice() {
+            [table] if contains(bounds, table.bounds, 0.) => Some(table),
+            _ => None,
+        }
+    };
+    let xml = table.and_then(|table| {
         drawing(
             &mut region,
             spacing,
-            &tables,
+            std::slice::from_ref(table),
             bounds,
             size,
             id,
             (None, true),
         )
-    } else {
-        None
-    };
+    });
     std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
     xml
 }
