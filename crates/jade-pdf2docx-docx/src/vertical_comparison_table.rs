@@ -2,6 +2,37 @@
 use super::*;
 use docx_rs::{TableChild, TableRowChild, TextDirectionType};
 
+/// 縦書きはセルに指定し、表だけの section は物理用紙の向きに戻す。
+pub(super) fn apply_section_directions(document: &mut Vec<u8>, sections: &BTreeSet<usize>) {
+    if sections.is_empty() {
+        return;
+    }
+    let Ok(xml) = std::str::from_utf8(document) else {
+        return;
+    };
+    let direction = r#"w:textDirection w:val="tbRl""#;
+    let mut vertical_index = 0;
+    let mut rewritten = String::with_capacity(xml.len());
+    for chunk in xml.split_inclusive("</w:sectPr>") {
+        if let Some(section) = chunk.rfind("<w:sectPr")
+            && let Some(relative) = chunk[section..].find(direction)
+        {
+            if sections.contains(&vertical_index) {
+                let start = section + relative;
+                rewritten.push_str(&chunk[..start]);
+                rewritten.push_str(r#"w:textDirection w:val="lrTb""#);
+                rewritten.push_str(&chunk[start + direction.len()..]);
+            } else {
+                rewritten.push_str(chunk);
+            }
+            vertical_index += 1;
+        } else {
+            rewritten.push_str(chunk);
+        }
+    }
+    *document = rewritten.into_bytes();
+}
+
 /// 回転後の表を、縦書きセルを持つ原本の向きの表にする。
 pub(super) fn restore(
     output: &Table,
@@ -88,6 +119,21 @@ fn physical_borders(borders: DocxCellBorders) -> DocxCellBorders {
 mod tests {
     use super::*;
     use docx_rs::BuildXML;
+
+    /// 対照表だけの section の向きを変え、前後の本文とセルの指定を保つ。
+    #[test]
+    fn only_the_comparison_table_section_uses_physical_flow() {
+        let vertical = r#"<w:sectPr><w:textDirection w:val="tbRl" /></w:sectPr>"#;
+        let horizontal = r#"<w:sectPr><w:textDirection w:val="lrTb" /></w:sectPr>"#;
+        let cell = r#"<w:tcPr><w:textDirection w:val="tbRlV" /></w:tcPr>"#;
+        let source = format!("{vertical}{horizontal}{cell}{vertical}{vertical}");
+        let mut output = source.into_bytes();
+        apply_section_directions(&mut output, &BTreeSet::from([1]));
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            format!("{vertical}{horizontal}{cell}{horizontal}{vertical}"),
+        );
+    }
 
     /// 回した座標の 2 欄を、縦書きの上段・下段として物理用紙の中に置く。
     #[test]

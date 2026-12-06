@@ -2050,7 +2050,9 @@ fn build_structured_docx_with_image_payloads(
 
     let mut header_media = Vec::new();
     let image_rows = source_image_rows::Source::new(parsed);
+    let mut physical_table_pages = BTreeSet::new();
     for (page_index, page) in pages.iter().enumerate() {
+        let physical_table = std::cell::Cell::new(false);
         if page_index > 0 && !has_mixed_page_sizes {
             docx = docx.add_paragraph(
                 page_end::empty_page(None).add_run(Run::new().add_break(BreakType::Page)),
@@ -2091,6 +2093,7 @@ fn build_structured_docx_with_image_payloads(
                     StructuredPageSectionRefs {
                         header_pictures: true,
                         physical_page_margin: Some(&layout.page_margin),
+                        physical_table: Some(&physical_table),
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ..Default::default()
                     },
@@ -2128,6 +2131,7 @@ fn build_structured_docx_with_image_payloads(
                         column_before_trailing: column_section_before_trailing.as_ref(),
                         page_end: None,
                         physical_page_margin: Some(&base_section_property.page_margin),
+                        physical_table: Some(&physical_table),
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
@@ -2149,6 +2153,9 @@ fn build_structured_docx_with_image_payloads(
                 )?
             };
         }
+        if physical_table.get() {
+            physical_table_pages.insert(page.page);
+        }
     }
     if positioned_tables.is_empty()
         && let Some(table) = ocr_table
@@ -2166,7 +2173,10 @@ fn build_structured_docx_with_image_payloads(
             .map(|layout| layout.frame)
             .collect(),
     )
-    .with_vertical_tiers(vertical_section_tiers(parsed, &pages))
+    .with_vertical_tiers(
+        vertical_section_tiers(parsed, &pages),
+        physical_table_sections(parsed, &pages, &physical_table_pages),
+    )
     .with_punctuation_compression(vertical_punctuation::source_compresses(parsed))
     .with_header_media(header_media))
 }
@@ -4467,6 +4477,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             .as_ref()
                             .is_some_and(|tiers| tiers.len() == 1)
                         && let Some(margin) = section_refs.physical_page_margin
+                        && let Some(placed) = section_refs.physical_table
                         && table_bounds.x1 - table_bounds.x0 > vertical.height
                         && vertical_table_pairs::has_source_ends(
                             page_rules.rules(page.page),
@@ -4481,6 +4492,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         )
                     {
                         output = physical;
+                        placed.set(true);
                     }
                     for attachment in section_refs.raster_text {
                         attachment.add_to_table(&table, &mut output, parsed, image_payloads)?;
@@ -4607,7 +4619,9 @@ fn build_docx_with_page_sections(
         &page_rules,
     );
     let image_rows = source_image_rows::Source::new(parsed);
+    let mut physical_table_pages = BTreeSet::new();
     for (page_index, page) in pages.iter().enumerate() {
+        let physical_table = std::cell::Cell::new(false);
         let chrome = page_chrome.page(page.page);
         // 各ページの見出しを登録し、その参照を同ページ内の全段組区間へ渡す。
         let clear_header =
@@ -4663,6 +4677,7 @@ fn build_docx_with_page_sections(
                 column_before_trailing: sections.column_before_trailing.as_ref(),
                 page_end: (!is_last_page).then_some(&sections.final_section),
                 physical_page_margin: Some(&sections.final_section.page_margin),
+                physical_table: Some(&physical_table),
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
@@ -4676,6 +4691,9 @@ fn build_docx_with_page_sections(
             &image_rows,
             &page_rules,
         )?;
+        if physical_table.get() {
+            physical_table_pages.insert(page.page);
+        }
     }
     Ok(PreparedDocx::new(
         docx,
@@ -4685,7 +4703,10 @@ fn build_docx_with_page_sections(
             .map(|layout| layout.frame.clone())
             .collect(),
     )
-    .with_vertical_tiers(vertical_section_tiers(parsed, pages))
+    .with_vertical_tiers(
+        vertical_section_tiers(parsed, pages),
+        physical_table_sections(parsed, pages, &physical_table_pages),
+    )
     .with_punctuation_compression(vertical_punctuation::source_compresses(parsed)))
 }
 
@@ -4964,6 +4985,27 @@ fn vertical_section_tiers(
         .iter()
         .filter_map(|page| vertical_page(parsed, page.page))
         .map(|page| vertical_pages::tiers(parsed, page))
+        .collect()
+}
+
+/// 物理用紙の向きで表を置いた縦書き section を、本文 XML に現れる順で求める。
+fn physical_table_sections(
+    parsed: &ParsedDocument,
+    pages: &[StructuredTextPage],
+    physical_table_pages: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    if physical_table_pages.is_empty() {
+        return BTreeSet::new();
+    }
+    pages
+        .iter()
+        .filter_map(|page| vertical_page(parsed, page.page))
+        .enumerate()
+        .filter_map(|(index, page)| {
+            physical_table_pages
+                .contains(&page.page_number)
+                .then_some(index)
+        })
         .collect()
 }
 
@@ -6804,6 +6846,8 @@ struct StructuredPageSectionRefs<'a> {
     page_end: Option<&'a SectionProperty>,
     /// 回転前の用紙の原点に表を置くときに使う物理余白。
     physical_page_margin: Option<&'a PageMargin>,
+    /// この section に物理用紙の向きで表を出力したことを記録する。
+    physical_table: Option<&'a std::cell::Cell<bool>>,
     /// 段の区切り線で分けたページの 1 つの段だけを、その段の左端を原点に組む（段ごとの
     /// セルの中身を組むとき）。
     band: Option<BandRange>,
