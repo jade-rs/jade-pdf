@@ -40,6 +40,7 @@ pub(super) fn restore(
     page_width: f32,
     left_margin: f32,
     model: Option<&DocxTableModel>,
+    native: &[Option<native_table_text::Cell>],
 ) -> Option<Table> {
     if bounds.x1 - bounds.x0 <= page_width
         || bounds.y0 < left_margin
@@ -67,7 +68,13 @@ pub(super) fn restore(
     {
         return None;
     }
-    let width = pdf_points_to_twips(bounds.y1 - bounds.y0).filter(|width| *width > 0)?;
+    let width = native
+        .iter()
+        .flatten()
+        .filter_map(native_table_text::continued_cell_min_width)
+        .fold(bounds.y1 - bounds.y0, f32::max)
+        .min(page_width - bounds.y0);
+    let width = pdf_points_to_twips(width).filter(|width| *width > 0)?;
     let indent = pdf_points_to_indent_twips(bounds.y0 - left_margin)?;
     // 回した座標の左は原本の上。列の順を保ち、列幅を物理行高にする。
     let rows = row
@@ -149,11 +156,11 @@ mod tests {
             x1: 780.5,
             y1: 546.0,
         };
-        let table = restore(&source, bounds, 595.0, 0.0, None).expect("縦書きの対照表");
+        let table = restore(&source, bounds, 595.0, 0.0, None, &[]).expect("縦書きの対照表");
         assert_eq!(table.grid, vec![10010]);
         let xml = String::from_utf8(table.build()).expect("表の XML");
         assert_eq!(xml.matches("w:val=\"tbRlV\"").count(), 2);
         assert!(xml.find("改正後").unwrap() < xml.find("改正前").unwrap());
-        assert!(restore(&source, bounds, 842.0, 0.0, None).is_none());
+        assert!(restore(&source, bounds, 842.0, 0.0, None, &[]).is_none());
     }
 }

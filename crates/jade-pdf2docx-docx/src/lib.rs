@@ -4497,6 +4497,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             vertical.height,
                             margin.left as f32 / 20.0,
                             table.docx_table.as_ref(),
+                            table.native_cells.first().map_or(&[], Vec::as_slice),
                         )
                     {
                         output = physical;
