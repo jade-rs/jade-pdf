@@ -1,13 +1,16 @@
 //! 縦書きの末尾で、並んだ表とその上下の本文に原本と同じ送り幅を割り当てる。
 use super::*;
 
+#[path = "vertical_ruled_columns.rs"]
+mod ruled_columns;
+
 /// 原本の同じ送り範囲に入る末尾の表・本文を一行にまとめた結果。
 pub(super) struct Plan {
     /// この表にまとめる最初のブロックの位置。以降の末尾までをすべて含む。
     pub(super) first: usize,
     /// 直前の表とこの領域の間の空き（twips）。
     pub(super) before: u32,
-    /// 各領域を原本の位置に並べた罫線なしの表。
+    /// 各領域を原本の位置に並べた表。
     pub(super) table: Table,
 }
 
@@ -21,33 +24,37 @@ pub(super) fn plan(
     if page.rotation != vertical_pages::MARK + 360 {
         return None;
     }
-    blocks.windows(3).enumerate().find_map(|(index, group)| {
-        let [
-            StructuredBlock::Table {
-                table: previous, ..
-            },
-            StructuredBlock::Table { table: first, .. },
-            StructuredBlock::Table { table: second, .. },
-        ] = group
-        else {
-            return None;
-        };
-        let pair = vertical_table_pairs::source_pair(first, second, page, page_rules, origin)?;
-        assemble(
-            previous,
-            [first, second],
-            pair,
-            &blocks[index + 3..],
-            origin,
-            page,
-            page_rules,
-        )
-        .map(|(table, before)| Plan {
-            first: index + 1,
-            before,
-            table,
+    blocks
+        .windows(3)
+        .enumerate()
+        .find_map(|(index, group)| {
+            let [
+                StructuredBlock::Table {
+                    table: previous, ..
+                },
+                StructuredBlock::Table { table: first, .. },
+                StructuredBlock::Table { table: second, .. },
+            ] = group
+            else {
+                return None;
+            };
+            let pair = vertical_table_pairs::source_pair(first, second, page, page_rules, origin)?;
+            assemble(
+                previous,
+                [first, second],
+                pair,
+                &blocks[index + 3..],
+                origin,
+                page,
+                page_rules,
+            )
+            .map(|(table, before)| Plan {
+                first: index + 1,
+                before,
+                table,
+            })
         })
-    })
+        .or_else(|| ruled_columns::plan(blocks, page, page_rules, origin))
 }
 
 /// 直前の全幅表とそろう範囲で、上・中・下の領域を原本位置へ並べる。
