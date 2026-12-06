@@ -19,6 +19,8 @@ pub(crate) const TERMINATOR: char = '\u{FFFB}';
 
 /// 親文字に対するルビの大きさの上限の比。
 const MAX_SIZE_RATIO: f32 = 0.7;
+/// 親文字のサイズ指定が無い旧注記に使う半ポイントの既定値（10.5pt）。
+const DEFAULT_BASE_HALF_POINTS: usize = 21;
 
 /// ルビの字（仮名・長音記号）だけの文字列か。
 fn is_ruby_text(text: &str) -> bool {
@@ -350,6 +352,31 @@ fn split_annotations(text: &str) -> Option<Vec<(String, Option<String>)>> {
     Some(parts)
 }
 
+/// 親文字の半ポイント指定から、旧注記を変換するときの読みの大きさを決める。
+fn guide_size_half_points(base: usize) -> usize {
+    (base / 2).max(2)
+}
+
+/// 原本の段落前余白に読み一行分の空きがあるなら、Wordが読みのために広げる行へその余白を移す。
+pub(super) fn reuse_source_space_before(before: u32, runs: &[StructuredTextRun]) -> u32 {
+    if before == 0 {
+        return before;
+    }
+    let guide_height = runs
+        .iter()
+        .filter(|run| run.text.contains(ANCHOR) && split_annotations(&run.text).is_some())
+        .filter_map(|run| {
+            let base = pdf_font_size_to_half_points(run.style.font_size)
+                .unwrap_or(DEFAULT_BASE_HALF_POINTS);
+            u32::try_from(guide_size_half_points(base))
+                .ok()?
+                .checked_mul(10)
+        })
+        .max()
+        .unwrap_or(0);
+    before.checked_sub(guide_height).unwrap_or(before)
+}
+
 /// document.xml の注記の記号を `w:ruby` に書き換える。
 pub(crate) fn apply_to_document_xml(document: &mut Vec<u8>) {
     let Ok(xml) = std::str::from_utf8(document) else {
@@ -488,8 +515,8 @@ fn rewrite_run(run: &str) -> String {
             let value = &properties[start + "<w:sz w:val=\"".len()..];
             value[..value.find('"')?].parse::<usize>().ok()
         })
-        .unwrap_or(21);
-    let ruby_half_points = (base_half_points / 2).max(2);
+        .unwrap_or(DEFAULT_BASE_HALF_POINTS);
+    let ruby_half_points = guide_size_half_points(base_half_points);
     let ruby_properties = if properties.contains("<w:sz ") {
         properties
             .replace(

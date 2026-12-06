@@ -1026,7 +1026,11 @@ fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
 }
 
 /// セル既定の余白と中央寄せを重ねず、原本の各表示行を編集可能な段落にする。
-pub(super) fn table_cell(cell: &Cell, row_anchor: Option<&Cell>) -> Option<TableCell> {
+pub(super) fn table_cell(
+    cell: &Cell,
+    row_anchor: Option<&Cell>,
+    placement: TablePlacement,
+) -> Option<TableCell> {
     if cell.lines.is_empty()
         || (cell.lines.len() < 2
             && cell.logical_row_right_anchor.is_none()
@@ -1036,14 +1040,16 @@ pub(super) fn table_cell(cell: &Cell, row_anchor: Option<&Cell>) -> Option<Table
         return None;
     }
     let spacings = line_spacings(cell)?;
-    positioned_cell(cell, spacings)
-        .or_else(|| tight_cell_spacings(cell).and_then(|spacings| positioned_cell(cell, spacings)))
+    positioned_cell(cell, spacings, placement).or_else(|| {
+        tight_cell_spacings(cell).and_then(|spacings| positioned_cell(cell, spacings, placement))
+    })
 }
 
 /// 確認済み行間を使って、セル内の各表示行を編集可能な段落にする。
 fn positioned_cell(
     cell: &Cell,
-    spacings: impl Iterator<Item = Option<LineSpacing>>,
+    spacings: impl Iterator<Item = Option<(u32, i32)>>,
+    placement: TablePlacement,
 ) -> Option<TableCell> {
     let mut out = TableCell::new().vertical_align(VAlignType::Top);
     out.property = out
@@ -1059,7 +1065,11 @@ fn positioned_cell(
             native_numeric_alignment::right_anchors(&cell.lines, cell.left, cell.right)
         });
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
-        let spacing = spacing?;
+        let (mut before, height) = spacing?;
+        if index > 0 && matches!(placement, TablePlacement::Inline) {
+            before = ruby::reuse_source_space_before(before, &line.runs);
+        }
+        let spacing = native_line_pitch::spacing_twips(height, before, 0)?;
         let distributed = cell
             .source_tabs
             .is_none()
@@ -1190,7 +1200,7 @@ pub(super) fn background(cell: &Cell) -> Option<[u8; 3]> {
 }
 
 /// 容量検査と累積丸めを、段落IDを生成しない遅延iteratorとして実際のbuilderと共有する。
-fn line_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<LineSpacing>> + '_> {
+fn line_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<(u32, i32)>> + '_> {
     let capacity = u64::try_from(pdf_points_to_twips(cell.top - cell.bottom)?).ok()?;
     Some(line_spacings_with_capacity(cell, capacity))
 }
@@ -1207,13 +1217,10 @@ pub(super) fn fits_height_twips(cell: &Cell, height: f32) -> bool {
 fn line_spacings_with_capacity(
     cell: &Cell,
     capacity: u64,
-) -> impl Iterator<Item = Option<LineSpacing>> + '_ {
+) -> impl Iterator<Item = Option<(u32, i32)>> + '_ {
     line_boxes(cell).map(move |line| {
         let (before, height, used) = line?;
-        if used > capacity {
-            return None;
-        }
-        native_line_pitch::spacing_twips(height, before, 0)
+        (used <= capacity).then_some((before, height))
     })
 }
 
@@ -1231,7 +1238,7 @@ fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_
 }
 
 /// 原本行がセル内にあり、行高の積み重ねが1pt以内であふれる場合だけ先頭余白を詰める。
-fn tight_cell_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<LineSpacing>> + '_> {
+fn tight_cell_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<(u32, i32)>> + '_> {
     if cell.lines.len() < 2
         || !cell.lines.iter().all(|line| {
             line.top_y <= cell.top
@@ -1253,7 +1260,7 @@ fn tight_cell_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<LineSp
     Some(line_boxes(cell).enumerate().map(move |(index, line)| {
         let (before, height, _) = line?;
         let correction = if index == 0 { excess } else { 0 };
-        native_line_pitch::spacing_twips(height, before - correction, 0)
+        Some((before - correction, height))
     }))
 }
 
@@ -1282,7 +1289,8 @@ pub(super) fn single_line_vertical_spacing(
     let border_twips = ((top + bottom) as u64 * 5).div_ceil(4);
     let capacity = u64::try_from(pdf_points_to_twips(capacity)?).ok()?;
     let inner = capacity.checked_sub(border_twips)?;
-    line_spacings_with_capacity(cell, inner).next().flatten()
+    let (before, height) = line_spacings_with_capacity(cell, inner).next().flatten()?;
+    native_line_pitch::spacing_twips(height, before, 0)
 }
 
 /// style対応を確認済みの一行だけ、既存段落を作り直さず水平原点の相対量を返す。
@@ -1384,6 +1392,7 @@ fn is_grid_border(graphic: &ParsedGraphicElement, xs: &[i32], ys: &[i32]) -> boo
 #[cfg(test)]
 mod cell_line_alignment_tests {
     use super::*;
+    use std::io::{Cursor, Read};
 
     fn line(text: &str, left_x: f32, right_x: f32) -> StructuredTextLine {
         StructuredTextLine {
@@ -1399,6 +1408,63 @@ mod cell_line_alignment_tests {
             algorithm_marker_baseline: None,
             split_from_row: false,
             text: text.to_string(),
+        }
+    }
+
+    /// 原本に読み一行分の空きがあるときだけ、ルビが占める高さを段落前余白から引く。
+    #[test]
+    fn positioned_ruby_reuses_the_space_above_its_source_line() {
+        let annotated = format!(
+            "{}東京{}とうきょう{}",
+            ruby::ANCHOR,
+            ruby::SEPARATOR,
+            ruby::TERMINATOR
+        );
+        let at = |text, top_y| {
+            let mut line = line(text, 15.0, 50.0);
+            line.top_y = top_y;
+            line.runs[0].style.font_size = 8.0;
+            line
+        };
+        let cell = Cell {
+            background: None,
+            left: 10.0,
+            right: 100.0,
+            top: 108.0,
+            bottom: 52.0,
+            lines: vec![
+                at("表の本文", 108.0),
+                at(&annotated, 95.0),
+                at(&annotated, 85.0),
+                at("次の本文", 72.0),
+            ],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+        };
+        for (placement, ruby_before) in [
+            (TablePlacement::Inline, 20),
+            (TablePlacement::Nested, 100),
+            (TablePlacement::Floating, 100),
+        ] {
+            let native = table_cell(&cell, None, placement).unwrap();
+            let table = Table::new(vec![TableRow::new(vec![native])]);
+            let bytes = pack_docx_to_bytes(Docx::new().add_table(table), &[]).unwrap();
+            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+            let mut xml = String::new();
+            zip.by_name("word/document.xml")
+                .unwrap()
+                .read_to_string(&mut xml)
+                .unwrap();
+            for (before, rule) in [(ruby_before, "atLeast"), (40, "atLeast"), (100, "exact")] {
+                let spacing = format!(
+                    r#"<w:spacing w:before="{before}" w:after="0" w:line="160" w:lineRule="{rule}""#
+                );
+                assert!(xml.contains(&spacing), "missing {spacing}: {xml}");
+            }
+            assert_eq!(xml.matches("<w:ruby>").count(), 2);
         }
     }
 

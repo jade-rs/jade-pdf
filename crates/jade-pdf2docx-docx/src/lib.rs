@@ -3938,7 +3938,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 let before = terminal_gap
                     .filter(|(index, _)| *index == block_index)
                     .map(|(_, before)| before)
-                    .or_else(|| pdf_vertical_blank_gap_twips(previous_line.as_ref(), &line))
+                    .or_else(|| {
+                        let before = pdf_vertical_blank_gap_twips(previous_line.as_ref(), &line)?;
+                        // 段を表のセルに入れる横書きでは、同じ段の原本行間にルビを収める。
+                        Some(if vertical.is_none() && !full_width_range {
+                            ruby::reuse_source_space_before(before, &line.runs)
+                        } else {
+                            before
+                        })
+                    })
                     .or_else(|| {
                         previous_nonparagraph_bottom_y.and_then(|bottom_y| {
                             pdf_vertical_blank_gap_between_y(bottom_y, line.top_y)
@@ -7581,8 +7589,8 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .margin_bottom(0, WidthType::Dxa);
                     }
                     let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
-                    if let Some(native) =
-                        native_cell.and_then(|cell| native_table_text::table_cell(cell, anchor))
+                    if let Some(native) = native_cell
+                        .and_then(|cell| native_table_text::table_cell(cell, anchor, positioned?.1))
                     {
                         table_cell = native;
                     }
