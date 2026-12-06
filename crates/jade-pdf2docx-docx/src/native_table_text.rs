@@ -1131,12 +1131,14 @@ fn record_source_accounting_width(run: &mut StructuredTextRun, raw: &ParsedTextE
     let text = run.text.as_bytes();
     if run.text == raw.text
         && !text.is_empty()
-        && (text.iter().all(u8::is_ascii_digit) || text.iter().all(|b| matches!(b, b',' | b'.')))
-        && run
-            .style
-            .font_name
-            .as_deref()
-            .is_some_and(|name| docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN")
+        // 数字だけ・区切りだけ・数字と区切りの金額のどれでも、原本の幅を記録する。
+        && text.iter().all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.'))
+        && run.style.font_name.as_deref().is_some_and(|name| {
+            matches!(
+                docx_font_name_from_pdf_font_name(name).as_str(),
+                "Hiragino Mincho ProN" | "Noto Sans CJK JP"
+            )
+        })
     {
         let width = raw.bounds.x1 - raw.bounds.x0;
         if width.is_finite() && width > 0. {
@@ -1409,11 +1411,27 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
         .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0));
     let mincho =
         measured.is_some() && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
+    // 数字と区切りが一つのrunになった明朝の金額は、数字を半em・区切りを四分emとして合計する。
+    let mixed_amount = !digits
+        && !separators
+        && run.text.bytes().any(|byte| byte.is_ascii_digit())
+        && run
+            .text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'.'));
     let advance = match family {
         "MFMingRailwayNum" if digits => 0.5,
         "MFRoman" if separators => 0.25,
         _ if mincho && digits => 0.5,
         _ if mincho && separators => 0.25,
+        _ if mincho && mixed_amount => {
+            let ems = run
+                .text
+                .bytes()
+                .map(|byte| if byte.is_ascii_digit() { 0.5 } else { 0.25 })
+                .sum::<f32>();
+            ems / run.text.len() as f32
+        }
         _ => return None,
     };
     if run.text.is_empty()
@@ -1558,6 +1576,25 @@ mod fallback_width_tests {
         assert!(xml.contains("<w:w w:val=\"83\""));
         assert!(!xml.contains("<w:w w:val=\"92\""));
         assert!(xml.contains("<w:spacing w:val=\"7\""));
+    }
+
+    /// 数字と区切りが一つのrunになった明朝の金額（官報 1038 の「19,253,329,067,616」）も、
+    /// 原本の幅が数字半em・区切り四分emの合計と一致すれば Times で出す。
+    #[test]
+    fn mixed_mincho_amount_with_measured_width_uses_times() {
+        let run = |width: f32| StructuredTextRun {
+            text: "19,253,329".into(),
+            style: StructuredTextStyle {
+                font_name: Some("DFHSMinchoRPro6N-W3-Identity-H".into()),
+                font_size: 8.0,
+                source_accounting_width: Some(width),
+                ..StructuredTextStyle::default()
+            },
+        };
+        // 8 字 × 4pt + 2 字 × 2pt = 36pt。
+        let xml = |width| String::from_utf8(cell_run(&run(width)).build()).unwrap();
+        assert!(xml(36.0).contains(r#"w:ascii="Times New Roman""#));
+        assert!(!xml(40.0).contains("Times New Roman"));
     }
 
     /// 明朝の原本で半em送りの数字と四分em送りの区切りは、ヒラギノ明朝（数字が半emより広い）
