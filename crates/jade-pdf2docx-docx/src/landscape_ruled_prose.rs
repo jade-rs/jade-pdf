@@ -17,15 +17,7 @@ pub(super) fn background_and_divider(
     page_number: usize,
 ) -> Option<(usize, f32)> {
     let page = quarter_turn_page(parsed, page_number)?;
-    let mut images = parsed
-        .image_elements
-        .iter()
-        .enumerate()
-        .filter(|(_, image)| image.page == page_number);
-    let (index, image) = images.next()?;
-    if images.next().is_some() || !image_anchor::matches_rotated_background(image, page) {
-        return None;
-    }
+    let index = landscape_positioned_page::single_background(parsed, page)?;
     let (width, height) = parsed_page_display_size_points(page);
     parsed
         .graphics
