@@ -796,3 +796,51 @@ fn closed_notice_rows_can_have_different_column_counts() {
         }
     }
 }
+
+/// 表を引用する短い続きは、元の高さの隣接セルに置く。
+#[test]
+fn quoted_landscape_table_text_can_share_the_table_height() {
+    let table = positioned_table(0);
+    let bounds = table.bounds;
+    let label = |text: &str, left_x: f32| StructuredBlock::Paragraph {
+        top_y: bounds.y1 - 15.,
+        flow_index: 0,
+        line: StructuredTextLine {
+            top_y: bounds.y1 - 15.,
+            left_x,
+            right_x: left_x + 32.,
+            alignment: ParagraphAlignment::Left,
+            text: text.into(),
+            runs: vec![StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_size: 8.,
+                    ..Default::default()
+                },
+            }],
+            split_from_row: false,
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+        },
+        tabs: None,
+    };
+    let mut blocks = vec![
+        StructuredBlock::Table {
+            order_index: 0,
+            top_y: bounds.y1,
+            table,
+            band_rank: (false, 0),
+        },
+        label("」に改める。", bounds.x1),
+    ];
+    let plans = landscape_table_quotes::plans(&blocks, 40., 410.);
+    let plan = &plans[&0];
+    assert_eq!(plan.last, 1);
+    let docx_rs::TableChild::TableRow(row) = &plan.table.rows[0];
+    assert_eq!(row.cells.len(), 2);
+
+    blocks[1] = label("別個の本文", bounds.x1);
+    assert!(landscape_table_quotes::plans(&blocks, 40., 410.).is_empty());
+    blocks[1] = label("」に改める。", bounds.x1 + 12.);
+    assert!(landscape_table_quotes::plans(&blocks, 40., 410.).is_empty());
+}
