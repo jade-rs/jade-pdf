@@ -32,6 +32,8 @@ pub(super) struct PreparedDocx {
     /// 途中の section の header に置いた図の関係 ID と中身（docx-rs は最終 section の header の
     /// 図だけを部品に登録するので、梱包のときに足す）。
     pub(super) header_media: Vec<(String, Vec<u8>)>,
+    /// 横書きの section の約物の連なりを詰めるか（原本が約物を半角に詰めて組んでいるとき）。
+    pub(super) compress_punctuation: bool,
 }
 
 impl PreparedDocx {
@@ -50,12 +52,19 @@ impl PreparedDocx {
             column_frames,
             vertical_tiers: Vec::new(),
             header_media: Vec::new(),
+            compress_punctuation: false,
         }
     }
 
     /// 縦書きのsectionの段の範囲を添える。
     pub(super) fn with_vertical_tiers(mut self, vertical_tiers: Vec<Vec<(f32, f32)>>) -> Self {
         self.vertical_tiers = vertical_tiers;
+        self
+    }
+
+    /// 横書きの section の約物の連なりを詰めるかを添える。
+    pub(super) fn with_punctuation_compression(mut self, compress: bool) -> Self {
+        self.compress_punctuation = compress;
         self
     }
 

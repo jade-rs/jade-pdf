@@ -16,6 +16,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
         column_frames,
         vertical_tiers,
         header_media,
+        compress_punctuation,
     } = prepared;
     let mut package = crate::section_chrome_package::build(docx)?;
     add_header_media(&mut package, header_media);
@@ -35,6 +36,10 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::source_chart_package::apply(&mut package.document, chart_drawings)?;
     crate::word_page_fit::fit(&mut package)?;
     crate::ruby::apply_to_document_xml(&mut package.document);
+    // ルビを組んだ後に詰める（ルビの小さな字の run が段落の字の大きさに混ざらないように）。
+    if compress_punctuation {
+        crate::vertical_punctuation::compress_horizontal_sections(&mut package.document);
+    }
     preserve_source_script_spacing(&mut package.styles)?;
     Ok(package)
 }

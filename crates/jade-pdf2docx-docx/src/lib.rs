@@ -2122,6 +2122,7 @@ fn build_structured_docx_with_image_payloads(
             .collect(),
     )
     .with_vertical_tiers(vertical_section_tiers(parsed, &pages))
+    .with_punctuation_compression(vertical_punctuation::source_compresses(parsed))
     .with_header_media(header_media))
 }
 
@@ -4223,7 +4224,8 @@ fn build_docx_with_page_sections(
             .map(|layout| layout.frame.clone())
             .collect(),
     )
-    .with_vertical_tiers(vertical_section_tiers(parsed, pages)))
+    .with_vertical_tiers(vertical_section_tiers(parsed, pages))
+    .with_punctuation_compression(vertical_punctuation::source_compresses(parsed)))
 }
 
 /// 1ページ内の段組み区間とページ境界に対応する DOCX section property 群を作る。
