@@ -962,7 +962,7 @@ fn accounting_number_runs(source_runs: &[StructuredTextRun], percent: Option<i32
         .fold(Paragraph::new(), |paragraph, (run, text)| {
             let mut source = run.clone();
             source.text = text.to_string();
-            let mut out = cell_run(&source);
+            let mut out = cell_run_with_font_fallback(&source);
             if amount(text.trim()) {
                 out = out.fonts(run_fonts("Times New Roman"));
             }
@@ -1365,10 +1365,16 @@ fn positioned_cell(
 
 /// 原本セルでも既存の代替字幅を使い、埋め込みfontと確定した字形配置は上書きしない。
 pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
-    let mut run = docx_run_from_structured_run(source);
+    let run = cell_run_with_font_fallback(source);
     if let Some(stretch) = mixed_mincho_amount_stretch(source, run.run_property.bold.as_ref()) {
         return run.stretch(stretch);
     }
+    run
+}
+
+/// 数字と区切り専用の代替字形と既に確認した幅だけを適用する。
+fn cell_run_with_font_fallback(source: &StructuredTextRun) -> Run {
+    let mut run = docx_run_from_structured_run(source);
     if has_times_compatible_accounting_advance(source) {
         return run.fonts(run_fonts("Times New Roman"));
     }
@@ -1740,6 +1746,23 @@ mod fallback_width_tests {
         assert_eq!(spacing, Some(-9));
         record_source_accounting_width(&mut run, raw);
         assert_eq!(noto_accounting_spacing(&run), spacing);
+    }
+
+    /// Timesで出す既存の符号付き金額には、ヒラギノ明朝の幅補正を重ねない。
+    #[test]
+    fn signed_times_amount_does_not_receive_the_mincho_scale() {
+        let amount = StructuredTextRun {
+            text: "19,253,329".into(),
+            style: StructuredTextStyle {
+                font_name: Some("DFHSMinchoRPro6N-W3".into()),
+                font_size: 8.,
+                source_accounting_width: Some(36.),
+                ..Default::default()
+            },
+        };
+        let xml = String::from_utf8(accounting_number_runs(&[amount], None).build()).unwrap();
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        assert!(!xml.contains("<w:w w:val="), "{xml}");
     }
 
     /// 明朝の原本で半em送りの数字と四分em送りの区切りは、ヒラギノ明朝（数字が半emより広い）
