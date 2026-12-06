@@ -416,6 +416,44 @@ fn is_japanese(ch: char) -> bool {
     matches!(ch as u32, 0x3000..=0x30FF | 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xFF00..=0xFFEF)
 }
 
+/// 字の大きさを持たない run の書式に、Word が読む要素順でルビのサイズを入れる。
+fn insert_ruby_size(properties: &str, half_points: usize) -> String {
+    /// `w:rPr` の中で `w:sz` の後に来る要素。
+    const SIZE_FOLLOWERS: &[&str] = &[
+        "w:szCs",
+        "w:highlight",
+        "w:u",
+        "w:effect",
+        "w:bdr",
+        "w:shd",
+        "w:fitText",
+        "w:vertAlign",
+        "w:rtl",
+        "w:cs",
+        "w:em",
+        "w:lang",
+        "w:eastAsianLayout",
+        "w:specVanish",
+        "w:oMath",
+        "w:rPrChange",
+    ];
+    let end = properties.len() - "</w:rPr>".len();
+    let at = properties[..end]
+        .match_indices('<')
+        .find_map(|(at, _)| {
+            let name = properties[at + 1..]
+                .split(|ch: char| ch.is_ascii_whitespace() || matches!(ch, '/' | '>'))
+                .next()?;
+            (SIZE_FOLLOWERS.contains(&name) || name.starts_with("w14:")).then_some(at)
+        })
+        .unwrap_or(end);
+    format!(
+        "{}<w:sz w:val=\"{half_points}\" />{}",
+        &properties[..at],
+        &properties[at..]
+    )
+}
+
 /// 注記を含む 1 つの run を、通常の run とルビの run に書き換える。
 fn rewrite_run(run: &str) -> String {
     if !run.contains(ANCHOR) || run.matches("<w:t").count() != 1 {
@@ -465,10 +503,7 @@ fn rewrite_run(run: &str) -> String {
     } else if properties.is_empty() {
         format!("<w:rPr><w:sz w:val=\"{ruby_half_points}\" /></w:rPr>")
     } else {
-        properties.replace(
-            "</w:rPr>",
-            &format!("<w:sz w:val=\"{ruby_half_points}\" /></w:rPr>"),
-        )
+        insert_ruby_size(properties, ruby_half_points)
     };
     // ルビの付いた親文字と隣の和文の間の空白（ルビの幅で空いた字間）は除く。
     let mut parts = parts;
@@ -532,6 +567,19 @@ mod tests {
             "{xml}"
         );
         assert!(!xml.contains(ANCHOR));
+    }
+
+    /// サイズ指定が無い下線付きの run から作るルビでも、字の大きさは下線より前に置く。
+    #[test]
+    fn ruby_default_size_precedes_underline() {
+        let props = r#"<w:rPr><w:color w:val="000000" /><w:u w:val="single" /></w:rPr>"#;
+        let source =
+            format!("<w:r>{props}<w:t>{ANCHOR}東京{SEPARATOR}とうきょう{TERMINATOR}</w:t></w:r>");
+        let xml = rewrite_run(&source);
+        assert!(xml.contains(
+            r#"<w:rt><w:r><w:rPr><w:color w:val="000000" /><w:sz w:val="10" /><w:u w:val="single" /></w:rPr>"#
+        ), "{xml}");
+        assert!(xml.contains(&format!("<w:rubyBase><w:r>{props}")));
     }
 
     /// テスト用の文字片。
