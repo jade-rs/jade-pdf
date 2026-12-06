@@ -2081,8 +2081,8 @@ fn byte_conversion_preserves_pdf_alignment_and_table_width_in_docx_properties() 
         "the 148.565pt source centre must survive the 20pt section margin without narrowing the 260pt writable region, with at most half a twip of centre error: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(r#"<w:ind w:left="0" w:right="656""#),
-        "32.78pt PDF right margin must round to a 656twip right paragraph indent: {doc_xml}"
+        doc_xml.contains(r#"<w:ind w:left="0" w:right="556""#),
+        "32.78pt PDF right margin, less half of the 10pt glyph as slack against wrapping, must round to a 556twip right paragraph indent: {doc_xml}"
     );
     assert!(
         doc_xml.contains(r#"<w:spacing w:before="200" w:after="600""#),

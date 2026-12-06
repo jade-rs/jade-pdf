@@ -72,6 +72,8 @@ mod notice_frames;
 mod partially_ruled_amount_table;
 mod positioned_type1;
 mod record_tables;
+#[cfg(test)]
+mod right_aligned_slack_tests;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
@@ -5490,7 +5492,11 @@ fn position_structured_paragraph(
         }
         ParagraphAlignment::Right => {
             let paragraph = paragraph.align(AlignmentType::Right);
-            if let Some(right_margin) = page_width.map(|width| (width - line.right_x).max(0.0))
+            // 右の余白は字の外接の右端まで測るので、行の長さは字面の長さちょうどになる。字の
+            // 送りの丸めで最後の字が次の行へ折り返さないよう、字の半分の余裕を残す。
+            let slack = 0.5 * structured_line_max_font_size(line);
+            if let Some(right_margin) =
+                page_width.map(|width| (width - line.right_x - slack).max(0.0))
                 && let Some(indent) = pdf_points_to_indent_twips(right_margin)
                 && indent > 0
             {
