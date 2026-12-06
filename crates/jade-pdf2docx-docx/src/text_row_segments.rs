@@ -38,7 +38,10 @@ pub(super) fn cuts(
             && body.chars().all(|c| {
                 c.is_ascii_digit()
                     || ('０'..='９').contains(&c)
-                    || matches!(c, ',' | '，' | '.' | '．' | '△' | '▲')
+                    || matches!(
+                        c,
+                        ',' | '，' | '.' | '．' | '△' | '▲' | '（' | '）' | '(' | ')'
+                    )
             })
     };
     let table_row = row
@@ -46,6 +49,23 @@ pub(super) fn cuts(
         .filter(|text| filler(text) || number(text))
         .count()
         >= MIN_TABLE_ROW_VALUES;
+    let single = |text: &ParsedTextElement| {
+        let body = text.text.trim();
+        !body.is_empty() && body.chars().nth(1).is_none()
+    };
+    // 「資　金　調　達」のような均等割付は、実際に同じ3文字の組に含まれる間隔だけをつなぐ。
+    let evenly_spaced = |pieces: &[&ParsedTextElement]| {
+        let [first, middle, last] = pieces else {
+            return false;
+        };
+        let first_gap = middle.bounds.x0 - first.bounds.x1;
+        let second_gap = last.bounds.x0 - middle.bounds.x1;
+        first_gap > 0.0
+            && (first_gap - second_gap).abs() <= 0.1 * first_gap.max(second_gap)
+            && pieces
+                .iter()
+                .all(|text| single(text) && !filler(text) && !number(text))
+    };
     let mut cuts = Vec::new();
     for (index, text) in row.iter().enumerate().skip(1) {
         let keep_wide_gap = || {
@@ -60,7 +80,16 @@ pub(super) fn cuts(
                             && tail.bounds.x0 - hyphen.bounds.x1 <= avg_height * 0.5
                     })
             };
-            !filler(text) && (!table_row || !number(text) || compact_identifier())
+            let shares_spaced_label = || {
+                index
+                    .checked_sub(2)
+                    .and_then(|left| row.get(left..=index))
+                    .is_some_and(evenly_spaced)
+                    || row.get(index - 1..=index + 1).is_some_and(evenly_spaced)
+            };
+            !filler(text)
+                && (!table_row || !(number(text) || single(text)) || compact_identifier())
+                && !shares_spaced_label()
         };
         if (text.bounds.x0 - right > avg_height * 8.0 && keep_wide_gap())
             || gutter.is_some_and(|g| {
@@ -220,6 +249,41 @@ mod tests {
         }
         let refs = row.iter().collect::<Vec<_>>();
         assert_eq!(cuts(&refs, None), vec![309.0]);
+    }
+
+    /// 等間隔のラベルが左右に並ぶとき、ラベル内の空白だけをつなぐ。
+    #[test]
+    fn separate_spaced_labels_keep_the_cut_between_them() {
+        let mut row = [61., 161., 261., 411., 511., 611.].map(|x| text(x, x + 8., 700.));
+        for (piece, value) in row.iter_mut().zip(["資", "金", "額", "内", "訳", "欄"]) {
+            piece.text = value.into();
+        }
+        assert_eq!(cuts(&row.iter().collect::<Vec<_>>(), None), vec![340.0]);
+    }
+
+    /// 均等に割り付けた見出しの字（3 字以上同じ間隔）と、統計表の行の 1 字の欄・括弧付きの数値は、
+    /// 離れていても同じ行に残す（官報 0362）。2 字だけ離れた字は従来どおり分ける。
+    #[test]
+    fn spaced_labels_and_table_row_cells_stay_in_their_row() {
+        let mut label = [0., 100., 200., 300.]
+            .into_iter()
+            .map(|x| text(61. + x, 69. + x, 700.))
+            .collect::<Vec<_>>();
+        for (piece, body) in label.iter_mut().zip(["資", "金", "調", "達"]) {
+            piece.text = body.into();
+        }
+        assert!(cuts(&label.iter().collect::<Vec<_>>(), None).is_empty());
+        let pair = &label[..2];
+        assert_eq!(cuts(&pair.iter().collect::<Vec<_>>(), None), vec![115.0]);
+        let mut total = vec![text(61., 69., 700.), text(161., 169., 700.)];
+        total[0].text = "合".into();
+        total[1].text = "計".into();
+        for (index, x) in [260., 360., 460.].into_iter().enumerate() {
+            let mut value = text(x, x + 30., 700.);
+            value.text = ["41,557", "（911,391）", "△217,552"][index].into();
+            total.push(value);
+        }
+        assert!(cuts(&total.iter().collect::<Vec<_>>(), None).is_empty());
     }
 
     /// 本文の外にある全幅数値行は狭い段間で割らず、本文内と従来の広い間隔は分割する。
