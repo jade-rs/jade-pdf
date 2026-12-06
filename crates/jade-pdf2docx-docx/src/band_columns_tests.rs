@@ -135,6 +135,53 @@ fn tables_on_both_sides_of_a_band_rule_sit_side_by_side() {
     assert!(left < right);
 }
 
+/// 表の横から末尾に送った寸法ラベルを基準にして、本文へ表の高さを重ねて足さない。
+#[test]
+fn labels_beside_a_table_do_not_repeat_the_table_height_before_body_text() {
+    let (mut parsed, tables) = banded_source(false);
+    for (text, x, top) in [
+        ("SIDE LABEL A", 251., 550.),
+        ("SIDE LABEL B", 251., 520.),
+        ("FORM INSTRUCTIONS", 52., 475.),
+    ] {
+        parsed.text_elements.push(ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                x1: x + 35.,
+                y0: top - 8.,
+                y1: top,
+            },
+            font_size: 8.,
+            font_name: Some("Helvetica".into()),
+            fill_color: None,
+            text: text.into(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        });
+    }
+    let xml = packaged(parsed, &tables);
+    let table = xml.find("TABLE PAGE0 R0C0").unwrap();
+    let first = xml.find("SIDE LABEL A").unwrap();
+    let second = xml.find("SIDE LABEL B").unwrap();
+    let instructions = xml.find("FORM INSTRUCTIONS").unwrap();
+    assert!(table < first && first < second && second < instructions);
+    for (index, before) in [(second, 0), (instructions, 180)] {
+        let preceding = &xml[..index];
+        let start = preceding
+            .rfind("<w:p>")
+            .max(preceding.rfind("<w:p "))
+            .unwrap();
+        let paragraph = &xml[start..index];
+        assert!(
+            paragraph.contains(&format!("w:before=\"{before}\"")),
+            "{paragraph}"
+        );
+    }
+}
+
 /// 段の中に収まる図があっても段を並べ、図はその段のセルに入れる（官報 0174 の図入りの
 /// 2 段組。段を並べないと右の段が左の段の下に続き、ページからあふれる）。段の区切りを
 /// またぐ図のあるページは並べない。
