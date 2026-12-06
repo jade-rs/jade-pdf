@@ -1644,6 +1644,22 @@ impl Restored {
         }
     }
 
+    /// 縦書きのページの表のセルに印を付ける（約物を詰めて組んだ行を字間で原本の長さに収める）。
+    pub(super) fn mark_vertical_cells(parsed: &ParsedDocument, tables: &mut [PositionedTable]) {
+        for table in tables {
+            if parsed
+                .pages
+                .iter()
+                .any(|page| page.page_number == table.page && is_vertical(page))
+            {
+                for cell in table.native_cells.iter_mut().flatten().flatten() {
+                    cell.on_vertical_page = true;
+                }
+            }
+            Self::mark_vertical_cells(parsed, &mut table.nested_tables);
+        }
+    }
+
     /// 横書きの図形を復元したページがあるか確認する。
     pub(super) fn is_empty(&self) -> bool {
         self.drawings.is_empty()
