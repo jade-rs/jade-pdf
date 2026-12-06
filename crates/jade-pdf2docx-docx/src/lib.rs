@@ -174,6 +174,7 @@ mod table_grid;
 mod vertical_blocks;
 mod vertical_forms;
 mod vertical_labels;
+mod vertical_mixed_layout;
 mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
@@ -910,7 +911,7 @@ fn build_structured_docx_with_drawings(
     ocr_table: &Option<OcrTable>,
     positioned_tables: &[PositionedTable],
     character_spacing: &SourceCharacterSpacing,
-    frame_drawings: source_chart_package::Drawings,
+    frame_drawings: vertical_pages::Restored,
 ) -> Result<PreparedDocx, ConvertError> {
     let mut images = Some(
         parsed
@@ -1869,7 +1870,7 @@ fn build_structured_docx_with_image_payloads(
     region_lines: &BTreeMap<usize, Vec<StructuredTextLine>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     character_spacing: &SourceCharacterSpacing,
-    frame_drawings: source_chart_package::Drawings,
+    frame_drawings: vertical_pages::Restored,
 ) -> Result<PreparedDocx, ConvertError> {
     let mut vertical_pages = BTreeMap::new();
     let use_source_sections = recognized.is_empty()
@@ -1940,7 +1941,7 @@ fn build_structured_docx_with_image_payloads(
                 && !vertical_pages.contains_key(&number)
         },
     );
-    for (page, drawing) in frame_drawings {
+    for (page, drawing) in frame_drawings.drawings {
         chart_drawings.entry(page).or_default().push_str(&drawing);
     }
     if can_restore_multi_page_text_columns
@@ -1956,6 +1957,7 @@ fn build_structured_docx_with_image_payloads(
             &vertical_pages,
             image_payloads,
             &chart_drawings,
+            &frame_drawings.mixed,
         )
         .map(|docx| docx.with_chart_drawings(chart_drawings));
     }
@@ -2052,6 +2054,7 @@ fn build_structured_docx_with_image_payloads(
                     None,
                     StructuredPageSectionRefs {
                         header_pictures: true,
+                        mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ..Default::default()
                     },
                     None,
@@ -2097,6 +2100,7 @@ fn build_structured_docx_with_image_payloads(
                         column_before_trailing: column_section_before_trailing.as_ref(),
                         page_end: None,
                         band: None,
+                        mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         header_pictures: page_index + 1 == pages.len()
                             && (pages.len() == 1 || has_mixed_page_sizes),
                     },
@@ -3782,6 +3786,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             vertical_side_prose::plans(&blocks, page, page_rules, tiers, tier_origin)
         })
         .unwrap_or_default();
+    if let Some(divider) = section_refs.mixed_divider {
+        tier_table_lanes.extend(vertical_mixed_layout::plans(&blocks, divider, origin_x));
+    }
     let mut pending_vertical_table: Option<vertical_table_prose::Pending> = None;
     let mut leading_tier_gap = vertical.is_some();
     let mut blocks = blocks.into_iter().enumerate().peekable();
@@ -3802,6 +3809,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     container.add_structured_paragraph(vertical_table_lanes::gap(plan.before));
             }
             container = container.add_structured_table(plan.table);
+            if let Some(boundary) =
+                page_end::after_table(section_refs.page_end, plan.last + 1 == block_count)
+            {
+                container = container.add_structured_paragraph(boundary);
+            }
             for _ in block_index..plan.last {
                 blocks.next();
             }
@@ -4296,6 +4308,7 @@ fn build_docx_with_page_sections(
     vertical_pages: &BTreeMap<usize, vertical_prose::Page<'_>>,
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     chart_drawings: &source_chart_package::Drawings,
+    mixed_dividers: &BTreeMap<usize, ParsedBounds>,
 ) -> Result<PreparedDocx, ConvertError> {
     let last_page = pages
         .last()
@@ -4365,6 +4378,7 @@ fn build_docx_with_page_sections(
                 column_before_trailing: sections.column_before_trailing.as_ref(),
                 page_end: (!is_last_page).then_some(&sections.final_section),
                 band: None,
+                mixed_divider: mixed_dividers.get(&page.page).copied(),
                 header_pictures: is_last_page,
             },
             None,
@@ -6445,6 +6459,8 @@ struct StructuredPageSectionRefs<'a> {
     /// 段の区切り線で分けたページの 1 つの段だけを、その段の左端を原点に組む（段ごとの
     /// セルの中身を組むとき）。
     band: Option<BandRange>,
+    /// 横書きの囲みを復元したページで、縦書き本文の段を分ける原本罫線。
+    mixed_divider: Option<ParsedBounds>,
     /// 縦書きのページの浮かせた図を、本文ではなく最終 section の header に置くか。
     /// Word・LibreOffice は header を横に組むので、ページ基準の位置を原本の向きのまま使える
     /// （LibreOffice は縦書きの本文に置いた図のページ基準の位置を回して解釈する）。

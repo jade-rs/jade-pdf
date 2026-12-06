@@ -107,6 +107,16 @@ pub(crate) fn will_rotate(parsed: &ParsedDocument, page: &ParsedPage) -> bool {
 }
 
 fn page_is_vertical(parsed: &ParsedDocument, page: usize) -> bool {
+    let (vertical, horizontal) = writing_counts(parsed, page, |_| true);
+    vertical >= MIN_VERTICAL_CHARS && vertical > 2 * horizontal
+}
+
+/// 指定範囲の縦書き・横書きの字数を原本の文字片ごとに数える。
+pub(super) fn writing_counts(
+    parsed: &ParsedDocument,
+    page: usize,
+    include: impl Fn(ParsedBounds) -> bool,
+) -> (usize, usize) {
     let (mut vertical, mut horizontal) = (0usize, 0usize);
     for text in parsed
         .text_elements
@@ -118,6 +128,9 @@ fn page_is_vertical(parsed: &ParsedDocument, page: usize) -> bool {
             continue;
         }
         let bounds = normalized_bounds(text.bounds);
+        if !include(bounds) {
+            continue;
+        }
         let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
         if height >= ASPECT * width {
             vertical += count;
@@ -125,7 +138,7 @@ fn page_is_vertical(parsed: &ParsedDocument, page: usize) -> bool {
             horizontal += count;
         }
     }
-    vertical >= MIN_VERTICAL_CHARS && vertical > 2 * horizontal
+    (vertical, horizontal)
 }
 
 /// 罫線用フォント（MFHSLine など）の文字片か。
@@ -1474,17 +1487,34 @@ const LANDSCAPE_HEAD_RULE_SPAN: f32 = 0.6;
 pub(super) fn rotate(
     parsed: &mut ParsedDocument,
     spacing: Option<&SourceCharacterSpacing>,
-) -> source_chart_package::Drawings {
+) -> Restored {
+    let mut mixed = BTreeMap::new();
     let pages = parsed
         .pages
         .iter()
-        .filter(|page| !is_vertical(page) && page_is_vertical(parsed, page.page_number))
-        .map(|page| (page.page_number, parsed_page_display_size_points(page)))
+        .filter(|page| !is_vertical(page))
+        .filter_map(|page| {
+            let size = parsed_page_display_size_points(page);
+            let counts = writing_counts(parsed, page.page_number, |_| true);
+            let (vertical, horizontal) = counts;
+            if vertical < MIN_VERTICAL_CHARS || vertical <= 2 * horizontal {
+                spacing?;
+                let rule = vertical_mixed_layout::source_divider(parsed, page, size, counts)?;
+                mixed.insert(page.page_number, rotate_bounds(rule, size.1));
+            }
+            Some((page.page_number, size))
+        })
         .collect::<Vec<_>>();
     let drawings = spacing
-        .map(|spacing| upright_table_frames::extract(parsed, &pages, spacing))
+        .map(|spacing| {
+            upright_table_frames::extract(parsed, &pages, spacing, &mixed.keys().copied().collect())
+        })
         .unwrap_or_default();
     for (page, (display_width, display_height)) in pages {
+        if mixed.contains_key(&page) && !drawings.contains_key(&page) {
+            mixed.remove(&page);
+            continue;
+        }
         take_running_head(parsed, page, (display_width, display_height));
         take_captions(parsed, page);
         // 横書きの囲み（決算公告の枠など）は回さずに、回した座標の同じ範囲へ戻す。
@@ -1568,7 +1598,23 @@ pub(super) fn rotate(
             parsed_page.rotation = MARK + 360 * i32::try_from(count).unwrap_or(1);
         }
     }
-    drawings
+    Restored { drawings, mixed }
+}
+
+/// 回転前の向きを保つ図形と、縦書きの本文を分ける原本罫線。
+#[derive(Default)]
+pub(super) struct Restored {
+    /// 編集できる横書き表などの図形。
+    pub(super) drawings: source_chart_package::Drawings,
+    /// 罫線の回転後の位置（混在した本文と横書き表を復元したページだけ）。
+    pub(super) mixed: BTreeMap<usize, ParsedBounds>,
+}
+
+impl Restored {
+    /// 横書きの図形を復元したページがあるか確認する。
+    pub(super) fn is_empty(&self) -> bool {
+        self.drawings.is_empty()
+    }
 }
 
 /// 縦罫線とみなす太さの上限（pt）。
