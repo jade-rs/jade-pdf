@@ -2,6 +2,9 @@
 use super::{ParsedTextElement, TextRowSegment, text_column_gutter};
 
 /// 添字を復元する前の本文行から、元の水平分割位置を確定する。
+/// 数値の断片も同じ行の欄とみる、行の中の欄の値（数値・「－」・「〃」）の最小の数。
+const MIN_TABLE_ROW_VALUES: usize = 3;
+
 pub(super) fn cuts(
     row: &[&ParsedTextElement],
     gutter: Option<text_column_gutter::Gutter>,
@@ -23,12 +26,33 @@ pub(super) fn cuts(
         / row.len() as f32;
     let mut right = first.bounds.x1;
     let numeric_only = numeric_row(row);
+    // 一覧の欄の「〃」（上と同じ）・「－」は、離れていても同じ行の欄（行を分けると一行ごとに行が
+    // 増える。官報 0678 の型式承認の一覧）。数値だけの断片も、数値の欄が 3 つ以上並ぶ統計表の行では
+    // 同じ行の欄（官報 0718）。
+    let filler = |text: &ParsedTextElement| {
+        matches!(
+            text.text.trim(),
+            "〃" | "同" | "同上" | "－" | "―" | "‐" | "—" | "-"
+        )
+    };
+    let number = |text: &ParsedTextElement| {
+        let body = text.text.trim();
+        !body.is_empty()
+            && body.chars().all(|c| {
+                c.is_ascii_digit()
+                    || ('０'..='９').contains(&c)
+                    || matches!(c, ',' | '，' | '.' | '．' | '△' | '▲')
+            })
+    };
+    let table_row = row
+        .iter()
+        .filter(|text| filler(text) || number(text))
+        .count()
+        >= MIN_TABLE_ROW_VALUES;
     let mut cuts = Vec::new();
     for text in row.iter().skip(1) {
-        // 一覧の欄の「〃」（上と同じ）は、離れていても同じ行の欄（行を分けると一行ごとに行が
-        // 増える。官報 0678 の型式承認の一覧）。
-        let ditto = matches!(text.text.trim(), "〃" | "同" | "同上");
-        if (text.bounds.x0 - right > avg_height * 8.0 && !ditto)
+        let column_value = filler(text) || (table_row && number(text));
+        if (text.bounds.x0 - right > avg_height * 8.0 && !column_value)
             || gutter.is_some_and(|g| {
                 g.cuts_row(first) && right < g.x && g.x < text.bounds.x0 && !numeric_only
             })
@@ -133,10 +157,10 @@ mod tests {
             .collect()
     }
 
-    /// 一覧の欄の「〃」は、前の欄から離れていても同じ行に残す（官報 0678）。ほかの字は従来どおり
-    /// 広い間隔で分ける。
+    /// 一覧の欄の「〃」・「－」・数値は、前の欄から離れていても同じ行に残す（官報 0678）。ほかの
+    /// 字は従来どおり広い間隔で分ける。
     #[test]
-    fn a_distant_ditto_mark_stays_in_its_row() {
+    fn a_distant_ditto_dash_or_number_stays_in_its_row() {
         let mut row = vec![
             text(61., 101., 700.),
             text(181., 253., 700.),
@@ -146,6 +170,25 @@ mod tests {
         row[1].text = "ＦＲＮ－ＳＡ－20".into();
         row[2].text = "〃".into();
         let refs = row.iter().collect::<Vec<_>>();
+        assert!(cuts(&refs, None).is_empty());
+        row[2].text = "－".into();
+        let refs = row.iter().collect::<Vec<_>>();
+        assert!(cuts(&refs, None).is_empty());
+        // 数値の欄が少ない行の数値は、従来どおり広い間隔で分ける。
+        row[2].text = "△1,500".into();
+        let refs = row.iter().collect::<Vec<_>>();
+        assert_eq!(cuts(&refs, None), vec![296.5]);
+        let mut table = vec![
+            text(61., 101., 700.),
+            text(200., 230., 700.),
+            text(320., 350., 700.),
+            text(440., 470., 700.),
+        ];
+        table[0].text = "当座預金".into();
+        table[1].text = "1,500".into();
+        table[2].text = "－".into();
+        table[3].text = "△1,500".into();
+        let refs = table.iter().collect::<Vec<_>>();
         assert!(cuts(&refs, None).is_empty());
         row[2].text = "本文".into();
         let refs = row.iter().collect::<Vec<_>>();
