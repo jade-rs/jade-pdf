@@ -8121,10 +8121,27 @@ fn docx_table_from_model_with_row_height_and_nested(
                 .or(row_height_twips);
             // 原本の高い行（新旧対照表の、横罫線の無い本体の 1 行など）は、ページに収まらない
             // ときに行ごと次のページへ送られ、前のページがほとんど空く。高い行はページで分ける。
+            // 行の高さを測れない表（新旧対照表の本体など）は、原本の行の高さか、表の高さを行の数で
+            // 割った高さで判断する。
+            let source_row_height = row_height_twips.or_else(|| {
+                let table = parent?;
+                table
+                    .source_row_heights_twips
+                    .as_ref()
+                    .and_then(|heights| heights.get(row_index).copied())
+                    .or_else(|| {
+                        let bounds = normalized_bounds(table.bounds);
+                        let rows = model.rows.len().max(1) as f32;
+                        pdf_points_to_twips((bounds.y1 - bounds.y0) / rows)
+                            .map(|twips| twips as f32)
+                    })
+            });
             if parent.is_some()
-                && row_height_twips.is_none_or(|height| height < MAX_UNSPLIT_ROW_TWIPS)
+                && source_row_height.is_none_or(|height| height < MAX_UNSPLIT_ROW_TWIPS)
             {
                 table_row = table_row.cant_split();
+            } else if parent.is_some() && row_height_twips.is_none() {
+                nested_table_row_heights::allow_nested_rows_to_grow(&mut table_row);
             }
             if let Some(row_height_twips) = row_height_twips
                 && row_height_twips > 0.0
