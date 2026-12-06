@@ -111,6 +111,8 @@ pub(super) fn extract(
             vertical_blocks::add_separators(parsed, page, *bounds);
         }
         let (edges, extent) = column_bands::column_band_edges_and_extent(parsed, page, &[]);
+        // 一つの公告が溝で二つに分かれて検出されたもの（段の区切りをまたがないもの）をまとめる。
+        let notices = merge_split_notices(parsed, page, notices, &edges);
         parsed.graphics.truncate(graphics);
         let notice_members = notices
             .iter()
@@ -180,6 +182,66 @@ pub(super) fn extract(
         }
     }
     tables
+}
+
+/// 同じ高さで細い溝を挟んで並ぶ二つの公告（一つの公告が溝で二つに分かれて検出されたもの）を
+/// 一つにまとめる。上下の端がそろい、溝の中にほかの字が無く、段の区切りをまたがないときだけ。
+fn merge_split_notices(
+    parsed: &ParsedDocument,
+    page: usize,
+    mut notices: Vec<(ParsedBounds, Vec<usize>)>,
+    edges: &[f32],
+) -> Vec<(ParsedBounds, Vec<usize>)> {
+    const SAME_EDGE_PT: f32 = 3.0;
+    const MAX_GUTTER_PT: f32 = 20.0;
+    loop {
+        let pair = (0..notices.len()).find_map(|i| {
+            (0..notices.len()).find_map(|j| {
+                let (a, b) = (notices[i].0, notices[j].0);
+                if i == j
+                    || (a.y0 - b.y0).abs() > SAME_EDGE_PT
+                    || (a.y1 - b.y1).abs() > SAME_EDGE_PT
+                    || b.x0 < a.x1
+                    || b.x0 - a.x1 > MAX_GUTTER_PT
+                    || edges.iter().any(|&edge| edge > a.x0 && edge < b.x1)
+                {
+                    return None;
+                }
+                let members = notices[i]
+                    .1
+                    .iter()
+                    .chain(&notices[j].1)
+                    .copied()
+                    .collect::<BTreeSet<_>>();
+                let gap_empty = !parsed.text_elements.iter().enumerate().any(|(index, text)| {
+                    let t = normalized_bounds(text.bounds);
+                    text.page == page
+                        && !text.text.trim().is_empty()
+                        && !members.contains(&index)
+                        && t.x1 > a.x1
+                        && t.x0 < b.x0
+                        && t.y1 > a.y0.max(b.y0)
+                        && t.y0 < a.y1.min(b.y1)
+                });
+                gap_empty.then_some((i, j))
+            })
+        });
+        let Some((i, j)) = pair else {
+            return notices;
+        };
+        let (right, members) = notices.remove(j);
+        let i = if j < i { i - 1 } else { i };
+        let left = &mut notices[i];
+        left.0 = ParsedBounds {
+            x0: left.0.x0.min(right.x0),
+            y0: left.0.y0.min(right.y0),
+            x1: left.0.x1.max(right.x1),
+            y1: left.0.y1.max(right.y1),
+        };
+        left.1.extend(members);
+        left.1.sort_unstable();
+        left.1.dedup();
+    }
 }
 
 /// 範囲のある段（段の区切りの通る高さの中）の字が、すべて縦書きの範囲の字か。段の中で表と
