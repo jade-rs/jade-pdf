@@ -796,9 +796,63 @@ pub(super) fn single_line_paragraph(cell: &Cell) -> Option<Paragraph> {
                 .line_spacing(spacing),
         );
     }
+    if let Some(paragraph) = single_line(cell)
+        .and_then(|line| fallback_accounting_paragraph(line, &cell.single_line_runs, cell.right))
+    {
+        return Some(paragraph.line_spacing(spacing));
+    }
     Some(
         cell_line_paragraph(&cell.single_line_runs, cell.fitted_source_width).line_spacing(spacing),
     )
+}
+
+/// 三角記号とTimes New Romanの前進幅で枠を越える金額だけを原本の幅へ詰める。
+fn fallback_accounting_paragraph(
+    line: &StructuredTextLine,
+    runs: &[StructuredTextRun],
+    right: f32,
+) -> Option<Paragraph> {
+    let (sign, amount) = runs.split_first()?;
+    if !matches!(sign.text.as_str(), "△" | "▲")
+        || amount.is_empty()
+        || sign
+            .style
+            .font_name
+            .as_deref()
+            .map(docx_font_name_from_pdf_font_name)?
+            != "Hiragino Mincho ProN"
+    {
+        return None;
+    }
+    let size = sign.style.font_size;
+    if runs.iter().any(|run| {
+        let style = &run.style;
+        style.font_embedded
+            || style.font_size != size
+            || style.source_spacing.is_some()
+            || style.source_stretch.is_some()
+            || style.placement.is_some()
+    }) {
+        return None;
+    }
+    let mut nominal = 1.0;
+    let mut digits = 0;
+    for run in amount {
+        nominal += times_compatible_accounting_advance(run)?;
+        digits += run.text.bytes().filter(u8::is_ascii_digit).count();
+    }
+    let nominal = nominal * (pdf_font_size_to_half_points(size)? as f32 / 2.);
+    let available = right - line.left_x;
+    let measured = line.right_x - line.left_x;
+    if digits < MIN_AMOUNT_CHARS || nominal <= available || measured > available {
+        return None;
+    }
+    let percent = (measured / nominal * 100.).floor();
+    (1. ..100.).contains(&percent).then(|| {
+        runs.iter().fold(Paragraph::new(), |paragraph, run| {
+            paragraph.add_run(cell_run(run).stretch(percent as i32))
+        })
+    })
 }
 
 /// 右寄せにする金額の字数の下限。
@@ -1126,7 +1180,9 @@ fn positioned_cell(
                 if distributed.is_some() {
                     cell_line_paragraph(&without_spaces(&line.runs), None)
                 } else {
-                    cell_line_paragraph(&line.runs, cell.fitted_source_width)
+                    fallback_accounting_paragraph(line, &line.runs, cell.right).unwrap_or_else(
+                        || cell_line_paragraph(&line.runs, cell.fitted_source_width),
+                    )
                 }
             });
         let mut paragraph = position_structured_paragraph(paragraph, line, cell.left, None, None)
@@ -1183,23 +1239,26 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
 
 /// Timesと標準送りが一致する、未埋め込みの会計用数字・区切りだけを照合する。
 fn has_times_compatible_accounting_advance(run: &StructuredTextRun) -> bool {
+    times_compatible_accounting_advance(run).is_some()
+}
+
+/// 確認済み会計runの標準前進幅をem単位で返す。
+fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
     let style = &run.style;
-    let Some(name) = style.font_name.as_deref() else {
-        return false;
-    };
+    let name = style.font_name.as_deref()?;
     let family = match name.split_once('+') {
         Some((prefix, family))
             if prefix.len() == 6 && prefix.bytes().all(|byte| byte.is_ascii_uppercase()) =>
         {
             family
         }
-        Some(_) => return false,
+        Some(_) => return None,
         None => name,
     };
     let advance = match family {
         "MFMingRailwayNum" if run.text.bytes().all(|byte| byte.is_ascii_digit()) => 0.5,
         "MFRoman" if run.text.bytes().all(|byte| matches!(byte, b',' | b'.')) => 0.25,
-        _ => return false,
+        _ => return None,
     };
     if run.text.is_empty()
         || style.font_embedded
@@ -1209,13 +1268,15 @@ fn has_times_compatible_accounting_advance(run: &StructuredTextRun) -> bool {
         || !style.font_size.is_finite()
         || style.font_size <= 0.0
     {
-        return false;
+        return None;
     }
-    let expected = style.font_size * run.text.len() as f32 * advance;
+    let width = run.text.len() as f32 * advance;
+    let expected = style.font_size * width;
     // native解析のboundsは字面なので、前進幅として確認できた場合だけ標準送りと比較する。
     style
         .source_bounds
         .is_none_or(|bounds| (bounds.x1 - bounds.x0 - expected).abs() <= 0.025)
+        .then_some(width)
 }
 
 #[cfg(test)]
@@ -1318,6 +1379,44 @@ mod fallback_width_tests {
             assert!(xml.contains(&format!(r#"w:ascii="{expected}""#)), "{xml}");
             assert!(xml.contains(&format!(">{text}</w:t>")), "{xml}");
         }
+    }
+
+    /// 代替字幅で折り返す金額は原本の幅へ詰め、十分な空きがある場合は既存幅で組む。
+    #[test]
+    fn fallback_accounting_stretch_only_for_an_amount_that_overflows() {
+        let runs = [
+            ("△", "DFHSMinchoRPro6N-W3"),
+            ("127", "MFMingRailwayNum"),
+            (",", "MFRoman"),
+            ("103", "MFMingRailwayNum"),
+            (",", "MFRoman"),
+            ("370", "MFMingRailwayNum"),
+        ]
+        .into_iter()
+        .map(|(text, name)| StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_name: Some(name.into()),
+                font_size: 8.0,
+                ..StructuredTextStyle::default()
+            },
+        })
+        .collect();
+        let line = StructuredTextLine {
+            top_y: 200.0,
+            left_x: 326.25,
+            right_x: 371.858,
+            alignment: ParagraphAlignment::Left,
+            runs,
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: "△127,103,370".into(),
+        };
+        let paragraph = fallback_accounting_paragraph(&line, &line.runs, 373.0).unwrap();
+        let xml = String::from_utf8(paragraph.build()).unwrap();
+        assert_eq!(xml.matches(r#"<w:w w:val="95""#).count(), line.runs.len());
+        assert!(fallback_accounting_paragraph(&line, &line.runs, 380.0).is_none());
     }
 }
 
