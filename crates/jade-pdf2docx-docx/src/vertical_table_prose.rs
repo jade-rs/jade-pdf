@@ -1,0 +1,141 @@
+//! 縦書きで原本の上段に本文、同じ横位置の下段に表がある場合の配置。
+use super::*;
+
+/// 原本で同じ送り幅を共有する表と本文の配置。
+pub(super) struct Plan {
+    /// 上段の最後の本文ブロック。
+    pub(super) last_line: usize,
+    /// 原本で両方のセルを置いた後の送り位置。
+    pub(super) bottom_y: f32,
+    /// 下段の表の左端までの幅と、表自体の幅。
+    widths: [usize; 2],
+    /// 下段セル内で表の字下げを求める原点。
+    table_x: f32,
+}
+
+/// 原本の表の縦位置と、直後に並ぶ上段の本文を照合する。
+pub(super) fn plans(
+    blocks: &[StructuredBlock],
+    page: &ParsedPage,
+    page_rules: &table_rule_topology::PageRules<'_>,
+    tier_origin: impl Fn(usize) -> f32,
+    has_section_end: bool,
+) -> BTreeMap<usize, Plan> {
+    blocks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, block)| {
+            let StructuredBlock::Table { table, .. } = block else {
+                return None;
+            };
+            let bounds = normalized_bounds(positioned_table_layout_bounds(table));
+            let tier = vertical_pages::tier_of(page, bounds.y1);
+            let origin = tier_origin(tier);
+            if !(bounds.x0 > origin
+                && bounds.x1 > bounds.x0
+                && bounds.y1 > bounds.y0
+                && vertical_pages::tier_of(page, bounds.y0) == tier
+                && table.nested_tables.is_empty()
+                && table.vertical_notice.is_none())
+            {
+                return None;
+            }
+
+            let mut last_line = index;
+            let mut bottom_y = bounds.y1;
+            for (offset, block) in blocks[index + 1..].iter().enumerate() {
+                if block.top_y() <= bounds.y0 {
+                    break;
+                }
+                let StructuredBlock::Paragraph {
+                    line, tabs: None, ..
+                } = block
+                else {
+                    return None;
+                };
+                let font_size = structured_line_max_font_size(line);
+                let line_bottom = block.bottom_y();
+                if !(line.alignment == ParagraphAlignment::Left
+                    && line.left_x >= origin
+                    && line.right_x > line.left_x
+                    && line.right_x + font_size <= bounds.x0
+                    && line.top_y <= bottom_y
+                    && line_bottom >= bounds.y0 - 1.0
+                    && vertical_pages::tier_of(page, line.top_y) == tier
+                    && vertical_pages::tier_of(page, line_bottom) == tier)
+                {
+                    return None;
+                }
+                last_line = index + 1 + offset;
+                bottom_y = line_bottom;
+            }
+            if last_line == index || (has_section_end && last_line + 1 == blocks.len()) {
+                return None;
+            }
+
+            let prose_width = pdf_points_to_twips(bounds.x0 - origin)?;
+            let table_width = pdf_points_to_twips(bounds.x1 - bounds.x0)?;
+            if prose_width == 0
+                || table_width == 0
+                || table_width != table.column_widths_twips.iter().sum::<usize>()
+                || !vertical_table_pairs::has_source_ends(
+                    page_rules.rules(page.page_number),
+                    bounds,
+                )
+            {
+                return None;
+            }
+            Some((
+                index,
+                Plan {
+                    last_line,
+                    bottom_y: bottom_y.min(bounds.y0),
+                    widths: [prose_width, table_width],
+                    table_x: bounds.x0,
+                },
+            ))
+        })
+        .collect()
+}
+
+impl Plan {
+    /// 下段の表を確保し、上段は本来の段落生成処理から受け取る。
+    pub(super) fn start(self, table: &PositionedTable) -> Pending {
+        let table = docx_table_from_structured_table(table, self.table_x, TablePlacement::Inline);
+        Pending {
+            plan: self,
+            table,
+            paragraphs: Vec::new(),
+        }
+    }
+}
+
+/// 下段の表と、上段の本文として生成された段落。
+pub(super) struct Pending {
+    /// 上下段の配置。
+    pub(super) plan: Plan,
+    /// 下段に置く表。
+    table: Table,
+    /// 上段に置く本文段落。
+    pub(super) paragraphs: Vec<Paragraph>,
+}
+
+impl Pending {
+    /// 本文段落と表を、両方の送り幅を共有する一行にする。
+    pub(super) fn finish(self) -> Table {
+        let [prose_width, table_width] = self.plan.widths;
+        let prose_cell = self.paragraphs.into_iter().fold(
+            TableCell::new().width(prose_width, WidthType::Dxa),
+            TableCell::add_paragraph,
+        );
+        let table_cell = TableCell::new()
+            .width(table_width, WidthType::Dxa)
+            .add_table(self.table)
+            .add_paragraph(page_end::empty_page(None));
+        vertical_table_pairs::without_borders(
+            vec![prose_cell, table_cell],
+            self.plan.widths.to_vec(),
+            0,
+        )
+    }
+}

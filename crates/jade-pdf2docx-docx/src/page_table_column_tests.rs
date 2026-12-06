@@ -185,6 +185,64 @@ fn vertical_table_pair_shares_the_source_width_with_verified_edges() {
     assert_eq!(separate.matches("SECOND TABLE").count(), 1);
 }
 
+/// 縦書きの上段本文と下段の罫線表は、原本で重なる送り幅を共有する。
+#[test]
+fn vertical_prose_shares_the_source_width_with_the_ruled_table_below_it() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 360;
+    let line = parsed.text_elements[0].clone();
+    parsed.text_elements = [
+        (548.0, "UPPER FIRST LINE"),
+        (531.0, "UPPER SECOND LINE"),
+        (510.0, "UPPER THIRD LINE"),
+        (480.0, "FOLLOWING BODY LINE"),
+    ]
+    .into_iter()
+    .map(|(top, text)| {
+        let mut line = line.clone();
+        line.bounds = ParsedBounds {
+            x0: 62.0,
+            y0: top - 8.0,
+            x1: 174.0,
+            y1: top,
+        };
+        line.baseline_y = Some(top - 8.0);
+        line.text = text.into();
+        line
+    })
+    .collect();
+
+    let mut table = positioned_table(0);
+    table.bounds.x0 = 340.0;
+    table.bounds.x1 = 540.0;
+    let bounds = table.bounds;
+    parsed.graphics = [bounds.x0, bounds.x1]
+        .into_iter()
+        .map(|x| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                x1: x,
+                ..bounds
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        })
+        .collect();
+    let xml = packaged(parsed.clone(), std::slice::from_ref(&table));
+    assert_eq!(xml.matches("<w:tbl>").count(), 2);
+    let wrapper_end = xml.rfind("</w:tbl>").unwrap();
+    assert!(xml.find("UPPER THIRD LINE").unwrap() < wrapper_end);
+    assert!(xml.find("FOLLOWING BODY LINE").unwrap() > wrapper_end);
+
+    parsed.graphics.pop();
+    let separate = packaged(parsed, &[table]);
+    assert_eq!(separate.matches("<w:tbl>").count(), 1);
+    assert_eq!(separate.matches("UPPER THIRD LINE").count(), 1);
+}
+
 /// 最終ページの表のために前ページの左右段を一つの縦列へ流さない。
 #[test]
 fn table_on_last_page_preserves_earlier_columns_and_cells() {
