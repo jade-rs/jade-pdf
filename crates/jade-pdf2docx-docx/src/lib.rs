@@ -79,6 +79,7 @@ mod right_aligned_slack_tests;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
+mod side_by_side_tables;
 mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
@@ -3909,6 +3910,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         });
     }
     blocks.sort_by(compare_structured_blocks);
+    // 段に分けたページや横向きのページの、左右に並ぶ二表を一行に並べる（正立の単純なページの
+    // 同じ上端の表は adjacent_source_tables が原本の位置に浮かせる）。
+    let rotated = parsed
+        .pages
+        .iter()
+        .find(|source| source.page_number == page.page)
+        .is_some_and(|source| source.rotation.rem_euclid(360) != 0);
+    if vertical.is_none() && (section_refs.band.is_some() || rotated) {
+        side_by_side_tables::group(&mut blocks, section_refs.band.is_some());
+    }
     if let Some(vertical) = vertical
         && !vertical_images.is_empty()
     {
