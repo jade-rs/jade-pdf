@@ -2123,6 +2123,7 @@ fn build_structured_docx_with_image_payloads(
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
+                        vertical_notice_cell: false,
                         raster_text: &[],
                         header_pictures: page_index + 1 == pages.len()
                             && (pages.len() == 1 || has_mixed_page_sizes),
@@ -2272,6 +2273,7 @@ impl StructuredPageContainer for BandCell {
 /// 金額の行は、科目の行のすぐ後の段落で、上端の差が [`ROW_AMOUNT_ALIGNMENT_PT`] 以内、
 /// 科目の右端から字の大きさの 2 倍以上右にあるもの。科目は金額だけの行でなく、
 /// [`MAX_ROW_LABEL_CHARS`] 字以下とする（2 段組みの本文の左右の行はつながない）。
+/// 注記の印がある行では、円の単位を添えた金額も同じ行に置く。
 fn attach_row_amounts(
     blocks: &mut Vec<StructuredBlock>,
 ) -> BTreeMap<usize, Vec<StructuredTextLine>> {
@@ -2296,9 +2298,17 @@ fn attach_row_amounts(
         }
         let mut right = label.right_x;
         while let Some(StructuredBlock::Paragraph { line: amount, .. }) = blocks.get(index + 1) {
+            let note_amount = label.text.trim_start().starts_with('※')
+                && ["百万円", "千円", "万円", "円"].into_iter().any(|unit| {
+                    amount
+                        .text
+                        .trim_end()
+                        .strip_suffix(unit)
+                        .is_some_and(is_amount_text)
+                });
             if (amount.top_y - label.top_y).abs() > ROW_AMOUNT_ALIGNMENT_PT
                 || amount.left_x < right + 2.0 * size
-                || !is_amount_text(&amount.text)
+                || !(note_amount || is_amount_text(&amount.text))
             {
                 break;
             }
@@ -3770,6 +3780,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             split_body_row_tabs::combine(&mut blocks, origin_x, width, &parsed.embedded_fonts);
         blocks.truncate(count);
     }
+    if section_refs.vertical_notice_cell
+        && let Some(width) = page_width
+    {
+        let count = vertical_notice_cells::join_source_columns(&mut blocks, origin_x, width);
+        blocks.truncate(count);
+    }
     if section_refs.band.is_none()
         && text_column_layout.is_none()
         && !page.has_charts
@@ -4576,6 +4592,7 @@ fn build_docx_with_page_sections(
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
+                vertical_notice_cell: false,
                 raster_text: &[],
                 header_pictures: is_last_page,
             },
@@ -6661,6 +6678,8 @@ struct StructuredPageSectionRefs<'a> {
     mixed_divider: Option<ParsedBounds>,
     /// 原本の横長枠の内側では、ページ全体の段で表の挿入順を決めない。
     ruled_strip_cell: bool,
+    /// 横に回した縦書き公告のセルで、原本の同じ文字列に属する断片をまとめる。
+    vertical_notice_cell: bool,
     /// 同じ段の本文へ置く、原本で隣り合う文字と画像。
     raster_text: &'a [raster_text_runs::Attachment],
     /// 縦書きのページの浮かせた図を、本文ではなく最終 section の header に置くか。

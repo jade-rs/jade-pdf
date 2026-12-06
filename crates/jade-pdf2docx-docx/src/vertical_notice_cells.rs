@@ -336,6 +336,7 @@ fn notice_cell(
                 left: 0.0,
                 flat: false,
             }),
+            vertical_notice_cell: true,
             ..Default::default()
         },
         None,
@@ -347,6 +348,63 @@ fn notice_cell(
     .ok()?;
     // セルは段落で終える（表だけのセルは Word が開けない）。
     Some(cell.add_paragraph(page_end::empty_page(None)))
+}
+
+/// 原本の同じ縦列で、末尾へ寄せられた断片を別の列として消費しないようにする。
+pub(super) fn join_source_columns(
+    blocks: &mut [StructuredBlock],
+    origin: f32,
+    width: f32,
+) -> usize {
+    let mut count = 0;
+    for index in 0..blocks.len() {
+        if count > 0 {
+            let (before, rest) = blocks.split_at_mut(index);
+            let left = &mut before[count - 1];
+            let right = &mut rest[0];
+            if let Some(position) = shared_column_tab(left, right, origin, width)
+                && split_body_row_tabs::merge_positioned_tab(
+                    left,
+                    right,
+                    position,
+                    TabValueType::Right,
+                )
+            {
+                continue;
+            }
+        }
+        blocks.swap(count, index);
+        count += 1;
+    }
+    count
+}
+
+/// 一列を水平に回した後、同じ上端と文字高の左右断片から末尾の右タブを求める。
+fn shared_column_tab(
+    leading: &StructuredBlock,
+    trailing: &StructuredBlock,
+    origin: f32,
+    width: f32,
+) -> Option<usize> {
+    let (
+        StructuredBlock::Paragraph { line: leading, .. },
+        StructuredBlock::Paragraph { line: trailing, .. },
+    ) = (leading, trailing)
+    else {
+        return None;
+    };
+    let size = structured_line_max_font_size(leading);
+    if !leading.split_from_row
+        || !trailing.split_from_row
+        || trailing.alignment != ParagraphAlignment::Right
+        || (leading.top_y - trailing.top_y).abs() > 0.25
+        || (size - structured_line_max_font_size(trailing)).abs() > 0.1
+        || trailing.left_x < leading.right_x + size
+        || trailing.right_x > width
+    {
+        return None;
+    }
+    pdf_points_to_twips(trailing.right_x - origin)
 }
 
 #[cfg(test)]
