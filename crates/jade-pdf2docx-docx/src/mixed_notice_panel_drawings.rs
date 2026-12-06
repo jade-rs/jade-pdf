@@ -57,14 +57,17 @@ pub(super) fn extract(
     true
 }
 
+/// 縦書き公告の範囲と文字片。有効な候補をそのまま使い、署名を加える場合に複製する。
+type Notice<'a> = Cow<'a, (ParsedBounds, Vec<usize>)>;
+
 /// 一つの原本枠に収まる横書き表と縦書き公告。
 struct Panel<'a> {
     /// 元の囲みの範囲。
     frame: ParsedBounds,
     /// 横書きの表と見出しを割り当てた範囲。
     slots: Vec<ParsedBounds>,
-    /// 縦書き公告の範囲と、その文字片。
-    notice: Option<Cow<'a, (ParsedBounds, Vec<usize>)>>,
+    /// 横座標の左から右へ並ぶ縦書き公告。
+    notices: Vec<Notice<'a>>,
 }
 
 /// ページの組版に使う枠と、必要なら縦に分かれた囲みの情報。
@@ -182,7 +185,9 @@ fn plan<'a>(
         ]);
     }
     let top = frames.iter().map(|frame| frame.y1).reduce(f32::max)?;
+    let four_bands = four_aligned_bands(&frames) && notices.len() > frames.len();
     if stacked.is_none()
+        && !four_bands
         && (frames.len() < 5
             || (notices.len() < 3
                 && !frames
@@ -224,17 +229,20 @@ fn plan<'a>(
             .filter(|&bounds| contains(frame, bounds, 0.))
             .collect::<Vec<_>>();
         tables.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-        let mut notice = notice_in_frame(notices, frame)?;
-        if let Some(last_table_edge) = tables.iter().map(|table| table.x1).reduce(f32::max) {
-            notice = include_vertical_signatures(source, page, notice, last_table_edge);
+        let mut frame_notices = notices_in_frame(notices, frame, four_bands)?;
+        if let Some(mut left_edge) = tables.iter().map(|table| table.x1).reduce(f32::max) {
+            for notice in &mut frame_notices {
+                include_vertical_signatures(source, page, notice, left_edge);
+                left_edge = notice.0.x1;
+            }
         }
-        let right = notice
-            .as_deref()
-            .map_or(frame.x1, |(bounds, _)| bounds.x0 - 2.);
+        let right = frame_notices
+            .first()
+            .map_or(frame.x1, |notice| notice.0.x0 - 2.);
         let slots = horizontal_slots(frame, right, &tables)?;
         if tables.is_empty() {
             // 左端の枠が背景画像の中にある構成。文字があるときは通常の組版に任せる。
-            if raster_rail || notice.is_some() || frame.x1 > page_width * 0.24 {
+            if raster_rail || !frame_notices.is_empty() || frame.x1 > page_width * 0.24 {
                 return None;
             }
             raster_rail = true;
@@ -245,11 +253,10 @@ fn plan<'a>(
                 return false;
             }
             let owners = slots.iter().filter(|slot| owns(**slot, bounds)).count()
-                + usize::from(
-                    notice
-                        .as_deref()
-                        .is_some_and(|(_, indices)| indices.contains(&i)),
-                );
+                + frame_notices
+                    .iter()
+                    .filter(|notice| notice.1.contains(&i))
+                    .count();
             owners != 1
         }) {
             return None;
@@ -257,7 +264,7 @@ fn plan<'a>(
         panels.push(Panel {
             frame,
             slots,
-            notice,
+            notices: frame_notices,
         });
     }
     if raster_rail {
@@ -268,12 +275,19 @@ fn plan<'a>(
         // 横書き表が並ぶ囲み、または別々の囲みが同じ高さで並ぶ行の繰り返しを確認する。
         let repeated_mixed_frames = panels
             .iter()
-            .filter(|panel| panel.notice.is_some() && panel.slots.len() > 1)
+            .filter(|panel| !panel.notices.is_empty() && panel.slots.len() > 1)
             .take(2)
             .count()
             == 2;
         let qualified_notices =
             notices.len() >= 3 && (repeated_mixed_frames || repeated_neighbor_frames(&panels));
+        if four_bands
+            && (!repeated_mixed_frames
+                || panels.iter().any(|panel| panel.notices.is_empty())
+                || !panels.iter().any(|panel| panel.notices.len() == 2))
+        {
+            return None;
+        }
         if stacked.is_none() && !qualified_notices && !repeated_horizontal_pairs(&panels)
             || source
                 .image_elements
@@ -290,13 +304,26 @@ fn plan<'a>(
     })
 }
 
+/// 四つの囲みが同じ左右端と高さを持つ、縦四段の原本か確認する。
+fn four_aligned_bands(frames: &[ParsedBounds]) -> bool {
+    let [first, rest @ ..] = frames else {
+        return false;
+    };
+    frames.len() == 4
+        && rest.iter().all(|frame| {
+            (frame.x0 - first.x0).abs() <= EDGE_TOLERANCE
+                && (frame.x1 - first.x1).abs() <= EDGE_TOLERANCE
+                && ((frame.y1 - frame.y0) - (first.y1 - first.y0)).abs() <= EDGE_TOLERANCE
+        })
+}
+
 /// 同じ上下端の別枠に単独の表と横並びの二表が置かれる行を確認する。
 fn repeated_horizontal_pairs(panels: &[Panel<'_>]) -> bool {
     let mut pairs = panels.iter().filter(|panel| {
-        panel.notice.is_none()
+        panel.notices.is_empty()
             && panel.slots.len() == 2
             && panels.iter().any(|neighbor| {
-                neighbor.notice.is_none()
+                neighbor.notices.is_empty()
                     && neighbor.slots.len() == 1
                     && aligned_neighbors(panel.frame, neighbor.frame)
             })
@@ -314,23 +341,36 @@ fn aligned_neighbors(a: ParsedBounds, b: ParsedBounds) -> bool {
         && (a.y1 - b.y1).abs() <= EDGE_TOLERANCE
 }
 
-/// 同じ文字片を含む二つの縦書き候補を一つの公告に戻す。
-fn notice_in_frame(
+/// 文字片を共有する候補をまとめ、四段組では同じ高さで離れた公告を独立して保持する。
+fn notices_in_frame(
     notices: &[(ParsedBounds, Vec<usize>)],
     frame: ParsedBounds,
-) -> Option<Option<Cow<'_, (ParsedBounds, Vec<usize>)>>> {
+    allow_separate: bool,
+) -> Option<Vec<Notice<'_>>> {
     let mut candidates = notices
         .iter()
         .filter(|(bounds, _)| contains(frame, *bounds, 0.));
     let Some(first) = candidates.next() else {
-        return Some(None);
+        return Some(Vec::new());
     };
     let Some(second) = candidates.next() else {
-        return Some(Some(Cow::Borrowed(first)));
+        return Some(vec![Cow::Borrowed(first)]);
     };
     let ((a, one), (b, two)) = (first, second);
-    if candidates.next().is_some() || !one.iter().any(|member| two.contains(member)) {
+    if candidates.next().is_some() {
         return None;
+    }
+    if !one.iter().any(|member| two.contains(member)) {
+        let (left, right) = if a.x0 < b.x0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        return (allow_separate
+            && right.0.x0 - left.0.x1 > EDGE_TOLERANCE
+            && (a.y0 - b.y0).abs() <= EDGE_TOLERANCE
+            && (a.y1 - b.y1).abs() <= EDGE_TOLERANCE)
+            .then(|| vec![Cow::Borrowed(left), Cow::Borrowed(right)]);
     }
     let bounds = ParsedBounds {
         x0: a.x0.min(b.x0),
@@ -342,17 +382,16 @@ fn notice_in_frame(
     members.extend(two);
     members.sort_unstable();
     members.dedup();
-    Some(Some(Cow::Owned((bounds, members))))
+    Some(vec![Cow::Owned((bounds, members))])
 }
 
 /// 横書き表との間にある、同じ公告の縦書き署名を左隣の列から順に回収する。
-fn include_vertical_signatures<'a>(
+fn include_vertical_signatures(
     source: &ParsedDocument,
     page: usize,
-    notice: Option<Cow<'a, (ParsedBounds, Vec<usize>)>>,
+    notice: &mut Notice<'_>,
     table_edge: f32,
-) -> Option<Cow<'a, (ParsedBounds, Vec<usize>)>> {
-    let mut notice = notice?;
+) {
     loop {
         let bounds = notice.0;
         let fragments = source
@@ -381,11 +420,10 @@ fn include_vertical_signatures<'a>(
         bounds.x0 = left;
         members.extend(fragments.into_iter().map(|(_, index)| index));
     }
-    if let Cow::Owned((_, members)) = &mut notice {
+    if let Cow::Owned((_, members)) = notice {
         members.sort_unstable();
         members.dedup();
     }
-    Some(notice)
 }
 
 /// 同じ上下端の横書き専用枠と混在枠が複数行の中で横に並ぶか調べる。
@@ -393,10 +431,10 @@ fn repeated_neighbor_frames(panels: &[Panel<'_>]) -> bool {
     panels
         .iter()
         .filter(|panel| {
-            panel.notice.is_some()
+            !panel.notices.is_empty()
                 && panel.slots.len() == 1
                 && panels.iter().any(|neighbor| {
-                    neighbor.notice.is_none()
+                    neighbor.notices.is_empty()
                         && neighbor.slots.len() == 1
                         && neighbor.frame.x1 < panel.frame.x0
                         && (neighbor.frame.y0 - panel.frame.y0).abs() <= EDGE_TOLERANCE
@@ -416,18 +454,37 @@ fn compose(
     size: (f32, f32),
     notices: &[(ParsedBounds, Vec<usize>)],
 ) -> Option<(Vec<ParsedBounds>, String)> {
-    let PanelPlan {
-        panels,
-        raster_rail,
-        stacked,
-    } = plan(source, spacing, page, size.0, notices)?;
-    let page_tables = (!raster_rail).then(|| normalized_page_tables(source, spacing, page, size));
-    if page_tables.as_ref().is_some_and(|tables| {
-        tables.len() != panels.iter().map(|panel| panel.slots.len()).sum::<usize>()
-    }) {
+    let plan = plan(source, spacing, page, size.0, notices)?;
+    let frames = plan.panels.iter().map(|panel| panel.frame).collect();
+    if plan.raster_rail {
+        // 枠だけで確定できる場合は既存の組版を使う。
+        if let Some(xml) = compose_panels(source, spacing, page, size, &plan, None) {
+            return Some((frames, xml));
+        }
+    }
+    let tables = normalized_page_tables(source, spacing, page, size);
+    if tables.len()
+        != plan
+            .panels
+            .iter()
+            .map(|panel| panel.slots.len())
+            .sum::<usize>()
+    {
         return None;
     }
-    let mut frames = Vec::with_capacity(panels.len());
+    let xml = compose_panels(source, spacing, page, size, &plan, Some(&tables))?;
+    Some((frames, xml))
+}
+
+/// 各枠を描き、一つでも表や公告を確定できなければページ全体を従来の組版に戻す。
+fn compose_panels(
+    source: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    page: usize,
+    size: (f32, f32),
+    plan: &PanelPlan<'_>,
+    page_tables: Option<&[PositionedTable]>,
+) -> Option<String> {
     let mut xml = String::new();
     let mut id =
         (FIRST_DRAWING_ID + 10_000_000).checked_add(u32::try_from(page).ok()?.checked_mul(64)?)?;
@@ -435,16 +492,17 @@ fn compose(
     for Panel {
         frame,
         slots,
-        notice,
-    } in panels
+        notices,
+    } in &plan.panels
     {
-        if let Some((bounds, members)) = notice.as_deref() {
+        for notice in notices.iter().rev() {
+            let (bounds, members) = notice.as_ref();
             xml.push_str(&vertical_drawing(
                 source, spacing, page, size.1, *bounds, members, id,
             )?);
             id += 1;
         }
-        for bounds in slots {
+        for &bounds in slots {
             xml.push_str(&horizontal_drawing(
                 source,
                 spacing,
@@ -452,27 +510,27 @@ fn compose(
                 size,
                 bounds,
                 id,
-                page_tables.as_deref(),
+                page_tables,
             )?);
             id += 1;
         }
-        if stacked
+        if plan
+            .stacked
             .as_ref()
-            .is_none_or(|stacked| !contains(stacked.outer, frame, 0.))
+            .is_none_or(|stacked| !contains(stacked.outer, *frame, 0.))
         {
-            xml.push_str(&outline(source, page, size.1, frame, id)?);
+            xml.push_str(&outline(source, page, size.1, *frame, id)?);
             id += 1;
         }
-        frames.push(frame);
     }
-    if let Some(stacked) = stacked {
+    if let Some(stacked) = &plan.stacked {
         xml.push_str(&outline(source, page, size.1, stacked.outer, id)?);
         for (separator, stroke) in stacked.separators {
             id += 1;
             xml.push_str(&separator_drawing(size.1, separator, stroke, id)?);
         }
     }
-    Some((frames, xml))
+    Some(xml)
 }
 
 /// 同じ枠にある表を、隣の表までの中央で区切る。
@@ -651,7 +709,7 @@ mod tests {
             Panel {
                 frame,
                 slots: vec![frame; grids],
-                notice: None,
+                notices: Vec::new(),
             }
         };
         let mut panels = vec![panel(0., 0., 2), panel(110., 0., 1), panel(220., 0., 2)];
@@ -682,12 +740,47 @@ mod tests {
             y1: 120.,
         };
         let notices = [(main, vec![0, 1, 2]), (signature, vec![2, 3])];
-        let merged = notice_in_frame(&notices, frame).unwrap().unwrap();
+        let merged = notices_in_frame(&notices, frame, false).unwrap();
+        let [merged] = merged.as_slice() else {
+            panic!("一つの公告に統合する")
+        };
         assert_eq!(merged.0.x0, signature.x0);
         assert_eq!(merged.0.x1, main.x1);
         assert_eq!(merged.1, [0, 1, 2, 3]);
         let independent = [(main, vec![0, 1, 2]), (signature, vec![3, 4])];
-        assert!(notice_in_frame(&independent, frame).is_none());
+        assert!(notices_in_frame(&independent, frame, false).is_none());
+        assert!(notices_in_frame(&independent, frame, true).is_none());
+    }
+
+    /// 同じ高さの離れた公告だけを、左から右の順で独立して返す。
+    #[test]
+    fn separate_notices_require_a_horizontal_gap_and_matching_height() {
+        let frame = ParsedBounds {
+            x0: 50.,
+            y0: 60.,
+            x1: 470.,
+            y1: 200.,
+        };
+        let right = ParsedBounds {
+            x0: 380.,
+            y0: 70.,
+            x1: 460.,
+            y1: 190.,
+        };
+        let left = ParsedBounds {
+            x0: 200.,
+            x1: 360.,
+            ..right
+        };
+        let mut notices = [(right, vec![1, 2]), (left, vec![3, 4])];
+        assert!(notices_in_frame(&notices, frame, false).is_none());
+        let found = notices_in_frame(&notices, frame, true).unwrap();
+        assert_eq!(
+            found.iter().map(|notice| notice.0).collect::<Vec<_>>(),
+            [left, right]
+        );
+        notices[1].0.y1 -= 10.;
+        assert!(notices_in_frame(&notices, frame, true).is_none());
     }
 
     /// 原本の線の端と太さを保持し、短い線や破線だけでは枠を分けない。
