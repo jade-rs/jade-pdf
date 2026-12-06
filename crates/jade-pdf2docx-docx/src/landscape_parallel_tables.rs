@@ -52,11 +52,12 @@ pub(super) fn plan<'a>(
         return None;
     }
     let images = matching_illustrations(parsed, page, left, right)?;
-    let mut paragraphs = landscape_positioned_page::paragraphs(text, width, height, |bounds| {
-        tables
-            .iter()
-            .any(|table| source_image_rows::overlap(bounds, table.bounds))
-    })?;
+    let mut paragraphs =
+        landscape_positioned_page::paragraphs(&text.lines, width, height, |bounds| {
+            tables
+                .iter()
+                .any(|table| source_image_rows::overlap(bounds, table.bounds))
+        })?;
     paragraphs.sort_by(|(a, _), (b, _)| b.total_cmp(a));
     let tables = tables
         .into_iter()

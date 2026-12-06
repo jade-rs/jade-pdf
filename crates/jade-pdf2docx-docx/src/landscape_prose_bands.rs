@@ -301,6 +301,7 @@ mod tests {
             lines,
             column_rule_x: None,
             band_split_lines: None,
+            landscape_prose: None,
             has_charts: false,
             positioned_report: false,
         };
