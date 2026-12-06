@@ -1772,6 +1772,9 @@ fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, 
     parsed.graphics.extend(closings);
 }
 
+/// 前の段の字の範囲に食い込んでも、その段の罫線とみなす余裕（pt）。
+const TIER_GRAPHIC_SLACK_PT: f32 = 20.0;
+
 /// 縦書きのページの段の左右の範囲（回した座標、pt）。段に積んだ高さから求める。
 pub(crate) fn tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
     let mut tiers = vec![(f32::INFINITY, f32::NEG_INFINITY); tier_count(page)];
@@ -1792,6 +1795,26 @@ pub(crate) fn tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32
     {
         include(text.bounds);
     }
+    // 段をまたぐ表の罫線が下の段の高さに入ると、下の段の始まりが上の段の中まで戻り、上の段の
+    // 幅がほとんど無くなる（上の段の字がほとんど表示されない）。そうした罫線では段を広げない。
+    let text_tiers = tiers.clone();
+    let mut include = |bounds: ParsedBounds| {
+        let bounds = normalized_bounds(bounds);
+        if !(bounds.x0.is_finite() && bounds.x1.is_finite()) {
+            return;
+        }
+        let index = tier_of(page, (bounds.y0 + bounds.y1) / 2.0);
+        // 前の段の字の範囲の中から始まる罫線は、前の段にかかる（段をまたぐ表の罫線）。
+        if index > 0
+            && text_tiers[index - 1].1.is_finite()
+            && bounds.x0 < text_tiers[index - 1].1 - TIER_GRAPHIC_SLACK_PT
+        {
+            return;
+        }
+        let tier = &mut tiers[index];
+        tier.0 = tier.0.min(bounds.x0);
+        tier.1 = tier.1.max(bounds.x1);
+    };
     for bounds in parsed
         .graphics
         .iter()
@@ -2394,6 +2417,32 @@ mod tests {
         let lower = normalized_bounds(parsed.text_elements[0].bounds);
         let upper = normalized_bounds(parsed.text_elements[1].bounds);
         assert_eq!(upper.y1 - lower.y1, 595.0);
+    }
+
+    /// 上の段から始まり下の段の高さに入る表の罫線（官報 0547 の新旧対照表）で、下の段の始まりを
+    /// 上の段の中まで戻さない（戻すと上の段の幅がほとんど無くなり、上の段の字が表示されない）。
+    #[test]
+    fn a_rule_reaching_from_the_upper_tier_does_not_move_the_lower_tier() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text(body, 540.0, 60.0, 548.0, 400.0),
+            text(body, 540.0, 440.0, 548.0, 780.0),
+            text(body, 60.0, 440.0, 68.0, 780.0),
+        ]);
+        rotate(&mut parsed, None);
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 69.5,
+                y0: 300.0,
+                x1: 412.5,
+                y1: 300.0,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        });
+        let page = &parsed.pages[0];
+        assert_eq!(tiers(&parsed, page), vec![(62.0, 402.0), (442.0, 782.0)]);
     }
 
     /// 段の範囲に合わせて縦書きの section の段幅を書き換える。
