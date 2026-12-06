@@ -3902,10 +3902,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .into_iter()
         .peekable();
     let mut pending_field: Option<(repeated_body_fields::Row, StructuredTextLine, u32)> = None;
+    // 縦書きの段の次の段で始まる表の前は改段の段落で区切られるので、空きの段落を足さない
+    // （段の末尾を埋めた表の後の空きの段落が次の段へあふれ、次の表を次のページへ送る）。
     let gap_after_block = blocks
         .iter()
         .enumerate()
-        .map(|(index, _)| matches!(blocks.get(index + 1), Some(StructuredBlock::Table { .. })))
+        .map(|(index, block)| match blocks.get(index + 1) {
+            Some(next @ StructuredBlock::Table { .. }) => vertical.is_none_or(|vertical| {
+                vertical_pages::tier_of(vertical, next.top_y())
+                    <= vertical_pages::tier_of(vertical, block.top_y())
+            }),
+            _ => false,
+        })
         .collect::<Vec<_>>();
     // 表・画像の前の段落の後の空きは、それまでに組んだブロックの一番下から測る（前の図の横に
     // ある行の後に、図の高さを重ねて空けない）。
