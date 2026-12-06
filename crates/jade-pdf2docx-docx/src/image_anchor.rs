@@ -123,7 +123,7 @@ pub(super) fn verified_page_frame(image: &ParsedImageElement, page: &ParsedPage)
 }
 
 /// 正立した画像の有限な原本矩形だけを使い、回転前の辺が不明な画像は従来値へ戻す。
-fn upright_extent(image: &ParsedImageElement) -> Option<(u32, u32)> {
+pub(super) fn upright_extent(image: &ParsedImageElement) -> Option<(u32, u32)> {
     if image.rotation_degrees % 360 != 0 || !bounds_match_display_estimate(image) {
         return None;
     }

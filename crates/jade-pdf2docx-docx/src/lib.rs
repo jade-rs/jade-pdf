@@ -120,6 +120,7 @@ mod package;
 mod page_chrome;
 mod page_chrome_anchor;
 mod paragraph_anchor;
+mod raster_text_runs;
 mod repeated_body_fields;
 mod section_chrome_package;
 mod separated_box_table;
@@ -2104,6 +2105,7 @@ fn build_structured_docx_with_image_payloads(
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
+                        raster_text: &[],
                         header_pictures: page_index + 1 == pages.len()
                             && (pages.len() == 1 || has_mixed_page_sizes),
                     },
@@ -2347,9 +2349,20 @@ fn band_layout_with_split_lines<'a>(
     band_page_width: f32,
 ) -> Option<(std::borrow::Cow<'a, StructuredTextPage>, BandLayout)> {
     let attempt = |candidate: &StructuredTextPage| {
-        band_columns(parsed, candidate, positioned_tables, edges, range).filter(|layout| {
-            pictures_inside_bands(parsed, candidate.page, layout, range, band_page_width)
-        })
+        let mut layout = band_columns(parsed, candidate, positioned_tables, edges, range)?;
+        let allow_raster_text = range.is_none()
+            && !positioned_tables
+                .iter()
+                .any(|table| table.page == candidate.page);
+        layout.raster_text = pictures_inside_bands(
+            parsed,
+            candidate,
+            &layout,
+            range,
+            band_page_width,
+            allow_raster_text,
+        )?;
+        Some(layout)
     };
     if let Some(split) = &page.band_split_lines {
         let alternative = StructuredTextPage {
@@ -2415,34 +2428,50 @@ fn tables_beside_split_rule(
 ///
 /// 上下の全幅部分と段セルの組版範囲には重なりがあり、その中の図は二重に出ることがある。
 /// 図の中央がちょうど段の境界線にある場合や、横倒しの柱を置く狭い帯にある場合も、段に分けない。
-/// 浮動図はページの座標を使うため、セルに移すと表示位置がずれたり表示されなくなったりする。
+/// 浮動図のうち、元の行で文字と並ぶことを確認できた画像だけを行内に置く。
 fn pictures_inside_bands(
     parsed: &ParsedDocument,
-    page: usize,
+    page: &StructuredTextPage,
     layout: &BandLayout,
     range: Option<BandRange>,
     page_width: f32,
-) -> bool {
-    parsed
+    allow_raster_text: bool,
+) -> Option<Vec<raster_text_runs::Attachment>> {
+    let mut raster_text = Vec::new();
+    for (index, image) in parsed
         .image_elements
         .iter()
-        .filter(|image| image.page == page && !is_page_sized_image(parsed, image))
-        .filter(|image| range.is_none_or(|range| range.holds_table(&image.bounds)))
-        .all(|image| {
-            let bounds = normalized_bounds(image.bounds);
-            let x = (bounds.x0 + bounds.x1) / 2.0;
-            let y = (bounds.y0 + bounds.y1) / 2.0;
-            !image_anchor::uses_floating_anchor(image)
-                && y >= layout.bottom + BAND_VERTICAL_OVERLAP_PT
-                && y <= layout.top - BAND_VERTICAL_OVERLAP_PT
-                && layout.bands.iter().any(|&(x0, x1, _)| {
-                    x > x0
-                        && x < x1
-                        && bounds.x0 >= x0 - 1.0
-                        && bounds.x1 <= x1 + 1.0
-                        && x1.min(page_width) - x0.max(0.0) > MARGIN_BAND_RATIO * page_width
-                })
-        })
+        .enumerate()
+        .filter(|(_, image)| image.page == page.page && !is_page_sized_image(parsed, image))
+        .filter(|(_, image)| range.is_none_or(|range| range.holds_table(&image.bounds)))
+    {
+        let bounds = normalized_bounds(image.bounds);
+        let x = f32::midpoint(bounds.x0, bounds.x1);
+        let y = f32::midpoint(bounds.y0, bounds.y1);
+        let (_, right, left) = layout.bands.iter().copied().find(|&(x0, x1, _)| {
+            x > x0
+                && x < x1
+                && bounds.x0 >= x0 - 1.0
+                && bounds.x1 <= x1 + 1.0
+                && x1.min(page_width) - x0.max(0.0) > MARGIN_BAND_RATIO * page_width
+        })?;
+        if y < layout.bottom + BAND_VERTICAL_OVERLAP_PT || y > layout.top - BAND_VERTICAL_OVERLAP_PT
+        {
+            return None;
+        }
+        if image_anchor::uses_floating_anchor(image) {
+            if !allow_raster_text {
+                return None;
+            }
+            let attachment =
+                raster_text_runs::locate(parsed, page, layout, index, left, right.min(page_width))?;
+            if raster_text.iter().any(|other| attachment.same_line(other)) {
+                return None;
+            }
+            raster_text.push(attachment);
+        }
+    }
+    Some(raster_text)
 }
 
 /// 段セルと上下の全幅部分の組版範囲を境目から広げる幅（pt）。
@@ -2454,6 +2483,8 @@ struct BandLayout {
     above: Vec<usize>,
     /// 原本の高さと字の位置から復元した全幅注記。
     source_note: Option<Vec<StructuredTextLine>>,
+    /// 元の本文行の中に収まる文字画像。
+    raster_text: Vec<raster_text_runs::Attachment>,
     below: Vec<usize>,
     /// 段の中身の上端・下端（これより上・下の全幅の表は段の外に組む）。
     top: f32,
@@ -2723,6 +2754,7 @@ fn band_columns(
                 .collect(),
             above,
             source_note: None,
+            raster_text: Vec::new(),
             below,
             top: banded_top,
             bottom: banded_bottom,
@@ -3203,6 +3235,7 @@ fn add_band_columns<C: StructuredPageContainer>(
                     left,
                     flat: false,
                 }),
+                raster_text: &layout.raster_text,
                 ..Default::default()
             },
             None,
@@ -3536,7 +3569,13 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             page_backgrounds.push(image_index);
             continue;
         }
-        if image_inside_table == Some(image_index) || anchored_images.contains(&image_index) {
+        if image_inside_table == Some(image_index)
+            || anchored_images.contains(&image_index)
+            || section_refs
+                .raster_text
+                .iter()
+                .any(|attachment| attachment.index == image_index)
+        {
             continue;
         }
         let top_y = image.bounds.y1;
@@ -4017,11 +4056,21 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             )
                         })
                 });
+                let raster_paragraph = section_refs
+                    .raster_text
+                    .iter()
+                    .find(|attachment| attachment.matches(&line))
+                    .map(|attachment| attachment.paragraph(&mut line, parsed, image_payloads));
                 let mut paragraph = position_structured_paragraph(
-                    page_width
-                        .filter(|_| text_column_layout.is_none() && plain_page)
-                        .and_then(|width| source_widget_tabs::paragraph(&mut line, origin_x, width))
-                        .or(source_tabs)
+                    raster_paragraph
+                        .or_else(|| {
+                            page_width
+                                .filter(|_| text_column_layout.is_none() && plain_page)
+                                .and_then(|width| {
+                                    source_widget_tabs::paragraph(&mut line, origin_x, width)
+                                })
+                                .or(source_tabs)
+                        })
                         .unwrap_or_else(|| structured_line_runs(&line)),
                     &line,
                     paragraph_origin_x,
@@ -4423,6 +4472,7 @@ fn build_docx_with_page_sections(
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
+                raster_text: &[],
                 header_pictures: is_last_page,
             },
             None,
@@ -6507,6 +6557,8 @@ struct StructuredPageSectionRefs<'a> {
     mixed_divider: Option<ParsedBounds>,
     /// 原本の横長枠の内側では、ページ全体の段で表の挿入順を決めない。
     ruled_strip_cell: bool,
+    /// 同じ段の本文へ置く、原本で隣り合う文字と画像。
+    raster_text: &'a [raster_text_runs::Attachment],
     /// 縦書きのページの浮かせた図を、本文ではなく最終 section の header に置くか。
     /// Word・LibreOffice は header を横に組むので、ページ基準の位置を原本の向きのまま使える
     /// （LibreOffice は縦書きの本文に置いた図のページ基準の位置を回して解釈する）。
