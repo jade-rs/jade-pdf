@@ -142,6 +142,49 @@ fn table_only_page_preserves_later_columns() {
     assert!(sections[1].text.contains("PAGEB RIGHT 1"));
 }
 
+/// 縦書きの上下の表は、両方の原本の端が確認できる場合に横位置をそろえる。
+#[test]
+fn vertical_table_pair_shares_the_source_width_with_verified_edges() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.text_elements.clear();
+    parsed.pages[0].rotation = vertical_pages::MARK + 360;
+    let first = positioned_table(0);
+    let mut second = positioned_table(0);
+    second.bounds.x0 = 280.0;
+    second.bounds.x1 = 480.0;
+    second.bounds.y1 -= 1.0;
+    second.table.rows[0][0] = "SECOND TABLE".into();
+    let tables = [first, second];
+    parsed.graphics = tables
+        .iter()
+        .flat_map(|table| {
+            let bounds = table.bounds;
+            [bounds.x0, bounds.x1].map(|x| ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    x1: x,
+                    ..bounds
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            })
+        })
+        .collect();
+
+    let paired = packaged(parsed.clone(), &tables);
+    assert_eq!(paired.matches("<w:tbl>").count(), 3);
+    assert!(paired.contains("<w:gridCol w:w=\"640\""));
+    assert_eq!(paired.matches("SECOND TABLE").count(), 1);
+
+    parsed.graphics.pop();
+    let separate = packaged(parsed, &tables);
+    assert_eq!(separate.matches("<w:tbl>").count(), 2);
+    assert_eq!(separate.matches("SECOND TABLE").count(), 1);
+}
+
 /// 最終ページの表のために前ページの左右段を一つの縦列へ流さない。
 #[test]
 fn table_on_last_page_preserves_earlier_columns_and_cells() {

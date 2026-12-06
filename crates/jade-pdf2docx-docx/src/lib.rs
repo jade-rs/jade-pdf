@@ -177,6 +177,7 @@ mod vertical_labels;
 mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
+mod vertical_table_pairs;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
 
@@ -4054,8 +4055,6 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     );
                 }
                 let table_bounds = normalized_bounds(positioned_table_layout_bounds(&table));
-                previous_nonparagraph_bottom_y =
-                    Some(placement.map_or(table_bounds.y0, |p| p.bottom));
                 previous_inline_table =
                     (placement.is_none() && vertical.is_none() && text_column_layout.is_none())
                         .then_some(table_bounds);
@@ -4063,21 +4062,44 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .table
                     .validate()
                     .map_err(ConvertError::InvalidOcrTable)?;
-                let (origin, table_placement) = if placement.is_some() {
-                    (table.bounds.x0, TablePlacement::Floating)
+                let pair = if let Some(vertical) = vertical
+                    && section_refs.band.is_none()
+                    && let Some((_, StructuredBlock::Table { table: next, .. })) = blocks.peek()
+                {
+                    vertical_table_pairs::table(
+                        &table,
+                        next,
+                        vertical,
+                        page_rules,
+                        tier_origin(vertical_pages::tier_of(vertical, table_bounds.y1)),
+                    )
                 } else {
-                    let origin = match vertical {
-                        Some(vertical) => {
-                            tier_origin(vertical_pages::tier_of(vertical, table.bounds.y1))
-                        }
-                        None => origin_x,
-                    };
-                    (origin, TablePlacement::Inline)
+                    None
                 };
-                let output = docx_table_from_structured_table(&table, origin, table_placement);
-                let output = match placement {
-                    Some(p) => p.table(output),
-                    None => output,
+                let output = if let Some((output, bottom)) = pair {
+                    blocks.next();
+                    block_index += 1;
+                    previous_nonparagraph_bottom_y = Some(bottom);
+                    output
+                } else {
+                    previous_nonparagraph_bottom_y =
+                        Some(placement.map_or(table_bounds.y0, |p| p.bottom));
+                    let (origin, table_placement) = if placement.is_some() {
+                        (table.bounds.x0, TablePlacement::Floating)
+                    } else {
+                        let origin = match vertical {
+                            Some(vertical) => {
+                                tier_origin(vertical_pages::tier_of(vertical, table.bounds.y1))
+                            }
+                            None => origin_x,
+                        };
+                        (origin, TablePlacement::Inline)
+                    };
+                    let output = docx_table_from_structured_table(&table, origin, table_placement);
+                    match placement {
+                        Some(p) => p.table(output),
+                        None => output,
+                    }
                 };
                 container = container.add_structured_table(output);
                 if let Some(reservation) = placement.and_then(|p| p.reservation()) {
