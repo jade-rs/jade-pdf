@@ -178,6 +178,7 @@ mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
 mod vertical_table_pairs;
+mod vertical_table_prose;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
 
@@ -3729,6 +3730,25 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .filter(|_| tier > 0)
             .map_or(origin_x, |(x0, _)| *x0)
     };
+    let mut prose_tables = vertical
+        .filter(|_| {
+            section_refs.band.is_none()
+                && section_refs.leading_single_column.is_none()
+                && text_column_layout.is_none()
+                && !anchor_chart
+                && anchored_images.is_empty()
+        })
+        .map(|page| {
+            vertical_table_prose::plans(
+                &blocks,
+                page,
+                page_rules,
+                tier_origin,
+                section_refs.page_end.is_some(),
+            )
+        })
+        .unwrap_or_default();
+    let mut pending_vertical_table: Option<vertical_table_prose::Pending> = None;
     let mut leading_tier_gap = vertical.is_some();
     let mut blocks = blocks.into_iter().enumerate().peekable();
     while let Some((mut block_index, block)) = blocks.next() {
@@ -4015,7 +4035,20 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 if std::mem::take(&mut anchor_chart) {
                     paragraph = source_chart_package::mark(paragraph, page.page);
                 }
-                container = container.add_structured_paragraph(paragraph);
+                if let Some(pending) = pending_vertical_table.as_mut() {
+                    pending.paragraphs.push(paragraph);
+                    if block_index == pending.plan.last_line {
+                        let pending = pending_vertical_table
+                            .take()
+                            .expect("active vertical table");
+                        previous_nonparagraph_bottom_y = Some(pending.plan.bottom_y);
+                        previous_line = None;
+                        container = container.add_structured_table(pending.finish());
+                        continue;
+                    }
+                } else {
+                    container = container.add_structured_paragraph(paragraph);
+                }
                 let side_label = previous_inline_table
                     .take()
                     .is_some_and(|bounds| is_inline_table_side_label(&line, bounds));
@@ -4062,6 +4095,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .table
                     .validate()
                     .map_err(ConvertError::InvalidOcrTable)?;
+                if let Some(plan) = prose_tables.remove(&block_index) {
+                    pending_vertical_table = Some(plan.start(&table));
+                    previous_nonparagraph_bottom_y = Some(table_bounds.y1);
+                    continue;
+                }
                 let pair = if let Some(vertical) = vertical
                     && section_refs.band.is_none()
                     && let Some((_, StructuredBlock::Table { table: next, .. })) = blocks.peek()

@@ -67,19 +67,26 @@ pub(super) fn table(
             .add_paragraph(page_end::empty_page(None)),
         source_cell(second, b_width, b.x0),
     ];
-    let wrapper = Table::without_borders(vec![TableRow::new(cells)])
+    Some((
+        without_borders(cells, widths.to_vec(), indent),
+        a.y0.min(b.y0),
+    ))
+}
+
+/// 縦書きの同じ送り幅を共有する領域を、余白のない一行の表にする。
+pub(super) fn without_borders(cells: Vec<TableCell>, widths: Vec<usize>, indent: i32) -> Table {
+    Table::without_borders(vec![TableRow::new(cells)])
         .set_borders(TableBorders::new().clear_all())
         .align(TableAlignmentType::Left)
         .layout(TableLayoutType::Fixed)
         .margins(TableCellMargins::new().margin(0, 0, 0, 0))
         .indent(indent)
         .width(widths.iter().sum(), WidthType::Dxa)
-        .set_grid(widths.to_vec());
-    Some((wrapper, a.y0.min(b.y0)))
+        .set_grid(widths)
 }
 
 /// 回転前の上端と下端を、推定の表枠とは別に原本の罫線で確認する。
-fn has_source_ends(rules: &[&ParsedGraphicElement], bounds: ParsedBounds) -> bool {
+pub(super) fn has_source_ends(rules: &[&ParsedGraphicElement], bounds: ParsedBounds) -> bool {
     [bounds.x0, bounds.x1].into_iter().all(|edge| {
         rules.iter().any(|rule| {
             let line = normalized_bounds(rule.bounds);
