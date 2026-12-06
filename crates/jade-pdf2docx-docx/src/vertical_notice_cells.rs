@@ -126,15 +126,46 @@ pub(super) fn extract(
                     && bounds.y0 < other.y1
             })
         };
+        // 二つに分かれて検出された公告があるページは、緩めた条件を使わない（分かれた公告は横書きに
+        // 組み直され、縦書きのセルにした公告と合わせると段の高さが原本を越える）。
+        let page_has_split_notice = notices.iter().any(|(a, _)| {
+            notices.iter().any(|(b, _)| {
+                a != b
+                    && b.y0 < a.y1 - 1.0
+                    && a.y0 < b.y1 - 1.0
+                    && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
+            })
+        });
         for (bounds, members) in &notices {
             let (bounds, members) = (*bounds, members.as_slice());
             if overlapped(&bounds) || has_rules_inside(parsed, page, bounds) {
                 continue;
             }
+            // 公告の字に横書きの字片（見出しや社名の行など）が混ざるものは除く。
+            let only_vertical = members.iter().all(|&index| {
+                let text = &parsed.text_elements[index];
+                let b = normalized_bounds(text.bounds);
+                text.text.trim().chars().count() < 2 || b.y1 - b.y0 >= b.x1 - b.x0
+            });
             let fits_band = !edges
                 .iter()
                 .any(|&edge| edge > bounds.x0 + 1.0 && edge < bounds.x1 - 1.0)
-                && band_of_notices(parsed, page, &edges, extent, bounds, &notice_members);
+                && (band_of_notices(parsed, page, &edges, extent, bounds, &notice_members)
+                    // 段の中で公告の上下に決算公告の囲みが並ぶ列（官報 1245 など）でも、公告の
+                    // 高さで横に並ぶ字が無く、公告の範囲にほかの字が無ければ置ける（範囲の字は
+                    // 表のものとして本文から外れるので、公告でない字があると落ちる）。
+                    || (!page_has_split_notice
+                        && only_vertical
+                        && band_of_notices(
+                            parsed,
+                            page,
+                            &edges,
+                            extent.map(|(bottom, top)| {
+                                (bottom.max(bounds.y0), top.min(bounds.y1))
+                            }),
+                            bounds,
+                            &notice_members,
+                        )));
             if !fits_band && !framed {
                 continue;
             }
@@ -219,6 +250,8 @@ pub(super) fn notice_table(
         .iter()
         .map(|&index| parsed.text_elements[index].font_size)
         .fold(0.0, f32::max);
+    // 表が本文から引き取る字は公告の字の範囲だけにする（下へ延ばした分に入る見出しを落とさない）。
+    let source_bounds = bounds;
     let bounds = ParsedBounds {
         y0: bounds.y0 - size,
         ..bounds
@@ -281,7 +314,7 @@ pub(super) fn notice_table(
     .margins(TableCellMargins::new().margin(0, 0, 0, 0));
     Some(PositionedTable {
         page,
-        bounds,
+        bounds: source_bounds,
         stroke_width: 0.0,
         font_name: None,
         font_embedded: false,
