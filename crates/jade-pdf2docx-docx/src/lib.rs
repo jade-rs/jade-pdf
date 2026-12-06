@@ -188,6 +188,7 @@ mod stepped_table_grid;
 mod table_cell_text;
 mod table_grid;
 mod vertical_blocks;
+mod vertical_comparison_table;
 mod vertical_forms;
 mod vertical_labels;
 mod vertical_mixed_layout;
@@ -2063,6 +2064,15 @@ fn build_structured_docx_with_image_payloads(
                 page_chrome.page(page.page),
                 &page_rules,
             );
+            let layout = structured_docx_with_page_layout(
+                parsed,
+                positioned_tables,
+                page,
+                page_chrome.page(page.page),
+                &page_rules,
+            )
+            .document
+            .section_property;
             let (section, pictures) = if let Some(lines) = recognized.get(&page.page) {
                 (
                     page_ocr::add_lines(section, lines),
@@ -2080,6 +2090,7 @@ fn build_structured_docx_with_image_payloads(
                     None,
                     StructuredPageSectionRefs {
                         header_pictures: true,
+                        physical_page_margin: Some(&layout.page_margin),
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ..Default::default()
                     },
@@ -2091,15 +2102,6 @@ fn build_structured_docx_with_image_payloads(
                 )?;
                 (held.section, held.pictures)
             };
-            let layout = structured_docx_with_page_layout(
-                parsed,
-                positioned_tables,
-                page,
-                page_chrome.page(page.page),
-                &page_rules,
-            )
-            .document
-            .section_property;
             docx = append_section_with_repeated_chrome(
                 docx,
                 section,
@@ -2125,6 +2127,7 @@ fn build_structured_docx_with_image_payloads(
                         leading_single_column: leading_single_column_section.as_ref(),
                         column_before_trailing: column_section_before_trailing.as_ref(),
                         page_end: None,
+                        physical_page_margin: Some(&base_section_property.page_margin),
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
@@ -4455,6 +4458,30 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     };
                     let mut output =
                         docx_table_from_structured_table(&table, origin, table_placement);
+                    if placement.is_none()
+                        && block_count == 1
+                        && table.nested_tables.is_empty()
+                        && section_refs.raster_text.is_empty()
+                        && let Some(vertical) = vertical
+                        && vertical_tiers
+                            .as_ref()
+                            .is_some_and(|tiers| tiers.len() == 1)
+                        && let Some(margin) = section_refs.physical_page_margin
+                        && table_bounds.x1 - table_bounds.x0 > vertical.height
+                        && vertical_table_pairs::has_source_ends(
+                            page_rules.rules(page.page),
+                            table_bounds,
+                        )
+                        && let Some(physical) = vertical_comparison_table::restore(
+                            &output,
+                            table_bounds,
+                            vertical.height,
+                            margin.left as f32 / 20.0,
+                            table.docx_table.as_ref(),
+                        )
+                    {
+                        output = physical;
+                    }
                     for attachment in section_refs.raster_text {
                         attachment.add_to_table(&table, &mut output, parsed, image_payloads)?;
                     }
@@ -4635,6 +4662,7 @@ fn build_docx_with_page_sections(
                 leading_single_column: sections.leading_single_column.as_ref(),
                 column_before_trailing: sections.column_before_trailing.as_ref(),
                 page_end: (!is_last_page).then_some(&sections.final_section),
+                physical_page_margin: Some(&sections.final_section.page_margin),
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
@@ -6774,6 +6802,8 @@ struct StructuredPageSectionRefs<'a> {
     column_before_trailing: Option<&'a SectionProperty>,
     /// 非最終 PDF ページの末尾へ付与する section property。
     page_end: Option<&'a SectionProperty>,
+    /// 回転前の用紙の原点に表を置くときに使う物理余白。
+    physical_page_margin: Option<&'a PageMargin>,
     /// 段の区切り線で分けたページの 1 つの段だけを、その段の左端を原点に組む（段ごとの
     /// セルの中身を組むとき）。
     band: Option<BandRange>,
