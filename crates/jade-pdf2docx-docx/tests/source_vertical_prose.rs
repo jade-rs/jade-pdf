@@ -147,6 +147,67 @@ fn vertical_prose_preserves_an_upright_table_and_caption_in_the_body() {
     }
 }
 
+/// 縦書きと同程度の字数を持つ横書き表も、区切り罫が明確なら別々の向きで復元する。
+#[test]
+fn mixed_vertical_prose_preserves_two_horizontal_frames() {
+    let mut first = String::from("0.5 w 46 600 m 386 600 l S\n");
+    for x in [510, 490, 460, 440] {
+        for (y, label) in [(755, "UPPER"), (566, "LOWER")] {
+            writeln!(
+                first,
+                "BT /F 8 Tf 0 -1 1 0 {x} {y} Tm ({label} VERTICAL COLUMN {x}) Tj ET"
+            )
+            .unwrap();
+        }
+    }
+    for (x, title) in [(46, "WEST"), (300, "EAST")] {
+        writeln!(first, "{x} 85 220 152 re S").unwrap();
+        writeln!(
+            first,
+            "BT /F 10 Tf {} 224 Td ({title} STATEMENT) Tj ET",
+            x + 15
+        )
+        .unwrap();
+        for y in [90, 132, 174, 216] {
+            writeln!(first, "{} {y} m {} {y} l S", x + 5, x + 215).unwrap();
+        }
+        for x in [x + 5, x + 115, x + 215] {
+            writeln!(first, "{x} 90 m {x} 216 l S").unwrap();
+        }
+        for (y, label, amount) in [
+            (190, "CURRENT ASSETS", "15300"),
+            (151, "LIABILITIES", "8200"),
+            (110, "EQUITY VALUE", "7100"),
+        ] {
+            writeln!(first, "BT /F 10 Tf {} {y} Td ({label}) Tj ET", x + 12).unwrap();
+            writeln!(first, "BT /F 10 Tf {} {y} Td ({amount}) Tj ET", x + 125).unwrap();
+        }
+    }
+    let make_pdf = |content: &str| {
+        fixture::pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] /MediaBox [0 0 595 842] /Resources << /Font << /F 5 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>".into(),
+        fixture::stream(content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ])
+    };
+    for docx in convert_both(&make_pdf(&first)) {
+        let document = xml(&docx, "word/document.xml");
+        assert_eq!(document.matches(r#"w:val="tbRl""#).count(), 1);
+        assert_eq!(document.matches("<w:txbxContent>").count(), 2);
+        for title in ["WEST STATEMENT", "EAST STATEMENT"] {
+            assert_eq!(document.matches(title).count(), 1);
+        }
+        assert!(document.contains("UPPER VERTICAL COLUMN"));
+        assert!(document.contains("LOWER VERTICAL COLUMN"));
+    }
+    let control = first.replacen("0.5 w 46 600 m 386 600 l S\n", "", 1);
+    for docx in convert_both(&make_pdf(&control)) {
+        assert!(!xml(&docx, "word/document.xml").contains("<w:txbxContent>"));
+    }
+}
+
 /// PDFの描画順と異なっていても縦の列を右から左へ読み、次ページを横書きで開く。
 #[test]
 fn vertical_prose_keeps_columns_and_does_not_turn_the_next_page() {

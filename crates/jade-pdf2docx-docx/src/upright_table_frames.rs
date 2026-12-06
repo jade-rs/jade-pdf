@@ -8,7 +8,7 @@ use super::{
     table_rule_topology, text_lines_with_source_layout, vertical_blocks,
 };
 use docx_rs::{BuildXML, DocumentChild, LineSpacing, LineSpacingType};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// 接点の罫線の丸め誤差を吸収する幅（pt）。
 const EDGE_TOLERANCE: f32 = 1.0;
@@ -20,6 +20,7 @@ pub(super) fn extract(
     source: &mut ParsedDocument,
     pages: &[(usize, (f32, f32))],
     spacing: &SourceCharacterSpacing,
+    mixed: &BTreeSet<usize>,
 ) -> source_chart_package::Drawings {
     let candidates = pages
         .iter()
@@ -46,6 +47,8 @@ pub(super) fn extract(
     });
     let mut id = FIRST_DRAWING_ID;
     for (page, (page_size, boxes)) in candidates {
+        let require_all = mixed.contains(&page);
+        let mut pending = Vec::new();
         for &bounds in &boxes {
             if boxes
                 .iter()
@@ -77,6 +80,22 @@ pub(super) fn extract(
             let mut region = region(source, page, page_size, bounds);
             // 枠の中の横書き行も、本文と同じ埋め込みフォントを使用する。
             std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
+            if require_all {
+                // 横書きページと同様に、表の縦書きの見出しも格子に載せる前に組み直す。
+                vertical_blocks::transpose(&mut region);
+                super::ruby::attach(&mut region);
+                super::split_text_at_vertical_rules(&mut region, spacing);
+                super::vertical_labels::merge(&mut region);
+                let normalized =
+                    infer_positioned_tables_for_source_pages(&region, Some(spacing), |_| true);
+                if !normalized.is_empty()
+                    && normalized
+                        .iter()
+                        .all(|t| contains(bounds, t.bounds, EDGE_TOLERANCE))
+                {
+                    tables = normalized;
+                }
+            }
             if tables
                 .iter()
                 .any(|table| !contains(bounds, table.bounds, -EDGE_TOLERANCE))
@@ -87,8 +106,18 @@ pub(super) fn extract(
             let xml = drawing(&mut region, spacing, &tables, bounds, page_size, id);
             std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
             if let Some(xml) = xml {
-                drawings.entry(page).or_default().push_str(&xml);
                 id += 1;
+                if require_all {
+                    pending.push((bounds, xml));
+                } else {
+                    drawings.entry(page).or_default().push_str(&xml);
+                    remove_region(source, page, bounds);
+                }
+            }
+        }
+        if require_all && pending.len() == boxes.len() {
+            for (bounds, xml) in pending {
+                drawings.entry(page).or_default().push_str(&xml);
                 remove_region(source, page, bounds);
             }
         }
