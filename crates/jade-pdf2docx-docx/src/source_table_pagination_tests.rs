@@ -52,3 +52,49 @@ fn single_row_table_does_not_keep_unrelated_following_body() {
     assert!(!table_xml(1, false).contains("<w:keepNext"));
     assert!(!table_xml(1, true).contains("<w:keepNext"));
 }
+
+/// 行高を測れない高い親行が分割されるときだけ、子表の測定高を最小高にする。
+#[test]
+fn child_grid_preserves_heights_as_minimums_in_a_splittable_container() {
+    let mut child = infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source())
+        .into_iter()
+        .next()
+        .unwrap();
+    child.bounds.y0 = 40.0;
+    child.bounds.y1 = 100.0;
+    child.row_heights_twips = vec![600.0; child.table.row_count()];
+    child.row_heights_are_minimums = false;
+    let mut parent = child.clone();
+    parent.bounds.y0 = 0.0;
+    parent.bounds.y1 = 300.0;
+    parent.table = OcrTable::new(vec![vec![String::new()]]);
+    parent.column_widths_twips = vec![4000];
+    parent.docx_table = None;
+    parent.native_cells.clear();
+    parent.source_rule_grid = None;
+    parent.row_heights_twips.clear();
+    parent.source_row_heights_twips = None;
+    parent.nested_tables = vec![child];
+
+    let xml = |table: &PositionedTable| {
+        String::from_utf8(
+            docx_table_from_structured_table(table, table.bounds.x0, TablePlacement::Inline)
+                .build(),
+        )
+        .unwrap()
+    };
+    let split = xml(&parent);
+    let child_rows = parent.nested_tables[0].table.row_count();
+    assert_eq!(
+        split.matches("w:val=\"600\" w:hRule=\"atLeast\"").count(),
+        child_rows,
+        "{split}"
+    );
+    parent.bounds.y1 = 120.0;
+    let unsplit = xml(&parent);
+    assert_eq!(
+        unsplit.matches("w:val=\"600\" w:hRule=\"exact\"").count(),
+        child_rows,
+        "{unsplit}"
+    );
+}
