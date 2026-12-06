@@ -28,10 +28,11 @@ const JOIN_GAP_EM: f32 = 0.75;
 /// 段と段の間とみなす、字の無い帯の幅の下限（pt）。
 const MIN_TIER_GAP: f32 = 4.0;
 /// 段を区切る罫線（ページの幅いっぱいの横の線、回した座標では縦の線）とみなす長さの割合と太さ。
-const SEPARATOR_SPAN: f32 = 0.8;
-const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
+pub(super) const SEPARATOR_SPAN: f32 = 0.8;
+/// 段の境界として扱う罫線の最大の太さ（pt）。
+pub(super) const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
 /// 接する罫線の端点で座標の丸め誤差を許す幅（pt）。
-const RULE_JOIN_TOLERANCE: f32 = 0.01;
+pub(super) const RULE_JOIN_TOLERANCE: f32 = 0.01;
 /// 段を区切る罫線を横切るとみなす、罫線の両側へ出る長さ（pt）。
 const CROSSING_PT: f32 = 2.0;
 #[cfg(test)]

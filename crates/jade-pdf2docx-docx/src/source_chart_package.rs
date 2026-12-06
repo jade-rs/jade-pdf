@@ -268,7 +268,7 @@ fn solid(xml: &mut String, color: Option<[u8; 3]>) -> Option<()> {
 }
 
 /// 既知の線端・接合を持つ実線を組み、塗りだけのpathには既定線を付けない。
-fn line(xml: &mut String, line: Option<SourceChartStroke>) -> Option<()> {
+pub(super) fn line(xml: &mut String, line: Option<SourceChartStroke>) -> Option<()> {
     let Some(line) = line else {
         xml.push_str("<a:ln><a:noFill/></a:ln>");
         return Some(());

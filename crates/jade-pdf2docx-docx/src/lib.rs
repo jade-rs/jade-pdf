@@ -1974,6 +1974,7 @@ fn build_structured_docx_with_image_payloads(
             &pages,
             positioned_tables,
             &frame_drawings.analysis_edges,
+            character_spacing,
         )
     } else {
         BTreeMap::new()

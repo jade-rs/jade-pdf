@@ -7,6 +7,9 @@ use docx_rs::{
 #[path = "vertical_grid_children.rs"]
 mod children;
 
+#[path = "vertical_page_separators.rs"]
+mod separators;
+
 /// この経路で出力する DrawingML の ID を既存の図形と分ける。
 const FIRST_DRAWING_ID: u32 = 1_140_000_000;
 /// 本文で先頭から割り当てる縦中横の ID と分ける。
@@ -18,6 +21,7 @@ pub(super) fn plan(
     pages: &[StructuredTextPage],
     tables: &[PositionedTable],
     analysis_edges: &BTreeMap<usize, Vec<ParsedBounds>>,
+    spacing: &SourceCharacterSpacing,
 ) -> source_chart_package::Drawings {
     if tables.len() < 2 {
         return BTreeMap::new();
@@ -87,11 +91,19 @@ pub(super) fn plan(
             if tiers.len() != tier_count {
                 return None;
             }
+            let can_draw_separators = !spacing.body_rules().is_empty()
+                && !parsed.quality.issues.contains(
+                    &jade_pdf2docx_parser::QualityIssue::PageResizedForWord { page: page.page },
+                );
+            let mut prose_bounds = Vec::new();
             for line in prose {
                 let (bounds, drawing) =
                     prose_drawing(line, vertical, next.next()?, &mut next_tate_id)?;
                 if occupied.iter().any(|other| intersects(bounds, *other)) {
                     return None;
+                }
+                if can_draw_separators {
+                    prose_bounds.push(bounds);
                 }
                 placed.push((
                     vertical_pages::tier_of(vertical, bounds.y1),
@@ -106,10 +118,19 @@ pub(super) fn plan(
                     .then(b.1.total_cmp(&a.1))
                     .then(a.2.total_cmp(&b.2))
             });
-            Some((
-                page.page,
-                placed.into_iter().map(|placement| placement.3).collect(),
-            ))
+            let mut drawing = String::new();
+            if can_draw_separators {
+                occupied.extend(prose_bounds);
+                separators::draw(
+                    vertical,
+                    spacing.body_rules(),
+                    &occupied,
+                    &mut next,
+                    &mut drawing,
+                );
+            }
+            drawing.extend(placed.into_iter().map(|placement| placement.3));
+            Some((page.page, drawing))
         })
         .collect()
 }
