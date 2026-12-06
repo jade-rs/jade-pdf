@@ -201,3 +201,28 @@ proptest! {
         prop_assert_eq!(pixels("/DeviceGray", "/Decode [1 0]", &[a,b]), Some(vec![255-a,255-a,255-a,255,255-b,255-b,255-b,255]));
     }
 }
+
+/// 1 bit Grayの行末に詰めたbitを捨て、行ごとに先頭から読み直す。
+#[test]
+fn packed_gray_flate_preserves_row_padding_and_decode() {
+    let samples = [0b10101010, 0b11111111, 0b01010101, 0b01111111];
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
+    encoder.write_all(&samples).unwrap();
+    let compressed = encoder.finish().unwrap();
+    let budget = DecodeBudget::new(&ParseLimits::default());
+    let dictionary = b"<< /Width 9 /Height 2 /BitsPerComponent 1 /ColorSpace /DeviceGray /Decode [1 0] /Filter /FlateDecode >>";
+    let png = decode_image_stream_as_png(&budget, b"", dictionary, &compressed, 9, 2).unwrap();
+    assert_eq!(png[25], 0);
+    let gray = decode_filter0_png_to_rgba(&budget, &png)
+        .unwrap()
+        .rgba
+        .chunks_exact(4)
+        .map(|pixel| pixel[0])
+        .collect::<Vec<_>>();
+    assert_eq!(
+        gray,
+        [
+            0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255, 0, 255
+        ]
+    );
+}

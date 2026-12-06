@@ -1,6 +1,30 @@
 //! 画像の色変換・alpha合成・リサンプルを累積保存容量内で行う。
 use super::DecodeBudget;
 
+/// MSBから並ぶ1 bit GrayをGray8へ展開し、各行のpaddingを取り除く。
+pub(super) fn packed_gray(
+    budget: &DecodeBudget,
+    bytes: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<Vec<u8>> {
+    let stride = width.div_ceil(8);
+    if stride == 0 || bytes.len() != stride.checked_mul(height)? {
+        return None;
+    }
+    let mut pixels = budget.image_vector(width.checked_mul(height)?)?;
+    for row in bytes.chunks_exact(stride) {
+        for column in 0..width {
+            if pixels.len() % 4096 == 0 && budget.is_stopped() {
+                return None;
+            }
+            let bit = row[column / 8] & (0x80 >> (column % 8));
+            pixels.push(if bit == 0 { 0 } else { 255 });
+        }
+    }
+    (!budget.is_stopped()).then_some(pixels)
+}
+
 /// Gray8をRGB8へ展開し、出力全容量を確保前に予約する。
 pub(super) fn gray(budget: &DecodeBudget, gray: &[u8]) -> Option<Vec<u8>> {
     let mut rgb = budget.image_vector(gray.len().checked_mul(3)?)?;
