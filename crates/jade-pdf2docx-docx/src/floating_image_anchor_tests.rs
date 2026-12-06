@@ -1,6 +1,49 @@
 //! PDF下端原点の画像を、ページ上端原点のWord anchorへ変換する回帰。
 use super::*;
 
+/// 元の画素を保持し、回転ページ全面の背面画像を表示矩形の中心で回す。
+#[test]
+fn rotated_first_paint_keeps_the_background_on_its_display_page() {
+    use docx_rs::{BuildXML, Drawing};
+
+    for (rotation, display_width, display_height) in
+        [(90, 842., 595.), (180, 595., 842.), (270, 842., 595.)]
+    {
+        let mut parsed = source(2, &[0]);
+        let page = &mut parsed.pages[0];
+        page.width = 595.;
+        page.height = 842.;
+        page.rotation = rotation;
+        let image = &mut parsed.image_elements[0];
+        image.bounds = ParsedBounds {
+            x0: 0.,
+            y0: 0.,
+            x1: display_width,
+            y1: display_height,
+        };
+        image.width_px = 793;
+        image.height_px = 1123;
+        image.first_page_paint = true;
+        image.floating = true;
+
+        let pic = image_anchor::picture(image.clone(), Some(page));
+        assert_eq!(pic.image, image.png_bytes);
+        let xml = String::from_utf8(Drawing::new().pic(pic).build()).unwrap();
+        assert!(
+            xml.contains(&format!("rot=\"{}\"", rotation * 60_000)),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<wp:extent cx=\"7556500\" cy=\"10693400\""),
+            "{xml}"
+        );
+        for axis in ["H", "V"] {
+            let expected = format!("<wp:position{axis} relativeFrom=\"page\"><wp:align>center<");
+            assert!(xml.contains(&expected), "{xml}");
+        }
+    }
+}
+
 /// 正立へ相殺済みの画像は、回転pageの表示高さを使って上端原点へ変換する。
 #[test]
 fn cancelled_image_rotation_uses_its_rotated_page_display_height() {
