@@ -71,6 +71,8 @@ mod long_text_lists;
 mod normal_weight_package;
 mod notice_frames;
 mod notice_panel_rows;
+#[cfg(test)]
+mod overlap_carry_tests;
 mod partially_ruled_amount_table;
 mod positioned_type1;
 mod record_tables;
@@ -3905,6 +3907,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     };
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
+    // 原本で前の行と縦に重なった行も Word では 1 行分を取る。はみ出た分をこの後の行間から返す。
+    let mut overlap_debt = 0u32;
     let mut previous_inline_table = None;
     let mut carries_table_bottom = false;
     let mut previous_column_index = 0usize;
@@ -4246,7 +4250,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .filter(|(index, _)| *index == block_index)
                     .map(|(_, before)| before)
                     .or_else(|| {
-                        let before = pdf_vertical_blank_gap_twips(previous_line.as_ref(), &line)?;
+                        let before = overlap_carried_gap_twips(
+                            previous_line.as_ref(),
+                            &line,
+                            &mut overlap_debt,
+                        )?;
                         // 段を表のセルに入れる横書きでは、同じ段の原本行間にルビを収める。
                         Some(if vertical.is_none() && !full_width_range {
                             ruby::reuse_source_space_before(before, &line.runs)
@@ -5923,6 +5931,30 @@ fn pdf_vertical_blank_gap_twips(
 ) -> Option<u32> {
     let previous = previous?;
     pdf_vertical_blank_gap_from_line_to_y(previous, current.top_y)
+}
+
+/// 前の行との空白を twips で返す。原本で前の行に重なった行は空白 0 とし、
+/// 重なった分を `debt` にためて次からの空白で返す。そうしないと重なった行の数だけ段が原本より長くなる。
+fn overlap_carried_gap_twips(
+    previous: Option<&StructuredTextLine>,
+    current: &StructuredTextLine,
+    debt: &mut u32,
+) -> Option<u32> {
+    let Some(previous) = previous else {
+        *debt = 0;
+        return None;
+    };
+    let previous_bottom = previous.top_y - structured_line_max_font_size(previous);
+    let Some(gap) = pdf_vertical_blank_gap_between_y(previous_bottom, current.top_y) else {
+        let overlap = (current.top_y - previous_bottom).min(structured_line_max_font_size(current));
+        *debt += pdf_points_to_floor_twips(overlap)
+            .and_then(|twips| u32::try_from(twips).ok())
+            .unwrap_or(0);
+        return Some(0);
+    };
+    let repaid = gap.min(*debt);
+    *debt -= repaid;
+    Some(gap - repaid)
 }
 
 /// PDF 本文行の下端から次 block 上端までの空白を twips へ変換する。
