@@ -1385,6 +1385,45 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
     run
 }
 
+/// ゴシックの原本で半em送りの数字・四分em送りの区切りを Noto Sans CJK JP で出すときの字間
+/// （twips）。Noto の数字は 0.555em・区切りは 0.278em と原本より広く、詰まった金額がセルの中で
+/// 折り返すので、字形は変えずに字間だけ原本の送りまで詰める。
+pub(super) fn noto_accounting_spacing(run: &StructuredTextRun) -> Option<i32> {
+    let style = &run.style;
+    let name = style.font_name.as_deref()?;
+    if docx_font_name_from_pdf_font_name(name) != "Noto Sans CJK JP"
+        || run.text.is_empty()
+        || style.font_embedded
+        || style.placement.is_some()
+        || style.source_stretch.is_some()
+        || style.source_spacing.is_some()
+        || !style.font_size.is_finite()
+        || style.font_size <= 0.0
+    {
+        return None;
+    }
+    let (source, noto) = if run.text.bytes().all(|byte| byte.is_ascii_digit()) {
+        (0.5, 0.555)
+    } else if run.text.bytes().all(|byte| matches!(byte, b',' | b'.')) {
+        (0.25, 0.278)
+    } else {
+        return None;
+    };
+    // 鉄道数字のフォント（MFGothicRailwayNum）は字形として半em送りなので、測れなくてもよい。
+    let family = name.rsplit_once('+').map_or(name, |(_, family)| family);
+    let measured = style
+        .source_accounting_width
+        .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0));
+    if measured.is_none() && !(family == "MFGothicRailwayNum" && source == 0.5) {
+        return None;
+    }
+    let expected = style.font_size * run.text.len() as f32 * source;
+    measured
+        .is_none_or(|width| (width - expected).abs() <= 0.025)
+        .then(|| (-(noto - source) * style.font_size * 20.0).round() as i32)
+        .filter(|spacing| *spacing < 0)
+}
+
 /// Timesと標準送りが一致する、未埋め込みの会計用数字・区切りだけを照合する。
 fn has_times_compatible_accounting_advance(run: &StructuredTextRun) -> bool {
     times_compatible_accounting_advance(run).is_some()
@@ -1522,6 +1561,44 @@ mod unplaced_amount_tests {
         assert!(xml.contains(r#"w:right="200""#), "{xml}");
         // 金額でない字は扱わない。
         assert!(unplaced_amount_paragraph(&cell(100.0, 200.0, 190.0, "合計")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod noto_accounting_spacing_tests {
+    use super::*;
+
+    fn run(text: &str, font: &str, width: Option<f32>) -> StructuredTextRun {
+        StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_name: Some(font.into()),
+                font_size: 8.0,
+                source_bounds: width.map(|width| ParsedBounds {
+                    x0: 100.0,
+                    y0: 200.0,
+                    x1: 100.0 + width,
+                    y1: 208.0,
+                }),
+                ..StructuredTextStyle::default()
+            },
+        }
+    }
+
+    /// ゴシックの鉄道数字（官報 0189 の貸借対照表）は、Noto の 0.555em から原本の半emまで
+    /// 字間を詰める（8pt で 0.44pt = 9 twips）。
+    #[test]
+    fn railway_digits_in_noto_are_tightened_to_half_em() {
+        let digits = run("891", "ONCMNP+MFGothicRailwayNum", None);
+        assert_eq!(noto_accounting_spacing(&digits), Some(-9));
+        // 測った送りが半emでない数字や、数字以外の字は詰めない。
+        let wide = run("891", "ONCMNP+MFGothicRailwayNum", Some(14.0));
+        assert_eq!(noto_accounting_spacing(&wide), None);
+        let words = run("合計", "ONCMNP+MFGothicRailwayNum", None);
+        assert_eq!(noto_accounting_spacing(&words), None);
+        // 明朝（ヒラギノ明朝で出す字）は対象外。
+        let mincho = run("891", "DFHSMinchoRPro6N-W3", Some(12.0));
+        assert_eq!(noto_accounting_spacing(&mincho), None);
     }
 }
 
