@@ -128,6 +128,7 @@ pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Option<PositionedTa
         native_cells: Vec::new(),
         source_cell_runs: rows.into_iter().map(|row| row.cells).collect(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     text_grid_ownership::preserves(parsed, &table).then_some(table)

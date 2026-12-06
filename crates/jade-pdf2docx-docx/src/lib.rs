@@ -3706,8 +3706,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         });
     }
     blocks.sort_by(compare_structured_blocks);
+    let has_vertical_images = !vertical_images.is_empty();
     if let Some(vertical) = vertical
-        && !vertical_images.is_empty()
+        && has_vertical_images
     {
         let mut runs = Vec::new();
         for (image_index, mut image) in vertical_images {
@@ -3870,6 +3871,30 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     let block_count = blocks.len();
     if block_count == 0 {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
+    }
+    if section_refs.band.is_none()
+        && section_refs.mixed_divider.is_none()
+        && section_refs.raster_text.is_empty()
+        && (!has_vertical_images || section_refs.header_pictures)
+        && !page.has_charts
+        && !anchor_chart
+        && let Some(vertical) = vertical
+        && let Some(margin) = section_refs.physical_page_margin
+        && let Some(placed) = section_refs.physical_table
+        && let Some(plan) =
+            vertical_comparison_table::page_plan(&blocks, vertical, margin, page_rules)
+    {
+        for (gap, table) in plan {
+            if gap > 0 {
+                container = container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+            }
+            container = container.add_structured_table(table);
+        }
+        if let Some(boundary) = page_end::after_table(section_refs.page_end, true) {
+            container = container.add_structured_paragraph(boundary);
+        }
+        placed.set(true);
+        return Ok(container);
     }
     let terminal_gap = uniform_body_margin
         .filter(|_| {
@@ -7341,6 +7366,8 @@ struct PositionedTable {
     source_cell_runs: Vec<Vec<text_grid_cell_styles::Cell>>,
     /// 外側セル内に含まれる子表。
     nested_tables: Vec<PositionedTable>,
+    /// 補った罫線を移動する前に原本の表が途切れた位置。回転座標の下端・上端の順。
+    tier_cut_edges: [Option<f32>; 2],
     /// 横書きのページの縦書きの公告を組んだ、縦書きのセルの表（[`vertical_notice_cells`]）。
     vertical_notice: Option<Box<Table>>,
 }
@@ -9320,6 +9347,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     }
 }
@@ -10280,6 +10308,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         native_cells,
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
@@ -11215,6 +11244,7 @@ fn positioned_table_from_text_grid(
         native_cells: Vec::new(),
         source_cell_runs,
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     text_grid_ownership::preserves(parsed, &table).then_some(table)

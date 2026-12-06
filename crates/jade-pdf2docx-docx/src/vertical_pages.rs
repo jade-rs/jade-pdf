@@ -61,7 +61,7 @@ pub(crate) fn is_vertical(page: &ParsedPage) -> bool {
 }
 
 /// 縦書きのページの段の数（縦書きでなければ 1）。
-fn tier_count(page: &ParsedPage) -> usize {
+pub(super) fn tier_count(page: &ParsedPage) -> usize {
     if is_vertical(page) {
         usize::try_from((page.rotation - MARK) / 360)
             .unwrap_or(1)
@@ -1623,7 +1623,15 @@ pub(super) struct Restored {
     /// 罫線の回転後の位置（混在した本文と横書き表を復元したページだけ）。
     pub(super) mixed: BTreeMap<usize, ParsedBounds>,
     /// 縦書きの段の端から内側へ移した閉じ罫線。推定表の原本境界と照合する。
-    tier_closures: BTreeMap<usize, Vec<ParsedBounds>>,
+    tier_closures: BTreeMap<usize, Vec<TierClosure>>,
+}
+
+/// 段の端で切れた原本罫線と、表を閉じるために移動した罫線。
+struct TierClosure {
+    /// 回した座標で補った閉じ罫線の範囲。
+    bounds: ParsedBounds,
+    /// 罫線を移動する前の切り口の位置。
+    cut: f32,
 }
 
 impl Restored {
@@ -1635,13 +1643,19 @@ impl Restored {
             };
             let bounds = normalized_bounds(positioned_table_layout_bounds(table));
             let matches = |from: f32, to: f32| (from - to).abs() <= TIER_CUT_TOLERANCE_PT;
-            let closes = rules.iter().any(|rule| {
-                matches(rule.x0, bounds.x0)
-                    && matches(rule.x1, bounds.x1)
+            for rule in rules.iter().filter(|rule| {
+                matches(rule.bounds.x0, bounds.x0)
+                    && matches(rule.bounds.x1, bounds.x1)
                     && (bounds.y0 - TIER_CUT_TOLERANCE_PT..=bounds.y1 + TIER_CUT_TOLERANCE_PT)
-                        .contains(&rule.y0)
-            });
-            if closes {
+                        .contains(&rule.bounds.y0)
+            }) {
+                if matches(rule.bounds.y0, bounds.y0) && rule.cut < bounds.y0 {
+                    table.tier_cut_edges[0] =
+                        Some(table.tier_cut_edges[0].map_or(rule.cut, |edge| edge.min(rule.cut)));
+                } else if matches(rule.bounds.y0, bounds.y1) && rule.cut > bounds.y1 {
+                    table.tier_cut_edges[1] =
+                        Some(table.tier_cut_edges[1].map_or(rule.cut, |edge| edge.max(rule.cut)));
+                }
                 for cell in table.native_cells.iter_mut().flatten().flatten() {
                     cell.closes_at_tier_edge = true;
                 }
@@ -1676,7 +1690,7 @@ fn close_cut_tables(
     page: usize,
     tier_height: f32,
     count: usize,
-) -> Vec<ParsedBounds> {
+) -> Vec<TierClosure> {
     let rules = parsed
         .graphics
         .iter()
@@ -1902,7 +1916,7 @@ fn close_cut_tables(
                     y1: edge,
                 };
                 if off_page && edge != cut {
-                    moved_closures.push(bounds);
+                    moved_closures.push(TierClosure { bounds, cut });
                     // 段の端で切れた表は、列の罫線も閉じた所で切る（段の端まで残すと、閉じた所から
                     // 段の端までが空の行になり、表が原本どおり段いっぱいを占めて段からあふれる）。
                     trims.extend(group.iter().map(|&rule| (verticals[rule].0.x0, cut, edge)));

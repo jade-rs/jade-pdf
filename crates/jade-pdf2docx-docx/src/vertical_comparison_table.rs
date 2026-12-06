@@ -2,6 +2,62 @@
 use super::*;
 use docx_rs::{TableChild, TableRowChild, TextDirectionType};
 
+/// 原本の各段を占める対照表と、その前の用紙上の空きを求める。
+pub(super) fn page_plan(
+    blocks: &[StructuredBlock],
+    page: &ParsedPage,
+    margin: &PageMargin,
+    rules: &table_rule_topology::PageRules<'_>,
+) -> Option<Vec<(u32, Table)>> {
+    let tier_count = vertical_pages::tier_count(page);
+    if tier_count < 2 || blocks.len() != tier_count {
+        return None;
+    }
+    let page_width = page.height / tier_count as f32;
+    let left = margin.left as f32 / 20.0;
+    let position = |y| pdf_points_to_twips(y).and_then(|twips| u32::try_from(twips).ok());
+    let mut end = u32::try_from(margin.top).ok()?;
+    let mut plan = Vec::with_capacity(tier_count);
+    for (index, block) in blocks.iter().enumerate() {
+        let StructuredBlock::Table { table, .. } = block else {
+            return None;
+        };
+        let bounds = normalized_bounds(positioned_table_layout_bounds(table));
+        let offset = page_width * (tier_count - 1 - index) as f32;
+        if bounds.y0 < offset
+            || bounds.y1 > offset + page_width
+            || !table.nested_tables.is_empty()
+            || table.vertical_notice.is_some()
+            || table.tier_cut_edges == [None; 2]
+            || !vertical_table_pairs::has_source_ends(rules.rules(page.page_number), bounds)
+        {
+            return None;
+        }
+        table.table.validate().ok()?;
+        let top = position(bounds.x0)?;
+        let gap = top.checked_sub(end)?;
+        let row_height = u32::try_from(vertical_table_pairs::source_width(table, bounds)?).ok()?;
+        end = top.checked_add(row_height)?;
+        let physical = ParsedBounds {
+            y0: (table.tier_cut_edges[0].unwrap_or(bounds.y0) - offset).max(left),
+            y1: (table.tier_cut_edges[1].unwrap_or(bounds.y1) - offset).min(page_width),
+            ..bounds
+        };
+        let output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Inline);
+        let table = transpose(
+            &output,
+            physical,
+            page_width,
+            left,
+            table.docx_table.as_ref(),
+            table.native_cells.first().map_or(&[], Vec::as_slice),
+        )?;
+        plan.push((gap, table));
+    }
+    let bottom = u32::try_from(margin.bottom).ok()?;
+    (end.checked_add(bottom)? < position(page.width)?).then_some(plan)
+}
+
 /// 縦書きはセルに指定し、表だけの section は物理用紙の向きに戻す。
 pub(super) fn apply_section_directions(document: &mut Vec<u8>, sections: &BTreeSet<usize>) {
     if sections.is_empty() {
@@ -18,10 +74,14 @@ pub(super) fn apply_section_directions(document: &mut Vec<u8>, sections: &BTreeS
             && let Some(relative) = chunk[section..].find(direction)
         {
             if sections.contains(&vertical_index) {
-                let start = section + relative;
-                rewritten.push_str(&chunk[..start]);
-                rewritten.push_str(r#"w:textDirection w:val="lrTb""#);
-                rewritten.push_str(&chunk[start + direction.len()..]);
+                rewritten.push_str(&chunk[..section]);
+                let mut physical = chunk[section..].to_owned();
+                physical.replace_range(
+                    relative..relative + direction.len(),
+                    r#"w:textDirection w:val="lrTb""#,
+                );
+                reset_columns(&mut physical);
+                rewritten.push_str(&physical);
             } else {
                 rewritten.push_str(chunk);
             }
@@ -33,6 +93,29 @@ pub(super) fn apply_section_directions(document: &mut Vec<u8>, sections: &BTreeS
     *document = rewritten.into_bytes();
 }
 
+/// 用紙座標に並べ直した表を、元の組段でもう一度分割しない。
+fn reset_columns(section: &mut String) {
+    let Some(start) = section.find("<w:cols") else {
+        return;
+    };
+    let Some(close_tag) = section[start..].find('>') else {
+        return;
+    };
+    let start_tag = &section[start..start + close_tag + 1];
+    if !start_tag.contains("w:num=") || start_tag.contains(r#"w:num="1""#) {
+        return;
+    }
+    let end = if start_tag.ends_with("/>") {
+        start + close_tag + 1
+    } else {
+        let Some(close) = section[start..].find("</w:cols>") else {
+            return;
+        };
+        start + close + "</w:cols>".len()
+    };
+    section.replace_range(start..end, r#"<w:cols w:num="1" />"#);
+}
+
 /// 回転後の表を、縦書きセルを持つ原本の向きの表にする。
 pub(super) fn restore(
     output: &Table,
@@ -42,8 +125,22 @@ pub(super) fn restore(
     model: Option<&DocxTableModel>,
     native: &[Option<native_table_text::Cell>],
 ) -> Option<Table> {
-    if bounds.x1 - bounds.x0 <= page_width
-        || bounds.y0 < left_margin
+    if bounds.x1 - bounds.x0 <= page_width {
+        return None;
+    }
+    transpose(output, bounds, page_width, left_margin, model, native)
+}
+
+/// 表の列を物理用紙上の行に変え、セルに縦書き指定を移す。
+fn transpose(
+    output: &Table,
+    bounds: ParsedBounds,
+    page_width: f32,
+    left_margin: f32,
+    model: Option<&DocxTableModel>,
+    native: &[Option<native_table_text::Cell>],
+) -> Option<Table> {
+    if bounds.y0 < left_margin
         || bounds.y1 > page_width
         || output.grid.len() < 2
         || output.grid.contains(&0)
@@ -140,6 +237,85 @@ mod tests {
             String::from_utf8(output).unwrap(),
             format!("{vertical}{horizontal}{cell}{horizontal}{vertical}"),
         );
+    }
+
+    /// 対照表ページの段組みは、物理用紙の向きへ戻すときに1段にする。
+    #[test]
+    fn a_physical_comparison_page_uses_one_column() {
+        let source = r#"<w:sectPr><w:cols w:num="2" w:equalWidth="0"><w:col w:w="7670" w:space="40"/><w:col w:w="8110" w:space="0"/></w:cols><w:textDirection w:val="tbRl" /></w:sectPr>"#;
+        let mut output = source.as_bytes().to_vec();
+        apply_section_directions(&mut output, &BTreeSet::from([0]));
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            r#"<w:sectPr><w:cols w:num="1" /><w:textDirection w:val="lrTb" /></w:sectPr>"#,
+        );
+    }
+
+    /// 上下に並ぶ表は別々の段として回転を戻し、補った罫線より先の原本の端まで使う。
+    #[test]
+    fn stacked_comparison_tables_preserve_the_source_gap_and_page_edge() {
+        let mut parsed = source_grid_selection_tests::source();
+        let sample = infer_positioned_tables_from_pdf_graphics(&parsed).remove(0);
+        parsed.pages[0].width = 842.0;
+        parsed.pages[0].height = 1190.0;
+        parsed.pages[0].rotation = vertical_pages::MARK + 720;
+        parsed.graphics.clear();
+        let mut blocks = vec![];
+        for (bounds, ends) in [
+            (
+                ParsedBounds {
+                    x0: 69.5,
+                    x1: 412.5,
+                    y0: 617.0,
+                    y1: 1144.0,
+                },
+                [Some(595.0), None],
+            ),
+            (
+                ParsedBounds {
+                    x0: 437.5,
+                    x1: 780.5,
+                    y0: 45.0,
+                    y1: 546.0,
+                },
+                [None, Some(595.0)],
+            ),
+        ] {
+            for x in [bounds.x0, bounds.x1] {
+                parsed.graphics.push(ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        x1: x,
+                        ..bounds
+                    },
+                    stroke_width: 0.36,
+                    dashed: false,
+                });
+            }
+            let mut table = sample.clone();
+            table.bounds = bounds;
+            table.tier_cut_edges = ends;
+            table.source_rule_grid = None;
+            table.docx_table = None;
+            table.native_cells.clear();
+            table.table = OcrTable::new(vec![vec!["改正後".into(), "改正前".into()]]);
+            table.column_widths_twips = vec![3420, 3440];
+            table.row_heights_twips = vec![10000.0];
+            blocks.push(StructuredBlock::Table {
+                table,
+                top_y: bounds.y1,
+                order_index: 0,
+                band_rank: (false, 0),
+            });
+        }
+        let margin = PageMargin::new().top(1140).bottom(0).left(0);
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let output = page_plan(&blocks, &parsed.pages[0], &margin, &rules).unwrap();
+        assert_eq!(output[0].0, 250);
+        assert_eq!(output[1].0, 500);
+        assert_eq!(output[0].1.grid, vec![10980]);
+        assert_eq!(output[1].1.grid, vec![11000]);
     }
 
     /// 回した座標の 2 欄を、縦書きの上段・下段として物理用紙の中に置く。

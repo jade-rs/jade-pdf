@@ -45,6 +45,7 @@ fn positioned_table(page: usize) -> PositionedTable {
         native_cells: vec![vec![None; 2]; 2],
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     }
 }
