@@ -1,6 +1,6 @@
 //! PDF画像の下端原点とWord描画anchorの上端原点を分離する。
 use super::{ParsedImageElement, ParsedPage, parsed_page_display_size_points, pdf_points_to_emu};
-use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
+use docx_rs::{DrawingPosition, Pic, PicAlign, RelativeFromHType, RelativeFromVType};
 
 /// 図を段落の行内ではなく、描画アンカーで配置するか。
 pub(super) fn uses_floating_anchor(image: &ParsedImageElement) -> bool {
@@ -10,6 +10,9 @@ pub(super) fn uses_floating_anchor(image: &ParsedImageElement) -> bool {
 /// 確認済み表示ページの高さから画像上端を求め、余白に依存しない位置を保存する。
 /// 寸法不明・ページ回転が未解決の場合は従来の配置を保つ。
 pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) -> Pic {
+    if let Some(background) = page.and_then(|page| rotated_background(&mut image, page)) {
+        return background;
+    }
     let extent = upright_extent(&image);
     let bytes = std::mem::take(&mut image.png_bytes);
     let mut pic = if let Some((width, height)) = extent {
@@ -35,6 +38,44 @@ pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) 
         }
     }
     pic
+}
+
+/// 検証済みの最初の画像が回転page全面を覆うとき、元画素のまま表示pageの中心へ置く。
+fn rotated_background(image: &mut ParsedImageElement, page: &ParsedPage) -> Option<Pic> {
+    let rotation = page.rotation.rem_euclid(360);
+    if !image.first_page_paint
+        || !image.floating
+        || image.rotation_degrees != 0
+        || !matches!(rotation, 90 | 180 | 270)
+    {
+        return None;
+    }
+    let (width, height) = parsed_page_display_size_points(page);
+    let bounds = image.bounds;
+    if bounds.x0 != 0.
+        || bounds.y0 != 0.
+        || bounds.x1 != width
+        || bounds.y1 != height
+        || !matches_display_pixels(page.width, image.width_px)
+        || !matches_display_pixels(page.height, image.height_px)
+    {
+        return None;
+    }
+    // DrawingMLの回転中心と表示pageの中心を一致させる。
+    let width_emu = axis_extent(0., page.width)?;
+    let height_emu = axis_extent(0., page.height)?;
+    let centered = DrawingPosition::Align(PicAlign::Center);
+    Some(
+        Pic::new_with_dimensions(std::mem::take(&mut image.png_bytes), 1, 1)
+            .size(width_emu, height_emu)
+            .floating()
+            .overlapping()
+            .relative_from_h(RelativeFromHType::Page)
+            .relative_from_v(RelativeFromVType::Page)
+            .position_h(centered.clone())
+            .position_v(centered)
+            .rotate(rotation as u16),
+    )
 }
 
 /// 正立pageの旧経路と、相殺済み画像の検証可能な回転pageだけで表示上端を求める。
@@ -100,10 +141,12 @@ fn bounds_match_display_estimate(image: &ParsedImageElement) -> bool {
         (image.bounds.y0, image.bounds.y1, image.height_px),
     ]
     .into_iter()
-    .all(|(start, end, pixels)| {
-        let points = (end - start).abs();
-        points.is_finite() && points > 0. && (points * 96. / 72.).round().max(1.) == pixels as f32
-    })
+    .all(|(start, end, pixels)| matches_display_pixels((end - start).abs(), pixels))
+}
+
+/// 表示寸法をparserが使う96dpiの整数化と照合する。
+fn matches_display_pixels(points: f32, pixels: u32) -> bool {
+    points.is_finite() && points > 0. && (points * 96. / 72.).round().max(1.) == pixels as f32
 }
 
 /// 元の二端をdoubleで差し引き、正のEMU寸法を一回だけ丸める。
