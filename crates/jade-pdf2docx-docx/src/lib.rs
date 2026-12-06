@@ -7478,6 +7478,18 @@ fn docx_table_from_model_with_row_height_and_nested(
                                 minimums.as_ref()?;
                                 native_table_text::side_by_side::layout(cell, child)
                             })
+                            .map(|(before, table, after)| {
+                                (
+                                    before
+                                        .into_iter()
+                                        .fold(TableCell::new(), TableCell::add_paragraph)
+                                        .add_table(table),
+                                    after,
+                                )
+                            })
+                        }
+                        (Some(cell), children @ [_, _, ..]) if minimums.is_some() => {
+                            native_table_text::stacked::layout(cell, children)
                         }
                         _ => None,
                     };
@@ -7592,13 +7604,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                         paragraph = page_end::empty_page(None);
                     }
                     let (mut table_cell, after_nested) = match positioned_nested {
-                        Some((before, table, after)) => (
-                            before
-                                .into_iter()
-                                .fold(TableCell::new(), TableCell::add_paragraph)
-                                .add_table(table),
-                            Some(after),
-                        ),
+                        Some((cell, after)) => (cell, Some(after)),
                         None => (TableCell::new().add_paragraph(paragraph), None),
                     };
                     if parent.is_some() {

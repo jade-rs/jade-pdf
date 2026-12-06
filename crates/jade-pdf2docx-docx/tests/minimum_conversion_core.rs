@@ -3336,6 +3336,50 @@ fn byte_conversion_orders_outer_cell_text_around_a_nested_table() {
     assert!(above < table && table < below, "{xml}");
 }
 
+/// 同じ親セルに縦に並ぶ子表を、本文を重複させず見出しの直後に出力する。
+#[test]
+fn byte_conversion_interleaves_stacked_nested_tables_and_captions() {
+    let content = b"0 210 m 300 210 l S 0 163 m 300 163 l S 0 0 m 300 0 l S
+        0 0 m 0 210 l S 90 0 m 90 210 l S 300 0 m 300 210 l S
+        BT /F1 10 Tf 1 0 0 1 12 180 Tm (Header Left) Tj ET
+        BT /F1 10 Tf 1 0 0 1 104 180 Tm (Header Right) Tj ET
+        BT /F1 8 Tf 1 0 0 1 12 149 Tm (Body Left) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 150 Tm (First caption) Tj ET
+        104 136 m 280 136 l S 104 116 m 280 116 l S 104 96 m 280 96 l S
+        104 96 m 104 136 l S 192 96 m 192 136 l S 280 96 m 280 136 l S
+        BT /F1 8 Tf 1 0 0 1 111 124 Tm (First A) Tj ET
+        BT /F1 8 Tf 1 0 0 1 199 124 Tm (First B) Tj ET
+        BT /F1 8 Tf 1 0 0 1 111 104 Tm (First C) Tj ET
+        BT /F1 8 Tf 1 0 0 1 199 104 Tm (First D) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 82 Tm (Second caption) Tj ET
+        104 68 m 280 68 l S 104 48 m 280 48 l S 104 28 m 280 28 l S
+        104 28 m 104 68 l S 192 28 m 192 68 l S 280 28 m 280 68 l S
+        BT /F1 8 Tf 1 0 0 1 111 56 Tm (Second A) Tj ET
+        BT /F1 8 Tf 1 0 0 1 199 56 Tm (Second B) Tj ET
+        BT /F1 8 Tf 1 0 0 1 111 36 Tm (Second C) Tj ET
+        BT /F1 8 Tf 1 0 0 1 199 36 Tm (Second D) Tj ET
+        BT /F1 8 Tf 1 0 0 1 104 12 Tm (End note) Tj ET";
+    let pdf = flate_pdf_with_page_contents(&[content]);
+    let bytes = convert_minimum_pdf_bytes_to_docx_bytes("stacked-tables.pdf", &pdf).unwrap();
+    let output = temp_file_path("stacked_nested_order", "docx");
+    fs::write(&output, bytes).unwrap();
+    let xml = read_document_xml(&output);
+    let _ = fs::remove_file(output);
+    assert_eq!(xml.matches("<w:tbl>").count(), 3, "{xml}");
+    let markers = [
+        "First caption",
+        "First A",
+        "Second caption",
+        "Second A",
+        "End note",
+    ];
+    let positions = markers.map(|marker| {
+        assert_eq!(xml.matches(marker).count(), 1, "{marker}: {xml}");
+        xml.find(marker).unwrap()
+    });
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]), "{xml}");
+}
+
 /// 装飾線がある長文ページも、列位置の反復だけで巨大な表にしない。
 #[test]
 fn dense_article_with_a_decorative_line_is_not_a_text_grid_table() {
