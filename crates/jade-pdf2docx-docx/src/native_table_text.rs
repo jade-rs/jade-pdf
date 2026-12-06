@@ -737,6 +737,7 @@ pub(super) fn legacy_runs<'a>(
             run.text = element.text.trim().to_string();
         }
         run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text);
+        record_source_accounting_width(&mut run, element);
         runs.push(run);
     }
     if text == expected { runs } else { Vec::new() }
@@ -993,10 +994,30 @@ fn source_line(
     if line.runs.len() == segment.texts.len() {
         for (run, source) in line.runs.iter_mut().zip(segment.texts) {
             run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text);
+            record_source_accounting_width(run, source);
         }
     }
     line.text = line.runs.iter().map(|run| run.text.as_str()).collect();
     Some(line)
+}
+
+/// 原本と同じ数字・区切りの断片について、縦位置と独立に横幅を記録する。
+fn record_source_accounting_width(run: &mut StructuredTextRun, raw: &ParsedTextElement) {
+    let text = run.text.as_bytes();
+    if run.text == raw.text
+        && !text.is_empty()
+        && (text.iter().all(u8::is_ascii_digit) || text.iter().all(|b| matches!(b, b',' | b'.')))
+        && run
+            .style
+            .font_name
+            .as_deref()
+            .is_some_and(|name| docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN")
+    {
+        let width = raw.bounds.x1 - raw.bounds.x0;
+        if width.is_finite() && width > 0. {
+            run.style.source_accounting_width = Some(width);
+        }
+    }
 }
 
 /// 表示順の復元を許しつつ、旧モデルにある非空白文字の欠落や重複を検出する。
@@ -1258,8 +1279,11 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
     let digits = run.text.bytes().all(|byte| byte.is_ascii_digit());
     let separators = run.text.bytes().all(|byte| matches!(byte, b',' | b'.'));
     // 明朝の原本の数字は半em・区切りは四分em送りが多いが、代わりのヒラギノ明朝の数字は半emより広い。
-    let mincho = style.source_bounds.is_some()
-        && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
+    let measured = style
+        .source_accounting_width
+        .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0));
+    let mincho =
+        measured.is_some() && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
     let advance = match family {
         "MFMingRailwayNum" if digits => 0.5,
         "MFRoman" if separators => 0.25,
@@ -1280,9 +1304,8 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
     let width = run.text.len() as f32 * advance;
     let expected = style.font_size * width;
     // native解析のboundsは字面なので、前進幅として確認できた場合だけ標準送りと比較する。
-    style
-        .source_bounds
-        .is_none_or(|bounds| (bounds.x1 - bounds.x0 - expected).abs() <= 0.025)
+    measured
+        .is_none_or(|width| (width - expected).abs() <= 0.025)
         .then_some(width)
 }
 
@@ -1366,6 +1389,25 @@ mod fallback_width_tests {
         unmeasured.style.source_bounds = None;
         assert!(!font(&unmeasured).contains("Times New Roman"));
         assert!(!font(&run("合計", 16.0)).contains("Times New Roman"));
+    }
+
+    /// 縦位置を確認できない原本でも、同じ数値断片の横幅を測って代替fontを選ぶ。
+    #[test]
+    fn mincho_digit_styling_preserves_the_raw_cell_advance() {
+        let mut parsed = source_grid_selection_tests::source();
+        let raw = &mut parsed.text_elements[0];
+        raw.text = "139".into();
+        raw.font_name = Some("DFHSMinchoRPro6N-W3".into());
+        raw.font_size = 8.0;
+        raw.baseline_y = None;
+        raw.bounds.x1 = raw.bounds.x0 + 12.0;
+        let raw = &parsed.text_elements[0];
+        let line = source_line(vec![raw], &[], 200.0).unwrap();
+        let legacy = legacy_runs(&parsed, [raw], "139", &[], &BTreeMap::new());
+        for run in [&line.runs[0], &legacy[0]] {
+            let xml = String::from_utf8(cell_run(run).build()).unwrap();
+            assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        }
     }
 
     /// 原本の半em数字と四分emの区切りを、同じ送り幅の代替fontで出力する。

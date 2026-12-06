@@ -6056,6 +6056,7 @@ fn structured_text_runs_with_guides(
                             && (text.bounds.y1 - text.bounds.y0 - text.font_size).abs() < 0.001
                     })
                     .map(|_| text.bounds),
+                source_accounting_width: None,
                 placement: None,
                 source_spacing,
                 source_anchor: character_spacing
@@ -6972,6 +6973,8 @@ struct StructuredTextStyle {
     underlined: bool,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
+    /// 表セルで同じ数字または区切りと対応した原本断片の横幅。
+    source_accounting_width: Option<f32>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
     placement: Option<positioned_type1::Placement>,
     /// 原本で確認した和文の符号付きtwip字間。
@@ -7000,6 +7003,7 @@ impl Default for StructuredTextStyle {
             fill_color: None,
             underlined: false,
             source_bounds: None,
+            source_accounting_width: None,
             placement: None,
             source_spacing: None,
             source_anchor: None,
