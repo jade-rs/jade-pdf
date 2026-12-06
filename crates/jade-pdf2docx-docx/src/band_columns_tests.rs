@@ -538,3 +538,71 @@ fn a_small_overhang_past_a_band_edge_stays_in_its_band() {
     let head = line("一般正味財産9,733,153,", 300., 374.);
     assert_eq!(band_span(&name, &[head], &edges), (376.5, 535.8));
 }
+
+/// 横長原本では、両側に本文がある小画像を文字と同じ行に戻して段を横に並べる。
+#[test]
+fn raster_text_on_a_landscape_line_stays_between_its_text_runs() {
+    let (mut parsed, _) = banded_source_with(
+        false,
+        Some(ParsedBounds {
+            x0: 395.,
+            y0: 419.,
+            x1: 435.,
+            y1: 427.,
+        }),
+        true,
+    );
+    parsed.pages[0].rotation = 270;
+    parsed.graphics[0].bounds.y0 = 31.;
+    parsed.graphics[0].bounds.y1 = 560.;
+    parsed.image_elements[0].width_px = 53;
+    parsed.image_elements[0].height_px = 11;
+    let mut text = parsed
+        .text_elements
+        .iter()
+        .find(|text| text.page == 0)
+        .unwrap()
+        .clone();
+    text.font_size = 8.;
+    for (body, font, x0, x1, y) in [
+        ("(Source label : ", "Helvetica", 334., 393., 419.),
+        (")", "Times-Roman", 435.3, 439., 419.),
+        ("Lower left row", "Helvetica", 52., 100., 355.),
+        ("Lower right row", "Helvetica", 334., 391., 355.),
+    ] {
+        text.text = body.into();
+        text.font_name = Some(font.into());
+        text.baseline_y = Some(y);
+        text.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: y,
+            y1: y + 8.,
+        };
+        parsed.text_elements.push(text.clone());
+    }
+    let xml = packaged(parsed.clone(), &[]);
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    let label = xml.split_once("(Source label :").unwrap().1;
+    let same_paragraph = label.split_once("</w:p>").unwrap().0;
+    assert!(same_paragraph.contains("<wp:inline"));
+    let (before, after) = same_paragraph.split_once("</wp:inline>").unwrap();
+    assert!(!before.contains(">)</w:t>"));
+    assert!(after.contains(">)</w:t>"));
+    assert_eq!(xml.matches("<wp:inline").count(), 1);
+
+    // 元の文字と画像が重なる場合は段の外の浮動図を保つ。
+    text = parsed
+        .text_elements
+        .iter()
+        .find(|text| text.text == ")")
+        .unwrap()
+        .clone();
+    text.text = "overlay".into();
+    text.bounds.x0 = 400.;
+    text.bounds.x1 = 425.;
+    parsed.text_elements.push(text);
+    let xml = packaged(parsed, &[]);
+    assert!(!xml.contains("<w:tbl>"), "{xml}");
+    assert!(xml.contains("<wp:anchor"));
+}
