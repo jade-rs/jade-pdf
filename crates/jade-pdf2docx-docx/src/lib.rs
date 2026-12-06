@@ -3924,6 +3924,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             band.x1.min(band_page_width),
         ));
     }
+    // 縦書きと囲みが同居する複数段では、ページ全体で推定した寄せを使うと
+    // 段の幅とずれるため、段の原点からの字下げで原本の位置を保つ。
+    let mixed_prose_tiers = section_refs.mixed_divider.is_some()
+        && vertical_tiers.as_ref().is_some_and(|tiers| tiers.len() > 1);
     if let Some(divider) = section_refs.mixed_divider {
         tier_table_lanes.extend(vertical_mixed_layout::plans(&blocks, divider, origin_x));
     }
@@ -4083,6 +4087,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 求めると、右の字下げがセルの幅を越える）。
                 if column_layout.is_some()
                     || (section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center)
+                    || mixed_prose_tiers
                 {
                     line.alignment = ParagraphAlignment::Left;
                 }
