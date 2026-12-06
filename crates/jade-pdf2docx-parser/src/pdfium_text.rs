@@ -5,6 +5,10 @@ use pdfium_render::prelude::*;
 #[path = "pdfium_font_weight_index.rs"]
 mod font_weights;
 
+#[path = "pdfium_text_centers.rs"]
+pub(crate) mod centers;
+use centers::PageCenters;
+
 #[cfg(test)]
 #[path = "pdfium_text_budget_tests.rs"]
 pub(crate) mod budget_tests;
@@ -46,6 +50,7 @@ pub(crate) fn extract(
         page_number,
         page_text,
         characters,
+        &PageCenters::new(characters),
         &crate::pdfium_font_tags::Tagged::default(),
     )
 }
@@ -57,23 +62,12 @@ pub(crate) fn extract_tagged(
     page_number: usize,
     page_text: &PdfPageText<'_>,
     characters: &PdfPageTextChars<'_>,
+    centers: &PageCenters,
     tags: &crate::pdfium_font_tags::Tagged,
 ) -> Result<Vec<ParsedTextElement>, ParseError> {
     crate::metadata_workspace::ensure_active(budget)?;
     let weights = font_weights::Index::new(budget, characters, tags)?;
     let mut elements = Vec::new();
-    // segment を分ける際に使う、ページの全文字の矩形の中心（文字の index 順）。
-    let centers = characters
-        .iter()
-        .map(|character| {
-            character.loose_bounds().ok().map(|bounds| {
-                (
-                    (bounds.left().value + bounds.right().value) / 2.0,
-                    (bounds.bottom().value + bounds.top().value) / 2.0,
-                )
-            })
-        })
-        .collect::<Vec<_>>();
     for segment in page_text.segments().iter() {
         crate::metadata_workspace::ensure_active(budget)?;
         // API内部の一時Stringは現APIで確保前の正確な容量取得ができない。
@@ -91,7 +85,7 @@ pub(crate) fn extract_tagged(
             continue;
         }
         // 表の列のように大きく離れた文字は、同じ行の segment でも別の要素へ分ける。
-        if let Some(pieces) = split_at_wide_gaps(&segment, characters, &centers) {
+        if let Some(pieces) = split_at_wide_gaps(&segment, characters, centers) {
             for piece in pieces {
                 let text = copy(budget, Some(piece.text.trim()))?.unwrap_or_default();
                 if text.is_empty() {
@@ -198,7 +192,7 @@ const SEGMENT_SPLIT_GAP_EM: f32 = 1.0;
 fn split_at_wide_gaps(
     segment: &PdfPageTextSegment<'_>,
     characters: &PdfPageTextChars<'_>,
-    centers: &[Option<(f32, f32)>],
+    centers: &PageCenters,
 ) -> Option<Vec<SegmentPiece>> {
     split_rect_at_wide_gaps(
         parsed_bounds_from_pdf_rect(segment.bounds()),
@@ -213,7 +207,7 @@ fn split_rect_at_wide_gaps(
     rect: ParsedBounds,
     text: &str,
     characters: &PdfPageTextChars<'_>,
-    centers: &[Option<(f32, f32)>],
+    centers: &PageCenters,
 ) -> Option<Vec<SegmentPiece>> {
     // まず矩形の中の字だけで照合し、約物が矩形から外れて照合できない場合だけ、短い辺の
     // 6 割まで広げて拾い直す（広げると隣の文字列の字を拾うことがある）。
@@ -228,7 +222,7 @@ fn split_rect_with_slack(
     rect: ParsedBounds,
     text: &str,
     characters: &PdfPageTextChars<'_>,
-    centers: &[Option<(f32, f32)>],
+    centers: &PageCenters,
     slack: f32,
 ) -> Option<Vec<SegmentPiece>> {
     let horizontal = (rect.x1 - rect.x0).abs() >= (rect.y1 - rect.y0).abs();
@@ -318,23 +312,13 @@ fn matched_chars(infos: &[CharInfo], expected: &[char]) -> Option<Vec<bool>> {
 pub(crate) fn split_recovered_at_wide_gaps(
     elements: Vec<ParsedTextElement>,
     characters: &PdfPageTextChars<'_>,
+    centers: &PageCenters,
 ) -> Vec<ParsedTextElement> {
-    let centers = characters
-        .iter()
-        .map(|character| {
-            character.loose_bounds().ok().map(|bounds| {
-                (
-                    (bounds.left().value + bounds.right().value) / 2.0,
-                    (bounds.bottom().value + bounds.top().value) / 2.0,
-                )
-            })
-        })
-        .collect::<Vec<_>>();
     let mut out = Vec::with_capacity(elements.len());
     for (index, element) in elements.iter().enumerate() {
         // 文字列 object の矩形に本文以外の字が入っている（本文と矩形の対応が崩れた）場合は、
         // 矩形の中のすべての字から組み直し、ほかの要素と同じ位置・本文の部分は除く。
-        if let Some(pieces) = rebuild_from_box(element, characters, &centers) {
+        if let Some(pieces) = rebuild_from_box(element, characters, centers) {
             // ほかの要素と重なる部分はその要素の字なので、重ならない部分（どの要素にも
             // 入っていない字）だけを補う。
             let duplicate = |piece: &SegmentPiece| {
@@ -369,7 +353,7 @@ pub(crate) fn split_recovered_at_wide_gaps(
             continue;
         }
         let element = element.clone();
-        match split_rect_at_wide_gaps(element.bounds, &element.text, characters, &centers) {
+        match split_rect_at_wide_gaps(element.bounds, &element.text, characters, centers) {
             Some(pieces) => out.extend(pieces.into_iter().filter_map(|piece| {
                 let text = piece.text.trim().to_string();
                 (!text.is_empty()).then(|| ParsedTextElement {
@@ -397,7 +381,7 @@ pub(crate) fn split_recovered_at_wide_gaps(
 fn chars_in_rect(
     rect: ParsedBounds,
     characters: &PdfPageTextChars<'_>,
-    centers: &[Option<(f32, f32)>],
+    centers: &PageCenters,
     slack: f32,
 ) -> Option<Vec<CharInfo>> {
     let (left, bottom, right, top) = (
@@ -407,14 +391,8 @@ fn chars_in_rect(
         rect.y0.max(rect.y1) + slack,
     );
     let mut infos = Vec::new();
-    for (index, center) in centers.iter().enumerate() {
-        let Some((center_x, center_y)) = *center else {
-            continue;
-        };
-        if center_x < left || center_x > right || center_y < bottom || center_y > top {
-            continue;
-        }
-        let character = characters.get(index).ok()?;
+    for index in centers.indices(left, bottom, right, top) {
+        let character = characters.get(index as usize).ok()?;
         let bounds = character.loose_bounds().ok()?;
         let name = character.font_name();
         infos.push(CharInfo {
@@ -434,7 +412,7 @@ fn chars_in_rect(
 fn rebuild_from_box(
     element: &ParsedTextElement,
     characters: &PdfPageTextChars<'_>,
-    centers: &[Option<(f32, f32)>],
+    centers: &PageCenters,
 ) -> Option<Vec<SegmentPiece>> {
     let infos = chars_in_rect(element.bounds, characters, centers, 0.5)?;
     let expected = element
