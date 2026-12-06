@@ -56,10 +56,11 @@ fn single_row_table_does_not_keep_unrelated_following_body() {
 /// 行高を測れない高い親行が分割されるときだけ、子表の測定高を最小高にする。
 #[test]
 fn child_grid_preserves_heights_as_minimums_in_a_splittable_container() {
-    let mut child = infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source())
-        .into_iter()
-        .next()
-        .unwrap();
+    let mut child =
+        infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source())
+            .into_iter()
+            .next()
+            .unwrap();
     child.bounds.y0 = 40.0;
     child.bounds.y1 = 100.0;
     child.row_heights_twips = vec![600.0; child.table.row_count()];
