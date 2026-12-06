@@ -211,7 +211,9 @@ fn prose_drawing(
         return None;
     }
     let width = u32::try_from(pdf_points_to_twips(size)?).ok()?;
-    let height_end = (bounds.x1 + size).min(page.width);
+    // 字面に字送りの余裕を足し、送りがフォントの全角幅になる環境でも末字を切らない。
+    let full_em_end = bounds.x0 + size * (line.text.chars().count() + 1) as f32;
+    let height_end = (bounds.x1 + size).max(full_em_end).min(page.width);
     let height = u32::try_from(pdf_points_to_twips(height_end - bounds.x0)?).ok()?;
     if width == 0 || height == 0 {
         return None;
