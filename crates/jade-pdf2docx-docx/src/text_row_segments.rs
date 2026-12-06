@@ -41,7 +41,10 @@ pub(super) fn cuts(
             && body.chars().all(|c| {
                 c.is_ascii_digit()
                     || ('０'..='９').contains(&c)
-                    || matches!(c, ',' | '，' | '.' | '．' | '△' | '▲')
+                    || matches!(
+                        c,
+                        ',' | '，' | '.' | '．' | '△' | '▲' | '（' | '）' | '(' | ')'
+                    )
             })
     };
     let table_row = row
@@ -49,9 +52,41 @@ pub(super) fn cuts(
         .filter(|text| filler(text) || number(text))
         .count()
         >= MIN_TABLE_ROW_VALUES;
+    // 均等に割り付けた見出しの字（「資　金　調　達」のように 1 字ずつ離して置いた字）は、3 字以上
+    // 同じ間隔で並ぶとき、同じ行の欄（官報 0362 の国庫の資金表）。
+    let single = |text: &ParsedTextElement| text.text.trim().chars().count() == 1;
+    let spaced = (0..row.len())
+        .map(|index| {
+            [
+                index.checked_sub(2).map(|start| start..=index),
+                index
+                    .checked_sub(1)
+                    .filter(|_| index + 1 < row.len())
+                    .map(|start| start..=index + 1),
+                (index + 2 < row.len()).then_some(index..=index + 2),
+            ]
+            .into_iter()
+            .flatten()
+            .any(|window| {
+                let texts = window.map(|i| row[i]).collect::<Vec<_>>();
+                texts
+                    .iter()
+                    .all(|text| single(text) && !filler(text) && !number(text))
+                    && {
+                        let gap = |a: &ParsedTextElement, b: &ParsedTextElement| {
+                            b.bounds.x0 - a.bounds.x1
+                        };
+                        let (g0, g1) = (gap(texts[0], texts[1]), gap(texts[1], texts[2]));
+                        g0 > 0.0 && (g0 - g1).abs() <= 0.1 * g0.max(g1)
+                    }
+            })
+        })
+        .collect::<Vec<_>>();
     let mut cuts = Vec::new();
-    for text in row.iter().skip(1) {
-        let column_value = filler(text) || (table_row && number(text));
+    for (index, text) in row.iter().enumerate().skip(1) {
+        let column_value = filler(text)
+            || (table_row && (number(text) || single(text)))
+            || (spaced[index] && spaced[index - 1]);
         if (text.bounds.x0 - right > avg_height * 8.0 && !column_value)
             || gutter.is_some_and(|g| {
                 g.cuts_row(first) && right < g.x && g.x < text.bounds.x0 && !numeric_only
@@ -193,6 +228,31 @@ mod tests {
         row[2].text = "本文".into();
         let refs = row.iter().collect::<Vec<_>>();
         assert_eq!(cuts(&refs, None), vec![296.5]);
+    }
+
+    /// 均等に割り付けた見出しの字（3 字以上同じ間隔）と、統計表の行の 1 字の欄・括弧付きの数値は、
+    /// 離れていても同じ行に残す（官報 0362）。2 字だけ離れた字は従来どおり分ける。
+    #[test]
+    fn spaced_labels_and_table_row_cells_stay_in_their_row() {
+        let mut label = [0., 100., 200., 300.]
+            .into_iter()
+            .map(|x| text(61. + x, 69. + x, 700.))
+            .collect::<Vec<_>>();
+        for (piece, body) in label.iter_mut().zip(["資", "金", "調", "達"]) {
+            piece.text = body.into();
+        }
+        assert!(cuts(&label.iter().collect::<Vec<_>>(), None).is_empty());
+        let pair = &label[..2];
+        assert_eq!(cuts(&pair.iter().collect::<Vec<_>>(), None), vec![115.0]);
+        let mut total = vec![text(61., 69., 700.), text(161., 169., 700.)];
+        total[0].text = "合".into();
+        total[1].text = "計".into();
+        for (index, x) in [260., 360., 460.].into_iter().enumerate() {
+            let mut value = text(x, x + 30., 700.);
+            value.text = ["41,557", "（911,391）", "△217,552"][index].into();
+            total.push(value);
+        }
+        assert!(cuts(&total.iter().collect::<Vec<_>>(), None).is_empty());
     }
 
     /// 本文の外にある全幅数値行は狭い段間で割らず、本文内と従来の広い間隔は分割する。
