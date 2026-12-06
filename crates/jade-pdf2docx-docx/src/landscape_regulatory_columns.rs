@@ -92,7 +92,7 @@ pub(super) fn plan<'a>(
     if prose.iter().any(|&count| count < 2) {
         return None;
     }
-    let paragraphs = landscape_positioned_page::paragraphs(text, width, height, |b| {
+    let paragraphs = landscape_positioned_page::paragraphs(&text.lines, width, height, |b| {
         [left, right].iter().any(|table| {
             let frame = table.bounds;
             b.x0 < frame.x1 - RULE_TOLERANCE

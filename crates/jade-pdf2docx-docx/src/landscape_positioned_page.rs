@@ -48,13 +48,13 @@ pub(super) fn line_bounds(line: &StructuredTextLine) -> ParsedBounds {
 
 /// 既存の文字runを保持し、柱以外の行を元の位置へ置く。
 pub(super) fn paragraphs(
-    text: &StructuredTextPage,
+    lines: &[StructuredTextLine],
     width: f32,
     height: f32,
     obstructed: impl Fn(ParsedBounds) -> bool,
 ) -> Option<Vec<(f32, Paragraph)>> {
     let mut paragraphs = Vec::new();
-    for line in &text.lines {
+    for line in lines {
         let size = structured_line_max_font_size(line);
         let bounds = line_bounds(line);
         let paragraph = if line.top_y > height && bounds.y0 >= height - 1. {

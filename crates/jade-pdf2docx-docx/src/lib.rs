@@ -173,6 +173,7 @@ mod landscape_parallel_tables;
 mod landscape_positioned_page;
 mod landscape_prose_bands;
 mod landscape_regulatory_columns;
+mod landscape_ruled_prose;
 mod landscape_table_quotes;
 mod raw_cid_glyphs;
 mod ruby;
@@ -2393,6 +2394,7 @@ fn band_layout_with_split_lines<'a>(
             page: page.page,
             lines: split.lines.clone(),
             band_split_lines: None,
+            landscape_prose: None,
             column_rule_x: page.column_rule_x,
             has_charts: page.has_charts,
             positioned_report: page.positioned_report,
@@ -2979,6 +2981,7 @@ fn parts_at(
 fn sub_page(page: &StructuredTextPage, indices: &[usize]) -> StructuredTextPage {
     StructuredTextPage {
         band_split_lines: None,
+        landscape_prose: None,
         page: page.page,
         column_rule_x: page.column_rule_x,
         has_charts: page.has_charts,
@@ -3141,6 +3144,7 @@ fn add_band_columns<C: StructuredPageContainer>(
     let mut container = container;
     let full_width = |indices: &[usize]| StructuredTextPage {
         band_split_lines: None,
+        landscape_prose: None,
         page: page.page,
         column_rule_x: None,
         has_charts: false,
@@ -3227,6 +3231,7 @@ fn add_band_columns<C: StructuredPageContainer>(
         let width = twips(right - left);
         let band_page = StructuredTextPage {
             band_split_lines: None,
+            landscape_prose: None,
             page: page.page,
             column_rule_x: None,
             has_charts: false,
@@ -3401,6 +3406,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .or_else(|| {
                 landscape_regulatory_columns::plan(parsed, page, positioned_tables, page_rules)
             })
+            .or_else(|| landscape_ruled_prose::plan(parsed, page))
     {
         return Ok(plan.render(container, parsed, image_payloads, section_refs.page_end));
     }
@@ -5352,6 +5358,7 @@ fn text_lines_with_source_layout<'a>(
                 plans.insert(page, vertical);
                 return Some(StructuredTextPage {
                     band_split_lines: None,
+                    landscape_prose: None,
                     page,
                     lines,
                     column_rule_x: None,
@@ -5558,6 +5565,17 @@ fn text_lines_with_source_layout<'a>(
                 lines
             };
             let lines = make_lines(&cuts);
+            let landscape_prose = if has_images && !has_tables {
+                landscape_ruled_prose::background_and_divider(parsed, page).map(
+                    |(image, height)| {
+                        let lines = landscape_ruled_prose::split_cuts(&rows, &cuts, height)
+                            .map(|cuts| make_lines(&cuts));
+                        landscape_ruled_prose::Prepared { image, lines }
+                    },
+                )
+            } else {
+                None
+            };
             // 一部の高さだけの段の区切りの縦罫線でも行を分けた行（段を並べられるときだけ使う）。
             let band_split_lines = band_split_cuts(
                 &rows,
@@ -5573,6 +5591,7 @@ fn text_lines_with_source_layout<'a>(
                 page,
                 lines,
                 band_split_lines,
+                landscape_prose,
                 column_rule_x,
                 has_charts: chart_layout.is_some(),
                 positioned_report,
@@ -6616,6 +6635,8 @@ struct StructuredTextPage {
     /// 一部の高さだけを区切る縦罫線でも分けた行（段を並べて組めるときだけ [`Self::lines`] の
     /// 代わりに使う）。分けた行が無ければ `None`。
     band_split_lines: Option<BandSplitLines>,
+    /// 原本の座標で組めると確認した横長の本文と背景。
+    landscape_prose: Option<landscape_ruled_prose::Prepared>,
     /// 左右の本文を分ける原本の独立した縦罫線の横位置。
     column_rule_x: Option<f32>,
     /// 座標を確認したグラフのラベルを持つ。

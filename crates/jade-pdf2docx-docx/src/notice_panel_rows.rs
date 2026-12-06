@@ -230,6 +230,7 @@ fn subpage(page: usize, lines: &[&StructuredTextLine]) -> StructuredTextPage {
         page,
         lines,
         band_split_lines: None,
+        landscape_prose: None,
         column_rule_x: None,
         has_charts: false,
         positioned_report: false,

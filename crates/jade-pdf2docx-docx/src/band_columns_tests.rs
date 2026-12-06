@@ -396,6 +396,7 @@ fn a_page_background_is_not_repeated_below_the_bands() {
 fn a_date_close_to_both_full_width_groups_is_only_assigned_once() {
     let mut page = StructuredTextPage {
         band_split_lines: None,
+        landscape_prose: None,
         page: 0,
         column_rule_x: None,
         has_charts: false,
