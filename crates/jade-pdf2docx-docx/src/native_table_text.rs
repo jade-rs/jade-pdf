@@ -861,6 +861,77 @@ fn fallback_accounting_paragraph(
     })
 }
 
+/// 位置を確かめられなかった一行だけの金額（原本で列の罫線を越えるほど詰めた「△138,768,176」
+/// など）を、原本の右端にそろえて組む。数字は半em・区切りは四分emの Times で組み、それでも
+/// セルに入らない分だけ字を細くする。既定の余白と左寄せのままでは、金額がセルの中で折り返す。
+pub(super) fn unplaced_amount_paragraph(cell: &Cell) -> Option<Paragraph> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    let text = line_text(line);
+    let body = text.trim().trim_start_matches(['△', '▲']);
+    let signed = body.len() != text.trim().len();
+    let amount = |text: &str| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'.'))
+    };
+    if body.bytes().filter(u8::is_ascii_digit).count() < MIN_AMOUNT_CHARS || !amount(body) {
+        return None;
+    }
+    let size = line.runs.first()?.style.font_size;
+    if !size.is_finite()
+        || size <= 0.0
+        || line.runs.iter().any(|run| {
+            run.style.font_size != size || run.style.font_embedded || run.style.placement.is_some()
+        })
+    {
+        return None;
+    }
+    let ems = if signed { 1.0 } else { 0.0 }
+        + body
+            .bytes()
+            .map(|byte| if byte.is_ascii_digit() { 0.5 } else { 0.25 })
+            .sum::<f32>();
+    let nominal = ems * size;
+    // 原本の右端（セルを越えるならセルの右端）までに収める。Word の行送りの丸めで最後の字が
+    // 次の行へ出ないよう、四分emの余裕を残す。
+    let right = line.right_x.min(cell.right);
+    let available = right - cell.left - 0.25 * size;
+    let percent = (nominal > available).then(|| (available / nominal * 100.).floor() as i32);
+    if percent.is_some_and(|percent| percent < 50) {
+        return None;
+    }
+    let right_indent = pdf_points_to_twips(cell.right - right)?;
+    // 符号と数字が一つのrunなら分け、数字だけを Times にする。
+    let runs = line.runs.iter().flat_map(|run| {
+        let trimmed = run.text.trim_start_matches(['△', '▲']);
+        let split = run.text.len() - trimmed.len();
+        [(run, &run.text[..split]), (run, &run.text[split..])]
+    });
+    let paragraph = runs.filter(|(_, text)| !text.is_empty()).fold(
+        Paragraph::new(),
+        |paragraph, (run, text)| {
+            let mut source = run.clone();
+            source.text = text.to_string();
+            let mut out = cell_run(&source);
+            if amount(text.trim()) {
+                out = out.fonts(run_fonts("Times New Roman"));
+            }
+            if let Some(percent) = percent {
+                out = out.stretch(percent);
+            }
+            paragraph.add_run(out)
+        },
+    );
+    let spacing = native_line_pitch::spacing(size, 0, 0)?;
+    Some(
+        paragraph
+            .align(AlignmentType::Right)
+            .indent(None, None, Some(right_indent as i32), None)
+            .line_spacing(spacing),
+    )
+}
+
 /// 原本で送り幅を確認できる単一runの負額を、ヒラギノ明朝W3の送り幅で見積もる。
 fn hiragino_mincho_signed_amount_advance(
     line: &StructuredTextLine,
@@ -909,6 +980,14 @@ fn without_outer_parentheses(text: &str) -> &str {
 }
 
 /// 一行だけのセルの表示行。
+/// 一行だけのセルの原本の字列。
+pub(super) fn single_line_text(cell: &Cell) -> Option<String> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    Some(line_text(line))
+}
+
 fn single_line(cell: &Cell) -> Option<&StructuredTextLine> {
     (cell.lines.len() == 1 && !cell.single_line_runs.is_empty()).then(|| &cell.lines[0])
 }
@@ -1311,6 +1390,79 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
         .source_bounds
         .is_none_or(|bounds| (bounds.x1 - bounds.x0 - expected).abs() <= 0.025)
         .then_some(width)
+}
+
+#[cfg(test)]
+mod unplaced_amount_tests {
+    use super::*;
+    use docx_rs::BuildXML;
+
+    fn cell(left: f32, right: f32, line_right: f32, text: &str) -> Cell {
+        let run = StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_name: Some("DFHSMinchoRPro6N-W3".into()),
+                font_size: 8.0,
+                ..StructuredTextStyle::default()
+            },
+        };
+        Cell {
+            background: None,
+            left,
+            right,
+            top: 300.0,
+            bottom: 290.0,
+            lines: vec![StructuredTextLine {
+                top_y: 299.0,
+                left_x: line_right - 48.0,
+                right_x: line_right,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![run],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            }],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+        }
+    }
+
+    /// 原本で列の罫線を越える金額（官報 1216 の「△138,768,176」）は、符号を分けて数字を
+    /// Times にし、セルに入るだけ字を細くして右にそろえる。
+    #[test]
+    fn overflowing_amount_is_split_narrowed_and_right_aligned() {
+        let xml = String::from_utf8(
+            unplaced_amount_paragraph(&cell(100.0, 145.0, 147.0, "△138,768,176"))
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        assert!(xml.contains(">△</w:t>"), "{xml}");
+        assert!(xml.contains(">138,768,176</w:t>"), "{xml}");
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        // (45 - 2) / 48 = 89%。
+        assert!(xml.contains(r#"<w:w w:val="89" />"#), "{xml}");
+        assert!(xml.contains(r#"<w:jc w:val="right" />"#), "{xml}");
+    }
+
+    /// セルに収まる金額は細くせず、原本の右の空きを右の字下げに残す。
+    #[test]
+    fn fitting_amount_keeps_the_source_right_padding() {
+        let xml = String::from_utf8(
+            unplaced_amount_paragraph(&cell(100.0, 200.0, 190.0, "1,850,229"))
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        assert!(!xml.contains("<w:w "), "{xml}");
+        assert!(xml.contains(r#"w:right="200""#), "{xml}");
+        // 金額でない字は扱わない。
+        assert!(unplaced_amount_paragraph(&cell(100.0, 200.0, 190.0, "合計")).is_none());
+    }
 }
 
 #[cfg(test)]

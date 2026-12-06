@@ -174,6 +174,7 @@ mod landscape_positioned_page;
 mod landscape_prose_bands;
 mod landscape_regulatory_columns;
 mod landscape_ruled_prose;
+mod landscape_stacked_tables;
 mod landscape_table_quotes;
 mod raw_cid_glyphs;
 mod ruby;
@@ -3406,6 +3407,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .or_else(|| {
                 landscape_regulatory_columns::plan(parsed, page, positioned_tables, page_rules)
             })
+            .or_else(|| landscape_stacked_tables::plan(parsed, page, positioned_tables, page_rules))
             .or_else(|| landscape_ruled_prose::plan(parsed, page))
     {
         return Ok(plan.render(container, parsed, image_payloads, section_refs.page_end));
@@ -7970,6 +7972,18 @@ fn docx_table_from_model_with_row_height_and_nested(
                             ParagraphAlignment::Right => paragraph.align(AlignmentType::Right),
                         }
                     };
+                    // 位置を確かめられなかった金額は、原本の右端にそろえて組む。
+                    let overflowing_amount = native_cell
+                        .filter(|_| source_indent.is_none())
+                        .filter(|native| {
+                            native_table_text::single_line_text(native)
+                                .is_some_and(|line| line.trim() == text.trim())
+                        })
+                        .and_then(native_table_text::unplaced_amount_paragraph);
+                    let has_overflowing_amount = overflowing_amount.is_some();
+                    if let Some(amount) = overflowing_amount {
+                        paragraph = amount;
+                    }
                     if parent.is_some() && !has_native_paragraph {
                         paragraph = paragraph.line_spacing(LineSpacing::new().before(0).after(0));
                     }
@@ -8001,6 +8015,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                         );
                     }
                     if source_indent.is_some()
+                        || has_overflowing_amount
                         || positioned_caption
                         || parent.is_some_and(|table| !table.source_cell_runs.is_empty())
                     {
