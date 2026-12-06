@@ -26,12 +26,14 @@ pub(super) fn extract(
         // 段の区切りをまたぐ範囲（囲みの列の間に置いた公告）は、表にすると段が分けられなくなる。
         // 段の区切りには、縦書きの範囲の脇の区切りの破線（組み直すときに置くもの）も使う。
         let notices = vertical_blocks::notices(parsed, page);
+        if notices.is_empty() {
+            continue;
+        }
         let graphics = parsed.graphics.len();
         for (bounds, _) in &notices {
             vertical_blocks::add_separators(parsed, page, *bounds);
         }
-        let edges = column_bands::column_band_edges(parsed, page, &[]);
-        let extent = column_bands::band_edge_extent(parsed, page, &[]);
+        let (edges, extent) = column_bands::column_band_edges_and_extent(parsed, page, &[]);
         parsed.graphics.truncate(graphics);
         let notice_members = notices
             .iter()

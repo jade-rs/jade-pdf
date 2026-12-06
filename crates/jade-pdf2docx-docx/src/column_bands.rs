@@ -100,7 +100,12 @@ pub(super) fn band_edge_extent(
     page: usize,
     tables: &[PositionedTable],
 ) -> Option<(f32, f32)> {
-    edge_rules(parsed, page, tables)
+    edge_extent(&edge_rules(parsed, page, tables))
+}
+
+/// 区切りの候補が覆う原本の高さの範囲。
+fn edge_extent(rules: &[ParsedBounds]) -> Option<(f32, f32)> {
+    rules
         .iter()
         .map(|bounds| (bounds.y0, bounds.y1))
         .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
@@ -112,10 +117,22 @@ pub(super) fn column_band_edges(
     page: usize,
     tables: &[PositionedTable],
 ) -> Vec<f32> {
-    let mut xs = edge_rules(parsed, page, tables)
-        .iter()
-        .map(|bounds| bounds.x0)
-        .collect::<Vec<_>>();
+    band_edges(parsed, page, &edge_rules(parsed, page, tables))
+}
+
+/// 区切り線を一度検出して、段の境界と区切りが覆う高さの範囲を求める。
+pub(super) fn column_band_edges_and_extent(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> (Vec<f32>, Option<(f32, f32)>) {
+    let rules = edge_rules(parsed, page, tables);
+    (band_edges(parsed, page, &rules), edge_extent(&rules))
+}
+
+/// 検出した区切り線をまとめ、文字が両側にある段の境界を求める。
+fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> Vec<f32> {
+    let mut xs = rules.iter().map(|bounds| bounds.x0).collect::<Vec<_>>();
     xs.sort_by(f32::total_cmp);
     let mut edges: Vec<Vec<f32>> = Vec::new();
     for x in xs {

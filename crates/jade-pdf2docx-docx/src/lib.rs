@@ -3279,12 +3279,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     let vertical = vertical_page(parsed, page.page);
     // 縦書きのページの段（回した座標では上から下へ積んだ段。段ごとに Word の段にする）。
     let vertical_tiers = vertical.map(|vertical| vertical_pages::tiers(parsed, vertical));
-    let band_edges = if vertical.is_some() {
-        Vec::new()
+    let (band_edges, band_extent) = if vertical.is_some() {
+        (
+            Vec::new(),
+            column_bands::band_edge_extent(parsed, page.page, positioned_tables),
+        )
     } else {
-        column_bands::column_band_edges(parsed, page.page, positioned_tables)
+        column_bands::column_band_edges_and_extent(parsed, page.page, positioned_tables)
     };
-    let band_extent = column_bands::band_edge_extent(parsed, page.page, positioned_tables);
     let band_page_width = parsed
         .pages
         .iter()
@@ -5024,10 +5026,9 @@ fn text_lines_with_source_layout<'a>(
                 texts.extend(&fractions);
                 texts.sort_by(text_order);
             }
-            // 縦罫線で段を区切るページは、段をまたいで行をつながない。
-            let band_edges = column_bands::column_band_edges(parsed, page, positioned_tables);
-            // 区切りの縦罫線が通らない高さの行（柱など）は段で分けない。
-            let band_extent = column_bands::band_edge_extent(parsed, page, positioned_tables);
+            // 縦罫線が通る高さだけで段を分け、段をまたぐ行を作らない。
+            let (band_edges, band_extent) =
+                column_bands::column_band_edges_and_extent(parsed, page, positioned_tables);
             // 一部の高さだけの区切り（一列に並んだ囲みの間の溝など）も、その高さの中では行を分ける。
             let partial_rules = column_bands::gutter_rules(parsed, page, positioned_tables);
             let text_band = |text: &ParsedTextElement| {
