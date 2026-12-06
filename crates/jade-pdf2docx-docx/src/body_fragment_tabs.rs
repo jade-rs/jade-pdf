@@ -117,7 +117,7 @@ fn advance_twips(
 }
 
 /// 原本とWordで一字ずつ対応する全角の和文文字を選ぶ。
-fn is_fullwidth_cjk(ch: char) -> bool {
+pub(super) fn is_fullwidth_cjk(ch: char) -> bool {
     matches!(
         ch,
         '\u{3001}'..='\u{3003}'

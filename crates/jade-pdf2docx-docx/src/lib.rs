@@ -3788,6 +3788,24 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             split_body_row_tabs::combine(&mut blocks, origin_x, width, &parsed.embedded_fonts);
         blocks.truncate(count);
     }
+    if vertical.is_none()
+        && text_column_layout.is_none()
+        && section_refs.band.is_some()
+        && !section_refs.vertical_notice_cell
+        && !page.has_charts
+        && !anchor_chart
+        && anchored_images.is_empty()
+        && section_refs.raster_text.is_empty()
+        && let Some(width) = page_width
+    {
+        let count = split_body_row_tabs::combine_shared_rows(
+            &mut blocks,
+            origin_x,
+            width,
+            &parsed.embedded_fonts,
+        );
+        blocks.truncate(count);
+    }
     if section_refs.vertical_notice_cell
         && let Some(width) = page_width
     {
