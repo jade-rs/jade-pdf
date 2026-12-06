@@ -541,7 +541,9 @@ mod tests {
             xml.contains(r#"<w:textDirection w:val="tbRlV" />"#),
             "{xml}"
         );
-        assert!((table.bounds.y1 - table.bounds.y0 - 112.0).abs() < 0.01);
+        // 表が本文から引き取る範囲は公告の字の範囲（104pt）。セルの行長は 1 字分下へ延ばした
+        // 112pt に余裕を足したもの（2480 twips）。
+        assert!((table.bounds.y1 - table.bounds.y0 - 104.0).abs() < 0.01);
         assert!(xml.contains(r#"<w:trHeight w:val="2480""#), "{xml}");
         let first = xml.find("左記会社は").expect("first column");
         let last = xml.find("に対し異議").expect("last column");
