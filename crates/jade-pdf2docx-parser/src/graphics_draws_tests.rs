@@ -141,3 +141,81 @@ fn hidden_rule_ends_are_trimmed_only_where_they_cross_other_rules() {
         ]
     );
 }
+
+/// 横罫線の描画結果から、両端の範囲を描画順に読む。
+fn horizontal_extents(content: &[u8]) -> Vec<(f32, f32)> {
+    let budget = DecodeBudget::new(&ParseLimits::default());
+    let mut output = Vec::new();
+    append_filtered(
+        &budget,
+        0,
+        content,
+        &mut output,
+        &mut Vec::new(),
+        |_| false,
+        || false,
+        |_, _| None,
+        false,
+    )
+    .expect("append");
+    output
+        .iter()
+        .map(|line| (line.bounds.x0, line.bounds.x1))
+        .collect()
+}
+
+/// 隣接する欄で同じ長さの平行な罫線が反対の端から切られる場合、双方を表示区間にそろえる。
+#[test]
+fn paired_clips_use_the_visible_spans_of_parallel_rules() {
+    let content = b"q 50 0 120 200 re W n 0.36 w \
+        0 30 m 170 30 l S 0 80 m 170 80 l S 0 130 m 170 130 l S \
+        0 160 m 180 160 l S Q \
+        q 75 210 94.5 200 re W n 0.36 w \
+        90 230 m 260 230 l S 90 280 m 260 280 l S 90 330 m 260 330 l S Q \
+        0 430 m 170 430 l S";
+    assert_eq!(
+        horizontal_extents(content),
+        [
+            (49.5, 170.),
+            (49.5, 170.),
+            (49.5, 170.),
+            (0., 180.),
+            (90., 170.),
+            (90., 170.),
+            (90., 170.),
+            (0., 170.),
+        ]
+    );
+}
+
+/// 一つの欄しかない場合は、従来どおり孤立した表の元の罫線を使う。
+#[test]
+fn an_isolated_clip_keeps_legacy_rule_geometry() {
+    let content = b"q 50 0 120 200 re W n 0.36 w \
+        0 30 m 170 30 l S 0 80 m 170 80 l S 0 130 m 170 130 l S \
+        0 160 m 180 160 l S Q 0 180 m 170 180 l S";
+    assert_eq!(
+        horizontal_extents(content),
+        [(0., 170.), (0., 170.), (0., 170.), (0., 180.), (0., 170.)]
+    );
+}
+
+/// 一つの線の重ね描きは、別々の行の罫線として数えない。
+#[test]
+fn repeated_paint_at_one_position_does_not_establish_a_shared_span() {
+    let content = b"q 50 0 120 200 re W n 0.36 w \
+        0 30 m 170 30 l S 0 30 m 170 30 l S 0 80 m 170 80 l S Q \
+        q 75 210 94.5 200 re W n 0.36 w \
+        90 230 m 260 230 l S 90 280 m 260 280 l S 90 330 m 260 330 l S Q";
+    assert_eq!(
+        horizontal_extents(content),
+        [
+            (0., 170.),
+            (0., 170.),
+            (0., 170.),
+            (90., 260.),
+            (90., 260.),
+            (90., 260.),
+        ]
+    );
+}
