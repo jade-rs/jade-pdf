@@ -1,6 +1,9 @@
 //! 物理用紙より幅が広い縦書きの新旧対照表を、原本の向きで Word の表にする。
 use super::*;
-use docx_rs::{TableChild, TableRowChild, TextDirectionType};
+use docx_rs::{TableChild, TableRowChild, TextDirectionType, VMergeType};
+
+#[path = "vertical_comparison_mixed_tier.rs"]
+mod mixed_tier;
 
 /// [Word の実装仕様](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/232ad787-a044-4a52-851d-b4544c285aab)
 /// で定められた一行のセル数上限。
@@ -28,7 +31,12 @@ pub(super) fn page_plan(
     let mut end = u32::try_from(margin.top).ok()?;
     let mut plan = Vec::with_capacity(tier_count);
     let tier_of = |block: &StructuredBlock| vertical_pages::tier_of(page, block.top_y());
-    for (index, group) in blocks.chunk_by(|a, b| tier_of(a) == tier_of(b)).enumerate() {
+    let mut groups = blocks
+        .chunk_by(|a, b| tier_of(a) == tier_of(b))
+        .enumerate()
+        .peekable();
+    let mut previous = None;
+    while let Some((index, group)) = groups.next() {
         if tier_of(&group[0]) != index {
             return None;
         }
@@ -49,24 +57,47 @@ pub(super) fn page_plan(
                 (position(bounds.x0)?, height, output)
             }
             _ => {
-                let next = position(tiers.get(index + 1)?.0)?;
                 let top = if index == 0 {
                     u32::try_from(margin.top).ok()?
                 } else {
                     position(tiers[index].0)?
                 };
-                // 縦書きの段組みと同じ余白を残し、段の文章は一つの縦書きセルに収める。
-                let space = next
-                    .saturating_sub(position(tiers[index].1)?)
-                    .min(vertical_pages::MAX_COLUMN_SPACE_TWIPS as u32);
-                let height = next.checked_sub(top)?.checked_sub(space)?;
-                let table = prose_tier(group, top, height, offset, page_width, margin)?;
+                let bottom = position(tiers[index].1)?;
+                let (height, table) = if group
+                    .iter()
+                    .any(|block| matches!(block, StructuredBlock::Table { .. }))
+                {
+                    let next = groups.peek().map(|(_, group)| *group);
+                    if !mixed_tier::has_partner(group, previous, next) {
+                        return None;
+                    }
+                    let height = bottom.checked_sub(top)?;
+                    let table = mixed_tier::assemble(
+                        group,
+                        top..bottom,
+                        offset,
+                        page_width,
+                        margin,
+                        rules.rules(page.page_number),
+                    )?;
+                    (height, table)
+                } else {
+                    // 縦書きの段組みと同じ余白を残し、段の文章は一つの縦書きセルに収める。
+                    let next = position(tiers.get(index + 1)?.0)?;
+                    let space = next
+                        .saturating_sub(bottom)
+                        .min(vertical_pages::MAX_COLUMN_SPACE_TWIPS as u32);
+                    let height = next.checked_sub(top)?.checked_sub(space)?;
+                    let table = prose_tier(group, top, height, offset, page_width, margin)?;
+                    (height, table)
+                };
                 (top, height, table)
             }
         };
         let gap = top.checked_sub(end)?;
         end = top.checked_add(height)?;
         plan.push((gap, table));
+        previous = Some(group);
     }
     let bottom = u32::try_from(margin.bottom).ok()?;
     (plan.len() == tier_count && end.checked_add(bottom)? < position(page.width)?).then_some(plan)
@@ -81,23 +112,7 @@ fn continued_table(
     left: f32,
     rules: &[&ParsedGraphicElement],
 ) -> Option<Table> {
-    if bounds.y0 < offset
-        || bounds.y1 > offset + page_width
-        || !table.nested_tables.is_empty()
-        || table.vertical_notice.is_some()
-        || !vertical_table_pairs::has_source_ends(rules, bounds)
-    {
-        return None;
-    }
-    table.table.validate().ok()?;
-    if table.docx_table.is_none()
-        && table
-            .table
-            .spans
-            .iter()
-            .flatten()
-            .any(|span| span.row_span != 1 || span.col_span != 1)
-    {
+    if !has_physical_bounds(table, bounds, offset, page_width, rules) {
         return None;
     }
     let physical = ParsedBounds {
@@ -116,28 +131,64 @@ fn continued_table(
             table.native_cells.first().map_or(&[], Vec::as_slice),
         );
     }
-    // 複数行の表では罫線から測った各行の幅を保ち、元の本文を用紙の横へずらさない。
+    // 複数行の表では罫線から測った各行の位置を保つ。
     let start = bounds.y0 - offset;
-    let grid = table
+    let indent = pdf_points_to_indent_twips(start - left)?;
+    let (grid, _) = physical_grid(table, start, offset, page_width)?;
+    transpose_rectangular(&output, table.docx_table.as_ref(), grid, indent)
+}
+
+/// 原本の各行を物理列へ写し、段が途中で閉じられたときは最後の列を原本の右端まで取る。
+fn physical_grid(
+    table: &PositionedTable,
+    start: f32,
+    offset: f32,
+    page_width: f32,
+) -> Option<(Vec<usize>, usize)> {
+    let mut grid = table
         .row_heights_twips
         .iter()
         .rev()
         .map(|height| pdf_points_to_twips(*height / 20.))
         .collect::<Option<Vec<_>>>()?;
     let available = pdf_points_to_twips(page_width - start)?;
-    if start < left
-        || grid
-            .iter()
-            .try_fold(available, |remaining, &width| remaining.checked_sub(width))
-            .is_none()
-    {
-        return None;
+    let remaining = grid
+        .iter()
+        .try_fold(available, |remaining, &width| remaining.checked_sub(width))?;
+    let mut width = available - remaining;
+    if let Some(cut) = table.tier_cut_edges[1] {
+        // 段を閉じる前の右端まで最後の列だけを広げ、隣の列の位置は保つ。
+        let source_width = pdf_points_to_twips((cut - offset).min(page_width) - start)?;
+        *grid.last_mut()? += source_width.saturating_sub(width);
+        width = width.max(source_width);
     }
-    let indent = pdf_points_to_indent_twips(start - left)?;
-    transpose_rectangular(&output, table.docx_table.as_ref(), grid, indent)
+    Some((grid, width))
 }
 
-/// 回した座標の結合のない複数行を、原本の右から左へ並んだ物理列へ戻す。
+/// 枠の出典と既存セル構造を確認し、段の外や子表がある表は通常の組み方へ戻す。
+fn has_physical_bounds(
+    table: &PositionedTable,
+    bounds: ParsedBounds,
+    offset: f32,
+    page_width: f32,
+    rules: &[&ParsedGraphicElement],
+) -> bool {
+    bounds.y0 >= offset
+        && bounds.y1 <= offset + page_width
+        && table.nested_tables.is_empty()
+        && table.vertical_notice.is_none()
+        && vertical_table_pairs::has_source_ends(rules, bounds)
+        && table.table.validate().is_ok()
+        && (table.docx_table.is_some()
+            || table
+                .table
+                .spans
+                .iter()
+                .flatten()
+                .all(|span| span.row_span == 1 && span.col_span == 1))
+}
+
+/// 回した座標の行を原本の右から左へ並べ、横の結合は物理表の縦の結合に戻す。
 fn transpose_rectangular(
     output: &Table,
     model: Option<&DocxTableModel>,
@@ -145,57 +196,71 @@ fn transpose_rectangular(
     indent: i32,
 ) -> Option<Table> {
     let column_count = output.grid.len();
-    if column_count < 2
+    if column_count == 0
         || output.grid.contains(&0)
         || grid.is_empty()
         || grid.len() > WORD_MAX_CELLS_PER_ROW
         || grid.contains(&0)
         || output.rows.len() != grid.len()
-        || output
-            .rows
-            .iter()
-            .any(|TableChild::TableRow(row)| row.cells.len() != column_count)
+        || model.is_some_and(|model| model.rows.len() != grid.len())
     {
         return None;
     }
-    if model.is_some_and(|model| {
-        model.rows.len() != grid.len()
-            || model.rows.iter().any(|row| {
-                row.len() != column_count
-                    || row
-                        .iter()
-                        .any(|cell| cell.grid_span != 1 || cell.vertical_merge.is_some())
-            })
-    }) {
-        return None;
+    let mut physical_rows = (0..column_count)
+        .map(|_| Vec::with_capacity(grid.len()))
+        .collect::<Vec<_>>();
+    for ((index, TableChild::TableRow(row)), &width) in
+        output.rows.iter().enumerate().rev().zip(&grid)
+    {
+        let source_row = model.map(|model| &model.rows[index]);
+        if source_row.is_some_and(|cells| cells.len() != row.cells.len()) {
+            return None;
+        }
+        let mut column = 0usize;
+        for (index, TableRowChild::TableCell(cell)) in row.cells.iter().enumerate() {
+            let source = source_row.map(|row| &row[index]);
+            if source.is_some_and(|cell| cell.vertical_merge.is_some()) {
+                return None;
+            }
+            let span = source.map_or(1, |cell| cell.grid_span);
+            if span == 0 {
+                return None;
+            }
+            let end = column.checked_add(span)?;
+            let rows = physical_rows.get_mut(column..end)?;
+            let borders = source.and_then(|cell| cell.borders).map(physical_borders);
+            for (part, physical_row) in rows.iter_mut().enumerate() {
+                let mut physical = if part == 0 {
+                    cell.clone()
+                } else {
+                    TableCell::new().add_paragraph(page_end::empty_page(None))
+                }
+                .width(width, WidthType::Dxa)
+                .text_direction(TextDirectionType::TbRlV);
+                if span > 1 {
+                    physical = if part == 0 {
+                        physical.grid_span(1).vertical_merge(VMergeType::Restart)
+                    } else {
+                        physical.vertical_merge(VMergeType::Continue)
+                    };
+                }
+                if let Some(mut borders) = borders {
+                    borders.top &= part == 0;
+                    borders.bottom &= part + 1 == span;
+                    physical = physical.set_borders(table_cell_borders(borders));
+                }
+                physical_row.push(physical);
+            }
+            column = end;
+        }
+        if column != column_count {
+            return None;
+        }
     }
-    // 回した座標の左は原本の上、上は原本の右。物理行は旧列の順、物理列は旧行の逆順にする。
-    let rows = output
-        .grid
-        .iter()
-        .enumerate()
-        .map(|(column, &height)| {
-            let cells = output
-                .rows
-                .iter()
-                .enumerate()
-                .rev()
-                .zip(&grid)
-                .map(|((row_index, TableChild::TableRow(row)), &width)| {
-                    let TableRowChild::TableCell(cell) = &row.cells[column];
-                    let mut physical = cell
-                        .clone()
-                        .width(width, WidthType::Dxa)
-                        .text_direction(TextDirectionType::TbRlV);
-                    if let Some(borders) =
-                        model.and_then(|model| model.rows[row_index][column].borders)
-                    {
-                        physical =
-                            physical.set_borders(table_cell_borders(physical_borders(borders)));
-                    }
-                    physical
-                })
-                .collect();
+    let rows = physical_rows
+        .into_iter()
+        .zip(&output.grid)
+        .map(|(cells, &height)| {
             TableRow::new(cells)
                 .row_height(height as f32)
                 .height_rule(HeightRule::Exact)
@@ -338,7 +403,7 @@ fn transpose(
     model: Option<&DocxTableModel>,
     native: &[Option<native_table_text::Cell>],
 ) -> Option<Table> {
-    if bounds.y0 < left_margin || bounds.y1 > page_width {
+    if output.grid.len() < 2 || bounds.y0 < left_margin || bounds.y1 > page_width {
         return None;
     }
     let width = native
@@ -560,6 +625,100 @@ mod tests {
         let rules = table_rule_topology::PageRules::new(&parsed);
         let tiers = [(69.5, 412.5), (437.5, 780.5)];
         assert!(page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).is_none());
+    }
+
+    /// 同じ段の本文と表が左右に並ぶ場合も、続き表の段へ送らない。
+    #[test]
+    fn a_mixed_tier_places_the_table_and_prose_side_by_side() {
+        let (parsed, mut blocks) = comparison_fixture();
+        let StructuredBlock::Table { table, .. } = &mut blocks[0] else {
+            unreachable!();
+        };
+        table.bounds.y0 = 950.0;
+        table.tier_cut_edges = [Some(595.0), Some(1167.0)];
+        table.row_heights_twips = vec![3880.0];
+        blocks.insert(
+            0,
+            StructuredBlock::Paragraph {
+                flow_index: 0,
+                top_y: 1185.0,
+                line: StructuredTextLine {
+                    top_y: 1185.0,
+                    left_x: 82.0,
+                    right_x: 116.0,
+                    alignment: ParagraphAlignment::Left,
+                    runs: vec![StructuredTextRun {
+                        text: "対照表の説明".into(),
+                        style: StructuredTextStyle {
+                            font_size: 8.0,
+                            ..StructuredTextStyle::default()
+                        },
+                    }],
+                    tab_baseline: None,
+                    algorithm_marker_baseline: None,
+                    split_from_row: false,
+                    text: "対照表の説明".into(),
+                },
+                tabs: None,
+            },
+        );
+        let margin = PageMargin::new().top(1140).bottom(0).left(0);
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let tiers = [(69.5, 412.5), (437.5, 780.5)];
+        let bands = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let xml = String::from_utf8(bands[0].1.build()).unwrap();
+        assert_eq!(bands[0].1.rows.len(), 1);
+        assert_eq!(bands[0].1.grid, vec![7100, 4340, 200, 160]);
+        assert!(xml.contains("対照表の説明"));
+        assert!(xml.contains("改正前"));
+        assert!(xml.find("改正前").unwrap() < xml.find("対照表の説明").unwrap());
+
+        // 異なる幅で分けられた表の段は、対照表の段として組み直さない。
+        for block in blocks.iter_mut() {
+            if let StructuredBlock::Table { table, .. } = block {
+                table.column_widths_twips = vec![4620, 2240];
+            }
+        }
+        assert!(page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).is_none());
+    }
+
+    /// 回転座標で二欄にまたがるセルは、物理表の上下の結合セルに戻す。
+    #[test]
+    fn a_horizontal_span_becomes_a_vertical_merge() {
+        let source = Table::new(vec![TableRow::new(vec![
+            TableCell::new()
+                .grid_span(2)
+                .add_paragraph(Paragraph::new().add_run(text_run("欄外注記"))),
+        ])])
+        .set_grid(vec![3420, 3440]);
+        let mut ocr = OcrTable::new(vec![vec!["欄外注記".into(), "".into()]]);
+        ocr.spans[0][0].col_span = 2;
+        let model = docx_table_model_from_ocr_table(&ocr);
+        let output = transpose_rectangular(&source, Some(&model), vec![6000], 900).unwrap();
+        let xml = String::from_utf8(output.build()).unwrap();
+        assert_eq!(output.rows.len(), 2);
+        assert_eq!(xml.matches("欄外注記").count(), 1);
+        assert_eq!(xml.matches("<w:vMerge").count(), 2);
+        assert!(!xml.contains(r#"w:gridSpan w:val="2""#));
+    }
+
+    /// 段を閉じる前まで続いていた複数行の表では、端の列だけを原本の右端まで確保する。
+    #[test]
+    fn a_continued_matrix_reaches_the_original_cut_at_the_page_edge() {
+        let (parsed, mut blocks) = comparison_fixture();
+        let StructuredBlock::Table { table, .. } = &mut blocks[1] else {
+            unreachable!();
+        };
+        table.table = OcrTable::new(vec![
+            vec!["上段右".into(), "下段右".into()],
+            vec!["上段左".into(), "下段左".into()],
+        ]);
+        table.row_heights_twips = vec![3000.0, 7000.0];
+        let margin = PageMargin::new().top(1140).bottom(0).left(0);
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let tiers = [(69.5, 412.5), (437.5, 780.5)];
+        let bands = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        assert_eq!(bands[1].1.grid, vec![7000, 4000]);
     }
 
     /// 回した座標の 2 欄を、縦書きの上段・下段として物理用紙の中に置く。
