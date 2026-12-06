@@ -3928,6 +3928,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     };
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
+    // 縦書きの段の、最後に組んだ表・画像の下端（その後の段落を組んでも残す）。
+    let mut last_nonparagraph_bottom_y: Option<f32> = None;
     let mut previous_inline_table = None;
     let mut carries_table_bottom = false;
     let mut previous_column_index = 0usize;
@@ -4265,6 +4267,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         image_payloads,
                     ));
                 }
+                if starts_new_column {
+                    last_nonparagraph_bottom_y = None;
+                } else if vertical.is_some() && previous_nonparagraph_bottom_y.is_some() {
+                    last_nonparagraph_bottom_y = previous_nonparagraph_bottom_y;
+                }
                 let before = terminal_gap
                     .filter(|(index, _)| *index == block_index)
                     .map(|(_, before)| before)
@@ -4274,7 +4281,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         Some(if vertical.is_none() && !full_width_range {
                             ruby::reuse_source_space_before(before, &line.runs)
                         } else {
-                            before
+                            // 縦書きで、前の行が前の表の下（表の行の範囲の中）に置かれていたときは、
+                            // その行は表の後に送られるので、空きは表の端から測る（官報 0043 の表の
+                            // 下の「とある」の後の括弧）。
+                            vertical_paragraph_gap_after_table(
+                                vertical.is_some(),
+                                before,
+                                last_nonparagraph_bottom_y,
+                                line.top_y,
+                            )
                         })
                     })
                     .or_else(|| {
@@ -5984,6 +5999,43 @@ fn images_side_by_side(image: &ParsedImageElement, next: &ParsedImageElement) ->
         && shorter > 0.0
         && overlap >= 0.5 * shorter
         && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
+}
+
+/// 縦書きの段で、前の表の下に配置される本文の行間を物理的な表の端で制限する。
+fn vertical_paragraph_gap_after_table(
+    is_vertical: bool,
+    before: u32,
+    table_bottom: Option<f32>,
+    line_top: f32,
+) -> u32 {
+    if !is_vertical {
+        return before;
+    }
+    table_bottom.map_or(before, |bottom| {
+        before.min(pdf_vertical_blank_gap_between_y(bottom, line_top).unwrap_or(0))
+    })
+}
+
+#[cfg(test)]
+mod vertical_paragraph_gap_tests {
+    use super::*;
+
+    /// 表と重なる縦書きの行は空きを加えず、横書きの原本行間を維持する。
+    #[test]
+    fn only_vertical_paragraphs_use_the_table_boundary() {
+        assert_eq!(
+            vertical_paragraph_gap_after_table(false, 18, Some(200.0), 201.0),
+            18
+        );
+        assert_eq!(
+            vertical_paragraph_gap_after_table(true, 18, Some(200.0), 201.0),
+            0
+        );
+        assert_eq!(
+            vertical_paragraph_gap_after_table(true, 18, None, 201.0),
+            18
+        );
+    }
 }
 
 /// 先行 block 下端と次 block 上端の PDF 座標差を twips へ変換する。
