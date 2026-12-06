@@ -2928,11 +2928,7 @@ fn split_above_crossings(
     heads: &[(f32, f32, f32, f32)],
     tables: &[ParsedBounds],
 ) -> Option<BandLayout> {
-    // 区切りが一本だけのページ（左右の段の間の線）は、ほかの分け方（見出しや枠で分けるもの）に
-    // 任せる。区切りが下の段だけの溝と並ぶときに、上の段の区切りを残すための分け方。
-    if edges.len() < 2 {
-        return None;
-    }
+    let single = edges.len() < 2;
     let crossers = heads
         .iter()
         .map(|&(x0, x1, top, _)| (x0, x1, top))
@@ -2964,6 +2960,47 @@ fn split_above_crossings(
         let (upper, lower) = parts_at(page, positioned_tables, range, cut)?;
         (!upper.is_empty() && !lower.is_empty()).then_some((cut, upper, lower))
     })?;
+    // 区切りが一本だけのページ（左右の段の間の線）は、ほかの分け方（見出しや枠で分けるもの）に
+    // 任せる。ただし、下の全幅の表のすぐ上で終わる区切り線（上の部分だけを左右に分ける線）は
+    // その表の上で分ける（官報 1168 の財務諸表）。
+    if single {
+        let divider_ends_above = |edge: f32| {
+            parsed.graphics.iter().any(|graphic| {
+                let g = normalized_bounds(graphic.bounds);
+                graphic.page == page.page
+                    && (g.x0 - edge).abs() <= 1.0
+                    && (g.x1 - g.x0) <= 1.0
+                    && g.y0 >= cut - SPLIT_SLACK_PT - SPLIT_SEARCH_STEP_PT
+                    && g.y0 <= cut + MAX_DIVIDER_START_GAP_PT
+                    && g.y1 - g.y0 > 0.0
+            })
+        };
+        // 下の部分に、区切りの位置をまたぐ全幅の表があること（またぐ行はその題名）。
+        let table_below = |edge: f32| {
+            positioned_tables.iter().any(|table| {
+                let b = normalized_bounds(table.bounds);
+                table.page == page.page
+                    && range.is_none_or(|range| range.holds_table(&b))
+                    && b.y1 <= cut + SPLIT_SLACK_PT
+                    && b.x0 < edge - 1.0
+                    && b.x1 > edge + 1.0
+            })
+        };
+        // 上の部分にも表があること（左右に並ぶ財務諸表。本文だけの段は従来どおり）。
+        let table_above = positioned_tables.iter().any(|table| {
+            let b = normalized_bounds(table.bounds);
+            table.page == page.page
+                && range.is_none_or(|range| range.holds_table(&b))
+                && b.y0 >= cut - SPLIT_SLACK_PT
+        });
+        if !table_above
+            || !kept
+                .iter()
+                .all(|&edge| divider_ends_above(edge) && table_below(edge))
+        {
+            return None;
+        }
+    }
     let layout = band_columns(
         parsed,
         &sub_page(page, &upper),
