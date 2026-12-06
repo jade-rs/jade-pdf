@@ -13,7 +13,7 @@ pub(super) fn extract(
     notices: &[(ParsedBounds, Vec<usize>)],
     drawings: &mut source_chart_package::Drawings,
 ) -> bool {
-    if notices.len() < 2 || drawings.contains_key(&page) {
+    if drawings.contains_key(&page) {
         return false;
     }
     let Some(source_page) = source.pages.iter().find(|p| p.page_number == page) else {
@@ -182,7 +182,12 @@ fn plan<'a>(
         ]);
     }
     let top = frames.iter().map(|frame| frame.y1).reduce(f32::max)?;
-    if stacked.is_none() && (frames.len() < 5 || notices.len() < 3)
+    if stacked.is_none()
+        && (frames.len() < 5
+            || (notices.len() < 3
+                && !frames
+                    .iter()
+                    .any(|&a| frames.iter().any(|&b| aligned_neighbors(a, b)))))
         || frames
             .iter()
             .enumerate()
@@ -219,7 +224,10 @@ fn plan<'a>(
             .filter(|&bounds| contains(frame, bounds, 0.))
             .collect::<Vec<_>>();
         tables.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-        let notice = notice_in_frame(notices, frame)?;
+        let mut notice = notice_in_frame(notices, frame)?;
+        if let Some(last_table_edge) = tables.iter().map(|table| table.x1).reduce(f32::max) {
+            notice = include_vertical_signatures(source, page, notice, last_table_edge);
+        }
         let right = notice
             .as_deref()
             .map_or(frame.x1, |(bounds, _)| bounds.x0 - 2.);
@@ -253,7 +261,7 @@ fn plan<'a>(
         });
     }
     if raster_rail {
-        if frames.len() < 6 {
+        if frames.len() < 6 || (stacked.is_none() && notices.len() < 3) {
             return None;
         }
     } else {
@@ -264,7 +272,9 @@ fn plan<'a>(
             .take(2)
             .count()
             == 2;
-        if stacked.is_none() && !repeated_mixed_frames && !repeated_neighbor_frames(&panels)
+        let qualified_notices =
+            notices.len() >= 3 && (repeated_mixed_frames || repeated_neighbor_frames(&panels));
+        if stacked.is_none() && !qualified_notices && !repeated_horizontal_pairs(&panels)
             || source
                 .image_elements
                 .iter()
@@ -278,6 +288,30 @@ fn plan<'a>(
         raster_rail,
         stacked,
     })
+}
+
+/// 同じ上下端の別枠に単独の表と横並びの二表が置かれる行を確認する。
+fn repeated_horizontal_pairs(panels: &[Panel<'_>]) -> bool {
+    let mut pairs = panels.iter().filter(|panel| {
+        panel.notice.is_none()
+            && panel.slots.len() == 2
+            && panels.iter().any(|neighbor| {
+                neighbor.notice.is_none()
+                    && neighbor.slots.len() == 1
+                    && aligned_neighbors(panel.frame, neighbor.frame)
+            })
+    });
+    let Some(first) = pairs.next() else {
+        return false;
+    };
+    pairs.any(|panel| (panel.frame.y1 - first.frame.y1).abs() > EDGE_TOLERANCE)
+}
+
+/// 互いに離れた二枠の上端と下端が原本の同じ行にそろっているか確認する。
+fn aligned_neighbors(a: ParsedBounds, b: ParsedBounds) -> bool {
+    (a.x1 < b.x0 || b.x1 < a.x0)
+        && (a.y0 - b.y0).abs() <= EDGE_TOLERANCE
+        && (a.y1 - b.y1).abs() <= EDGE_TOLERANCE
 }
 
 /// 同じ文字片を含む二つの縦書き候補を一つの公告に戻す。
@@ -309,6 +343,49 @@ fn notice_in_frame(
     members.sort_unstable();
     members.dedup();
     Some(Some(Cow::Owned((bounds, members))))
+}
+
+/// 横書き表との間にある、同じ公告の縦書き署名を左隣の列から順に回収する。
+fn include_vertical_signatures<'a>(
+    source: &ParsedDocument,
+    page: usize,
+    notice: Option<Cow<'a, (ParsedBounds, Vec<usize>)>>,
+    table_edge: f32,
+) -> Option<Cow<'a, (ParsedBounds, Vec<usize>)>> {
+    let mut notice = notice?;
+    loop {
+        let bounds = notice.0;
+        let fragments = source
+            .text_elements
+            .iter()
+            .enumerate()
+            .filter_map(|(index, text)| {
+                let b = normalized_bounds(text.bounds);
+                (text.page == page
+                    && text.baseline_y.is_none()
+                    && text.text.trim().chars().count() >= 2
+                    && b.x0 > table_edge + EDGE_TOLERANCE
+                    && b.x0 < bounds.x0
+                    && b.x1 <= bounds.x0 + EDGE_TOLERANCE
+                    && b.x1 >= bounds.x0 - text.font_size * 0.65
+                    && b.y0 >= bounds.y0
+                    && b.y1 <= bounds.y1
+                    && b.y1 - b.y0 >= 1.35 * (b.x1 - b.x0))
+                    .then_some((b.x0, index))
+            })
+            .collect::<Vec<_>>();
+        let Some(left) = fragments.iter().map(|(left, _)| *left).reduce(f32::min) else {
+            break;
+        };
+        let (bounds, members) = notice.to_mut();
+        bounds.x0 = left;
+        members.extend(fragments.into_iter().map(|(_, index)| index));
+    }
+    if let Cow::Owned((_, members)) = &mut notice {
+        members.sort_unstable();
+        members.dedup();
+    }
+    Some(notice)
 }
 
 /// 同じ上下端の横書き専用枠と混在枠が複数行の中で横に並ぶか調べる。
@@ -560,6 +637,28 @@ fn outline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同じ高さに三つの枠があっても、別の行で同じ表の配置が繰り返されるまで確定しない。
+    #[test]
+    fn horizontal_pairs_must_repeat_on_different_rows() {
+        let panel = |x: f32, y: f32, grids| {
+            let frame = ParsedBounds {
+                x0: x,
+                y0: y,
+                x1: x + 100.,
+                y1: y + 80.,
+            };
+            Panel {
+                frame,
+                slots: vec![frame; grids],
+                notice: None,
+            }
+        };
+        let mut panels = vec![panel(0., 0., 2), panel(110., 0., 1), panel(220., 0., 2)];
+        assert!(!repeated_horizontal_pairs(&panels));
+        panels.extend([panel(0., 90., 1), panel(110., 90., 2)]);
+        assert!(repeated_horizontal_pairs(&panels));
+    }
 
     /// 同じ文字片を共有する候補だけを統合し、重複した文字番号を除く。
     #[test]
