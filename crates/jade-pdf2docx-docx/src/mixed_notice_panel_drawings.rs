@@ -12,7 +12,7 @@ pub(super) fn extract(
     notices: &[(ParsedBounds, Vec<usize>)],
     drawings: &mut source_chart_package::Drawings,
 ) -> bool {
-    if notices.len() < 3 || drawings.contains_key(&page) {
+    if notices.len() < 2 || drawings.contains_key(&page) {
         return false;
     }
     let Some(source_page) = source.pages.iter().find(|p| p.page_number == page) else {
@@ -66,6 +66,78 @@ struct Panel<'a> {
     notice: Option<&'a (ParsedBounds, Vec<usize>)>,
 }
 
+/// ページの組版に使う枠と、必要なら縦に分かれた囲みの情報。
+struct PanelPlan<'a> {
+    /// 左右の表と縦書きの割当。
+    panels: Vec<Panel<'a>>,
+    /// 左端に背景画像だけを含む囲みがあるか。
+    raster_rail: bool,
+    /// 短い仕切り線で区切られた大きな囲み。
+    stacked: Option<StackedFrame>,
+}
+
+/// 同じ囲みの中の三段を分ける、原本に実在する二本の仕切り線。
+struct StackedFrame {
+    /// 仕切り線を含む外枠。
+    outer: ParsedBounds,
+    /// 仕切り線の範囲と線幅（pt）。
+    separators: [(ParsedBounds, f32); 2],
+}
+
+/// 同じ左右端を持つ二枠のうち、短い横罫二本がほぼ等間隔に並ぶ大きな枠を確認する。
+fn stacked_frame(
+    graphics: &[ParsedGraphicElement],
+    page: usize,
+    frames: &[ParsedBounds],
+) -> Option<StackedFrame> {
+    let &[first, second] = frames else {
+        return None;
+    };
+    let height = |frame: ParsedBounds| frame.y1 - frame.y0;
+    let (outer, single) = if height(first) > height(second) {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    if (outer.x0 - single.x0).abs() > EDGE_TOLERANCE
+        || (outer.x1 - single.x1).abs() > EDGE_TOLERANCE
+        || overlaps(outer, single)
+    {
+        return None;
+    }
+    let single_height = height(single);
+    let span = single_height * 0.80..=single_height * 1.20;
+    let width = outer.x1 - outer.x0;
+    let mut separators = graphics
+        .iter()
+        .filter_map(|graphic| {
+            let rule = normalized_bounds(graphic.bounds);
+            (graphic.page == page
+                && !graphic.dashed
+                && graphic.stroke_width > 0.
+                && rule.y1 - rule.y0 < 0.01
+                && rule.y0 > outer.y0 + *span.start()
+                && rule.y0 < outer.y1 - *span.start()
+                && rule.x0 > outer.x0 + EDGE_TOLERANCE
+                && rule.x1 < outer.x1 - EDGE_TOLERANCE
+                && rule.x1 - rule.x0 >= width * 0.95)
+                .then_some((rule, graphic.stroke_width))
+        })
+        .collect::<Vec<_>>();
+    separators.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
+    let [lower, upper]: [(ParsedBounds, f32); 2] = separators.try_into().ok()?;
+    if !span.contains(&(lower.0.y0 - outer.y0))
+        || !span.contains(&(upper.0.y0 - lower.0.y0))
+        || !span.contains(&(outer.y1 - upper.0.y0))
+    {
+        return None;
+    }
+    Some(StackedFrame {
+        outer,
+        separators: [lower, upper],
+    })
+}
+
 /// 原本の枠にすべての表と本文を一意に割り当てる。
 fn plan<'a>(
     source: &ParsedDocument,
@@ -73,9 +145,9 @@ fn plan<'a>(
     page: usize,
     page_width: f32,
     notices: &'a [(ParsedBounds, Vec<usize>)],
-) -> Option<(Vec<Panel<'a>>, bool)> {
+) -> Option<PanelPlan<'a>> {
     let all = vertical_blocks::closed_boxes(source, page);
-    let frames = all
+    let mut frames = all
         .iter()
         .copied()
         .filter(|a| {
@@ -83,8 +155,33 @@ fn plan<'a>(
                 .any(|b| b != a && contains(*b, *a, -EDGE_TOLERANCE))
         })
         .collect::<Vec<_>>();
+    let stacked = (notices.len() == 2)
+        .then(|| stacked_frame(&source.graphics, page, &frames))
+        .flatten();
+    if let Some(StackedFrame {
+        outer,
+        separators: [(lower, _), (upper, _)],
+    }) = &stacked
+    {
+        frames.retain(|frame| frame != outer);
+        frames.extend([
+            ParsedBounds {
+                y1: lower.y0,
+                ..*outer
+            },
+            ParsedBounds {
+                y0: lower.y0,
+                y1: upper.y0,
+                ..*outer
+            },
+            ParsedBounds {
+                y0: upper.y0,
+                ..*outer
+            },
+        ]);
+    }
     let top = frames.iter().map(|frame| frame.y1).reduce(f32::max)?;
-    if frames.len() < 5
+    if stacked.is_none() && (frames.len() < 5 || notices.len() < 3)
         || frames
             .iter()
             .enumerate()
@@ -164,7 +261,7 @@ fn plan<'a>(
             .take(2)
             .count()
             == 2;
-        if !repeated_mixed_frames
+        if stacked.is_none() && !repeated_mixed_frames
             || source
                 .image_elements
                 .iter()
@@ -173,7 +270,11 @@ fn plan<'a>(
             return None;
         }
     }
-    Some((panels, raster_rail))
+    Some(PanelPlan {
+        panels,
+        raster_rail,
+        stacked,
+    })
 }
 
 /// すべての範囲が重ならないと確認できたら、原本の位置に内容を作る。
@@ -184,7 +285,11 @@ fn compose(
     size: (f32, f32),
     notices: &[(ParsedBounds, Vec<usize>)],
 ) -> Option<(Vec<ParsedBounds>, String)> {
-    let (panels, raster_rail) = plan(source, spacing, page, size.0, notices)?;
+    let PanelPlan {
+        panels,
+        raster_rail,
+        stacked,
+    } = plan(source, spacing, page, size.0, notices)?;
     let page_tables = (!raster_rail).then(|| normalized_page_tables(source, spacing, page, size));
     if page_tables.as_ref().is_some_and(|tables| {
         tables.len() != panels.iter().map(|panel| panel.slots.len()).sum::<usize>()
@@ -220,9 +325,21 @@ fn compose(
             )?);
             id += 1;
         }
-        xml.push_str(&outline(source, page, size.1, frame, id)?);
-        id += 1;
+        if stacked
+            .as_ref()
+            .is_none_or(|stacked| !contains(stacked.outer, frame, 0.))
+        {
+            xml.push_str(&outline(source, page, size.1, frame, id)?);
+            id += 1;
+        }
         frames.push(frame);
+    }
+    if let Some(stacked) = stacked {
+        xml.push_str(&outline(source, page, size.1, stacked.outer, id)?);
+        for (separator, stroke) in stacked.separators {
+            id += 1;
+            xml.push_str(&separator_drawing(size.1, separator, stroke, id)?);
+        }
     }
     Some((frames, xml))
 }
@@ -320,6 +437,37 @@ fn horizontal_drawing(
     xml
 }
 
+/// 縦に分かれた囲みの仕切り線を、元の長さと線幅で描く。
+fn separator_drawing(page_height: f32, rule: ParsedBounds, stroke: f32, id: u32) -> Option<String> {
+    let width = pdf_points_to_emu(rule.x1 - rule.x0)?;
+    let stroke = pdf_points_to_emu(stroke)?.max(1);
+    let middle = stroke / 2;
+    let offset = [
+        pdf_points_to_emu(rule.x0)?,
+        pdf_points_to_emu(page_height - rule.y0)? - middle,
+    ];
+    let geometry = format!(
+        concat!(
+            r#"<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="l" t="t" r="r" b="b"/><a:pathLst>"#,
+            r#"<a:path w="{width}" h="{stroke}" fill="none"><a:moveTo><a:pt x="0" y="{middle}"/></a:moveTo>"#,
+            r#"<a:lnTo><a:pt x="{width}" y="{middle}"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#,
+            r#"<a:noFill/><a:ln w="{stroke}"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#,
+        ),
+        width = width,
+        stroke = stroke,
+        middle = middle
+    );
+    let end = page_end::empty_page(None).build();
+    Some(anchored_box(
+        id,
+        offset,
+        [width, stroke],
+        [0; 3],
+        &geometry,
+        std::str::from_utf8(&end).ok()?,
+    ))
+}
+
 /// 背景のある枠にも、横書きと縦書きを囲む元の外罫を描く。
 fn outline(
     source: &ParsedDocument,
@@ -358,6 +506,46 @@ fn outline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 原本の線の端と太さを保持し、短い線や破線だけでは枠を分けない。
+    #[test]
+    fn stacked_bands_require_two_long_inset_solid_rules() {
+        let outer = ParsedBounds {
+            x0: 20.,
+            y0: 20.,
+            x1: 420.,
+            y1: 500.,
+        };
+        let single = ParsedBounds {
+            y0: 510.,
+            y1: 670.,
+            ..outer
+        };
+        let rule = |y| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 25.,
+                y0: y,
+                x1: 415.,
+                y1: y,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut rules = [rule(340.), rule(180.)];
+        let frames = [single, outer];
+        let found = stacked_frame(&rules, 0, &frames).unwrap();
+        assert_eq!(found.outer, outer);
+        assert_eq!(
+            found.separators,
+            [(rules[1].bounds, 0.36), (rules[0].bounds, 0.36)]
+        );
+        rules[0].bounds.x1 = 395.;
+        assert!(stacked_frame(&rules, 0, &frames).is_none());
+        rules[0] = rule(340.);
+        rules[1].dashed = true;
+        assert!(stacked_frame(&rules, 0, &frames).is_none());
+    }
 
     /// 同じ囲みの二つの表は間で分け、隣の表に食い込む場合は従来の組版に任せる。
     #[test]
