@@ -3699,7 +3699,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .find(|source| source.page_number == page.page)
         .is_some_and(|source| source.rotation.rem_euclid(360) != 0);
     if vertical.is_none() && (section_refs.band.is_some() || rotated) {
-        side_by_side_tables::group(&mut blocks);
+        side_by_side_tables::group(&mut blocks, section_refs.band.is_some());
     }
     if let Some(vertical) = vertical
         && !vertical_images.is_empty()

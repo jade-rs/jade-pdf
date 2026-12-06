@@ -8,10 +8,10 @@ const MIN_OVERLAP_RATIO: f32 = 0.5;
 const MIN_GAP_PT: f32 = 2.0;
 
 /// 並べられる二表を外側の表にまとめる。`blocks` は読む順に並んでいること。
-pub(super) fn group(blocks: &mut Vec<StructuredBlock>) {
+pub(super) fn group(blocks: &mut Vec<StructuredBlock>, in_band_cell: bool) {
     let mut index = 0;
     while index < blocks.len() {
-        let Some(partner) = partner(blocks, index) else {
+        let Some(partner) = partner(blocks, index, in_band_cell) else {
             index += 1;
             continue;
         };
@@ -34,7 +34,7 @@ pub(super) fn group(blocks: &mut Vec<StructuredBlock>) {
 }
 
 /// `index` の表と並べられる、後に続く表の位置。
-fn partner(blocks: &[StructuredBlock], index: usize) -> Option<usize> {
+fn partner(blocks: &[StructuredBlock], index: usize, in_band_cell: bool) -> Option<usize> {
     let first = candidate(&blocks[index])?;
     let (partner, second) = blocks
         .iter()
@@ -55,8 +55,8 @@ fn partner(blocks: &[StructuredBlock], index: usize) -> Option<usize> {
         // 高さの大きく違う二表（大きな表の中の小さな部分表など）は並べない。
         || shorter < MIN_OVERLAP_RATIO * taller
         || gap < MIN_GAP_PT
-        // 段の区切りの両側の表は、段ごとに組む。
-        || blocks[index].band_rank() != blocks[partner].band_rank()
+        // 段の区切りの両側の表は、段ごとに組む（段のセルの中では、すべて同じセルの表）。
+        || (!in_band_cell && blocks[index].band_rank() != blocks[partner].band_rank())
     {
         return None;
     }
@@ -164,7 +164,7 @@ mod tests {
     #[test]
     fn neighbouring_statements_share_one_row() {
         let mut blocks = vec![table(267., 612., 369., 726.), table(55., 612., 261., 706.)];
-        group(&mut blocks);
+        group(&mut blocks, false);
         assert_eq!(blocks.len(), 1);
         assert_eq!(nested(&blocks[0]), 2);
         let StructuredBlock::Table { table, .. } = &blocks[0] else {
@@ -178,7 +178,7 @@ mod tests {
     #[test]
     fn inner_parts_stay_apart() {
         let mut inner = vec![table(630., 46., 742., 549.), table(142., 219., 526., 360.)];
-        group(&mut inner);
+        group(&mut inner, false);
         assert_eq!(inner.len(), 2);
     }
 }
