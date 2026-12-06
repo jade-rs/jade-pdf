@@ -31,6 +31,18 @@ pub(super) fn quarter_turn_page(
     Some(page)
 }
 
+/// 指定ページにある画像が、確認済みの全面背景一枚だけであることを確かめる。
+pub(super) fn single_background(parsed: &ParsedDocument, page: &ParsedPage) -> Option<usize> {
+    let mut images = parsed
+        .image_elements
+        .iter()
+        .enumerate()
+        .filter(|(_, image)| image.page == page.page_number);
+    let (index, image) = images.next()?;
+    (images.next().is_none() && image_anchor::matches_rotated_background(image, page))
+        .then_some(index)
+}
+
 /// 有限の正面積の矩形が表示用紙に収まるか確認する。
 pub(super) fn inside_page(b: ParsedBounds, width: f32, height: f32) -> bool {
     b.x0 >= 0. && b.x0 < b.x1 && b.x1 <= width && b.y0 >= 0. && b.y0 < b.y1 && b.y1 <= height
@@ -48,13 +60,13 @@ pub(super) fn line_bounds(line: &StructuredTextLine) -> ParsedBounds {
 
 /// 既存の文字runを保持し、柱以外の行を元の位置へ置く。
 pub(super) fn paragraphs(
-    text: &StructuredTextPage,
+    lines: &[StructuredTextLine],
     width: f32,
     height: f32,
     obstructed: impl Fn(ParsedBounds) -> bool,
 ) -> Option<Vec<(f32, Paragraph)>> {
     let mut paragraphs = Vec::new();
-    for line in &text.lines {
+    for line in lines {
         let size = structured_line_max_font_size(line);
         let bounds = line_bounds(line);
         let paragraph = if line.top_y > height && bounds.y0 >= height - 1. {

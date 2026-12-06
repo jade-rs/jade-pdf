@@ -203,6 +203,7 @@ pub(super) fn merge_lines(
                     index,
                     StructuredTextPage {
                         band_split_lines: None,
+                        landscape_prose: None,
                         page,
                         lines: Vec::new(),
                         column_rule_x: None,

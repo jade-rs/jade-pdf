@@ -125,6 +125,58 @@ mod tests {
         assert!(!covered(0.0, 60.0, [(0.0, 28.0), (31.0, 60.0)].into_iter()));
         assert!(!covered(0.0, 60.0, [(0.0, 29.0), (31.0, 58.0)].into_iter()));
     }
+
+    /// 回転ページの左右に続く表を、間の実罫線を確認したときだけ同じ高さに置く。
+    #[test]
+    fn continued_tables_share_the_source_top_on_a_rotated_page() {
+        use super::super::{
+            ParsedBounds, infer_positioned_table_from_graphics, source_grid_selection_tests,
+        };
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 120.;
+        parsed.pages[0].height = 500.;
+        parsed.pages[0].rotation = 270;
+        parsed
+            .graphics
+            .retain(|rule| super::super::is_vertical_line(&rule.bounds) || rule.bounds.y0 == 0.);
+        let left = infer_positioned_table_from_graphics(&parsed, 0, &parsed.graphics).unwrap();
+        let mut right = left.clone();
+        right.bounds.x0 += 200.;
+        right.bounds.x1 += 200.;
+        let mut blocks = [left, right].map(|table| StructuredBlock::Table {
+            order_index: 0,
+            top_y: table.bounds.y1,
+            table,
+            band_rank: (false, 0),
+        });
+        let mut rules = parsed.graphics.clone();
+        rules.extend(parsed.graphics.iter().cloned().map(|mut rule| {
+            rule.bounds.x0 += 200.;
+            rule.bounds.x1 += 200.;
+            rule
+        }));
+        let without_divider = select(&mut blocks, parsed.pages.first(), false, || rules.clone());
+        assert!(without_divider.iter().all(Option::is_none));
+        rules.push(ParsedGraphicElement {
+            page: 0,
+            stroke_width: 0.5,
+            dashed: false,
+            bounds: ParsedBounds {
+                x0: 180.,
+                y0: 0.,
+                x1: 180.,
+                y1: 80.,
+            },
+        });
+        let placed = select(&mut blocks, parsed.pages.first(), false, || rules);
+        let [Some(a), Some(b)] = placed.as_slice() else {
+            panic!("both sides of the divided source table should be placed");
+        };
+        assert_eq!(a.y, b.y);
+        assert_eq!(b.x - a.x, 4000);
+        assert_eq!(a.reserve, None);
+        assert_eq!(b.reserve, Some(1600));
+    }
 }
 
 /// 原本の上下左右を覆う実罫線があり、文字揃えだけから作った表ではないと確認する。
@@ -240,6 +292,11 @@ pub(super) fn select(
     columned: bool,
     graphics: impl FnOnce() -> Vec<ParsedGraphicElement>,
 ) -> Vec<Option<Placement>> {
+    if let Some(page) =
+        page.filter(|page| !columned && matches!(page.rotation.rem_euclid(360), 90 | 270))
+    {
+        return continued_pairs(blocks, page, graphics);
+    }
     let graphics = std::cell::LazyCell::new(graphics);
     let mut result = vec![None; blocks.len()];
     let Some(page) = page.filter(|p| {
@@ -320,6 +377,93 @@ pub(super) fn select(
             }
         }
         start = end;
+    }
+    result
+}
+
+/// 横長ページの同じ高さにある継続表を、原本の段境界で照合して並べる。
+fn continued_pairs(
+    blocks: &[StructuredBlock],
+    page: &ParsedPage,
+    graphics: impl FnOnce() -> Vec<ParsedGraphicElement>,
+) -> Vec<Option<Placement>> {
+    let mut result = vec![None; blocks.len()];
+    let (width, height) = super::parsed_page_display_size_points(page);
+    let graphics = std::cell::LazyCell::new(graphics);
+    let continued = |table: &PositionedTable| {
+        table.row_heights_are_minimums
+            && table.table.row_count() == 1
+            && table.column_widths_twips.len() >= 2
+            && table.nested_tables.is_empty()
+            && super::landscape_positioned_page::inside_page(table.bounds, width, height)
+    };
+    for (index, pair) in blocks.windows(2).enumerate() {
+        let [
+            StructuredBlock::Table { table: first, .. },
+            StructuredBlock::Table { table: second, .. },
+        ] = pair
+        else {
+            continue;
+        };
+        let (a, b) = (first.bounds, second.bounds);
+        if result[index].is_some()
+            || !continued(first)
+            || !continued(second)
+            || (a.y0 - b.y0).abs() > 1.
+            || (a.y1 - b.y1).abs() > 1.
+        {
+            continue;
+        }
+        let (left, right) = if a.x0 < b.x0 {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        if !has_column_rule(left, right, &graphics) {
+            continue;
+        }
+        let top = a.y1.max(b.y1);
+        let bottom = a.y0.min(b.y0);
+        // 両表の高さで本文や他の表が流れる場合は、用紙固定の配置へ移さない。
+        if blocks.iter().enumerate().any(|(other, block)| {
+            if (index..=index + 1).contains(&other) {
+                return false;
+            }
+            match block {
+                StructuredBlock::Paragraph { line, .. } => {
+                    line.top_y > bottom + 1.
+                        && line.top_y - super::structured_line_max_font_size(line) < top - 1.
+                }
+                StructuredBlock::Table { table, .. } => {
+                    table.bounds.y0 < top - 1. && table.bounds.y1 > bottom + 1.
+                }
+                StructuredBlock::Image { image, .. } => {
+                    image.bounds.y0 < top - 1. && image.bounds.y1 > bottom + 1.
+                }
+            }
+        }) {
+            continue;
+        }
+        let (Some(first_x), Some(second_x), Some(y), Some(reserve)) = (
+            twips(a.x0),
+            twips(b.x0),
+            twips(height - top),
+            twips(top - bottom),
+        ) else {
+            continue;
+        };
+        result[index] = Some(Placement {
+            x: first_x,
+            y,
+            bottom,
+            reserve: None,
+        });
+        result[index + 1] = Some(Placement {
+            x: second_x,
+            y,
+            bottom,
+            reserve: Some(reserve),
+        });
     }
     result
 }

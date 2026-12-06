@@ -101,6 +101,8 @@ pub(super) struct Cell {
     source_tabs: Option<source_cell_tab_stops::CellTabs>,
     /// 原本の右辺近くに収まる、代替fontを使う混植一行の前進幅。
     fitted_source_width: Option<usize>,
+    /// 段の端から内側へ閉じた表に属するセル。
+    pub(super) closes_at_tier_edge: bool,
 }
 
 /// 子表の上下で位置を確認した親セル本文を分ける。
@@ -504,6 +506,7 @@ fn cells_impl(
                             logical_row_right_anchor: None,
                             source_tabs: None,
                             fitted_source_width: None,
+                            closes_at_tier_edge: false,
                         });
                     }
                     if elements.is_empty() {
@@ -610,6 +613,7 @@ fn cells_impl(
                                 .all(|v| v.is_finite())
                         }))
                     .then(|| Cell {
+                        closes_at_tier_edge: false,
                         background,
                         logical_row_right_anchor: None,
                         fitted_source_width: if single_physical_line && source_tabs.is_none() {
@@ -737,6 +741,7 @@ pub(super) fn legacy_runs<'a>(
             run.text = element.text.trim().to_string();
         }
         run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text);
+        record_source_accounting_width(&mut run, element);
         runs.push(run);
     }
     if text == expected { runs } else { Vec::new() }
@@ -806,21 +811,19 @@ pub(super) fn single_line_paragraph(cell: &Cell) -> Option<Paragraph> {
     )
 }
 
-/// 三角記号とTimes New Romanの前進幅で枠を越える金額だけを原本の幅へ詰める。
+/// 代替fontの送り幅で枠を越える三角記号付きの金額だけを、原本の幅へ詰める。
 fn fallback_accounting_paragraph(
     line: &StructuredTextLine,
     runs: &[StructuredTextRun],
     right: f32,
 ) -> Option<Paragraph> {
     let (sign, amount) = runs.split_first()?;
-    if !matches!(sign.text.as_str(), "△" | "▲")
-        || amount.is_empty()
-        || sign
-            .style
-            .font_name
-            .as_deref()
-            .map(docx_font_name_from_pdf_font_name)?
-            != "Hiragino Mincho ProN"
+    if sign
+        .style
+        .font_name
+        .as_deref()
+        .map(docx_font_name_from_pdf_font_name)?
+        != "Hiragino Mincho ProN"
     {
         return None;
     }
@@ -833,6 +836,12 @@ fn fallback_accounting_paragraph(
             || style.source_stretch.is_some()
             || style.placement.is_some()
     }) {
+        return None;
+    }
+    if let Some(paragraph) = measured_mincho_amount_paragraph(line, runs, right, size) {
+        return Some(paragraph);
+    }
+    if amount.is_empty() || !matches!(sign.text.as_str(), "△" | "▲") {
         return None;
     }
     let mut nominal = 1.0;
@@ -855,6 +864,119 @@ fn fallback_accounting_paragraph(
     })
 }
 
+/// 位置を確かめられなかった一行だけの金額（原本で列の罫線を越えるほど詰めた「△138,768,176」
+/// など）を、原本の右端にそろえて組む。数字は半em・区切りは四分emの Times で組み、それでも
+/// セルに入らない分だけ字を細くする。既定の余白と左寄せのままでは、金額がセルの中で折り返す。
+pub(super) fn unplaced_amount_paragraph(cell: &Cell) -> Option<Paragraph> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    let text = line_text(line);
+    let body = text.trim().trim_start_matches(['△', '▲']);
+    let signed = body.len() != text.trim().len();
+    let amount = |text: &str| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'.'))
+    };
+    if body.bytes().filter(u8::is_ascii_digit).count() < MIN_AMOUNT_CHARS || !amount(body) {
+        return None;
+    }
+    let size = line.runs.first()?.style.font_size;
+    if !size.is_finite()
+        || size <= 0.0
+        || line.runs.iter().any(|run| {
+            run.style.font_size != size || run.style.font_embedded || run.style.placement.is_some()
+        })
+    {
+        return None;
+    }
+    let ems = if signed { 1.0 } else { 0.0 }
+        + body
+            .bytes()
+            .map(|byte| if byte.is_ascii_digit() { 0.5 } else { 0.25 })
+            .sum::<f32>();
+    let nominal = ems * size;
+    // 原本の右端（セルを越えるならセルの右端）までに収める。Word の行送りの丸めで最後の字が
+    // 次の行へ出ないよう、四分emの余裕を残す。
+    let right = line.right_x.min(cell.right);
+    let available = right - cell.left - 0.25 * size;
+    let percent = (nominal > available).then(|| (available / nominal * 100.).floor() as i32);
+    if percent.is_some_and(|percent| percent < 50) {
+        return None;
+    }
+    let right_indent = pdf_points_to_twips(cell.right - right)?;
+    let paragraph = accounting_number_runs(&line.runs, percent);
+    let spacing = native_line_pitch::spacing(size, 0, 0)?;
+    Some(
+        paragraph
+            .align(AlignmentType::Right)
+            .indent(None, None, Some(right_indent as i32), None)
+            .line_spacing(spacing),
+    )
+}
+
+/// 原本の右罫線に近い明朝の負額は、代替fontの異なる環境でも同じ行へ収める。
+fn measured_mincho_amount_paragraph(
+    line: &StructuredTextLine,
+    runs: &[StructuredTextRun],
+    right: f32,
+    size: f32,
+) -> Option<Paragraph> {
+    let amount = line.text.strip_prefix(|ch| matches!(ch, '△' | '▲'))?;
+    let digits = amount.bytes().filter(u8::is_ascii_digit).count();
+    if digits < MIN_AMOUNT_CHARS
+        || !amount
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b',')
+        || !(0.0..=size).contains(&(right - line.right_x))
+        || !runs.iter().all(|run| {
+            run.style.font_name.as_deref().is_some_and(|name| {
+                docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN"
+            })
+        })
+        || runs.iter().map(|run| run.text.as_str()).collect::<String>() != line.text
+    {
+        return None;
+    }
+    let em = pdf_font_size_to_half_points(size)? as f32 / 2.;
+    let nominal = (1. + digits as f32 * 0.5 + (amount.len() - digits) as f32 * 0.25) * em;
+    let available = (right - line.left_x - 0.25 * em).min(line.right_x - line.left_x);
+    let percent = (available / nominal * 100.).floor();
+    if percent < 50. || !percent.is_finite() {
+        return None;
+    }
+    Some(accounting_number_runs(
+        runs,
+        (percent < 100.).then_some(percent as i32),
+    ))
+}
+
+/// 符号と数字を分け、半em数字と四分emの区切りだけをTimesで出す。
+fn accounting_number_runs(source_runs: &[StructuredTextRun], percent: Option<i32>) -> Paragraph {
+    let runs = source_runs.iter().flat_map(|run| {
+        let trimmed = run.text.trim_start_matches(['△', '▲']);
+        let split = run.text.len() - trimmed.len();
+        [(run, &run.text[..split]), (run, &run.text[split..])]
+    });
+    let amount = |text: &str| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'.'))
+    };
+    runs.filter(|(_, text)| !text.is_empty())
+        .fold(Paragraph::new(), |paragraph, (run, text)| {
+            let mut source = run.clone();
+            source.text = text.to_string();
+            let mut out = cell_run_with_font_fallback(&source);
+            if amount(text.trim()) {
+                out = out.fonts(run_fonts("Times New Roman"));
+            }
+            if let Some(percent) = percent {
+                out = out.stretch(percent);
+            }
+            paragraph.add_run(out)
+        })
+}
+
 /// 右寄せにする金額の字数の下限。
 const MIN_AMOUNT_CHARS: usize = 3;
 
@@ -875,6 +997,14 @@ fn without_outer_parentheses(text: &str) -> &str {
 }
 
 /// 一行だけのセルの表示行。
+/// 一行だけのセルの原本の字列。
+pub(super) fn single_line_text(cell: &Cell) -> Option<String> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    Some(line_text(line))
+}
+
 fn single_line(cell: &Cell) -> Option<&StructuredTextLine> {
     (cell.lines.len() == 1 && !cell.single_line_runs.is_empty()).then(|| &cell.lines[0])
 }
@@ -993,10 +1123,31 @@ fn source_line(
     if line.runs.len() == segment.texts.len() {
         for (run, source) in line.runs.iter_mut().zip(segment.texts) {
             run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text);
+            record_source_accounting_width(run, source);
         }
     }
     line.text = line.runs.iter().map(|run| run.text.as_str()).collect();
     Some(line)
+}
+
+/// 原本と同じ数字・区切りの断片について、縦位置と独立に横幅を記録する。
+fn record_source_accounting_width(run: &mut StructuredTextRun, raw: &ParsedTextElement) {
+    let text = run.text.as_bytes();
+    if run.text == raw.text
+        && !text.is_empty()
+        // 数字だけ・区切りだけ・数字と区切りの金額のどれでも、原本の幅を記録する。
+        && text.iter().all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.'))
+        && run
+            .style
+            .font_name
+            .as_deref()
+            .is_some_and(|name| docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN")
+    {
+        let width = raw.bounds.x1 - raw.bounds.x0;
+        if width.is_finite() && width > 0. {
+            run.style.source_accounting_width = Some(width);
+        }
+    }
 }
 
 /// 表示順の復元を許しつつ、旧モデルにある非空白文字の欠落や重複を検出する。
@@ -1210,14 +1361,56 @@ fn positioned_cell(
                 Some(right),
                 None,
             );
+        } else if cell.closes_at_tier_edge
+            && cell.source_tabs.is_none()
+            && cell.fitted_source_width.is_none()
+            && let Some(left) = punctuation_fit_indent(line, cell.left, cell.right)
+        {
+            paragraph = paragraph.indent(Some(left), None, Some(0), None);
         }
         out = out.add_paragraph(paragraph);
     }
     Some(out)
 }
 
+/// 罫線に近い和文行の末尾の句読点が折り返す場合、元の字下げから必要な分だけ引く。
+fn punctuation_fit_indent(line: &StructuredTextLine, left: f32, right: f32) -> Option<i32> {
+    let [run] = line.runs.as_slice() else {
+        return None;
+    };
+    let text = run.text.as_str();
+    let style = &run.style;
+    let em = style.font_size;
+    if !matches!(line.alignment, ParagraphAlignment::Left)
+        || !matches!(text.chars().next_back(), Some('、' | '。'))
+        || style.placement.is_some()
+        || style.source_spacing.is_some()
+        || style.source_stretch.is_some()
+        || style.ruby.is_some()
+        || (line.right_x - right).abs() > em / 2.0
+        || !text.chars().all(|ch| matches!(ch, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff01}'..='\u{ff60}'))
+    {
+        return None;
+    }
+
+    // 罫線ちょうどの送り幅でも折り返すため、末尾に1ptの空きを残す。
+    let fitted_left = right - text.chars().count() as f32 * em - 1.0;
+    (fitted_left >= left && fitted_left < line.left_x)
+        .then(|| pdf_points_to_indent_twips(fitted_left - left))
+        .flatten()
+}
+
 /// 原本セルでも既存の代替字幅を使い、埋め込みfontと確定した字形配置は上書きしない。
 pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
+    let run = cell_run_with_font_fallback(source);
+    if let Some(stretch) = mixed_mincho_amount_stretch(source, run.run_property.bold.as_ref()) {
+        return run.stretch(stretch);
+    }
+    run
+}
+
+/// 数字と区切り専用の代替字形と既に確認した幅だけを適用する。
+fn cell_run_with_font_fallback(source: &StructuredTextRun) -> Run {
     let mut run = docx_run_from_structured_run(source);
     if has_times_compatible_accounting_advance(source) {
         return run.fonts(run_fonts("Times New Roman"));
@@ -1235,6 +1428,92 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
         run = run.stretch(stretch);
     }
     run
+}
+
+/// 字形や基線を変更せず、半em数字と四分em区切りを含む明朝の金額を原本の幅に収める。
+fn mixed_mincho_amount_stretch(
+    run: &StructuredTextRun,
+    bold: Option<&docx_rs::Bold>,
+) -> Option<i32> {
+    let style = &run.style;
+    let measured = style
+        .source_accounting_width
+        .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0))?;
+    if !measured.is_finite()
+        || style.font_embedded
+        || style.placement.is_some()
+        || style.source_stretch.is_some()
+        || style.source_spacing.is_some()
+        || !style.font_size.is_finite()
+        || style.font_size <= 0.
+    {
+        return None;
+    }
+    let mut digits = 0;
+    let mut separators = 0;
+    for byte in run.text.bytes() {
+        match byte {
+            b'0'..=b'9' => digits += 1,
+            b',' | b'.' => separators += 1,
+            _ => return None,
+        }
+    }
+    if digits == 0
+        || separators == 0
+        || (measured - style.font_size * (0.5 * digits as f32 + 0.25 * separators as f32)).abs()
+            > 0.025
+        || docx_font_name_from_pdf_font_name(style.font_name.as_deref()?) != "Hiragino Mincho ProN"
+    {
+        return None;
+    }
+    // ヒラギノ明朝ProNのhmtxは、W3で数字588・区切り314、W6で数字614・区切り320（1000 units/em）。
+    let (digit, separator) = if bold == Some(&docx_rs::Bold::new()) {
+        (0.614, 0.320)
+    } else {
+        (0.588, 0.314)
+    };
+    let natural = style.font_size * (digit * digits as f32 + separator * separators as f32);
+    let percent = (100. * measured / natural).round() as i32;
+    (1..100).contains(&percent).then_some(percent)
+}
+
+/// ゴシックの原本で半em送りの数字・四分em送りの区切りを Noto Sans CJK JP で出すときの字間
+/// （twips）。Noto の数字は 0.555em・区切りは 0.278em と原本より広く、詰まった金額がセルの中で
+/// 折り返すので、字形は変えずに字間だけ原本の送りまで詰める。
+pub(super) fn noto_accounting_spacing(run: &StructuredTextRun) -> Option<i32> {
+    let style = &run.style;
+    let name = style.font_name.as_deref()?;
+    if docx_font_name_from_pdf_font_name(name) != "Noto Sans CJK JP"
+        || run.text.is_empty()
+        || style.font_embedded
+        || style.placement.is_some()
+        || style.source_stretch.is_some()
+        || style.source_spacing.is_some()
+        || !style.font_size.is_finite()
+        || style.font_size <= 0.0
+    {
+        return None;
+    }
+    let (source, noto) = if run.text.bytes().all(|byte| byte.is_ascii_digit()) {
+        (0.5, 0.555)
+    } else if run.text.bytes().all(|byte| matches!(byte, b',' | b'.')) {
+        (0.25, 0.278)
+    } else {
+        return None;
+    };
+    // 鉄道数字のフォント（MFGothicRailwayNum）は字形として半em送りなので、測れなくてもよい。
+    let family = name.rsplit_once('+').map_or(name, |(_, family)| family);
+    let measured = style
+        .source_accounting_width
+        .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0));
+    if measured.is_none() && !(family == "MFGothicRailwayNum" && source == 0.5) {
+        return None;
+    }
+    let expected = style.font_size * run.text.len() as f32 * source;
+    measured
+        .is_none_or(|width| (width - expected).abs() <= 0.025)
+        .then(|| (-(noto - source) * style.font_size * 20.0).round() as i32)
+        .filter(|spacing| *spacing < 0)
 }
 
 /// Timesと標準送りが一致する、未埋め込みの会計用数字・区切りだけを照合する。
@@ -1255,9 +1534,19 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
         Some(_) => return None,
         None => name,
     };
+    let digits = run.text.bytes().all(|byte| byte.is_ascii_digit());
+    let separators = run.text.bytes().all(|byte| matches!(byte, b',' | b'.'));
+    // 明朝の原本の数字は半em・区切りは四分em送りが多いが、代わりのヒラギノ明朝の数字は半emより広い。
+    let measured = style
+        .source_accounting_width
+        .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0));
+    let mincho =
+        measured.is_some() && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
     let advance = match family {
-        "MFMingRailwayNum" if run.text.bytes().all(|byte| byte.is_ascii_digit()) => 0.5,
-        "MFRoman" if run.text.bytes().all(|byte| matches!(byte, b',' | b'.')) => 0.25,
+        "MFMingRailwayNum" if digits => 0.5,
+        "MFRoman" if separators => 0.25,
+        _ if mincho && digits => 0.5,
+        _ if mincho && separators => 0.25,
         _ => return None,
     };
     if run.text.is_empty()
@@ -1273,10 +1562,146 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
     let width = run.text.len() as f32 * advance;
     let expected = style.font_size * width;
     // native解析のboundsは字面なので、前進幅として確認できた場合だけ標準送りと比較する。
-    style
-        .source_bounds
-        .is_none_or(|bounds| (bounds.x1 - bounds.x0 - expected).abs() <= 0.025)
+    measured
+        .is_none_or(|width| (width - expected).abs() <= 0.025)
         .then_some(width)
+}
+
+#[cfg(test)]
+mod unplaced_amount_tests {
+    use super::*;
+    use docx_rs::BuildXML;
+
+    fn cell(left: f32, right: f32, line_right: f32, text: &str) -> Cell {
+        let run = StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_name: Some("DFHSMinchoRPro6N-W3".into()),
+                font_size: 8.0,
+                ..StructuredTextStyle::default()
+            },
+        };
+        Cell {
+            background: None,
+            left,
+            right,
+            top: 300.0,
+            bottom: 290.0,
+            lines: vec![StructuredTextLine {
+                top_y: 299.0,
+                left_x: line_right - 48.0,
+                right_x: line_right,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![run],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            }],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+            closes_at_tier_edge: false,
+        }
+    }
+
+    /// 原本で列の罫線を越える金額（官報 1216 の「△138,768,176」）は、符号を分けて数字を
+    /// Times にし、セルに入るだけ字を細くして右にそろえる。
+    #[test]
+    fn overflowing_amount_is_split_narrowed_and_right_aligned() {
+        let xml = String::from_utf8(
+            unplaced_amount_paragraph(&cell(100.0, 145.0, 147.0, "△138,768,176"))
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        assert!(xml.contains(">△</w:t>"), "{xml}");
+        assert!(xml.contains(">138,768,176</w:t>"), "{xml}");
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        // (45 - 2) / 48 = 89%。
+        assert!(xml.contains(r#"<w:w w:val="89" />"#), "{xml}");
+        assert!(xml.contains(r#"<w:jc w:val="right" />"#), "{xml}");
+    }
+
+    /// 罫線のそばの読点が折り返さず、通常の本文行の字下げは変わらない。
+    #[test]
+    fn positioned_prose_keeps_trailing_punctuation_inside_the_cell() {
+        let render = |text, closes_at_tier_edge| {
+            let mut source = cell(100.0, 150.0, 153.0, text);
+            source.closes_at_tier_edge = closes_at_tier_edge;
+            String::from_utf8(
+                positioned_cell(
+                    &source,
+                    [Some((0, 160))].into_iter(),
+                    TablePlacement::Inline,
+                )
+                .unwrap()
+                .build(),
+            )
+            .unwrap()
+        };
+        let punctuation = render("法令の本文、", true);
+        assert!(punctuation.contains(r#"w:left="20""#), "{punctuation}");
+        let ordinary = render("法令の本文語", true);
+        assert!(ordinary.contains(r#"w:left="100""#), "{ordinary}");
+        let unmodified = render("法令の本文、", false);
+        assert!(unmodified.contains(r#"w:left="100""#), "{unmodified}");
+    }
+
+    /// セルに収まる金額は細くせず、原本の右の空きを右の字下げに残す。
+    #[test]
+    fn fitting_amount_keeps_the_source_right_padding() {
+        let xml = String::from_utf8(
+            unplaced_amount_paragraph(&cell(100.0, 200.0, 190.0, "1,850,229"))
+                .unwrap()
+                .build(),
+        )
+        .unwrap();
+        assert!(!xml.contains("<w:w "), "{xml}");
+        assert!(xml.contains(r#"w:right="200""#), "{xml}");
+        // 金額でない字は扱わない。
+        assert!(unplaced_amount_paragraph(&cell(100.0, 200.0, 190.0, "合計")).is_none());
+    }
+}
+
+#[cfg(test)]
+mod noto_accounting_spacing_tests {
+    use super::*;
+
+    fn run(text: &str, font: &str, width: Option<f32>) -> StructuredTextRun {
+        StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_name: Some(font.into()),
+                font_size: 8.0,
+                source_bounds: width.map(|width| ParsedBounds {
+                    x0: 100.0,
+                    y0: 200.0,
+                    x1: 100.0 + width,
+                    y1: 208.0,
+                }),
+                ..StructuredTextStyle::default()
+            },
+        }
+    }
+
+    /// ゴシックの鉄道数字（官報 0189 の貸借対照表）は、Noto の 0.555em から原本の半emまで
+    /// 字間を詰める（8pt で 0.44pt = 9 twips）。
+    #[test]
+    fn railway_digits_in_noto_are_tightened_to_half_em() {
+        let digits = run("891", "ONCMNP+MFGothicRailwayNum", None);
+        assert_eq!(noto_accounting_spacing(&digits), Some(-9));
+        // 測った送りが半emでない数字や、数字以外の字は詰めない。
+        let wide = run("891", "ONCMNP+MFGothicRailwayNum", Some(14.0));
+        assert_eq!(noto_accounting_spacing(&wide), None);
+        let words = run("合計", "ONCMNP+MFGothicRailwayNum", None);
+        assert_eq!(noto_accounting_spacing(&words), None);
+        // 明朝（ヒラギノ明朝で出す字）は対象外。
+        let mincho = run("891", "DFHSMinchoRPro6N-W3", Some(12.0));
+        assert_eq!(noto_accounting_spacing(&mincho), None);
+    }
 }
 
 #[cfg(test)]
@@ -1330,6 +1755,125 @@ mod fallback_width_tests {
         assert!(xml.contains("<w:w w:val=\"83\""));
         assert!(!xml.contains("<w:w w:val=\"92\""));
         assert!(xml.contains("<w:spacing w:val=\"7\""));
+    }
+
+    /// 数字と区切りが一つの明朝runを、カンマの字形を維持して原本の幅に収める。
+    #[test]
+    fn mixed_mincho_amount_keeps_the_font_at_the_measured_width() {
+        let run = |width: f32| StructuredTextRun {
+            text: "19,253,329".into(),
+            style: StructuredTextStyle {
+                font_name: Some("DFHSMinchoRPro6N-W3-Identity-H".into()),
+                font_size: 8.0,
+                source_accounting_width: Some(width),
+                ..StructuredTextStyle::default()
+            },
+        };
+        // 8 字 × 4pt + 2 字 × 2pt = 36pt。
+        let xml = |width| String::from_utf8(cell_run(&run(width)).build()).unwrap();
+        let measured = xml(36.0);
+        assert!(
+            measured.contains(r#"w:ascii="Hiragino Mincho ProN""#),
+            "{measured}"
+        );
+        assert!(measured.contains(r#"<w:w w:val="84""#), "{measured}");
+        assert!(!xml(40.0).contains("<w:w w:val="));
+        let mut bold = run(36.0);
+        bold.style.font_weight = Some(700);
+        let bold_xml = String::from_utf8(cell_run(&bold).build()).unwrap();
+        assert!(bold_xml.contains(r#"<w:w w:val="81""#), "{bold_xml}");
+        let mut tiny = run(0.02);
+        tiny.style.font_size = 0.001;
+        assert_eq!(mixed_mincho_amount_stretch(&tiny, None), None);
+    }
+
+    /// 別のフォントに使う混在金額の幅を記録しても、ゴシックの既定の半em詰めを変えない。
+    #[test]
+    fn measuring_mincho_does_not_change_the_noto_digit_spacing() {
+        let mut parsed = source_grid_selection_tests::source();
+        let raw = &mut parsed.text_elements[0];
+        raw.text = "891".into();
+        raw.font_name = Some("ONCMNP+MFGothicRailwayNum".into());
+        raw.font_size = 8.0;
+        raw.baseline_y = None;
+        raw.bounds.x1 = raw.bounds.x0 + 13.;
+        let mut run = StructuredTextRun {
+            text: raw.text.clone(),
+            style: StructuredTextStyle {
+                font_name: raw.font_name.clone(),
+                font_size: raw.font_size,
+                ..Default::default()
+            },
+        };
+        let spacing = noto_accounting_spacing(&run);
+        assert_eq!(spacing, Some(-9));
+        record_source_accounting_width(&mut run, raw);
+        assert_eq!(noto_accounting_spacing(&run), spacing);
+    }
+
+    /// Timesで出す既存の符号付き金額には、ヒラギノ明朝の幅補正を重ねない。
+    #[test]
+    fn signed_times_amount_does_not_receive_the_mincho_scale() {
+        let amount = StructuredTextRun {
+            text: "19,253,329".into(),
+            style: StructuredTextStyle {
+                font_name: Some("DFHSMinchoRPro6N-W3".into()),
+                font_size: 8.,
+                source_accounting_width: Some(36.),
+                ..Default::default()
+            },
+        };
+        let xml = String::from_utf8(accounting_number_runs(&[amount], None).build()).unwrap();
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        assert!(!xml.contains("<w:w w:val="), "{xml}");
+    }
+
+    /// 明朝の原本で半em送りの数字と四分em送りの区切りは、ヒラギノ明朝（数字が半emより広い）
+    /// ではなく同じ送りの Times で出す（官報 1216 の財務表で、金額がセルの中で折り返していた）。
+    #[test]
+    fn mincho_amounts_with_half_em_digits_use_times() {
+        let run = |text: &str, width: f32| StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_name: Some("ABCDEF+DFHSMinchoRPro6N-W3".into()),
+                font_size: 8.0,
+                source_bounds: Some(ParsedBounds {
+                    x0: 100.0,
+                    y0: 200.0,
+                    x1: 100.0 + width,
+                    y1: 208.0,
+                }),
+                ..StructuredTextStyle::default()
+            },
+        };
+        let font = |run: &StructuredTextRun| String::from_utf8(cell_run(run).build()).unwrap();
+        assert!(font(&run("139", 12.0)).contains(r#"w:ascii="Times New Roman""#));
+        assert!(font(&run(",", 2.0)).contains(r#"w:ascii="Times New Roman""#));
+        // 送りが半emでない数字や、数字以外の字はそのまま。
+        assert!(!font(&run("139", 14.0)).contains("Times New Roman"));
+        let mut unmeasured = run("139", 12.0);
+        unmeasured.style.source_bounds = None;
+        assert!(!font(&unmeasured).contains("Times New Roman"));
+        assert!(!font(&run("合計", 16.0)).contains("Times New Roman"));
+    }
+
+    /// 縦位置を確認できない原本でも、同じ数値断片の横幅を測って代替fontを選ぶ。
+    #[test]
+    fn mincho_digit_styling_preserves_the_raw_cell_advance() {
+        let mut parsed = source_grid_selection_tests::source();
+        let raw = &mut parsed.text_elements[0];
+        raw.text = "139".into();
+        raw.font_name = Some("DFHSMinchoRPro6N-W3".into());
+        raw.font_size = 8.0;
+        raw.baseline_y = None;
+        raw.bounds.x1 = raw.bounds.x0 + 12.0;
+        let raw = &parsed.text_elements[0];
+        let line = source_line(vec![raw], &[], 200.0).unwrap();
+        let legacy = legacy_runs(&parsed, [raw], "139", &[], &BTreeMap::new());
+        for run in [&line.runs[0], &legacy[0]] {
+            let xml = String::from_utf8(cell_run(run).build()).unwrap();
+            assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        }
     }
 
     /// 原本の半em数字と四分emの区切りを、同じ送り幅の代替fontで出力する。
@@ -1417,6 +1961,53 @@ mod fallback_width_tests {
         let xml = String::from_utf8(paragraph.build()).unwrap();
         assert_eq!(xml.matches(r#"<w:w w:val="95""#).count(), line.runs.len());
         assert!(fallback_accounting_paragraph(&line, &line.runs, 380.0).is_none());
+    }
+
+    /// 符号と数字を一つの明朝runにした金額も、枠内で原本の一行を保つ。
+    #[test]
+    fn a_single_mincho_amount_uses_the_measured_width_in_a_narrow_cell() {
+        let text = "△74,391,105,436";
+        let bounds = ParsedBounds {
+            x0: 347.0,
+            x1: 409.0,
+            y0: 430.0,
+            y1: 438.0,
+        };
+        let line = StructuredTextLine {
+            top_y: bounds.y1,
+            left_x: bounds.x0,
+            right_x: bounds.x1,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_name: Some("DFHSMinchoRPro6N-W3".into()),
+                    font_size: 8.0,
+                    ..StructuredTextStyle::default()
+                },
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.into(),
+        };
+        let paragraph = fallback_accounting_paragraph(&line, &line.runs, 413.0).unwrap();
+        let xml = String::from_utf8(paragraph.build()).unwrap();
+        assert!(xml.contains(">△</w:t>"), "{xml}");
+        assert!(xml.contains(">74,391,105,436</w:t>"), "{xml}");
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        assert!(fallback_accounting_paragraph(&line, &line.runs, 420.0).is_none());
+
+        let mut split = line;
+        let mut amount = split.runs[0].clone();
+        split.runs[0].text = "△".into();
+        amount.text = "2,500,000,000".into();
+        split.runs.push(amount);
+        split.text = "△2,500,000,000".into();
+        let paragraph = fallback_accounting_paragraph(&split, &split.runs, 413.0).unwrap();
+        let xml = String::from_utf8(paragraph.build()).unwrap();
+        assert!(xml.contains(">2,500,000,000</w:t>"), "{xml}");
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
     }
 }
 
@@ -1669,6 +2260,7 @@ mod cell_line_alignment_tests {
             logical_row_right_anchor: None,
             source_tabs: None,
             fitted_source_width: None,
+            closes_at_tier_edge: false,
         };
         for (placement, ruby_before) in [
             (TablePlacement::Inline, 20),

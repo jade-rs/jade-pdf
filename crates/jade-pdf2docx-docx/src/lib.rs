@@ -99,6 +99,7 @@ mod verified_source_grid_heights;
 
 mod bare_page_footers;
 mod cell_line_rounding;
+mod column_ruled_frame;
 mod fractional_table_rules;
 mod html_table;
 mod image_anchor;
@@ -175,6 +176,8 @@ mod landscape_parallel_tables;
 mod landscape_positioned_page;
 mod landscape_prose_bands;
 mod landscape_regulatory_columns;
+mod landscape_ruled_prose;
+mod landscape_stacked_tables;
 mod landscape_table_quotes;
 mod raw_cid_glyphs;
 mod ruby;
@@ -518,6 +521,7 @@ fn convert_pdf_file_with_check(
             &parsed,
             Some(&character_spacing),
         );
+        frame_drawings.mark_tier_closed_cells(&mut tables);
         notice_tables.extend_tables(&mut tables, &parsed, &character_spacing);
         tables
     } else {
@@ -656,6 +660,7 @@ fn convert_pdf_bytes_with_check(
     vertical_labels::merge(&mut parsed);
     let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
+    frame_drawings.mark_tier_closed_cells(&mut positioned_tables);
     notice_tables.extend_tables(&mut positioned_tables, &parsed, &character_spacing);
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
     let mut request = MinimumPdfToDocxBytesRequest {
@@ -2395,6 +2400,7 @@ fn band_layout_with_split_lines<'a>(
             page: page.page,
             lines: split.lines.clone(),
             band_split_lines: None,
+            landscape_prose: None,
             column_rule_x: page.column_rule_x,
             has_charts: page.has_charts,
             positioned_report: page.positioned_report,
@@ -2981,6 +2987,7 @@ fn parts_at(
 fn sub_page(page: &StructuredTextPage, indices: &[usize]) -> StructuredTextPage {
     StructuredTextPage {
         band_split_lines: None,
+        landscape_prose: None,
         page: page.page,
         column_rule_x: page.column_rule_x,
         has_charts: page.has_charts,
@@ -3143,6 +3150,7 @@ fn add_band_columns<C: StructuredPageContainer>(
     let mut container = container;
     let full_width = |indices: &[usize]| StructuredTextPage {
         band_split_lines: None,
+        landscape_prose: None,
         page: page.page,
         column_rule_x: None,
         has_charts: false,
@@ -3229,6 +3237,7 @@ fn add_band_columns<C: StructuredPageContainer>(
         let width = twips(right - left);
         let band_page = StructuredTextPage {
             band_split_lines: None,
+            landscape_prose: None,
             page: page.page,
             column_rule_x: None,
             has_charts: false,
@@ -3403,6 +3412,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .or_else(|| {
                 landscape_regulatory_columns::plan(parsed, page, positioned_tables, page_rules)
             })
+            .or_else(|| landscape_stacked_tables::plan(parsed, page, positioned_tables, page_rules))
+            .or_else(|| landscape_ruled_prose::plan(parsed, page))
     {
         return Ok(plan.render(container, parsed, image_payloads, section_refs.page_end));
     }
@@ -3692,7 +3703,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             if let Some(payloads) = image_payloads {
                 image.png_bytes = std::mem::take(&mut payloads[image_index]);
             }
-            if let Some(picture) = vertical_pages::floating_picture(image, vertical) {
+            if let Some(picture) =
+                vertical_pages::floating_picture(image, vertical, section_refs.header_pictures)
+            {
                 runs.push(Run::new().add_image(picture));
             }
         }
@@ -3780,6 +3793,24 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         }
         let count =
             split_body_row_tabs::combine(&mut blocks, origin_x, width, &parsed.embedded_fonts);
+        blocks.truncate(count);
+    }
+    if vertical.is_none()
+        && text_column_layout.is_none()
+        && section_refs.band.is_some()
+        && !section_refs.vertical_notice_cell
+        && !page.has_charts
+        && !anchor_chart
+        && anchored_images.is_empty()
+        && section_refs.raster_text.is_empty()
+        && let Some(width) = page_width
+    {
+        let count = split_body_row_tabs::combine_shared_rows(
+            &mut blocks,
+            origin_x,
+            width,
+            &parsed.embedded_fonts,
+        );
         blocks.truncate(count);
     }
     if section_refs.vertical_notice_cell
@@ -3903,6 +3934,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
     // 原本で前の行と縦に重なった行も Word では 1 行分を取る。はみ出た分をこの後の行間から返す。
     let mut overlap_debt = 0u32;
+    // 縦書きの段の、最後に組んだ表・画像の下端（その後の段落を組んでも残す）。
+    let mut last_nonparagraph_bottom_y: Option<f32> = None;
     let mut previous_inline_table = None;
     let mut carries_table_bottom = false;
     let mut previous_column_index = 0usize;
@@ -4240,6 +4273,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         image_payloads,
                     ));
                 }
+                if starts_new_column {
+                    last_nonparagraph_bottom_y = None;
+                } else if vertical.is_some() && previous_nonparagraph_bottom_y.is_some() {
+                    last_nonparagraph_bottom_y = previous_nonparagraph_bottom_y;
+                }
                 let before = terminal_gap
                     .filter(|(index, _)| *index == block_index)
                     .map(|(_, before)| before)
@@ -4253,7 +4291,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         Some(if vertical.is_none() && !full_width_range {
                             ruby::reuse_source_space_before(before, &line.runs)
                         } else {
-                            before
+                            // 縦書きで、前の行が前の表の下（表の行の範囲の中）に置かれていたときは、
+                            // その行は表の後に送られるので、空きは表の端から測る（官報 0043 の表の
+                            // 下の「とある」の後の括弧）。
+                            vertical_paragraph_gap_after_table(
+                                vertical.is_some(),
+                                before,
+                                last_nonparagraph_bottom_y,
+                                line.top_y,
+                            )
                         })
                     })
                     .or_else(|| {
@@ -5360,6 +5406,7 @@ fn text_lines_with_source_layout<'a>(
                 plans.insert(page, vertical);
                 return Some(StructuredTextPage {
                     band_split_lines: None,
+                    landscape_prose: None,
                     page,
                     lines,
                     column_rule_x: None,
@@ -5566,6 +5613,17 @@ fn text_lines_with_source_layout<'a>(
                 lines
             };
             let lines = make_lines(&cuts);
+            let landscape_prose = if has_images && !has_tables {
+                landscape_ruled_prose::background_and_divider(parsed, page).map(
+                    |(image, height)| {
+                        let lines = landscape_ruled_prose::split_cuts(&rows, &cuts, height)
+                            .map(|cuts| make_lines(&cuts));
+                        landscape_ruled_prose::Prepared { image, lines }
+                    },
+                )
+            } else {
+                None
+            };
             // 一部の高さだけの段の区切りの縦罫線でも行を分けた行（段を並べられるときだけ使う）。
             let band_split_lines = band_split_cuts(
                 &rows,
@@ -5581,6 +5639,7 @@ fn text_lines_with_source_layout<'a>(
                 page,
                 lines,
                 band_split_lines,
+                landscape_prose,
                 column_rule_x,
                 has_charts: chart_layout.is_some(),
                 positioned_report,
@@ -5976,6 +6035,43 @@ fn images_side_by_side(image: &ParsedImageElement, next: &ParsedImageElement) ->
         && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
 }
 
+/// 縦書きの段で、前の表の下に配置される本文の行間を物理的な表の端で制限する。
+fn vertical_paragraph_gap_after_table(
+    is_vertical: bool,
+    before: u32,
+    table_bottom: Option<f32>,
+    line_top: f32,
+) -> u32 {
+    if !is_vertical {
+        return before;
+    }
+    table_bottom.map_or(before, |bottom| {
+        before.min(pdf_vertical_blank_gap_between_y(bottom, line_top).unwrap_or(0))
+    })
+}
+
+#[cfg(test)]
+mod vertical_paragraph_gap_tests {
+    use super::*;
+
+    /// 表と重なる縦書きの行は空きを加えず、横書きの原本行間を維持する。
+    #[test]
+    fn only_vertical_paragraphs_use_the_table_boundary() {
+        assert_eq!(
+            vertical_paragraph_gap_after_table(false, 18, Some(200.0), 201.0),
+            18
+        );
+        assert_eq!(
+            vertical_paragraph_gap_after_table(true, 18, Some(200.0), 201.0),
+            0
+        );
+        assert_eq!(
+            vertical_paragraph_gap_after_table(true, 18, None, 201.0),
+            18
+        );
+    }
+}
+
 /// 先行 block 下端と次 block 上端の PDF 座標差を twips へ変換する。
 fn pdf_vertical_blank_gap_between_y(previous_bottom_y: f32, next_top_y: f32) -> Option<u32> {
     let gap_points = previous_bottom_y - next_top_y;
@@ -6067,6 +6163,7 @@ fn structured_text_runs_with_guides(
                             && (text.bounds.y1 - text.bounds.y0 - text.font_size).abs() < 0.001
                     })
                     .map(|_| text.bounds),
+                source_accounting_width: None,
                 placement: None,
                 source_spacing,
                 source_anchor: character_spacing
@@ -6205,6 +6302,10 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     } else if !structured_run.style.synthetic_separator
         && let Some(spacing) = structured_run.style.source_spacing
     {
+        run = run.character_spacing(spacing);
+    }
+    // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで字間を詰める。
+    else if let Some(spacing) = native_table_text::noto_accounting_spacing(structured_run) {
         run = run.character_spacing(spacing);
     }
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
@@ -6648,6 +6749,8 @@ struct StructuredTextPage {
     /// 一部の高さだけを区切る縦罫線でも分けた行（段を並べて組めるときだけ [`Self::lines`] の
     /// 代わりに使う）。分けた行が無ければ `None`。
     band_split_lines: Option<BandSplitLines>,
+    /// 原本の座標で組めると確認した横長の本文と背景。
+    landscape_prose: Option<landscape_ruled_prose::Prepared>,
     /// 左右の本文を分ける原本の独立した縦罫線の横位置。
     column_rule_x: Option<f32>,
     /// 座標を確認したグラフのラベルを持つ。
@@ -6981,6 +7084,8 @@ struct StructuredTextStyle {
     underlined: bool,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
+    /// 表セルで同じ数字または区切りと対応した原本断片の横幅。
+    source_accounting_width: Option<f32>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
     placement: Option<positioned_type1::Placement>,
     /// 原本で確認した和文の符号付きtwip字間。
@@ -7009,6 +7114,7 @@ impl Default for StructuredTextStyle {
             fill_color: None,
             underlined: false,
             source_bounds: None,
+            source_accounting_width: None,
             placement: None,
             source_spacing: None,
             source_anchor: None,
@@ -7981,6 +8087,18 @@ fn docx_table_from_model_with_row_height_and_nested(
                             ParagraphAlignment::Right => paragraph.align(AlignmentType::Right),
                         }
                     };
+                    // 位置を確かめられなかった金額は、原本の右端にそろえて組む。
+                    let overflowing_amount = native_cell
+                        .filter(|_| source_indent.is_none())
+                        .filter(|native| {
+                            native_table_text::single_line_text(native)
+                                .is_some_and(|line| line.trim() == text.trim())
+                        })
+                        .and_then(native_table_text::unplaced_amount_paragraph);
+                    let has_overflowing_amount = overflowing_amount.is_some();
+                    if let Some(amount) = overflowing_amount {
+                        paragraph = amount;
+                    }
                     if parent.is_some() && !has_native_paragraph {
                         paragraph = paragraph.line_spacing(LineSpacing::new().before(0).after(0));
                     }
@@ -8012,6 +8130,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                         );
                     }
                     if source_indent.is_some()
+                        || has_overflowing_amount
                         || positioned_caption
                         || parent.is_some_and(|table| !table.source_cell_runs.is_empty())
                     {
@@ -8089,10 +8208,27 @@ fn docx_table_from_model_with_row_height_and_nested(
                 .or(row_height_twips);
             // 原本の高い行（新旧対照表の、横罫線の無い本体の 1 行など）は、ページに収まらない
             // ときに行ごと次のページへ送られ、前のページがほとんど空く。高い行はページで分ける。
+            // 行の高さを測れない表（新旧対照表の本体など）は、原本の行の高さか、表の高さを行の数で
+            // 割った高さで判断する。
+            let source_row_height = row_height_twips.or_else(|| {
+                let table = parent?;
+                table
+                    .source_row_heights_twips
+                    .as_ref()
+                    .and_then(|heights| heights.get(row_index).copied())
+                    .or_else(|| {
+                        let bounds = normalized_bounds(table.bounds);
+                        let rows = model.rows.len().max(1) as f32;
+                        pdf_points_to_twips((bounds.y1 - bounds.y0) / rows)
+                            .map(|twips| twips as f32)
+                    })
+            });
             if parent.is_some()
-                && row_height_twips.is_none_or(|height| height < MAX_UNSPLIT_ROW_TWIPS)
+                && source_row_height.is_none_or(|height| height < MAX_UNSPLIT_ROW_TWIPS)
             {
                 table_row = table_row.cant_split();
+            } else if parent.is_some() && row_height_twips.is_none() {
+                nested_table_row_heights::allow_nested_rows_to_grow(&mut table_row);
             }
             if let Some(row_height_twips) = row_height_twips
                 && row_height_twips > 0.0
@@ -8649,6 +8785,8 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     {
         return vec![table];
     }
+    let closing = column_ruled_frame::closing_edges(&page_graphics);
+    page_graphics.extend(closing);
     let double_rules = double_table_rules::DoubleRules::collapse(
         parsed,
         page,
@@ -9758,6 +9896,36 @@ fn infer_positioned_table_from_graphics_with_table_text(
     {
         xs = augmented_xs;
     }
+    // 前のページから続く表の、ページの頭で切れた本体（下端の行罫線だけを持つ）。
+    let cut_top = parsed
+        .pages
+        .get(page)
+        // 縦書きのページの段は、回したあとの別の仕組みで組む。
+        .filter(|page| !vertical_pages::is_vertical(page))
+        .map(display_page_size)
+        .and_then(|size| page_cut_table_top(&xs, &ys, &vertical, &horizontal, size));
+    if let Some(top) = cut_top {
+        ys.push(top);
+    }
+    // 前のページから続き、次のページへも続く表の、ページの上下で切れた本体（行罫線は中の 1 本だけ）。
+    let cut_both = cut_top
+        .is_none()
+        .then(|| {
+            parsed
+                .pages
+                .get(page)
+                .filter(|page| !vertical_pages::is_vertical(page))
+                .map(display_page_size)
+                .and_then(|size| page_cut_table_both_ends(&xs, &ys, &vertical, &horizontal, size))
+        })
+        .flatten();
+    if let Some((bottom, top)) = cut_both {
+        // 二重線の中の罫線は 1 本の行の境にする。
+        ys.truncate(1);
+        ys[0] = ys[0].max(*ys.last().unwrap_or(&ys[0]));
+        ys.insert(0, bottom);
+        ys.push(top);
+    }
     let open_edge_rows =
         graphic_table_outer_edges::open_horizontal_rows(&xs, &ys, &vertical, &horizontal);
     if let Some(rows) = open_edge_rows {
@@ -9798,8 +9966,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
             .fold(bottom as f32, f32::min);
         ys.insert(0, lowest.floor() as i32);
     }
-    let has_side_framed_rows =
-        open_edge_rows.is_some() || side_framed_top.is_some() || cut_bottom.is_some();
+    let has_side_framed_rows = open_edge_rows.is_some()
+        || side_framed_top.is_some()
+        || cut_bottom.is_some()
+        || cut_top.is_some()
+        || cut_both.is_some();
     let mut text_augmented_columns = false;
     if !horizontal_only
         && !unruled_labels
@@ -10044,7 +10215,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
         cell_underlines,
         cell_alignments,
         plain_source_grid,
-        row_heights_are_minimums: open_side_rows,
+        // 上端が開いた一行の本文帯は、セルの折り返しを固定高で切らない。
+        row_heights_are_minimums: open_side_rows || (cut_top.is_some() && rows == 1),
         docx_table,
         native_cells,
         source_cell_runs: Vec::new(),
@@ -10430,6 +10602,151 @@ fn page_cut_table_bottom(
     let bottom = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
     (bottoms.iter().all(|y| (y - bottom).abs() <= 1.) && !full_width(bottom))
         .then_some(bottom.round() as i32)
+}
+
+/// 前後のページへ続く表の、ページの上下で切れた本体の下端と上端を返す。行罫線は表の幅いっぱいの
+/// 中の 1 本だけで、どの列の縦罫線も（継ぎ目で途切れても）同じ下端から同じ上端まで、その罫線の
+/// 上下へ続き、上端と下端に行罫線が無い表（官報 1309 の新旧対照表の続き）。
+fn page_cut_table_both_ends(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+    (_, page_height): (f32, f32),
+) -> Option<(i32, i32)> {
+    // 中の罫線は二重線（数 pt 離れた 2 本）のこともある。
+    let middle = match ys {
+        [middle] => *middle,
+        [low, high] if high - low <= 3 => *high,
+        _ => return None,
+    };
+    if xs.len() < 3 {
+        return None;
+    }
+    let middle = middle as f32;
+    let (left, right) = (*xs.first()? as f32, *xs.last()? as f32);
+    let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
+    let full_width = |y: f32| {
+        horizontal.iter().any(|line| {
+            (line.y0 - y).abs() <= 1.
+                && (line.x0 - left).abs() <= tolerance
+                && (line.x1 - right).abs() <= tolerance
+        })
+    };
+    if !full_width(middle) {
+        return None;
+    }
+    // 各列の縦罫線をつないだ、中の罫線をまたぐ範囲。
+    let spans = xs
+        .iter()
+        .map(|&x| {
+            let mut segments = vertical
+                .iter()
+                .filter(|line| (line.x0 - x as f32).abs() <= 1.)
+                .map(|line| (line.y0, line.y1))
+                .collect::<Vec<_>>();
+            segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut joined: Vec<(f32, f32)> = Vec::new();
+            for (y0, y1) in segments {
+                match joined.last_mut() {
+                    Some(last) if y0 <= last.1 + tolerance => last.1 = last.1.max(y1),
+                    _ => joined.push((y0, y1)),
+                }
+            }
+            joined
+                .into_iter()
+                .find(|&(y0, y1)| y0 < middle - tolerance && y1 > middle + tolerance)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let bottom = spans.iter().map(|s| s.0).fold(f32::NEG_INFINITY, f32::max);
+    let top = spans.iter().map(|s| s.1).fold(f32::INFINITY, f32::min);
+    let same = spans
+        .iter()
+        .all(|s| (s.0 - bottom).abs() <= 1. && (s.1 - top).abs() <= 1.);
+    // 数行分より低い切れ端や、用紙の端まで引いた線は扱わない。
+    let min_height = 30.0;
+    (same
+        && middle - bottom >= min_height
+        && top - middle >= min_height
+        && top < page_height - 10.0
+        && bottom > 10.0
+        && !full_width(bottom)
+        && !full_width(top))
+    .then_some((bottom.round() as i32, top.round() as i32))
+}
+
+/// 回転を当てたあとのページの幅と高さ（本文の座標はこの向きで持つ）。
+fn display_page_size(page: &ParsedPage) -> (f32, f32) {
+    if page.rotation.rem_euclid(180) == 90 {
+        (page.height, page.width)
+    } else {
+        (page.width, page.height)
+    }
+}
+
+/// 前のページから続く表の、ページの頭で切れた本体の上端を返す。行罫線は下端の 1 本だけで、
+/// どの列の縦罫線も（継ぎ目で途切れても）その罫線から同じ高さまで続き、上端に行罫線が無い表。
+fn page_cut_table_top(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+    (page_width, page_height): (f32, f32),
+) -> Option<i32> {
+    let [bottom] = ys else {
+        return None;
+    };
+    if xs.len() < 3 {
+        return None;
+    }
+    let bottom = *bottom as f32;
+    let (left, right) = (*xs.first()? as f32, *xs.last()? as f32);
+    // 段を分ける本文の枠（左右の段にまたがる幅のもの）は表ではない。
+    if right - left > 0.6 * page_width {
+        return None;
+    }
+    let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
+    let full_width = |y: f32| {
+        horizontal.iter().any(|line| {
+            (line.y0 - y).abs() <= 1.
+                && (line.x0 - left).abs() <= tolerance
+                && (line.x1 - right).abs() <= tolerance
+        })
+    };
+    if !full_width(bottom) {
+        return None;
+    }
+    // 各列の縦罫線を下端の罫線からつないで、届く高さを測る。
+    let tops = xs
+        .iter()
+        .map(|&x| {
+            let mut segments = vertical
+                .iter()
+                .filter(|line| (line.x0 - x as f32).abs() <= 1.)
+                .map(|line| (line.y0, line.y1))
+                .collect::<Vec<_>>();
+            segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut reach = None::<f32>;
+            for (y0, y1) in segments {
+                match reach {
+                    None if (y0 - bottom).abs() <= tolerance => reach = Some(y1),
+                    Some(top) if y0 <= top + tolerance => reach = Some(top.max(y1)),
+                    _ => {}
+                }
+            }
+            reach
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let top = tops.iter().copied().fold(f32::INFINITY, f32::min);
+    // 数行分より低い切れ端は表にしない。
+    let min_height = 30.0;
+    // 用紙の端まで引いた縦線は、ページの頭で切れた表ではない。
+    let below_paper_edge = top < page_height - 10.0;
+    (tops.iter().all(|y| (y - top).abs() <= 1.)
+        && top - bottom >= min_height
+        && below_paper_edge
+        && !full_width(top))
+    .then_some(top.round() as i32)
 }
 
 /// 左右の縦罫線が、幅の大半を覆う行罫線の上で同じ高さまで伸びる表の上端を返す。
@@ -11309,6 +11626,76 @@ mod tests {
         // 中の縦罫線が途中で終わる表は扱わない。
         let short = [vertical[0], b(425.0, 300.0, 425.0, 474.1), vertical[2]];
         assert_eq!(page_cut_table_bottom(&xs, &ys, &short, &horizontal), None);
+    }
+
+    /// 前のページから続く表の本体（官報 1039 の左段の財務表）は、下端の行罫線から継ぎ目で
+    /// 途切れながら続く列の縦罫線の上端までを 1 行にする。
+    #[test]
+    fn page_cut_table_top_follows_column_rules_from_the_bottom_rule() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [70, 309, 413];
+        let ys = [69];
+        let horizontal = [b(69.5, 69.4, 412.5, 69.4)];
+        let vertical = xs
+            .iter()
+            .flat_map(|&x| {
+                let x = x as f32;
+                [
+                    b(x, 69.4, x, 274.0),
+                    b(x, 274.0, x, 424.0),
+                    b(x, 424.0, x, 549.0),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let page = (842.0, 595.0);
+        assert_eq!(
+            page_cut_table_top(&xs, &ys, &vertical, &horizontal, page),
+            Some(549)
+        );
+        // 上端に行罫線があれば閉じた表なので扱わない。
+        let closed = [horizontal[0], b(69.5, 549.0, 412.5, 549.0)];
+        assert_eq!(page_cut_table_top(&xs, &ys, &vertical, &closed, page), None);
+        // 用紙の端まで引いた縦線は扱わない。
+        let edge = xs
+            .iter()
+            .map(|&x| b(x as f32, 69.4, x as f32, 595.0))
+            .collect::<Vec<_>>();
+        assert_eq!(page_cut_table_top(&xs, &ys, &edge, &horizontal, page), None);
+        // 左右の段にまたがる本文の枠は表ではない。
+        let frame_xs = [70, 425, 781];
+        let frame_h = [b(69.5, 69.4, 780.5, 69.4)];
+        let frame_v = frame_xs
+            .iter()
+            .map(|&x| b(x as f32, 69.4, x as f32, 549.0))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            page_cut_table_top(&frame_xs, &ys, &frame_v, &frame_h, page),
+            None
+        );
+    }
+
+    /// 前後のページへ続く表の本体（官報 1309 の新旧対照表の続き）は、中の二重線の行罫線の上下へ
+    /// 続く列の縦罫線の端までを 2 行にする。上下の端に行罫線があれば閉じた表なので扱わない。
+    #[test]
+    fn table_cut_at_both_page_ends_spans_its_column_rules() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [179, 243, 411];
+        let ys = [312, 314];
+        let horizontal = [b(179., 312., 411., 312.), b(181., 314., 413., 314.)];
+        let vertical = xs
+            .iter()
+            .map(|&x| b(x as f32, 46., x as f32, 549.))
+            .collect::<Vec<_>>();
+        let page = (842.0, 595.0);
+        assert_eq!(
+            page_cut_table_both_ends(&xs, &ys, &vertical, &horizontal, page),
+            Some((46, 549))
+        );
+        let closed = [horizontal[0], horizontal[1], b(179., 549., 411., 549.)];
+        assert_eq!(
+            page_cut_table_both_ends(&xs, &ys, &vertical, &closed, page),
+            None
+        );
     }
 
     /// 数字に挟まれた小さな私用領域の点は小数点に戻し、離れた字はそのまま残す。

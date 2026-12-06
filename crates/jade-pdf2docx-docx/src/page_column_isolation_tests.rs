@@ -373,6 +373,20 @@ fn staggered_tab_row(baselines: &[f32]) -> ParsedDocument {
     parsed
 }
 
+/// 上端が開いた一行の表は、セル内で折り返しても字を切らない高さにする。
+#[test]
+fn a_single_continued_table_row_can_grow_to_fit_its_text() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 320.;
+    parsed
+        .graphics
+        .retain(|rule| is_vertical_line(&rule.bounds) || rule.bounds.y0 == 0.);
+    let graphics = table_rule_topology::page(&parsed, 0);
+    let continued = infer_positioned_table_from_graphics(&parsed, 0, &graphics).unwrap();
+    assert_eq!(continued.table.rows.len(), 1);
+    assert!(continued.row_heights_are_minimums);
+}
+
 /// 開いた表の列線と共通基線だけを持ち、本文の罫線が少ない原本を作る。
 fn open_side_table() -> ParsedDocument {
     let mut parsed = staggered_tab_row(&[695.]);
