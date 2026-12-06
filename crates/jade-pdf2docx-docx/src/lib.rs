@@ -3879,10 +3879,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && !page.has_charts
         && !anchor_chart
         && let Some(vertical) = vertical
+        && let Some(tiers) = vertical_tiers.as_deref()
         && let Some(margin) = section_refs.physical_page_margin
         && let Some(placed) = section_refs.physical_table
         && let Some(plan) =
-            vertical_comparison_table::page_plan(&blocks, vertical, margin, page_rules)
+            vertical_comparison_table::page_plan(&blocks, vertical, tiers, margin, page_rules)
     {
         for (gap, table) in plan {
             if gap > 0 {

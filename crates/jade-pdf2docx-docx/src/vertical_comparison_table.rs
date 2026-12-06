@@ -2,60 +2,148 @@
 use super::*;
 use docx_rs::{TableChild, TableRowChild, TextDirectionType};
 
-/// 原本の各段を占める対照表と、その前の用紙上の空きを求める。
+/// 原本の各段を占める対照表・本文と、その前の用紙上の空きを求める。
 pub(super) fn page_plan(
     blocks: &[StructuredBlock],
     page: &ParsedPage,
+    tiers: &[(f32, f32)],
     margin: &PageMargin,
     rules: &table_rule_topology::PageRules<'_>,
 ) -> Option<Vec<(u32, Table)>> {
     let tier_count = vertical_pages::tier_count(page);
-    if tier_count < 2 || blocks.len() != tier_count {
+    if tier_count < 2
+        || tiers.len() != tier_count
+        || !blocks.iter().any(|block| {
+            matches!(block, StructuredBlock::Table { table, .. } if table.tier_cut_edges != [None; 2])
+        })
+    {
         return None;
     }
     let page_width = page.height / tier_count as f32;
-    let left = margin.left as f32 / 20.0;
     let position = |y| pdf_points_to_twips(y).and_then(|twips| u32::try_from(twips).ok());
     let mut end = u32::try_from(margin.top).ok()?;
     let mut plan = Vec::with_capacity(tier_count);
-    for (index, block) in blocks.iter().enumerate() {
-        let StructuredBlock::Table { table, .. } = block else {
-            return None;
-        };
-        let bounds = normalized_bounds(positioned_table_layout_bounds(table));
-        let offset = page_width * (tier_count - 1 - index) as f32;
-        if bounds.y0 < offset
-            || bounds.y1 > offset + page_width
-            || !table.nested_tables.is_empty()
-            || table.vertical_notice.is_some()
-            || table.tier_cut_edges == [None; 2]
-            || !vertical_table_pairs::has_source_ends(rules.rules(page.page_number), bounds)
-        {
+    let tier_of = |block: &StructuredBlock| vertical_pages::tier_of(page, block.top_y());
+    for (index, group) in blocks.chunk_by(|a, b| tier_of(a) == tier_of(b)).enumerate() {
+        if tier_of(&group[0]) != index {
             return None;
         }
-        table.table.validate().ok()?;
-        let top = position(bounds.x0)?;
-        let gap = top.checked_sub(end)?;
-        let row_height = u32::try_from(vertical_table_pairs::source_width(table, bounds)?).ok()?;
-        end = top.checked_add(row_height)?;
-        let physical = ParsedBounds {
-            y0: (table.tier_cut_edges[0].unwrap_or(bounds.y0) - offset).max(left),
-            y1: (table.tier_cut_edges[1].unwrap_or(bounds.y1) - offset).min(page_width),
-            ..bounds
+        let offset = page_width * (tier_count - 1 - index) as f32;
+        let (top, height, table) = match group {
+            [StructuredBlock::Table { table, .. }] => {
+                let bounds = normalized_bounds(positioned_table_layout_bounds(table));
+                let height =
+                    u32::try_from(vertical_table_pairs::source_width(table, bounds)?).ok()?;
+                let output = continued_table(
+                    table,
+                    bounds,
+                    offset,
+                    page_width,
+                    margin.left as f32 / 20.0,
+                    rules.rules(page.page_number),
+                )?;
+                (position(bounds.x0)?, height, output)
+            }
+            _ => {
+                let next = position(tiers.get(index + 1)?.0)?;
+                let top = if index == 0 {
+                    u32::try_from(margin.top).ok()?
+                } else {
+                    position(tiers[index].0)?
+                };
+                // 縦書きの段組みと同じ余白を残し、段の文章は一つの縦書きセルに収める。
+                let space = next
+                    .saturating_sub(position(tiers[index].1)?)
+                    .min(vertical_pages::MAX_COLUMN_SPACE_TWIPS as u32);
+                let height = next.checked_sub(top)?.checked_sub(space)?;
+                let table = prose_tier(group, top, height, offset, page_width, margin)?;
+                (top, height, table)
+            }
         };
-        let output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Inline);
-        let table = transpose(
-            &output,
-            physical,
-            page_width,
-            left,
-            table.docx_table.as_ref(),
-            table.native_cells.first().map_or(&[], Vec::as_slice),
-        )?;
+        let gap = top.checked_sub(end)?;
+        end = top.checked_add(height)?;
         plan.push((gap, table));
     }
     let bottom = u32::try_from(margin.bottom).ok()?;
-    (end.checked_add(bottom)? < position(page.width)?).then_some(plan)
+    (plan.len() == tier_count && end.checked_add(bottom)? < position(page.width)?).then_some(plan)
+}
+
+/// 段を閉じる前の原本の罫線位置を使い、表を用紙座標に戻す。
+fn continued_table(
+    table: &PositionedTable,
+    bounds: ParsedBounds,
+    offset: f32,
+    page_width: f32,
+    left: f32,
+    rules: &[&ParsedGraphicElement],
+) -> Option<Table> {
+    if bounds.y0 < offset
+        || bounds.y1 > offset + page_width
+        || !table.nested_tables.is_empty()
+        || table.vertical_notice.is_some()
+        || !vertical_table_pairs::has_source_ends(rules, bounds)
+    {
+        return None;
+    }
+    table.table.validate().ok()?;
+    let physical = ParsedBounds {
+        y0: (table.tier_cut_edges[0].unwrap_or(bounds.y0) - offset).max(left),
+        y1: (table.tier_cut_edges[1].unwrap_or(bounds.y1) - offset).min(page_width),
+        ..bounds
+    };
+    let output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Inline);
+    transpose(
+        &output,
+        physical,
+        page_width,
+        left,
+        table.docx_table.as_ref(),
+        table.native_cells.first().map_or(&[], Vec::as_slice),
+    )
+}
+
+/// 表と別の段にある本文を、隣の段と独立して編集できる縦書きセルに入れる。
+fn prose_tier(
+    blocks: &[StructuredBlock],
+    top: u32,
+    height: u32,
+    offset: f32,
+    page_width: f32,
+    margin: &PageMargin,
+) -> Option<Table> {
+    let origin = top as f32 / 20.0;
+    let limit = origin + height as f32 / 20.0;
+    let right = page_width - margin.right as f32 / 20.0;
+    let left = margin.left as f32 / 20.0;
+    let width = pdf_points_to_twips(right - left).filter(|width| *width > 0)?;
+    let lines = blocks
+        .iter()
+        .map(|block| match block {
+            StructuredBlock::Paragraph {
+                line, tabs: None, ..
+            } if line.left_x >= origin && line.right_x <= limit => Some(line),
+            _ => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let cell = TableCell::new()
+        .width(width, WidthType::Dxa)
+        .text_direction(TextDirectionType::TbRlV);
+    // 段を送るための空きは表の外にあり、セル内の最後の段落に足さない。
+    let (cell, bottom) = vertical_table_lanes::prose(cell, &lines, origin, offset + right)?;
+    if bottom < offset + left {
+        return None;
+    }
+    let row = TableRow::new(vec![cell])
+        .row_height(height as f32)
+        .height_rule(HeightRule::Exact)
+        .cant_split();
+    Some(
+        Table::without_borders(vec![row])
+            .set_grid(vec![width])
+            .width(width, WidthType::Dxa)
+            .layout(TableLayoutType::Fixed)
+            .margins(TableCellMargins::new().margin(0, 0, 0, 0)),
+    )
 }
 
 /// 縦書きはセルに指定し、表だけの section は物理用紙の向きに戻す。
@@ -251,9 +339,8 @@ mod tests {
         );
     }
 
-    /// 上下に並ぶ表は別々の段として回転を戻し、補った罫線より先の原本の端まで使う。
-    #[test]
-    fn stacked_comparison_tables_preserve_the_source_gap_and_page_edge() {
+    /// 端で切れた二段の対照表と、その両側の原本罫線を作る。
+    fn comparison_fixture() -> (ParsedDocument, Vec<StructuredBlock>) {
         let mut parsed = source_grid_selection_tests::source();
         let sample = infer_positioned_tables_from_pdf_graphics(&parsed).remove(0);
         parsed.pages[0].width = 842.0;
@@ -309,12 +396,59 @@ mod tests {
                 band_rank: (false, 0),
             });
         }
+        (parsed, blocks)
+    }
+
+    /// 上下に並ぶ表は別々の段として回転を戻し、補った罫線より先の原本の端まで使う。
+    #[test]
+    fn stacked_comparison_tables_preserve_the_source_gap_and_page_edge() {
+        let (parsed, blocks) = comparison_fixture();
         let margin = PageMargin::new().top(1140).bottom(0).left(0);
         let rules = table_rule_topology::PageRules::new(&parsed);
-        let output = page_plan(&blocks, &parsed.pages[0], &margin, &rules).unwrap();
+        let tiers = [(69.5, 412.5), (437.5, 780.5)];
+        let output = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
         assert_eq!(output[0].0, 250);
         assert_eq!(output[1].0, 500);
         assert_eq!(output[0].1.grid, vec![10980]);
+        assert_eq!(output[1].1.grid, vec![11000]);
+    }
+
+    /// 下段の対照表とは別の段にある本文は、段の空きと文字を保ったままセルに入れる。
+    #[test]
+    fn prose_above_a_continued_table_uses_its_own_physical_tier() {
+        let (parsed, mut blocks) = comparison_fixture();
+        blocks[0] = StructuredBlock::Paragraph {
+            flow_index: 0,
+            top_y: 1130.0,
+            line: StructuredTextLine {
+                top_y: 1130.0,
+                left_x: 82.0,
+                right_x: 114.0,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![StructuredTextRun {
+                    text: "上段の本文".into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.0,
+                        ..StructuredTextStyle::default()
+                    },
+                }],
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+                split_from_row: false,
+                text: "上段の本文".into(),
+            },
+            tabs: None,
+        };
+        let margin = PageMargin::new().top(1140).right(980).bottom(0).left(0);
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let tiers = [(69.5, 412.5), (437.5, 780.5)];
+        let output = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let xml = String::from_utf8(output[0].1.build()).unwrap();
+        assert!(xml.contains("上段の本文"));
+        assert!(xml.contains(r#"w:val="tbRlV""#));
+        assert!(xml.contains(r#"w:after="0""#));
+        assert_eq!(output[0].0, 0);
+        assert_eq!(output[1].0, 40);
         assert_eq!(output[1].1.grid, vec![11000]);
     }
 

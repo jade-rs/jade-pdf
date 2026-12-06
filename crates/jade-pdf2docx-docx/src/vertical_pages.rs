@@ -2071,7 +2071,7 @@ pub(crate) const FLOATING_PICTURE_MARK: u32 = 190_517;
 pub(super) const HEADER_BACKGROUND_MARK: u32 = 190_518;
 
 /// 縦書きの section の段間の上限（twips）。
-const MAX_COLUMN_SPACE_TWIPS: i64 = 40;
+pub(super) const MAX_COLUMN_SPACE_TWIPS: i64 = 40;
 
 /// 縦書きの section の書字方向。
 pub(crate) const TEXT_DIRECTION: &str = "tbRl";
