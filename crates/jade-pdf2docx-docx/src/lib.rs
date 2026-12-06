@@ -3698,7 +3698,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             if let Some(payloads) = image_payloads {
                 image.png_bytes = std::mem::take(&mut payloads[image_index]);
             }
-            if let Some(picture) = vertical_pages::floating_picture(image, vertical) {
+            if let Some(picture) =
+                vertical_pages::floating_picture(image, vertical, section_refs.header_pictures)
+            {
                 runs.push(Run::new().add_image(picture));
             }
         }
