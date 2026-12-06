@@ -8283,7 +8283,15 @@ fn docx_table_from_model_with_row_height_and_nested(
             if let Some(row_height_twips) = row_height_twips
                 && row_height_twips > 0.0
             {
+                // 段の端で補った罫線は実際の行高を確定しない。分割できる長い行は、
+                // 読み手の字送りで末尾が収まらない場合に伸ばせるようにする。
+                let continued_row = matches!(positioned, Some((_, TablePlacement::Inline)))
+                    && row_height_twips >= MAX_UNSPLIT_ROW_TWIPS
+                    && native_row.is_some_and(|cells| {
+                        cells.iter().flatten().any(|cell| cell.closes_at_tier_edge)
+                    });
                 let rule = match (native_row, row_anchor) {
+                    _ if continued_row => HeightRule::AtLeast,
                     (Some(native), Some(anchor))
                         if allow_row_growth
                             && native_table_text::can_grow_multiline_row(
