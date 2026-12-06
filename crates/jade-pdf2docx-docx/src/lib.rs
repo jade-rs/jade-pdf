@@ -6303,6 +6303,10 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     {
         run = run.character_spacing(spacing);
     }
+    // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで字間を詰める。
+    else if let Some(spacing) = native_table_text::noto_accounting_spacing(structured_run) {
+        run = run.character_spacing(spacing);
+    }
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
         run = run.size(size);
     }
