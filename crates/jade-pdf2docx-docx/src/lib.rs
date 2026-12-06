@@ -177,6 +177,7 @@ mod vertical_labels;
 mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
+mod vertical_table_lanes;
 mod vertical_table_pairs;
 mod vertical_table_prose;
 #[cfg(not(target_arch = "wasm32"))]
@@ -3748,10 +3749,29 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             )
         })
         .unwrap_or_default();
+    let mut terminal_table_lanes = vertical
+        .filter(|_| {
+            section_refs.band.is_none()
+                && section_refs.leading_single_column.is_none()
+                && section_refs.page_end.is_none()
+                && text_column_layout.is_none()
+                && row_amounts.is_empty()
+                && !anchor_chart
+                && anchored_images.is_empty()
+        })
+        .and_then(|page| vertical_table_lanes::plan(&blocks, page, page_rules, origin_x));
     let mut pending_vertical_table: Option<vertical_table_prose::Pending> = None;
     let mut leading_tier_gap = vertical.is_some();
     let mut blocks = blocks.into_iter().enumerate().peekable();
     while let Some((mut block_index, block)) = blocks.next() {
+        if terminal_table_lanes
+            .as_ref()
+            .is_some_and(|plan| block_index == plan.first)
+        {
+            let plan = terminal_table_lanes.take().expect("terminal table lanes");
+            container = container.add_structured_table(plan.table);
+            break;
+        }
         // 縦書きの最初の段が、ほかの段より下から始まるときは（題字の図の下から始まる目次など）、
         // その空きを空きの高さの空の段落で置く（LibreOffice は縦書きの section の最初の段落の
         // 段落前の空きを、ほかの段の頭にも足してしまう）。
@@ -4153,7 +4173,13 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     container = container.add_structured_paragraph(boundary);
                 }
                 if gap_after_block[block_index] && placement.is_none_or(|p| p.reserve.is_some()) {
-                    container = container.add_structured_paragraph(table_gap_paragraph());
+                    let gap = terminal_table_lanes
+                        .as_ref()
+                        .filter(|plan| block_index + 1 == plan.first)
+                        .map_or_else(table_gap_paragraph, |plan| {
+                            vertical_table_lanes::gap(plan.before)
+                        });
+                    container = container.add_structured_paragraph(gap);
                 }
             }
             StructuredBlock::Image {

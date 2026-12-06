@@ -10,40 +10,11 @@ pub(super) fn table(
     page_rules: &table_rule_topology::PageRules<'_>,
     origin: f32,
 ) -> Option<(Table, f32)> {
-    let a = normalized_bounds(positioned_table_layout_bounds(first));
-    let b = normalized_bounds(positioned_table_layout_bounds(second));
-    let tier = vertical_pages::tier_of(page, a.y1);
-    if !(a.x0 >= origin
-        && a.x0 < a.x1
-        && a.x1 < b.x0
-        && b.x0 < b.x1
-        && a.y0 < a.y1
-        && b.y0 < b.y1
-        && (a.y1 - b.y1).abs() <= 2.0
-        && (a.y0 - b.y0).abs() <= 2.0
-        && [a.y0, b.y0, b.y1]
-            .into_iter()
-            .all(|y| vertical_pages::tier_of(page, y) == tier)
-        && first.nested_tables.is_empty()
-        && second.nested_tables.is_empty()
-        && first.vertical_notice.is_none()
-        && second.vertical_notice.is_none())
-    {
-        return None;
-    }
-    let rules = page_rules.rules(page.page_number);
-    if !has_source_ends(rules, a) || !has_source_ends(rules, b) {
-        return None;
-    }
+    let [a, b] = source_pair(first, second, page, page_rules, origin)?;
     second.table.validate().ok()?;
 
-    let a_width = pdf_points_to_twips(a.x1 - a.x0)?;
-    let b_width = pdf_points_to_twips(b.x1 - b.x0)?;
-    if a_width != first.column_widths_twips.iter().sum::<usize>()
-        || b_width != second.column_widths_twips.iter().sum::<usize>()
-    {
-        return None;
-    }
+    let a_width = source_width(first, a)?;
+    let b_width = source_width(second, b)?;
     let gap = pdf_points_to_twips(b.x0 - a.x0)?.checked_sub(a_width)?;
     let indent = pdf_points_to_indent_twips(a.x0 - origin)?;
     let widths = [a_width, gap, b_width];
@@ -73,6 +44,48 @@ pub(super) fn table(
     ))
 }
 
+/// 二つの表の境界が原本で並び、両端も原本で確認できるときの回転座標。
+pub(super) fn source_pair(
+    first: &PositionedTable,
+    second: &PositionedTable,
+    page: &ParsedPage,
+    page_rules: &table_rule_topology::PageRules<'_>,
+    origin: f32,
+) -> Option<[ParsedBounds; 2]> {
+    let a = normalized_bounds(positioned_table_layout_bounds(first));
+    let b = normalized_bounds(positioned_table_layout_bounds(second));
+    let tier = vertical_pages::tier_of(page, a.y1);
+    if !(a.x0 >= origin
+        && a.x0 < a.x1
+        && a.x1 < b.x0
+        && b.x0 < b.x1
+        && a.y0 < a.y1
+        && b.y0 < b.y1
+        && (a.y1 - b.y1).abs() <= 2.0
+        && (a.y0 - b.y0).abs() <= 2.0
+        && [a.y0, b.y0, b.y1]
+            .into_iter()
+            .all(|y| vertical_pages::tier_of(page, y) == tier)
+        && first.nested_tables.is_empty()
+        && second.nested_tables.is_empty()
+        && first.vertical_notice.is_none()
+        && second.vertical_notice.is_none())
+    {
+        return None;
+    }
+    let rules = page_rules.rules(page.page_number);
+    if !has_source_ends(rules, a) || !has_source_ends(rules, b) {
+        return None;
+    }
+    Some([a, b])
+}
+
+/// 原本の横幅を、そのまま出力する表の格子幅と照合する。
+pub(super) fn source_width(table: &PositionedTable, bounds: ParsedBounds) -> Option<usize> {
+    let width = pdf_points_to_twips(bounds.x1 - bounds.x0)?;
+    (width > 0 && width == table.column_widths_twips.iter().sum::<usize>()).then_some(width)
+}
+
 /// 縦書きの同じ送り幅を共有する領域を、余白のない一行の表にする。
 pub(super) fn without_borders(cells: Vec<TableCell>, widths: Vec<usize>, indent: i32) -> Table {
     Table::without_borders(vec![TableRow::new(cells)])
@@ -87,13 +100,39 @@ pub(super) fn without_borders(cells: Vec<TableCell>, widths: Vec<usize>, indent:
 
 /// 回転前の上端と下端を、推定の表枠とは別に原本の罫線で確認する。
 pub(super) fn has_source_ends(rules: &[&ParsedGraphicElement], bounds: ParsedBounds) -> bool {
-    [bounds.x0, bounds.x1].into_iter().all(|edge| {
-        rules.iter().any(|rule| {
+    [bounds.x0, bounds.x1]
+        .into_iter()
+        .all(|edge| covered_edge(rules, bounds, edge))
+}
+
+/// 原本で別々に描かれた縦線を、実際につながる端だけで連結する。
+fn covered_edge(rules: &[&ParsedGraphicElement], bounds: ParsedBounds, edge: f32) -> bool {
+    let at_edge = || {
+        rules.iter().filter_map(|rule| {
             let line = normalized_bounds(rule.bounds);
-            line.x1 - line.x0 <= 0.25
+            (line.x1 - line.x0 <= 0.25
                 && (line.x0 - edge).abs() <= 1.0
-                && line.y0 <= bounds.y0 + 2.0
-                && line.y1 >= bounds.y1 - 2.0
+                && line.y1 > bounds.y0
+                && line.y0 < bounds.y1)
+                .then_some(line)
         })
-    })
+    };
+    let lower = bounds.y0 + 2.0;
+    let upper = bounds.y1 - 2.0;
+    if at_edge().any(|line| line.y0 <= lower && line.y1 >= upper) {
+        return true;
+    }
+    let mut segments = at_edge().collect::<Vec<_>>();
+    segments.sort_unstable_by(|a, b| a.y0.total_cmp(&b.y0));
+    let mut end = lower;
+    for line in segments {
+        if line.y0 > end + 0.25 {
+            break;
+        }
+        end = end.max(line.y1);
+        if end >= upper {
+            return true;
+        }
+    }
+    false
 }
