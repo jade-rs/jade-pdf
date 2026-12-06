@@ -9747,6 +9747,17 @@ fn infer_positioned_table_from_graphics_with_table_text(
     {
         xs = augmented_xs;
     }
+    // 前のページから続く表の、ページの頭で切れた本体（下端の行罫線だけを持つ）。
+    let cut_top = parsed
+        .pages
+        .get(page)
+        // 縦書きのページの段は、回したあとの別の仕組みで組む。
+        .filter(|page| !vertical_pages::is_vertical(page))
+        .map(display_page_size)
+        .and_then(|size| page_cut_table_top(&xs, &ys, &vertical, &horizontal, size));
+    if let Some(top) = cut_top {
+        ys.push(top);
+    }
     let open_edge_rows =
         graphic_table_outer_edges::open_horizontal_rows(&xs, &ys, &vertical, &horizontal);
     if let Some(rows) = open_edge_rows {
@@ -9787,8 +9798,10 @@ fn infer_positioned_table_from_graphics_with_table_text(
             .fold(bottom as f32, f32::min);
         ys.insert(0, lowest.floor() as i32);
     }
-    let has_side_framed_rows =
-        open_edge_rows.is_some() || side_framed_top.is_some() || cut_bottom.is_some();
+    let has_side_framed_rows = open_edge_rows.is_some()
+        || side_framed_top.is_some()
+        || cut_bottom.is_some()
+        || cut_top.is_some();
     let mut text_augmented_columns = false;
     if !horizontal_only
         && !unruled_labels
@@ -10419,6 +10432,80 @@ fn page_cut_table_bottom(
     let bottom = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
     (bottoms.iter().all(|y| (y - bottom).abs() <= 1.) && !full_width(bottom))
         .then_some(bottom.round() as i32)
+}
+
+/// 回転を当てたあとのページの幅と高さ（本文の座標はこの向きで持つ）。
+fn display_page_size(page: &ParsedPage) -> (f32, f32) {
+    if page.rotation.rem_euclid(180) == 90 {
+        (page.height, page.width)
+    } else {
+        (page.width, page.height)
+    }
+}
+
+/// 前のページから続く表の、ページの頭で切れた本体の上端を返す。行罫線は下端の 1 本だけで、
+/// どの列の縦罫線も（継ぎ目で途切れても）その罫線から同じ高さまで続き、上端に行罫線が無い表。
+fn page_cut_table_top(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+    (page_width, page_height): (f32, f32),
+) -> Option<i32> {
+    let [bottom] = ys else {
+        return None;
+    };
+    if xs.len() < 3 {
+        return None;
+    }
+    let bottom = *bottom as f32;
+    let (left, right) = (*xs.first()? as f32, *xs.last()? as f32);
+    // 段を分ける本文の枠（左右の段にまたがる幅のもの）は表ではない。
+    if right - left > 0.6 * page_width {
+        return None;
+    }
+    let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
+    let full_width = |y: f32| {
+        horizontal.iter().any(|line| {
+            (line.y0 - y).abs() <= 1.
+                && (line.x0 - left).abs() <= tolerance
+                && (line.x1 - right).abs() <= tolerance
+        })
+    };
+    if !full_width(bottom) {
+        return None;
+    }
+    // 各列の縦罫線を下端の罫線からつないで、届く高さを測る。
+    let tops = xs
+        .iter()
+        .map(|&x| {
+            let mut segments = vertical
+                .iter()
+                .filter(|line| (line.x0 - x as f32).abs() <= 1.)
+                .map(|line| (line.y0, line.y1))
+                .collect::<Vec<_>>();
+            segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut reach = None::<f32>;
+            for (y0, y1) in segments {
+                match reach {
+                    None if (y0 - bottom).abs() <= tolerance => reach = Some(y1),
+                    Some(top) if y0 <= top + tolerance => reach = Some(top.max(y1)),
+                    _ => {}
+                }
+            }
+            reach
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let top = tops.iter().copied().fold(f32::INFINITY, f32::min);
+    // 数行分より低い切れ端は表にしない。
+    let min_height = 30.0;
+    // 用紙の端まで引いた縦線は、ページの頭で切れた表ではない。
+    let below_paper_edge = top < page_height - 10.0;
+    (tops.iter().all(|y| (y - top).abs() <= 1.)
+        && top - bottom >= min_height
+        && below_paper_edge
+        && !full_width(top))
+    .then_some(top.round() as i32)
 }
 
 /// 左右の縦罫線が、幅の大半を覆う行罫線の上で同じ高さまで伸びる表の上端を返す。
@@ -11298,6 +11385,52 @@ mod tests {
         // 中の縦罫線が途中で終わる表は扱わない。
         let short = [vertical[0], b(425.0, 300.0, 425.0, 474.1), vertical[2]];
         assert_eq!(page_cut_table_bottom(&xs, &ys, &short, &horizontal), None);
+    }
+
+    /// 前のページから続く表の本体（官報 1039 の左段の財務表）は、下端の行罫線から継ぎ目で
+    /// 途切れながら続く列の縦罫線の上端までを 1 行にする。
+    #[test]
+    fn page_cut_table_top_follows_column_rules_from_the_bottom_rule() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [70, 309, 413];
+        let ys = [69];
+        let horizontal = [b(69.5, 69.4, 412.5, 69.4)];
+        let vertical = xs
+            .iter()
+            .flat_map(|&x| {
+                let x = x as f32;
+                [
+                    b(x, 69.4, x, 274.0),
+                    b(x, 274.0, x, 424.0),
+                    b(x, 424.0, x, 549.0),
+                ]
+            })
+            .collect::<Vec<_>>();
+        let page = (842.0, 595.0);
+        assert_eq!(
+            page_cut_table_top(&xs, &ys, &vertical, &horizontal, page),
+            Some(549)
+        );
+        // 上端に行罫線があれば閉じた表なので扱わない。
+        let closed = [horizontal[0], b(69.5, 549.0, 412.5, 549.0)];
+        assert_eq!(page_cut_table_top(&xs, &ys, &vertical, &closed, page), None);
+        // 用紙の端まで引いた縦線は扱わない。
+        let edge = xs
+            .iter()
+            .map(|&x| b(x as f32, 69.4, x as f32, 595.0))
+            .collect::<Vec<_>>();
+        assert_eq!(page_cut_table_top(&xs, &ys, &edge, &horizontal, page), None);
+        // 左右の段にまたがる本文の枠は表ではない。
+        let frame_xs = [70, 425, 781];
+        let frame_h = [b(69.5, 69.4, 780.5, 69.4)];
+        let frame_v = frame_xs
+            .iter()
+            .map(|&x| b(x as f32, 69.4, x as f32, 549.0))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            page_cut_table_top(&frame_xs, &ys, &frame_v, &frame_h, page),
+            None
+        );
     }
 
     /// 数字に挟まれた小さな私用領域の点は小数点に戻し、離れた字はそのまま残す。
