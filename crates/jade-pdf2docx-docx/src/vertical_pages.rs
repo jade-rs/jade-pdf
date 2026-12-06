@@ -2458,7 +2458,7 @@ mod tests {
     /// 段の頭（用紙の端）で切れた表は、段の端ではなく切り口に最も近い字との中ほどで閉じる。
     /// 段の端で閉じると、前の本文と合わせて段にぎりぎり入らず、表が次の段へ送られる（官報 0636）。
     #[test]
-    fn a_table_cut_at_the_tier_start_is_closed_just_past_its_text() {
+    fn a_table_cut_at_the_tier_start_is_closed_midway_to_its_text() {
         let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
