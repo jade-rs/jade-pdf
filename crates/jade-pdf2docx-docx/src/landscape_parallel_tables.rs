@@ -1,7 +1,6 @@
 //! 横長ページの対照表と同じセルに描かれた図を、一つの用紙上に復元する。
 use super::*;
-use docx_rs::TablePositionProperty;
-use landscape_positioned_page::{Plan, inside_page};
+use landscape_positioned_page::{Plan, inside_page, positioned_table_at};
 
 /// 罫線と行高を比較するときの許容差（pt）。
 const GRID_TOLERANCE: f32 = 1.;
@@ -140,18 +139,5 @@ fn owned_cell(table: &PositionedTable, image: ParsedBounds) -> Option<(usize, us
 /// 行とセルの書式を変えず、表の左上を表示用紙原点から指定する。
 fn positioned_table(table: &PositionedTable, page_height: f32) -> Option<Table> {
     let b = positioned_table_layout_bounds(table);
-    let x = pdf_points_to_indent_twips(b.x0)?;
-    let y = pdf_points_to_indent_twips(page_height - b.y1)?;
-    Some(
-        docx_table_from_structured_table(table, table.bounds.x0, TablePlacement::Floating)
-            .position(
-                TablePositionProperty::new()
-                    .vertical_anchor("page")
-                    .horizontal_anchor("page")
-                    .position_x(x)
-                    .position_y(y)
-                    .left_from_text(0)
-                    .right_from_text(0),
-            ),
-    )
+    positioned_table_at(table, b.x0, page_height - b.y1)
 }

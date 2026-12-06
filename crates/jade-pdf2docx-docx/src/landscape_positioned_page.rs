@@ -1,5 +1,6 @@
 //! 表示用紙を原点として、図・編集可能な本文・表を一枚に組む。
 use super::*;
+use docx_rs::TablePositionProperty;
 
 /// 同じsource pageの画像・本文フレーム・編集可能な表。
 pub(super) struct Plan<'a> {
@@ -77,6 +78,24 @@ pub(super) fn paragraphs(
         paragraphs.push((line.top_y, paragraph));
     }
     Some(paragraphs)
+}
+
+/// 行とセルの書式を保ち、表の左上を表示用紙の原点から指定する。
+pub(super) fn positioned_table_at(table: &PositionedTable, left: f32, top: f32) -> Option<Table> {
+    let x = pdf_points_to_indent_twips(left)?;
+    let y = pdf_points_to_indent_twips(top)?;
+    Some(
+        docx_table_from_structured_table(table, table.bounds.x0, TablePlacement::Floating)
+            .position(
+                TablePositionProperty::new()
+                    .vertical_anchor("page")
+                    .horizontal_anchor("page")
+                    .position_x(x)
+                    .position_y(y)
+                    .left_from_text(0)
+                    .right_from_text(0),
+            ),
+    )
 }
 
 impl Plan<'_> {
