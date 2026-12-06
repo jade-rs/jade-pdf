@@ -9801,6 +9801,25 @@ fn infer_positioned_table_from_graphics_with_table_text(
     if let Some(top) = cut_top {
         ys.push(top);
     }
+    // 前のページから続き、次のページへも続く表の、ページの上下で切れた本体（行罫線は中の 1 本だけ）。
+    let cut_both = cut_top
+        .is_none()
+        .then(|| {
+            parsed
+                .pages
+                .get(page)
+                .filter(|page| !vertical_pages::is_vertical(page))
+                .map(display_page_size)
+                .and_then(|size| page_cut_table_both_ends(&xs, &ys, &vertical, &horizontal, size))
+        })
+        .flatten();
+    if let Some((bottom, top)) = cut_both {
+        // 二重線の中の罫線は 1 本の行の境にする。
+        ys.truncate(1);
+        ys[0] = ys[0].max(*ys.last().unwrap_or(&ys[0]));
+        ys.insert(0, bottom);
+        ys.push(top);
+    }
     let open_edge_rows =
         graphic_table_outer_edges::open_horizontal_rows(&xs, &ys, &vertical, &horizontal);
     if let Some(rows) = open_edge_rows {
@@ -9844,7 +9863,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let has_side_framed_rows = open_edge_rows.is_some()
         || side_framed_top.is_some()
         || cut_bottom.is_some()
-        || cut_top.is_some();
+        || cut_top.is_some()
+        || cut_both.is_some();
     let mut text_augmented_columns = false;
     if !horizontal_only
         && !unruled_labels
@@ -10476,6 +10496,77 @@ fn page_cut_table_bottom(
     let bottom = bottoms.iter().copied().fold(f32::INFINITY, f32::min);
     (bottoms.iter().all(|y| (y - bottom).abs() <= 1.) && !full_width(bottom))
         .then_some(bottom.round() as i32)
+}
+
+/// 前後のページへ続く表の、ページの上下で切れた本体の下端と上端を返す。行罫線は表の幅いっぱいの
+/// 中の 1 本だけで、どの列の縦罫線も（継ぎ目で途切れても）同じ下端から同じ上端まで、その罫線の
+/// 上下へ続き、上端と下端に行罫線が無い表（官報 1309 の新旧対照表の続き）。
+fn page_cut_table_both_ends(
+    xs: &[i32],
+    ys: &[i32],
+    vertical: &[ParsedBounds],
+    horizontal: &[ParsedBounds],
+    (_, page_height): (f32, f32),
+) -> Option<(i32, i32)> {
+    // 中の罫線は二重線（数 pt 離れた 2 本）のこともある。
+    let middle = match ys {
+        [middle] => *middle,
+        [low, high] if high - low <= 3 => *high,
+        _ => return None,
+    };
+    if xs.len() < 3 {
+        return None;
+    }
+    let middle = middle as f32;
+    let (left, right) = (*xs.first()? as f32, *xs.last()? as f32);
+    let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
+    let full_width = |y: f32| {
+        horizontal.iter().any(|line| {
+            (line.y0 - y).abs() <= 1.
+                && (line.x0 - left).abs() <= tolerance
+                && (line.x1 - right).abs() <= tolerance
+        })
+    };
+    if !full_width(middle) {
+        return None;
+    }
+    // 各列の縦罫線をつないだ、中の罫線をまたぐ範囲。
+    let spans = xs
+        .iter()
+        .map(|&x| {
+            let mut segments = vertical
+                .iter()
+                .filter(|line| (line.x0 - x as f32).abs() <= 1.)
+                .map(|line| (line.y0, line.y1))
+                .collect::<Vec<_>>();
+            segments.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut joined: Vec<(f32, f32)> = Vec::new();
+            for (y0, y1) in segments {
+                match joined.last_mut() {
+                    Some(last) if y0 <= last.1 + tolerance => last.1 = last.1.max(y1),
+                    _ => joined.push((y0, y1)),
+                }
+            }
+            joined
+                .into_iter()
+                .find(|&(y0, y1)| y0 < middle - tolerance && y1 > middle + tolerance)
+        })
+        .collect::<Option<Vec<_>>>()?;
+    let bottom = spans.iter().map(|s| s.0).fold(f32::NEG_INFINITY, f32::max);
+    let top = spans.iter().map(|s| s.1).fold(f32::INFINITY, f32::min);
+    let same = spans
+        .iter()
+        .all(|s| (s.0 - bottom).abs() <= 1. && (s.1 - top).abs() <= 1.);
+    // 数行分より低い切れ端や、用紙の端まで引いた線は扱わない。
+    let min_height = 30.0;
+    (same
+        && middle - bottom >= min_height
+        && top - middle >= min_height
+        && top < page_height - 10.0
+        && bottom > 10.0
+        && !full_width(bottom)
+        && !full_width(top))
+    .then_some((bottom.round() as i32, top.round() as i32))
 }
 
 /// 回転を当てたあとのページの幅と高さ（本文の座標はこの向きで持つ）。
@@ -11473,6 +11564,30 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             page_cut_table_top(&frame_xs, &ys, &frame_v, &frame_h, page),
+            None
+        );
+    }
+
+    /// 前後のページへ続く表の本体（官報 1309 の新旧対照表の続き）は、中の二重線の行罫線の上下へ
+    /// 続く列の縦罫線の端までを 2 行にする。上下の端に行罫線があれば閉じた表なので扱わない。
+    #[test]
+    fn table_cut_at_both_page_ends_spans_its_column_rules() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [179, 243, 411];
+        let ys = [312, 314];
+        let horizontal = [b(179., 312., 411., 312.), b(181., 314., 413., 314.)];
+        let vertical = xs
+            .iter()
+            .map(|&x| b(x as f32, 46., x as f32, 549.))
+            .collect::<Vec<_>>();
+        let page = (842.0, 595.0);
+        assert_eq!(
+            page_cut_table_both_ends(&xs, &ys, &vertical, &horizontal, page),
+            Some((46, 549))
+        );
+        let closed = [horizontal[0], horizontal[1], b(179., 549., 411., 549.)];
+        assert_eq!(
+            page_cut_table_both_ends(&xs, &ys, &vertical, &closed, page),
             None
         );
     }
