@@ -480,6 +480,8 @@ fn compressed_paragraph(paragraph: &str) -> String {
                 break;
             };
             end = after + length + "</w:r>".len();
+            // ルビの前後の約物は親文字を挟んでいるので、連なりをここで切る。
+            text.push('字');
             from = end;
             continue;
         }
@@ -789,7 +791,9 @@ mod tests {
     #[test]
     fn horizontal_sections_get_their_punctuation_compressed() {
         let ruby = "<w:r><w:ruby><w:rubyPr /><w:rt><w:r><w:rPr><w:sz w:val=\"8\" /></w:rPr><w:t>ほうしん</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:sz w:val=\"16\" /></w:rPr><w:t>疱疹</w:t></w:r></w:rubyBase></w:ruby></w:r>";
-        let paragraph = format!("<w:p>{}{}{}</w:p>", run("という．"), ruby, run("）により"));
+        let separated = format!("<w:p>{}{}{}</w:p>", run("という．"), ruby, run("）により"));
+        assert_eq!(compressed_paragraph(&separated), separated);
+        let paragraph = format!("<w:p>{}{}{}</w:p>", ruby, run("という．"), run("）により"));
         let horizontal = "<w:sectPr><w:pgSz w:w=\"16840\" w:h=\"11900\" /></w:sectPr>";
         let vertical = "<w:sectPr><w:textDirection w:val=\"tbRl\" /></w:sectPr>";
         let mut document = format!("{paragraph}{horizontal}{paragraph}{vertical}").into_bytes();
