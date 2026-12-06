@@ -9,19 +9,66 @@
 use super::*;
 use docx_rs::TextDirectionType;
 
+/// 現在の段組で置ける公告と、横長の枠が成立する場合に限って置ける公告。
+#[derive(Default)]
+pub(super) struct Notices {
+    /// 既存の段組の条件を満たす公告。
+    regular: Vec<PositionedTable>,
+    /// 横長の枠の構成を検証したあとで追加する公告。
+    framed: Vec<PositionedTable>,
+}
+
+impl Notices {
+    /// 推定済みの横書き表と本文から枠の組版が成立するページだけに候補を入れる。
+    pub(super) fn extend_tables(
+        self,
+        tables: &mut Vec<PositionedTable>,
+        parsed: &ParsedDocument,
+        spacing: &SourceCharacterSpacing,
+    ) {
+        tables.extend(self.regular);
+        if self.framed.is_empty() {
+            return;
+        }
+        let candidates = self
+            .framed
+            .iter()
+            .map(|table| table.page)
+            .collect::<BTreeSet<_>>();
+        let regular_count = tables.len();
+        tables.extend(self.framed);
+        let pages = text_lines_with_source_layout(parsed, tables, true, None, spacing, |page| {
+            candidates.contains(&page)
+        });
+        let chrome = page_chrome::extract(parsed, &pages, spacing);
+        let eligible = page_chrome::remove(pages, &chrome)
+            .into_iter()
+            .filter(|page| {
+                !page.has_charts
+                    && detected_text_columns_for_page(parsed, page, tables).is_none()
+                    && ruled_notice_strips::page_plan(parsed, page, tables).is_some()
+            })
+            .map(|page| page.page)
+            .collect::<BTreeSet<_>>();
+        let mut index = 0;
+        tables.retain(|table| {
+            let keep = index < regular_count || eligible.contains(&table.page);
+            index += 1;
+            keep
+        });
+    }
+}
+
 /// 原本の縦書きの範囲から作った縦書きのセルの表を返す。範囲の字は本文に残す（段の区切りの判定が
 /// 両側の字を数える）。表の範囲の字は表のものとして本文の行から外れる。
-pub(super) fn extract(
-    parsed: &mut ParsedDocument,
-    spacing: &SourceCharacterSpacing,
-) -> Vec<PositionedTable> {
+pub(super) fn extract(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) -> Notices {
     let pages = parsed
         .pages
         .iter()
         .filter(|page| !vertical_pages::is_vertical(page))
         .map(|page| page.page_number)
         .collect::<Vec<_>>();
-    let mut tables = Vec::new();
+    let mut tables = Notices::default();
     for page in pages {
         // 段の区切りをまたぐ範囲（囲みの列の間に置いた公告）は、表にすると段が分けられなくなる。
         // 段の区切りには、縦書きの範囲の脇の区切りの破線（組み直すときに置くもの）も使う。
@@ -29,6 +76,15 @@ pub(super) fn extract(
         if notices.is_empty() {
             continue;
         }
+        let frames = parsed
+            .pages
+            .iter()
+            .find(|p| p.page_number == page && notices.len() > 1)
+            .map(|p| {
+                ruled_notice_strips::frames(parsed, page, parsed_page_display_size_points(p).0)
+            })
+            .unwrap_or_default();
+        let framed = ruled_notice_strips::has_one_right_notice(&frames, &notices);
         let graphics = parsed.graphics.len();
         for (bounds, _) in &notices {
             vertical_blocks::add_separators(parsed, page, *bounds);
@@ -51,19 +107,24 @@ pub(super) fn extract(
         };
         for (bounds, members) in &notices {
             let (bounds, members) = (*bounds, members.as_slice());
-            if overlapped(&bounds)
-                || has_rules_inside(parsed, page, bounds)
-                || edges
-                    .iter()
-                    .any(|&edge| edge > bounds.x0 + 1.0 && edge < bounds.x1 - 1.0)
-                || !band_of_notices(parsed, page, &edges, extent, bounds, &notice_members)
-            {
+            if overlapped(&bounds) || has_rules_inside(parsed, page, bounds) {
+                continue;
+            }
+            let fits_band = !edges
+                .iter()
+                .any(|&edge| edge > bounds.x0 + 1.0 && edge < bounds.x1 - 1.0)
+                && band_of_notices(parsed, page, &edges, extent, bounds, &notice_members);
+            if !fits_band && !framed {
                 continue;
             }
             let Some(table) = notice_table(parsed, spacing, page, bounds, members) else {
                 continue;
             };
-            tables.push(table);
+            if fits_band {
+                tables.regular.push(table);
+            } else {
+                tables.framed.push(table);
+            }
         }
     }
     tables
@@ -348,9 +409,10 @@ mod tests {
     fn a_band_of_vertical_notices_becomes_a_vertical_cell() {
         let mut parsed = page_with_notice(Vec::new());
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default());
-        let [table] = tables.as_slice() else {
-            panic!("expected one notice table, got {}", tables.len());
+        let [table] = tables.regular.as_slice() else {
+            panic!("expected one notice table, got {}", tables.regular.len());
         };
+        assert!(tables.framed.is_empty());
         assert!((table.bounds.x0 - 472.0).abs() < 0.01 && (table.bounds.x1 - 528.0).abs() < 0.01);
         let xml = String::from_utf8(table.vertical_notice.as_ref().unwrap().build()).unwrap();
         assert!(xml.contains(r#"<w:textDirection w:val="tbRl" />"#), "{xml}");
@@ -361,6 +423,7 @@ mod tests {
         assert!(first < last, "{xml}");
 
         let mut parsed = page_with_notice(vec![text("代表取締役", 400.0, 650.0, 480.0, 658.0)]);
-        assert!(extract(&mut parsed, &SourceCharacterSpacing::default()).is_empty());
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default());
+        assert!(tables.regular.is_empty() && tables.framed.is_empty());
     }
 }
