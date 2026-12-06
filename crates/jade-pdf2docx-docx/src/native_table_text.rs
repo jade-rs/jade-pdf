@@ -177,6 +177,51 @@ fn source_run_bounds(run: &StructuredTextRun) -> Option<ParsedBounds> {
         .then(|| normalized_bounds(raw))
 }
 
+/// 一字ずつ置いた見出しに、原本で確認できた全角空白の数を返す。
+pub(super) fn fullwidth_caption_gap(cell: &Cell) -> Option<(usize, usize)> {
+    let [line] = cell.lines.as_slice() else {
+        return None;
+    };
+    let [leading @ .., last] = line.runs.as_slice() else {
+        return None;
+    };
+    if leading.is_empty() || leading.len() > 7 {
+        return None;
+    }
+    let size = last.style.font_size;
+    let halfpoints = (size * 2.).round() as usize;
+    if halfpoints == 0
+        || (size * 2. - halfpoints as f32).abs() > 0.02
+        || last.text.chars().count() != 1
+    {
+        return None;
+    }
+    let mut spaces = None;
+    for (index, run) in line.runs.iter().enumerate() {
+        let mut chars = run.text.chars();
+        let glyph = chars.next()?;
+        if !contains_cjk(&run.text[..glyph.len_utf8()])
+            || (run.style.font_size - size).abs() > 0.01
+            || run.style.ruby.is_some()
+        {
+            return None;
+        }
+        if index == leading.len() {
+            break;
+        }
+        let fullwidth = chars.as_str();
+        let count = fullwidth.chars().count();
+        if !(2..=8).contains(&count)
+            || !chars.all(|ch| ch == '　')
+            || spaces.is_some_and(|expected| count != expected)
+        {
+            return None;
+        }
+        spaces = Some(count);
+    }
+    Some((spaces?, halfpoints))
+}
+
 /// 同じ高さに並ぶ文字でも、原本の文字矩形と子表の全本文を照合して所有を分ける。
 pub(super) fn text_outside_nested_tables(
     cell: &Cell,

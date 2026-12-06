@@ -1,11 +1,39 @@
 //! 縦に並ぶ子表と見出しを、原本の位置と文字の所属を照合して復元する。
 use super::*;
 
+/// 回転前の表で、子表の前後にある本文の段落。
+pub(crate) struct CaptionGroups<'a> {
+    /// 上から順に、子表直前の段落と子表。
+    pub(crate) leading: Vec<(Vec<Paragraph>, &'a PositionedTable)>,
+    /// 最後の子表より後ろの段落。
+    pub(crate) trailing: Vec<Paragraph>,
+}
+
 /// 原本で上下に分かれた子表の全本文を照合し、親セルの残りの行を子表の間に置く。
 pub(crate) fn layout(
     cell: &Cell,
     children: &[&PositionedTable],
 ) -> Option<(TableCell, Vec<Paragraph>)> {
+    let groups = caption_groups(cell, children)?;
+    let mut output = TableCell::new();
+    for (before, child) in groups.leading {
+        for paragraph in before {
+            output = output.add_paragraph(paragraph);
+        }
+        output = output.add_table(docx_table_from_structured_table(
+            child,
+            cell.left,
+            TablePlacement::Nested,
+        ));
+    }
+    Some((output, groups.trailing))
+}
+
+/// 子表の文字と残りの行の所属を照合し、子表を組まずに原本の順で段落を返す。
+pub(crate) fn caption_groups<'a>(
+    cell: &Cell,
+    children: &[&'a PositionedTable],
+) -> Option<CaptionGroups<'a>> {
     let mut children = children
         .iter()
         .map(|&child| {
@@ -61,17 +89,9 @@ pub(crate) fn layout(
         top = bounds.y0;
     }
 
-    let after = positioned_caption_paragraphs(&lines.collect::<Vec<_>>(), cell.left, top, None)?;
-    let mut output = TableCell::new();
-    for (before, child) in layout {
-        for paragraph in before {
-            output = output.add_paragraph(paragraph);
-        }
-        output = output.add_table(docx_table_from_structured_table(
-            child,
-            cell.left,
-            TablePlacement::Nested,
-        ));
-    }
-    Some((output, after))
+    let trailing = positioned_caption_paragraphs(&lines.collect::<Vec<_>>(), cell.left, top, None)?;
+    Some(CaptionGroups {
+        leading: layout,
+        trailing,
+    })
 }

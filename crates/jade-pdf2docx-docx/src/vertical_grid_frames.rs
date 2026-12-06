@@ -1,6 +1,11 @@
 //! 縦書きの表の原本罫線を用紙の座標へ戻し、編集可能なセルとして固定する。
 use super::*;
-use docx_rs::{BuildXML, CellMargins, TableChild, TableRowChild, TextDirectionType};
+use docx_rs::{
+    BuildXML, CellMargins, TableCellBorderPosition, TableChild, TableRowChild, TextDirectionType,
+};
+
+#[path = "vertical_grid_children.rs"]
+mod children;
 
 /// この経路で出力する DrawingML の ID を既存の図形と分ける。
 const FIRST_DRAWING_ID: u32 = 1_140_000_000;
@@ -46,7 +51,7 @@ pub(super) fn plan(
             let mut occupied = Vec::with_capacity(tables.len() + prose.len());
             for table in tables {
                 let grid = source_grid(table, rules)?;
-                let bounds = grid.bounds();
+                let bounds = grid.edges.bounds();
                 let tier = vertical_pages::tier_of(vertical, bounds.y1);
                 if vertical_pages::tier_of(vertical, bounds.y0) != tier {
                     return None;
@@ -54,6 +59,7 @@ pub(super) fn plan(
                 let drawing = drawing(
                     table,
                     &grid,
+                    rules,
                     vertical,
                     tier,
                     next.next()?,
@@ -100,14 +106,18 @@ fn intersects(a: ParsedBounds, b: ParsedBounds) -> bool {
     a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
-/// 結合や子表のない矩形格子を、元の線分と列・行の個数で照合する。
-fn source_grid(
-    table: &PositionedTable,
-    rules: &[&ParsedGraphicElement],
-) -> Option<fractional_table_rules::Grid> {
+/// 用紙座標の表を組み直すために確認した罫線。
+struct SourceGrid {
+    /// 回転座標での、原本罫線の位置。
+    edges: fractional_table_rules::Grid,
+    /// 原本の用紙左辺が開いているか。
+    open_left: bool,
+}
+
+/// 結合のない表の格子を、元の線分と列・行の個数で照合する。
+fn source_grid(table: &PositionedTable, rules: &[&ParsedGraphicElement]) -> Option<SourceGrid> {
     if !table.plain_source_grid
         || table.docx_table.is_some()
-        || !table.nested_tables.is_empty()
         || table.vertical_notice.is_some()
         || !table.source_cell_runs.is_empty()
     {
@@ -125,9 +135,61 @@ fn source_grid(
     }
     let bounds = positioned_table_layout_bounds(table);
     let xs = axis_edges(rules, bounds.x0, bounds.x1, bounds.y0, bounds.y1, true)?;
-    let ys = axis_edges(rules, bounds.y0, bounds.y1, bounds.x0, bounds.x1, false)?;
-    (xs.len() == table.column_widths_twips.len() + 1 && ys.len() == table.table.rows.len() + 1)
-        .then_some(fractional_table_rules::Grid { xs, ys })
+    let mut ys = axis_edges(rules, bounds.y0, bounds.y1, bounds.x0, bounds.x1, false)?;
+    if xs.len() != table.column_widths_twips.len() + 1
+        || (xs[0] - bounds.x0).abs() > 0.75
+        || (*xs.last()? - bounds.x1).abs() > 0.75
+        || (*ys.last()? - bounds.y1).abs() > 0.75
+    {
+        return None;
+    }
+    let open_left = (ys[0] - bounds.y0).abs() > 0.75;
+    if open_left {
+        // 比較表の左端だけ開いている場合、横罫線すべての共通端を左端にする。
+        if table.nested_tables.is_empty() || ys.len() != table.table.rows.len() {
+            return None;
+        }
+        let edge = open_left_edge(rules, &xs, bounds)?;
+        if edge >= ys[0] {
+            return None;
+        }
+        ys.insert(0, edge);
+    }
+    (ys.len() == table.table.rows.len() + 1).then_some(SourceGrid {
+        edges: fractional_table_rules::Grid { xs, ys },
+        open_left,
+    })
+}
+
+/// 左辺が他の罫線の共通端であり、そこに罫線の一部もないことを確認する。
+fn open_left_edge(
+    rules: &[&ParsedGraphicElement],
+    across: &[f32],
+    bounds: ParsedBounds,
+) -> Option<f32> {
+    let mut common = None;
+    for &x in across {
+        let end = rules
+            .iter()
+            .filter(|rule| !rule.dashed && rule.stroke_width > 0.)
+            .map(|rule| normalized_bounds(rule.bounds))
+            .filter(|b| b.x0 == x && b.x1 == x && (b.y0 - bounds.y0).abs() <= 1.25)
+            .map(|b| b.y0)
+            .min_by(f32::total_cmp)?;
+        if common.is_some_and(|previous: f32| (previous - end).abs() > 0.1) {
+            return None;
+        }
+        common = Some(end);
+    }
+    let end = common?;
+    (!rules.iter().any(|rule| {
+        let b = normalized_bounds(rule.bounds);
+        b.y0 == b.y1
+            && (b.y0 - end).abs() < 0.75
+            && b.x0 < bounds.x1 - 0.75
+            && b.x1 > bounds.x0 + 0.75
+    }))
+    .then_some(end)
 }
 
 /// 表全体に届く原本の線分だけを、座標を丸めずに集める。
@@ -173,23 +235,21 @@ fn axis_edges(
             (end >= to - 0.75).then_some(group[0].0)
         })
         .collect();
-    (edges.len() >= 2
-        && (edges[0] - first).abs() <= 0.75
-        && (edges[edges.len() - 1] - last).abs() <= 0.75)
-        .then_some(edges)
+    (edges.len() >= 2).then_some(edges)
 }
 
 /// 表の行と列を用紙上の軸へ戻し、回り込みのない横向きの枠に入れる。
 fn drawing(
     source: &PositionedTable,
-    grid: &fractional_table_rules::Grid,
+    grid: &SourceGrid,
+    rules: &[&ParsedGraphicElement],
     page: &ParsedPage,
     tier: usize,
     id: u32,
     next_tate_id: &mut u32,
 ) -> Option<String> {
-    let table = transpose(source, grid)?;
-    drawing_for_table(table, grid.bounds(), page, tier, id, next_tate_id)
+    let table = transpose(source, grid, rules)?;
+    drawing_for_table(table, grid.edges.bounds(), page, tier, id, next_tate_id)
 }
 
 /// 字面の始点と行高を用紙座標に戻し、縦書き段落を独立した編集可能な枠にする。
@@ -297,7 +357,12 @@ fn drawing_for_table(
 }
 
 /// 回転座標で組んだ段落と書式を、原本の物理的なセルへ移す。
-fn transpose(source: &PositionedTable, grid: &fractional_table_rules::Grid) -> Option<Table> {
+fn transpose(
+    source: &PositionedTable,
+    source_grid: &SourceGrid,
+    rules: &[&ParsedGraphicElement],
+) -> Option<Table> {
+    let grid = &source_grid.edges;
     let input = docx_table_from_structured_table(source, grid.xs[0], TablePlacement::Inline);
     let heights = grid.widths();
     let widths: Vec<_> = grid
@@ -310,6 +375,8 @@ fn transpose(source: &PositionedTable, grid: &fractional_table_rules::Grid) -> O
     if input.rows.len() != widths.len() || heights.contains(&0) || widths.contains(&0) {
         return None;
     }
+    let owners = nested_table_ownership::Ownership::new(source);
+    let mut placed_children = 0;
     for (index, TableChild::TableRow(row)) in input.rows.into_iter().enumerate().rev() {
         if row.cells.len() != heights.len() {
             return None;
@@ -329,9 +396,44 @@ fn transpose(source: &PositionedTable, grid: &fractional_table_rules::Grid) -> O
                     .margin_left(0, WidthType::Dxa)
                     .margin_right(0, WidthType::Dxa),
             );
+            if source_grid.open_left && index == widths.len() - 1 {
+                cell = cell.clear_border(TableCellBorderPosition::Left);
+            }
+            let children = owners.for_cell(index, column, 1);
+            let native = source
+                .native_cells
+                .get(index)
+                .and_then(|row| row.get(column))
+                .and_then(Option::as_ref);
+            if !children.is_empty() {
+                let row = widths.len() - 1 - index;
+                let bounds = ParsedBounds {
+                    x0: grid.xs[column],
+                    x1: grid.xs[column + 1],
+                    y0: grid.ys[row],
+                    y1: grid.ys[row + 1],
+                };
+                cell = children::place(
+                    cell,
+                    native,
+                    &children,
+                    bounds,
+                    [width, heights[column]],
+                    rules,
+                )?;
+                placed_children += children.len();
+                columns[column].push(cell.width(width, WidthType::Dxa));
+                continue;
+            }
             for child in &mut cell.children {
                 if let docx_rs::TableCellContent::Paragraph(paragraph) = child {
                     paragraph.property.keep_next = None;
+                    if !source.nested_tables.is_empty()
+                        && let Some((spaces, size)) =
+                            native.and_then(native_table_text::fullwidth_caption_gap)
+                    {
+                        restore_caption_spacing(paragraph, spaces, size);
+                    }
                     fit_inline_length(paragraph, heights[column]);
                 } else {
                     return None;
@@ -339,6 +441,9 @@ fn transpose(source: &PositionedTable, grid: &fractional_table_rules::Grid) -> O
             }
             columns[column].push(cell.width(width, WidthType::Dxa).text_direction(direction));
         }
+    }
+    if placed_children != source.nested_tables.len() {
+        return None;
     }
     let rows = columns
         .into_iter()
@@ -356,6 +461,24 @@ fn transpose(source: &PositionedTable, grid: &fractional_table_rules::Grid) -> O
             .layout(TableLayoutType::Fixed)
             .margins(TableCellMargins::new().margin(0, 0, 0, 0)),
     )
+}
+
+/// 全角空白を使って、縦書き見出しの原本の字送りを再現する。
+fn restore_caption_spacing(paragraph: &mut Paragraph, spaces: usize, size: usize) {
+    if paragraph.children.len() < 2 || !paragraph.children.iter().all(|child| {
+        matches!(child, ParagraphChild::Run(run) if matches!(
+            run.children.as_slice(),
+            [docx_rs::RunChild::Text(text)] if text.text.chars().count() == 1 && contains_cjk(&text.text)
+        ))
+    }) {
+        return;
+    }
+    for index in (1..paragraph.children.len()).rev() {
+        let run = Run::new().size(size).add_text("　".repeat(spaces));
+        paragraph
+            .children
+            .insert(index, ParagraphChild::Run(Box::new(run)));
+    }
 }
 
 /// 字送りの丸めで余分な列を作らないよう、収まらないと確認した行だけを詰める。
@@ -428,6 +551,100 @@ fn nominal_vertical_text_advance(run: &Run) -> Option<(usize, usize)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 罫線から認識した縦書き用の表を合成する。
+    fn ruled_table(xs: &[f32], ys: &[f32], rows: Vec<Vec<&str>>) -> PositionedTable {
+        let grid = fractional_table_rules::Grid {
+            xs: xs.to_vec(),
+            ys: ys.to_vec(),
+        };
+        PositionedTable {
+            page: 0,
+            bounds: grid.bounds(),
+            stroke_width: 0.36,
+            font_name: None,
+            font_embedded: false,
+            embedded_face: None,
+            font_size: Some(8.),
+            column_widths_twips: grid.widths(),
+            source_rule_grid: None,
+            row_heights_twips: grid.heights(0.).unwrap(),
+            legacy_source_grid_row_heights: None,
+            source_row_heights_twips: None,
+            table: OcrTable::new(
+                rows.into_iter()
+                    .map(|row| row.into_iter().map(str::to_owned).collect())
+                    .collect(),
+            ),
+            cell_underlines: Vec::new(),
+            cell_alignments: Vec::new(),
+            plain_source_grid: true,
+            row_heights_are_minimums: false,
+            docx_table: None,
+            native_cells: Vec::new(),
+            source_cell_runs: Vec::new(),
+            nested_tables: Vec::new(),
+            vertical_notice: None,
+        }
+    }
+
+    /// 合成表の横線と縦線を用意し、必要に応じて用紙の左辺だけ開ける。
+    fn rules(xs: &[f32], ys: &[f32], open_left: bool) -> Vec<ParsedGraphicElement> {
+        let stroke = |x0, y0, x1, y1| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        xs.iter()
+            .map(|&x| stroke(x, ys[0], x, *ys.last().unwrap()))
+            .chain(
+                ys.iter()
+                    .skip(usize::from(open_left))
+                    .map(|&y| stroke(xs[0], y, *xs.last().unwrap(), y)),
+            )
+            .collect()
+    }
+
+    /// 左が開いた比較表でも、離れた子表を原本通り一行で横に置く。
+    #[test]
+    fn keeps_open_comparison_grid_and_side_by_side_editable_children() {
+        let mut parent = ruled_table(
+            &[20., 80., 150.],
+            &[20., 140., 160.],
+            vec![vec!["改正後", "改正前"], vec!["左表 右表", ""]],
+        );
+        let left = ruled_table(&[28., 70.], &[35., 60.], vec![vec!["左表"]]);
+        let right = ruled_table(&[28., 70.], &[80., 115.], vec![vec!["右表"]]);
+        parent.nested_tables = vec![right, left];
+        let mut strokes = rules(&[20., 80., 150.], &[20., 140., 160.], true);
+        strokes.extend(rules(&[28., 70.], &[35., 60.], false));
+        strokes.extend(rules(&[28., 70.], &[80., 115.], false));
+        let strokes: Vec<_> = strokes.iter().collect();
+        let grid = source_grid(&parent, &strokes).expect("原本の比較表を照合する");
+        assert_eq!(grid.edges.bounds(), parent.bounds);
+        assert!(grid.open_left);
+        let table = transpose(&parent, &grid, &strokes).expect("子表を横に配置する");
+        let xml = String::from_utf8(table.build()).unwrap();
+        assert_eq!(xml.matches("<w:tbl>").count(), 4);
+        assert!(xml.find("左表").unwrap() < xml.find("右表").unwrap());
+        assert_eq!(xml.matches("左表").count(), 1);
+        assert_eq!(xml.matches("右表").count(), 1);
+    }
+
+    /// 原本の全角送りを、同じ大きさの編集可能な和文空白で保つ。
+    #[test]
+    fn vertical_caption_keeps_measured_fullwidth_gaps() {
+        let mut paragraph = ["改", "正", "後"]
+            .into_iter()
+            .fold(Paragraph::new(), |paragraph, text| {
+                paragraph.add_run(Run::new().size(16).add_text(text))
+            });
+        restore_caption_spacing(&mut paragraph, 4, 16);
+        let xml = String::from_utf8(paragraph.build()).unwrap();
+        assert_eq!(xml.matches("　　　　").count(), 2);
+        assert_eq!(xml.matches(r#"<w:sz w:val="16" />"#).count(), 5);
+    }
 
     /// 字下げを含むと長すぎる行だけを詰め、もとの字の大きさは維持する。
     #[test]
