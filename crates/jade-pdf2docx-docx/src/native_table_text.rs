@@ -833,20 +833,18 @@ fn fallback_accounting_paragraph(
     }) {
         return None;
     }
-    let (nominal, digits) = if amount.is_empty() {
-        hiragino_mincho_signed_amount_advance(line, sign)?
-    } else {
-        if !matches!(sign.text.as_str(), "△" | "▲") {
-            return None;
-        }
-        let mut width = 1.0;
-        let mut digits = 0;
-        for run in amount {
-            width += times_compatible_accounting_advance(run)?;
-            digits += run.text.bytes().filter(u8::is_ascii_digit).count();
-        }
-        (width, digits)
-    };
+    if let Some(paragraph) = measured_mincho_amount_paragraph(line, runs, right, size) {
+        return Some(paragraph);
+    }
+    if amount.is_empty() || !matches!(sign.text.as_str(), "△" | "▲") {
+        return None;
+    }
+    let mut nominal = 1.0;
+    let mut digits = 0;
+    for run in amount {
+        nominal += times_compatible_accounting_advance(run)?;
+        digits += run.text.bytes().filter(u8::is_ascii_digit).count();
+    }
     let nominal = nominal * (pdf_font_size_to_half_points(size)? as f32 / 2.);
     let available = right - line.left_x;
     let measured = line.right_x - line.left_x;
@@ -902,15 +900,65 @@ pub(super) fn unplaced_amount_paragraph(cell: &Cell) -> Option<Paragraph> {
         return None;
     }
     let right_indent = pdf_points_to_twips(cell.right - right)?;
-    // 符号と数字が一つのrunなら分け、数字だけを Times にする。
-    let runs = line.runs.iter().flat_map(|run| {
+    let paragraph = accounting_number_runs(&line.runs, percent);
+    let spacing = native_line_pitch::spacing(size, 0, 0)?;
+    Some(
+        paragraph
+            .align(AlignmentType::Right)
+            .indent(None, None, Some(right_indent as i32), None)
+            .line_spacing(spacing),
+    )
+}
+
+/// 原本の右罫線に近い明朝の負額は、代替fontの異なる環境でも同じ行へ収める。
+fn measured_mincho_amount_paragraph(
+    line: &StructuredTextLine,
+    runs: &[StructuredTextRun],
+    right: f32,
+    size: f32,
+) -> Option<Paragraph> {
+    let amount = line.text.strip_prefix(|ch| matches!(ch, '△' | '▲'))?;
+    let digits = amount.bytes().filter(u8::is_ascii_digit).count();
+    if digits < MIN_AMOUNT_CHARS
+        || !amount
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b',')
+        || !(0.0..=size).contains(&(right - line.right_x))
+        || !runs.iter().all(|run| {
+            run.style.font_name.as_deref().is_some_and(|name| {
+                docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN"
+            })
+        })
+        || runs.iter().map(|run| run.text.as_str()).collect::<String>() != line.text
+    {
+        return None;
+    }
+    let em = pdf_font_size_to_half_points(size)? as f32 / 2.;
+    let nominal = (1. + digits as f32 * 0.5 + (amount.len() - digits) as f32 * 0.25) * em;
+    let available = (right - line.left_x - 0.25 * em).min(line.right_x - line.left_x);
+    let percent = (available / nominal * 100.).floor();
+    if percent < 50. || !percent.is_finite() {
+        return None;
+    }
+    Some(accounting_number_runs(
+        runs,
+        (percent < 100.).then_some(percent as i32),
+    ))
+}
+
+/// 符号と数字を分け、半em数字と四分emの区切りだけをTimesで出す。
+fn accounting_number_runs(source_runs: &[StructuredTextRun], percent: Option<i32>) -> Paragraph {
+    let runs = source_runs.iter().flat_map(|run| {
         let trimmed = run.text.trim_start_matches(['△', '▲']);
         let split = run.text.len() - trimmed.len();
         [(run, &run.text[..split]), (run, &run.text[split..])]
     });
-    let paragraph = runs.filter(|(_, text)| !text.is_empty()).fold(
-        Paragraph::new(),
-        |paragraph, (run, text)| {
+    let amount = |text: &str| {
+        text.bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'.'))
+    };
+    runs.filter(|(_, text)| !text.is_empty())
+        .fold(Paragraph::new(), |paragraph, (run, text)| {
             let mut source = run.clone();
             source.text = text.to_string();
             let mut out = cell_run(&source);
@@ -921,43 +969,7 @@ pub(super) fn unplaced_amount_paragraph(cell: &Cell) -> Option<Paragraph> {
                 out = out.stretch(percent);
             }
             paragraph.add_run(out)
-        },
-    );
-    let spacing = native_line_pitch::spacing(size, 0, 0)?;
-    Some(
-        paragraph
-            .align(AlignmentType::Right)
-            .indent(None, None, Some(right_indent as i32), None)
-            .line_spacing(spacing),
-    )
-}
-
-/// 原本で送り幅を確認できる単一runの負額を、ヒラギノ明朝W3の送り幅で見積もる。
-fn hiragino_mincho_signed_amount_advance(
-    line: &StructuredTextLine,
-    run: &StructuredTextRun,
-) -> Option<(f32, usize)> {
-    let amount = run.text.strip_prefix('△')?;
-    if line.runs.len() != 1
-        || line.text != run.text
-        || run
-            .style
-            .source_bounds
-            .is_some_and(|bounds| bounds.x0 != line.left_x || bounds.x1 != line.right_x)
-        || run.style.font_weight.is_some_and(|weight| weight > 500)
-        || !amount
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || byte == b',')
-    {
-        return None;
-    }
-    let digits = amount.bytes().filter(u8::is_ascii_digit).count();
-    let separators = amount.len() - digits;
-    // ヒラギノ明朝W3のem当たりの送り幅。△は1em、数字は0.588em、コンマは0.314em。
-    Some((
-        1.0 + digits as f32 * 0.588 + separators as f32 * 0.314,
-        digits,
-    ))
+        })
 }
 
 /// 右寄せにする金額の字数の下限。
@@ -1635,9 +1647,21 @@ mod fallback_width_tests {
         };
         let paragraph = fallback_accounting_paragraph(&line, &line.runs, 413.0).unwrap();
         let xml = String::from_utf8(paragraph.build()).unwrap();
-        assert!(xml.contains(r#"<w:w w:val="92""#), "{xml}");
-        assert!(xml.contains(text), "{xml}");
+        assert!(xml.contains(">△</w:t>"), "{xml}");
+        assert!(xml.contains(">74,391,105,436</w:t>"), "{xml}");
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
         assert!(fallback_accounting_paragraph(&line, &line.runs, 420.0).is_none());
+
+        let mut split = line;
+        let mut amount = split.runs[0].clone();
+        split.runs[0].text = "△".into();
+        amount.text = "2,500,000,000".into();
+        split.runs.push(amount);
+        split.text = "△2,500,000,000".into();
+        let paragraph = fallback_accounting_paragraph(&split, &split.runs, 413.0).unwrap();
+        let xml = String::from_utf8(paragraph.build()).unwrap();
+        assert!(xml.contains(">2,500,000,000</w:t>"), "{xml}");
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
     }
 }
 
