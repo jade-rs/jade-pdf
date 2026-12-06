@@ -429,7 +429,7 @@ fn drawing(
 }
 
 /// テキストと罫線を原本の座標に置く、ページにアンカーしたテキストボックス。
-fn anchored_box(
+pub(super) fn anchored_box(
     id: u32,
     [offset_x, offset_y]: [i32; 2],
     [width, height]: [i32; 2],

@@ -22,6 +22,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     add_header_media(&mut package, header_media);
     crate::column_frame::apply(&mut package.document, &column_frames)?;
     crate::vertical_pages::apply_columns(&mut package.document, &vertical_tiers);
+    crate::image_anchor::restore_rotated_form_offsets(&mut package.document);
     for part in std::iter::once(&mut package.document)
         .chain(package.headers.iter_mut())
         .chain(package.footers.iter_mut())
