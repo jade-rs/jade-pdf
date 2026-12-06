@@ -1835,7 +1835,11 @@ pub(crate) fn physical_layout(
 /// 縦書きのページの画像を、原本の向きの用紙の位置に浮かせた図にする（行の送りを使わない）。
 ///
 /// 回した座標の画像の範囲を、段に積む前の原本の位置（左上原点）に戻す。
-pub(crate) fn floating_picture(mut image: ParsedImageElement, page: &ParsedPage) -> Option<Pic> {
+pub(crate) fn floating_picture(
+    mut image: ParsedImageElement,
+    page: &ParsedPage,
+    in_header: bool,
+) -> Option<Pic> {
     let bounds = normalized_bounds(image.bounds);
     let band = band_height(page);
     let tier = tier_of(page, (bounds.y0 + bounds.y1) / 2.0);
@@ -1843,6 +1847,15 @@ pub(crate) fn floating_picture(mut image: ParsedImageElement, page: &ParsedPage)
     // 回した座標の y は原本の x、x は原本の上端からの距離。
     let (left, top) = (bounds.y0 - shift, bounds.x0);
     let (width, height) = (bounds.y1 - bounds.y0, bounds.x1 - bounds.x0);
+    let mark = if in_header
+        && image.first_page_paint
+        && width >= PAGE_BACKGROUND_RATIO * band
+        && height >= PAGE_BACKGROUND_RATIO * page.width
+    {
+        HEADER_BACKGROUND_MARK
+    } else {
+        FLOATING_PICTURE_MARK
+    };
     let emu = |points: f32| {
         let value = (f64::from(points) * 12_700.0).round();
         (value.is_finite() && value >= 0.0 && value <= f64::from(i32::MAX)).then_some(value as i32)
@@ -1860,7 +1873,7 @@ pub(crate) fn floating_picture(mut image: ParsedImageElement, page: &ParsedPage)
             .offset_y(emu(top)?)
             .relative_from_h(RelativeFromHType::Page)
             .relative_from_v(RelativeFromVType::Page)
-            .relative_height(FLOATING_PICTURE_MARK)
+            .relative_height(mark)
             .overlapping(),
     )
 }
@@ -1868,11 +1881,36 @@ pub(crate) fn floating_picture(mut image: ParsedImageElement, page: &ParsedPage)
 /// 縦書きのページの浮かせた図の印（`relativeHeight`）。梱包時に本文の背面へ回す。
 pub(crate) const FLOATING_PICTURE_MARK: u32 = 190_517;
 
+/// ヘッダーに置いた原本の全面背景だけを区別する梱包前の印。
+pub(super) const HEADER_BACKGROUND_MARK: u32 = 190_518;
+
 /// 縦書きの section の段間の上限（twips）。
 const MAX_COLUMN_SPACE_TWIPS: i64 = 40;
 
 /// 縦書きの section の書字方向。
 pub(crate) const TEXT_DIRECTION: &str = "tbRl";
+
+/// ヘッダーに置いた全面背景を本文の背面へ回し、通常の浮動画像の重なり順へ戻す。
+pub(super) fn place_header_background_behind_text(header: &mut Vec<u8>) {
+    place_marked_pictures_behind_text(header, HEADER_BACKGROUND_MARK);
+}
+
+/// 指定の印で予約した浮動画像だけを背面に置き、本文の回り込みを避ける。
+fn place_marked_pictures_behind_text(part: &mut Vec<u8>, mark: u32) {
+    // 浮かせた図は本文の背面に置き、本文を回り込ませない（縦書きでは回り込みの範囲が
+    // 回した向きで計られ、本文の行を途中で切ることがある）。横書きのページの背景の画像も同じ。
+    let marked = format!(
+        "allowOverlap=\"0\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"0\" relativeHeight=\"{mark}\""
+    );
+    if let Ok(text) = std::str::from_utf8(part)
+        && text.contains(&marked)
+    {
+        let behind = format!(
+            "allowOverlap=\"1\" behindDoc=\"1\" locked=\"0\" layoutInCell=\"0\" relativeHeight=\"{FLOATING_PICTURE_MARK}\""
+        );
+        *part = text.replace(&marked, &behind).into_bytes();
+    }
+}
 
 /// 縦書きの section の `w:cols` を、段の範囲（回した座標、pt）に合わせた幅に書き換える。
 ///
@@ -1882,19 +1920,7 @@ pub(crate) const TEXT_DIRECTION: &str = "tbRl";
 /// `tiers` は本文 XML に現れる縦書きの section の順。段の幅は section の上余白（原本の向き）
 /// から測り、最後の段は下余白までの残りを使う。
 pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
-    // 浮かせた図は本文の背面に置き、本文を回り込ませない（縦書きでは回り込みの範囲が
-    // 回した向きで計られ、本文の行を途中で切ることがある）。横書きのページの背景の画像も同じ。
-    let marked = format!(
-        "allowOverlap=\"0\" behindDoc=\"0\" locked=\"0\" layoutInCell=\"0\" relativeHeight=\"{FLOATING_PICTURE_MARK}\""
-    );
-    if let Ok(text) = std::str::from_utf8(document)
-        && text.contains(&marked)
-    {
-        let behind = marked
-            .replace("allowOverlap=\"0\"", "allowOverlap=\"1\"")
-            .replace("behindDoc=\"0\"", "behindDoc=\"1\"");
-        *document = text.replace(&marked, &behind).into_bytes();
-    }
+    place_marked_pictures_behind_text(document, FLOATING_PICTURE_MARK);
     if tiers.is_empty() {
         return;
     }
@@ -2226,6 +2252,45 @@ mod tests {
         let margin = &docx.docx.document.section_property.page_margin;
         // 原本の上端から 62pt（1240 twips）で始まる行の上、右端から 135pt の行の右が余白。
         assert_eq!((margin.top, margin.right), (1240, 2700), "{margin:?}");
+    }
+
+    /// 三段に積んだ解析座標でも、先頭に描いた紙面全体の画像だけをヘッダーの背景とする。
+    #[test]
+    fn a_header_background_on_a_stacked_page_uses_the_paper_dimensions() {
+        let mut parsed = document(Vec::new());
+        let page = &mut parsed.pages[0];
+        page.width = 842.0;
+        page.height = 3.0 * 595.0;
+        page.rotation = MARK + 3 * 360;
+        let background = ParsedImageElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 0.0,
+                y0: 595.0,
+                x1: 842.0,
+                y1: 2.0 * 595.0,
+            },
+            png_bytes: Vec::new(),
+            width_px: 1,
+            height_px: 1,
+            floating: false,
+            first_page_paint: true,
+            rotation_degrees: 0,
+        };
+        let mut inset = background.clone();
+        inset.bounds.x1 = 100.0;
+        let mut later = background.clone();
+        later.first_page_paint = false;
+        for (image, expected) in [
+            (background, HEADER_BACKGROUND_MARK),
+            (inset, FLOATING_PICTURE_MARK),
+            (later, FLOATING_PICTURE_MARK),
+        ] {
+            assert_eq!(
+                floating_picture(image, page, true).unwrap().relative_height,
+                expected
+            );
+        }
     }
 
     /// 続けて並ぶ約物（「（「」）を半角に詰めた行も、始め括弧の字の枠から始める（官報 0633 の
