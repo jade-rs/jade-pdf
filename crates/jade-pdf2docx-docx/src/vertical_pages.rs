@@ -1489,6 +1489,7 @@ pub(super) fn rotate(
     spacing: Option<&SourceCharacterSpacing>,
 ) -> Restored {
     let mut mixed = BTreeMap::new();
+    let mut tier_closures = BTreeMap::new();
     let pages = parsed
         .pages
         .iter()
@@ -1587,7 +1588,10 @@ pub(super) fn rotate(
         {
             shift(&mut image.bounds);
         }
-        close_cut_tables(parsed, page, display_width, count);
+        let moved_closures = close_cut_tables(parsed, page, display_width, count);
+        if !moved_closures.is_empty() {
+            tier_closures.insert(page, moved_closures);
+        }
         if let Some(parsed_page) = parsed
             .pages
             .iter_mut()
@@ -1598,7 +1602,11 @@ pub(super) fn rotate(
             parsed_page.rotation = MARK + 360 * i32::try_from(count).unwrap_or(1);
         }
     }
-    Restored { drawings, mixed }
+    Restored {
+        drawings,
+        mixed,
+        tier_closures,
+    }
 }
 
 /// 回転前の向きを保つ図形と、縦書きの本文を分ける原本罫線。
@@ -1608,9 +1616,34 @@ pub(super) struct Restored {
     pub(super) drawings: source_chart_package::Drawings,
     /// 罫線の回転後の位置（混在した本文と横書き表を復元したページだけ）。
     pub(super) mixed: BTreeMap<usize, ParsedBounds>,
+    /// 縦書きの段の端から内側へ移した閉じ罫線。推定表の原本境界と照合する。
+    tier_closures: BTreeMap<usize, Vec<ParsedBounds>>,
 }
 
 impl Restored {
+    /// 閉じ罫線が表の幅全体を横切るセル群だけに、行末の句読点の再折り返しを防ぐ。
+    pub(super) fn mark_tier_closed_cells(&self, tables: &mut [PositionedTable]) {
+        for table in tables {
+            let Some(rules) = self.tier_closures.get(&table.page) else {
+                continue;
+            };
+            let bounds = normalized_bounds(positioned_table_layout_bounds(table));
+            let matches = |from: f32, to: f32| (from - to).abs() <= TIER_CUT_TOLERANCE_PT;
+            let closes = rules.iter().any(|rule| {
+                matches(rule.x0, bounds.x0)
+                    && matches(rule.x1, bounds.x1)
+                    && (bounds.y0 - TIER_CUT_TOLERANCE_PT..=bounds.y1 + TIER_CUT_TOLERANCE_PT)
+                        .contains(&rule.y0)
+            });
+            if closes {
+                for cell in table.native_cells.iter_mut().flatten().flatten() {
+                    cell.closes_at_tier_edge = true;
+                }
+            }
+            self.mark_tier_closed_cells(&mut table.nested_tables);
+        }
+    }
+
     /// 横書きの図形を復元したページがあるか確認する。
     pub(super) fn is_empty(&self) -> bool {
         self.drawings.is_empty()
@@ -1632,7 +1665,12 @@ const FRAME_RULE_TIER_RATIO: f32 = 0.85;
 /// 渡る横罫線でつながるもの）が 2 本以上同じ高さで終わり、そこに横罫線が無く、表の幅の中で
 /// それより先（段の中）に字が無いときは、その高さで閉じる（閉じないと罫線の表として扱えず、
 /// 左右の欄の行が 1 行に混ざる）。段の高さのほとんどにわたる罫線（ページの枠）は扱わない。
-fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, count: usize) {
+fn close_cut_tables(
+    parsed: &mut ParsedDocument,
+    page: usize,
+    tier_height: f32,
+    count: usize,
+) -> Vec<ParsedBounds> {
     let rules = parsed
         .graphics
         .iter()
@@ -1675,6 +1713,7 @@ fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, 
     cuts.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     cuts.dedup_by(|a, b| a.1 == b.1 && (a.0 - b.0).abs() <= TIER_CUT_TOLERANCE_PT);
     let mut closings = Vec::<ParsedGraphicElement>::new();
+    let mut moved_closures = Vec::new();
     for (cut, bottom) in cuts {
         let (tier_low, tier_high) = tier_range(if bottom { cut + 0.5 } else { cut - 0.5 });
         let mut ends = verticals
@@ -1747,6 +1786,28 @@ fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, 
                         cut,
                         |edge, y| if bottom { edge.min(y) } else { edge.max(y) },
                     );
+                // 用紙の端（回した座標では段の端）で切れた表（次の段へ続く新旧対照表）は、段の端で
+                // 閉じると前の行と合わせて段にぎりぎり入らないことがあるので、切り口に最も近い字との
+                // 中ほどで閉じる（字の際で閉じると、原本より多く折り返す欄の字が隠れる）。
+                let off_page = if bottom {
+                    cut <= tier_low + TIER_CUT_TOLERANCE_PT
+                } else {
+                    cut >= tier_high - TIER_CUT_TOLERANCE_PT
+                };
+                let edge = if off_page {
+                    texts
+                        .iter()
+                        .filter(|text| {
+                            let x = (text.x0 + text.x1) / 2.0;
+                            let y = (text.y0 + text.y1) / 2.0;
+                            x > x0 && x < x1 && y > tier_low && y < tier_high
+                        })
+                        .map(|text| if bottom { text.y0 } else { text.y1 })
+                        .reduce(if bottom { f32::min } else { f32::max })
+                        .map_or(edge, |y| (y + cut) / 2.0)
+                } else {
+                    edge
+                };
                 // 表の格子は整数の座標に丸めるので、字の外へ丸める。
                 let edge = if edge == cut {
                     cut
@@ -1755,14 +1816,18 @@ fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, 
                 } else {
                     edge.ceil()
                 };
+                let bounds = ParsedBounds {
+                    x0,
+                    y0: edge,
+                    x1,
+                    y1: edge,
+                };
+                if off_page && edge != cut {
+                    moved_closures.push(bounds);
+                }
                 closings.push(ParsedGraphicElement {
                     page,
-                    bounds: ParsedBounds {
-                        x0,
-                        y0: edge,
-                        x1,
-                        y1: edge,
-                    },
+                    bounds,
                     stroke_width: group.iter().map(|(_, width)| *width).fold(0.0, f32::max),
                     dashed: false,
                 });
@@ -1770,6 +1835,7 @@ fn close_cut_tables(parsed: &mut ParsedDocument, page: usize, tier_height: f32, 
         }
     }
     parsed.graphics.extend(closings);
+    moved_closures
 }
 
 /// 縦書きのページの段の左右の範囲（回した座標、pt）。段に積んだ高さから求める。
@@ -2431,6 +2497,36 @@ mod tests {
             closings,
             vec![(437.5, 595.0, 780.5, 595.0), (69.5, 595.0, 412.5, 595.0)]
         );
+    }
+
+    /// 段の頭（用紙の端）で切れた表は、段の端ではなく切り口に最も近い字との中ほどで閉じる。
+    /// 段の端で閉じると、前の本文と合わせて段にぎりぎり入らず、表が次の段へ送られる（官報 0636）。
+    #[test]
+    fn a_table_cut_at_the_tier_start_is_closed_midway_to_its_text() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(vec![text("欄の字", 100.0, 640.0, 200.0, 650.0)]);
+        parsed.graphics = vec![
+            // 下の段の頭 595 から始まる表（上端と見出しの行の罫線はあり、段の頭の側は開く）
+            rule(69.5, 595.0, 69.5, 870.0),
+            rule(241.0, 595.0, 241.0, 870.0),
+            rule(412.5, 595.0, 412.5, 870.0),
+            rule(69.5, 870.0, 412.5, 870.0),
+            rule(69.5, 850.0, 412.5, 850.0),
+        ];
+        close_cut_tables(&mut parsed, 0, 595.0, 2);
+        let closings = parsed.graphics[5..]
+            .iter()
+            .map(|graphic| {
+                let b = graphic.bounds;
+                (b.x0, b.y0, b.x1, b.y1)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(closings, vec![(69.5, 617.0, 412.5, 617.0)]);
     }
 
     /// 上下の段は、上の段を先に読むよう上から下へ積み、段ごとの範囲を返す。
