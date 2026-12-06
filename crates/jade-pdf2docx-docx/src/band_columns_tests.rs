@@ -709,3 +709,90 @@ fn raster_text_in_a_source_table_and_its_neighbor_keeps_both_lanes() {
     assert!(!xml.contains("<wp:inline"), "{xml}");
     assert_eq!(xml.matches("<wp:anchor").count(), 2, "{xml}");
 }
+
+/// 行ごとに枠数の異なる公告を、枠の中の表と同じ行へ戻す。
+#[test]
+fn closed_notice_rows_can_have_different_column_counts() {
+    let mut parsed = source(2, &[]);
+    let mut text = parsed.text_elements[0].clone();
+    parsed.text_elements.retain(|t| t.page != 0);
+    let mut tables = Vec::new();
+    for (row, (top, bottom, slots)) in [
+        (650., 510., &[(50., 208.), (219., 377.), (388., 546.)][..]),
+        (495., 355., &[(50., 292.), (304., 546.)][..]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (column, &(left, right)) in slots.iter().enumerate() {
+            for bounds in [
+                ParsedBounds {
+                    x0: left,
+                    x1: left,
+                    y0: bottom,
+                    y1: top,
+                },
+                ParsedBounds {
+                    x0: right,
+                    x1: right,
+                    y0: bottom,
+                    y1: top,
+                },
+                ParsedBounds {
+                    x0: left,
+                    x1: right,
+                    y0: top,
+                    y1: top,
+                },
+                ParsedBounds {
+                    x0: left,
+                    x1: right,
+                    y0: bottom,
+                    y1: bottom,
+                },
+            ] {
+                parsed.graphics.push(ParsedGraphicElement {
+                    page: 0,
+                    bounds,
+                    stroke_width: 0.5,
+                    dashed: false,
+                });
+            }
+            let baseline = top - 24. - 7. * column as f32;
+            text.bounds = ParsedBounds {
+                x0: left + 10.,
+                x1: right - 10.,
+                y0: baseline,
+                y1: baseline + 10.,
+            };
+            text.baseline_y = Some(text.bounds.y0);
+            text.text = format!("Financial statement for public notice {row} {column}");
+            parsed.text_elements.push(text.clone());
+            let mut table = positioned_table(0);
+            table.bounds = ParsedBounds {
+                x0: left + 10.,
+                x1: right - 10.,
+                y0: bottom + 8.,
+                y1: top - 48.,
+            };
+            table.table =
+                OcrTable::new(vec![vec![format!("ITEM {row} {column}"), "BALANCE".into()]]);
+            tables.push(table);
+        }
+    }
+    let xml = packaged(parsed, &tables);
+    assert_eq!(xml.matches("<w:tbl>").count(), 7, "{xml}");
+    for (row, columns) in [(0, 3), (1, 2)] {
+        for column in 0..columns {
+            let label = format!("Financial statement for public notice {row} {column}");
+            let (_, after) = xml.split_once(&label).unwrap();
+            assert!(
+                after
+                    .split_once("</w:tbl>")
+                    .unwrap()
+                    .0
+                    .contains(&format!("ITEM {row} {column}"))
+            );
+        }
+    }
+}
