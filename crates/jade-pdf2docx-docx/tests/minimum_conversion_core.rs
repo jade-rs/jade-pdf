@@ -4843,3 +4843,24 @@ fn byte_conversion_drops_cell_margins_when_a_column_cannot_hold_two_glyphs() {
         "{xml}"
     );
 }
+
+/// 原本の高い行（新旧対照表の横罫線の無い本体など）はページで分けられるようにし、低い行は
+/// 分けない（官報 0416。高い行を分けないと、行ごと次のページへ送られて前のページが空く）。
+#[test]
+fn byte_conversion_lets_tall_table_rows_break_across_pages() {
+    let content = b"
+        0.36 w
+        83 100 m 83 520 l S 247 100 m 247 520 l S 411 100 m 411 520 l S
+        83 520 m 411 520 l S 83 490 m 411 490 l S 83 100 m 411 100 l S
+        BT /F1 9 Tf 1 0 0 1 90 500 Tm (OLD) Tj ET
+        BT /F1 9 Tf 1 0 0 1 254 500 Tm (NEW) Tj ET
+        BT /F1 9 Tf 1 0 0 1 90 470 Tm (BODY-LEFT) Tj ET
+        BT /F1 9 Tf 1 0 0 1 254 470 Tm (BODY-RIGHT) Tj ET
+    ";
+    let xml = converted_document_xml("tall-row.pdf", content);
+    let table = xml.split_once("<w:tbl>").expect("expected a table").1;
+    let rows = table.split("<w:tr>").skip(1).collect::<Vec<_>>();
+    assert_eq!(rows.len(), 2, "{xml}");
+    assert!(rows[0].contains("<w:cantSplit"), "{xml}");
+    assert!(!rows[1].contains("<w:cantSplit"), "{xml}");
+}

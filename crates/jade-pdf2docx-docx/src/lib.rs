@@ -193,6 +193,8 @@ const WIDE_SINGLE_COLUMN_TABLE_MIN_WIDTH_PT: f32 = 180.0;
 
 /// 位置付き PDF 表で左右のセル余白に用いる既定値（twips）。
 const POSITIONED_TABLE_CELL_HORIZONTAL_MARGIN_TWIPS: usize = 108;
+/// ページで分けない表の行の高さの上限（twips）。
+const MAX_UNSPLIT_ROW_TWIPS: f32 = 4000.0;
 
 /// MS PGothic を代替する位置付き PDF 表の左右セル余白（twips）。
 const MS_PGOTHIC_TABLE_CELL_HORIZONTAL_MARGIN_TWIPS: usize = 104;
@@ -7633,13 +7635,17 @@ fn docx_table_from_model_with_row_height_and_nested(
                 })
                 .collect::<Vec<_>>();
             let mut table_row = TableRow::new(cells);
-            if parent.is_some() {
-                table_row = table_row.cant_split();
-            }
             let row_height_twips = measured_row_heights
                 .get(row_index)
                 .copied()
                 .or(row_height_twips);
+            // 原本の高い行（新旧対照表の、横罫線の無い本体の 1 行など）は、ページに収まらない
+            // ときに行ごと次のページへ送られ、前のページがほとんど空く。高い行はページで分ける。
+            if parent.is_some()
+                && row_height_twips.is_none_or(|height| height < MAX_UNSPLIT_ROW_TWIPS)
+            {
+                table_row = table_row.cant_split();
+            }
             if let Some(row_height_twips) = row_height_twips
                 && row_height_twips > 0.0
             {
