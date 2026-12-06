@@ -637,6 +637,93 @@ fn vertical_comparison_prose_shares_lines_in_a_mixed_page() {
     assert!(!separate.contains("<w:tab />"));
 }
 
+/// 実段組みの一段目で、表の脇に収まる本文と罫線表を同じ送り幅に収める。
+#[test]
+fn vertical_tier_keeps_prose_alongside_paired_tables() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 720;
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 1190.;
+    let sample = parsed.text_elements[0].clone();
+    parsed.text_elements.clear();
+    for (x0, x1, top, text) in [
+        (65., 420., 1050., "FIRST TIER PROSE"),
+        (65., 395., 764., "BEFORE PAIRED TABLES"),
+        (220., 227., 730.3, "甲"),
+        (66., 92., 715., "乙丙丁"),
+        (217., 224., 690., "戊"),
+        (66., 92., 676., "己庚辛"),
+        (210., 217., 648.1, "壬"),
+        (417., 424., 647.9, "癸"),
+        (429.25, 789., 550., "SECOND TIER PROSE"),
+    ] {
+        let mut line = sample.clone();
+        line.text = text.into();
+        line.font_size = 8.;
+        line.baseline_y = Some(top - 8.);
+        line.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: top - 8.,
+            y1: top,
+        };
+        parsed.text_elements.push(line);
+    }
+    let tables = [
+        (97., 209., "FIRST TIER TABLE"),
+        (230., 417., "SECOND TIER TABLE"),
+    ]
+    .map(|(x0, x1, text)| {
+        let mut table = positioned_table(0);
+        let bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: 640.,
+            y1: 730.,
+        };
+        table.bounds = bounds;
+        table.column_widths_twips = vec![((x1 - x0) * 10.) as usize; 2];
+        table.row_heights_twips = vec![900.; 2];
+        table.table.rows[0][0] = text.into();
+        for x in [x0, x1] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    x1: x,
+                    ..bounds
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            });
+        }
+        table
+    });
+    let xml = packaged(parsed.clone(), &tables);
+    let parts = [
+        "BEFORE PAIRED TABLES",
+        "乙丙丁",
+        "己庚辛",
+        "FIRST TIER TABLE",
+        "甲",
+        "戊",
+        "壬",
+        "SECOND TIER TABLE",
+        "癸",
+        "SECOND TIER PROSE",
+    ];
+    let positions = parts.map(|text| xml.find(text).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    assert_eq!(xml.matches("w:type=\"column\"").count(), 1);
+    assert!(parts.iter().all(|text| xml.matches(text).count() == 1));
+
+    parsed.graphics.pop();
+    let separate = packaged(parsed, &tables);
+    assert!(separate.find("甲").unwrap() < separate.find("FIRST TIER TABLE").unwrap());
+}
+
 /// 最終ページの表のために前ページの左右段を一つの縦列へ流さない。
 #[test]
 fn table_on_last_page_preserves_earlier_columns_and_cells() {
