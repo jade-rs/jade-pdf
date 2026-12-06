@@ -3935,6 +3935,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     };
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
+    // 縦書きの段の、最後に組んだ表・画像の下端（その後の段落を組んでも残す）。
+    let mut last_nonparagraph_bottom_y: Option<f32> = None;
     let mut previous_inline_table = None;
     let mut carries_table_bottom = false;
     let mut previous_column_index = 0usize;
@@ -4272,6 +4274,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         image_payloads,
                     ));
                 }
+                if starts_new_column {
+                    last_nonparagraph_bottom_y = None;
+                }
+                if previous_nonparagraph_bottom_y.is_some() {
+                    last_nonparagraph_bottom_y = previous_nonparagraph_bottom_y;
+                }
                 let before = terminal_gap
                     .filter(|(index, _)| *index == block_index)
                     .map(|(_, before)| before)
@@ -4281,7 +4289,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         Some(if vertical.is_none() && !full_width_range {
                             ruby::reuse_source_space_before(before, &line.runs)
                         } else {
-                            before
+                            // 縦書きで、前の行が前の表の下（表の行の範囲の中）に置かれていたときは、
+                            // その行は表の後に送られるので、空きは表の端から測る（官報 0043 の表の
+                            // 下の「とある」の後の括弧）。
+                            last_nonparagraph_bottom_y
+                                .map(|bottom_y| {
+                                    pdf_vertical_blank_gap_between_y(bottom_y, line.top_y)
+                                        .unwrap_or(0)
+                                })
+                                .map_or(before, |from_table| before.min(from_table))
                         })
                     })
                     .or_else(|| {
