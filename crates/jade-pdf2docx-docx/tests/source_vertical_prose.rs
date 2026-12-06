@@ -147,15 +147,15 @@ fn vertical_prose_preserves_an_upright_table_and_caption_in_the_body() {
     }
 }
 
-/// 上下二段に並ぶ縦書きの表を、用紙上の位置と編集可能なセルを保って復元する。
-#[test]
-fn ruled_vertical_grids_keep_physical_rows_and_columns() {
+/// 上下二段の罫線表と、必要に応じて表の右に入る縦書き本文を作る。
+fn ruled_vertical_grids_source(prose: bool) -> Vec<u8> {
     let mut content = String::from("0.5 w 23 200 m 142 200 l S 142 200 m 279 200 l S\n");
     for (tier, ys) in [[226, 276, 335], [52, 112, 174]].into_iter().enumerate() {
+        let third_column = if prose { 245 } else { 265 };
         for y in ys {
-            writeln!(content, "36 {y} m 265 {y} l S").unwrap();
+            writeln!(content, "36 {y} m {third_column} {y} l S").unwrap();
         }
-        for x in [36, 112, 191, 265] {
+        for x in [36, 112, 191, third_column] {
             writeln!(content, "{x} {} m {x} {} l S", ys[0], ys[2]).unwrap();
         }
         for (row, y) in [ys[2] - 8, ys[1] - 8].into_iter().enumerate() {
@@ -168,8 +168,22 @@ fn ruled_vertical_grids_keep_physical_rows_and_columns() {
                 writeln!(content, "BT /J 12 Tf 0 -1 1 0 {x} {y} Tm ({codes}) Tj ET").unwrap();
             }
         }
+        if prose {
+            writeln!(
+                content,
+                "BT /J 8 Tf 0 -1 1 0 264 {} Tm (FGHIJFGHIJ) Tj ET",
+                ys[2] - 8
+            )
+            .unwrap();
+        }
     }
-    for docx in convert_both(&source(&content, None)) {
+    source(&content, None)
+}
+
+/// 上下二段に並ぶ縦書きの表を、用紙上の位置と編集可能なセルを保って復元する。
+#[test]
+fn ruled_vertical_grids_keep_physical_rows_and_columns() {
+    for docx in convert_both(&ruled_vertical_grids_source(false)) {
         let document = xml(&docx, "word/document.xml");
         let frames: Vec<_> = document
             .split("<w:txbxContent>")
@@ -197,6 +211,23 @@ fn ruled_vertical_grids_keep_physical_rows_and_columns() {
         }
         assert_eq!(document.matches("さようなら").count(), 1);
         assert_eq!(document.matches("こんにちは").count(), 11);
+    }
+}
+
+/// 縦書き本文が同じ段にあっても、原本の表を用紙座標の編集可能な格子にする。
+#[test]
+fn ruled_vertical_grids_beside_prose_keep_physical_rows_and_columns() {
+    for docx in convert_both(&ruled_vertical_grids_source(true)) {
+        let document = xml(&docx, "word/document.xml");
+        let framed_tables = document
+            .split("<w:txbxContent>")
+            .skip(1)
+            .filter_map(|tail| tail.split_once("</w:txbxContent>").map(|(frame, _)| frame))
+            .filter(|frame| frame.contains("こんにちは") && frame.matches("<w:tc>").count() == 6)
+            .count();
+        assert_eq!(framed_tables, 2);
+        assert_eq!(document.matches("こんにちは").count(), 11);
+        assert_eq!(document.matches("さようならさようなら").count(), 2);
     }
 }
 

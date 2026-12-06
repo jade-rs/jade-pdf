@@ -3603,7 +3603,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         Vec::new()
     };
     // 実段組の行順に並べた行を基準に、表・画像の挿入位置も求める。
-    let ordered_lines = column_flow::ordered_lines(&page.lines, text_column_layout)
+    let body_lines = if section_refs.framed_vertical_grids {
+        &[][..]
+    } else {
+        page.lines.as_slice()
+    };
+    let ordered_lines = column_flow::ordered_lines(body_lines, text_column_layout)
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();

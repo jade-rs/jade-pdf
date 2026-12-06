@@ -7,7 +7,7 @@ const FIRST_DRAWING_ID: u32 = 1_140_000_000;
 /// 本文で先頭から割り当てる縦中横の ID と分ける。
 const FIRST_TATE_ID: u32 = 1_140_000_000;
 
-/// 縦書きの表だけで構成され、すべての段の表の格子を照合できるページを確保する。
+/// 縦書きの表と本文の元の位置を、すべての段で照合できるページを確保する。
 pub(super) fn plan(
     parsed: &ParsedDocument,
     pages: &[StructuredTextPage],
@@ -21,9 +21,7 @@ pub(super) fn plan(
     let mut next_tate_id = FIRST_TATE_ID;
     pages
         .iter()
-        .filter(|page| {
-            !page.has_charts && page.lines.iter().all(|line| line.text.trim().is_empty())
-        })
+        .filter(|page| !page.has_charts)
         .filter_map(|page| {
             let vertical = vertical_page(parsed, page.page)?;
             let tier_count = vertical_pages::tier_count(vertical);
@@ -34,11 +32,18 @@ pub(super) fn plan(
                 .iter()
                 .filter(|table| table.page == page.page)
                 .collect();
-            if tables.len() != tier_count {
+            let prose: Vec<_> = page
+                .lines
+                .iter()
+                .filter(|line| !line.text.trim().is_empty())
+                .collect();
+            if tables.len() < tier_count || (prose.is_empty() && tables.len() != tier_count) {
                 return None;
             }
             let rules = rules.rules(page.page);
-            let mut tiers = BTreeMap::new();
+            let mut tiers = BTreeSet::new();
+            let mut placed = Vec::with_capacity(tables.len() + prose.len());
+            let mut occupied = Vec::with_capacity(tables.len() + prose.len());
             for table in tables {
                 let grid = source_grid(table, rules)?;
                 let bounds = grid.bounds();
@@ -54,13 +59,45 @@ pub(super) fn plan(
                     next.next()?,
                     &mut next_tate_id,
                 )?;
-                if tiers.insert(tier, drawing).is_some() {
+                if !tiers.insert(tier) && prose.is_empty() {
                     return None;
                 }
+                placed.push((tier, bounds.y1, bounds.x0, drawing));
+                occupied.push(bounds);
             }
-            Some((page.page, tiers.into_values().collect::<String>()))
+            if tiers.len() != tier_count {
+                return None;
+            }
+            for line in prose {
+                let (bounds, drawing) =
+                    prose_drawing(line, vertical, next.next()?, &mut next_tate_id)?;
+                if occupied.iter().any(|other| intersects(bounds, *other)) {
+                    return None;
+                }
+                placed.push((
+                    vertical_pages::tier_of(vertical, bounds.y1),
+                    bounds.y1,
+                    bounds.x0,
+                    drawing,
+                ));
+                occupied.push(bounds);
+            }
+            placed.sort_by(|a, b| {
+                a.0.cmp(&b.0)
+                    .then(b.1.total_cmp(&a.1))
+                    .then(a.2.total_cmp(&b.2))
+            });
+            Some((
+                page.page,
+                placed.into_iter().map(|placement| placement.3).collect(),
+            ))
         })
         .collect()
+}
+
+/// 元の字面・表の内側が重なるときは、どちらかの所属が未確定とみなす。
+fn intersects(a: ParsedBounds, b: ParsedBounds) -> bool {
+    a.x0 < b.x1 && b.x0 < a.x1 && a.y0 < b.y1 && b.y0 < a.y1
 }
 
 /// 結合や子表のない矩形格子を、元の線分と列・行の個数で照合する。
@@ -152,10 +189,76 @@ fn drawing(
     next_tate_id: &mut u32,
 ) -> Option<String> {
     let table = transpose(source, grid)?;
+    drawing_for_table(table, grid.bounds(), page, tier, id, next_tate_id)
+}
+
+/// 字面の始点と行高を用紙座標に戻し、縦書き段落を独立した編集可能な枠にする。
+fn prose_drawing(
+    line: &StructuredTextLine,
+    page: &ParsedPage,
+    id: u32,
+    next_tate_id: &mut u32,
+) -> Option<(ParsedBounds, String)> {
+    let size = structured_line_max_font_size(line);
+    let bounds = ParsedBounds {
+        x0: line.left_x,
+        y0: line.top_y - size,
+        x1: line.right_x,
+        y1: line.top_y,
+    };
+    let tier = vertical_pages::tier_of(page, bounds.y1);
+    if !contains_cjk(&line.text) || vertical_pages::tier_of(page, bounds.y0) != tier {
+        return None;
+    }
+    let width = u32::try_from(pdf_points_to_twips(size)?).ok()?;
+    let height_end = (bounds.x1 + size).min(page.width);
+    let height = u32::try_from(pdf_points_to_twips(height_end - bounds.x0)?).ok()?;
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let line = structured_line_runs(line).line_spacing(
+        LineSpacing::new()
+            .before(0)
+            .after(0)
+            .line(width as i32)
+            .line_rule(docx_rs::LineSpacingType::Exact),
+    );
+    let row = TableRow::new(vec![
+        TableCell::new()
+            .width(width as usize, WidthType::Dxa)
+            .text_direction(TextDirectionType::TbRlV)
+            .add_paragraph(line),
+    ])
+    .row_height(height as f32)
+    .height_rule(HeightRule::Exact);
+    let width = width as usize;
+    let table = Table::without_borders(vec![row])
+        .width(width, WidthType::Dxa)
+        .set_grid(vec![width])
+        .layout(TableLayoutType::Fixed)
+        .margins(TableCellMargins::new().margin(0, 0, 0, 0));
+    let frame = ParsedBounds {
+        x1: height_end,
+        ..bounds
+    };
+    Some((
+        bounds,
+        drawing_for_table(table, frame, page, tier, id, next_tate_id)?,
+    ))
+}
+
+/// 同じ用紙上に表または縦書き段落の内容を固定する。
+fn drawing_for_table(
+    table: Table,
+    bounds: ParsedBounds,
+    page: &ParsedPage,
+    tier: usize,
+    id: u32,
+    next_tate_id: &mut u32,
+) -> Option<String> {
     let mut content = table.build();
     content.extend(page_end::empty_page(None).build());
     let content = vertical_punctuation::compress(std::str::from_utf8(&content).ok()?, next_tate_id);
-    let bounds = grid.bounds();
     let count = vertical_pages::tier_count(page);
     let width = page.height / count as f32;
     let shift = width * (count - 1 - tier) as f32;
