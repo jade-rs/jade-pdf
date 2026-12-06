@@ -1058,6 +1058,30 @@ pub(super) fn table_cell(
     })
 }
 
+/// 画像が収まり、原本runと同じ順序の表示段落を生成できるセルからだけ行を返す。
+pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[StructuredTextLine]> {
+    if cell.lines.len() < 2
+        || cell.source_tabs.is_some()
+        || cell.logical_row_right_anchor.is_some()
+        || bounds.x0 <= cell.left
+        || bounds.x1 >= cell.right
+        || bounds.y0 <= cell.bottom
+        || bounds.y1 >= cell.top
+    {
+        return None;
+    }
+    let output = table_cell(cell, None, TablePlacement::Inline)?;
+    if output.children.len() != cell.lines.len()
+        || output.children.iter().zip(&cell.lines).any(|(paragraph, line)| {
+            !matches!(paragraph, docx_rs::TableCellContent::Paragraph(p) if p.children.len() == line.runs.len())
+                || distributed_indents(line, cell.left, cell.right).is_some()
+        })
+    {
+        return None;
+    }
+    Some(&cell.lines)
+}
+
 /// 確認済み行間を使って、セル内の各表示行を編集可能な段落にする。
 fn positioned_cell(
     cell: &Cell,
