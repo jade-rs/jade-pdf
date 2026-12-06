@@ -15,6 +15,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
         docx,
         column_frames,
         vertical_tiers,
+        physical_table_sections,
         header_media,
         compress_punctuation,
     } = prepared;
@@ -44,6 +45,10 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     if compress_punctuation {
         crate::vertical_punctuation::compress_horizontal_sections(&mut package.document);
     }
+    crate::vertical_comparison_table::apply_section_directions(
+        &mut package.document,
+        &physical_table_sections,
+    );
     preserve_source_script_spacing(&mut package.styles)?;
     Ok(package)
 }
