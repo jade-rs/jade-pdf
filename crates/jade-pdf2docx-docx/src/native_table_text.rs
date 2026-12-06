@@ -5,6 +5,8 @@ use super::*;
 
 #[path = "nested_table_side_by_side.rs"]
 pub(super) mod side_by_side;
+#[path = "nested_table_stacked.rs"]
+pub(super) mod stacked;
 
 #[cfg(test)]
 thread_local! {
