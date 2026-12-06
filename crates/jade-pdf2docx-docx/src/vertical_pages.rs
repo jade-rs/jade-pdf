@@ -620,11 +620,10 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
     // 行の頭の側の用紙の端まで（読み込みで用紙の端で切られて）続く線は、前のページから続く表
     // （新旧対照表）の行の罫線で、段を区切る罫線ではない。段を区切る罫線は、行の頭の側では余白の
     // 内側で終わる（行の終わりの側は用紙の端まで引くことがある。官報 0223）。
-    let is_separator = |bounds: ParsedBounds, span: f32| {
-        bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
-            && bounds.y1 - bounds.y0 >= span * height
-            && bounds.y1 < height - PAGE_EDGE_PT
+    let spans_tier = |bounds: ParsedBounds, span: f32| {
+        bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS && bounds.y1 - bounds.y0 >= span * height
     };
+    let reaches_line_head = |bounds: ParsedBounds| bounds.y1 >= height - PAGE_EDGE_PT;
     // 表の行の罫線（回した座標では段の高さいっぱいの縦の線）は、表の列の罫線が横切る。
     // 段を区切る罫線は、どの罫線にも横切られない。
     let crossed = |bounds: ParsedBounds| {
@@ -644,8 +643,7 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
                     && rule.y1 <= bounds.y1
             })
     };
-    // 区切りの罫線は、見出しの囲みの所などで切れ端に分けて引かれることがある。同じ位置で続く切れ端は
-    // つないで測り、つないだ線は少し短くても区切りにする（官報 0058）。
+    // 区切りが見出しの囲みで分断されても、同じ位置の罫線はつないで測る。
     let pieces = parsed
         .graphics
         .iter()
@@ -657,27 +655,40 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
                 && bounds.y1.is_finite()
         })
         .collect::<Vec<_>>();
-    join_separator_pieces(pieces)
-        .into_iter()
-        .filter(|(bounds, longest)| {
-            let ratio = if bounds.y1 - bounds.y0 > *longest {
-                JOINED_SEPARATOR_SPAN
-            } else {
-                SEPARATOR_SPAN
-            };
-            is_separator(*bounds, ratio) && !crossed(*bounds)
-        })
-        .map(|(bounds, _)| bounds)
-        .chain(
-            parsed
-                .text_elements
-                .iter()
-                .filter(|text| text.page == page)
-                .map(|text| text.bounds)
-                .filter(|bounds| is_separator(*bounds, SEPARATOR_SPAN)),
-        )
-        .map(|bounds| (bounds.x0 + bounds.x1) / 2.0)
-        .collect()
+    let mut result = Vec::new();
+    let (mut first, mut last) = (f32::INFINITY, f32::NEG_INFINITY);
+    for (bounds, longest) in join_separator_pieces(pieces) {
+        let x = (bounds.x0 + bounds.x1) / 2.0;
+        if reaches_line_head(bounds) {
+            // 前のページから続く表は、列罫線が横切っていても最初と最後の行罫線が段の端になる。
+            if spans_tier(bounds, SEPARATOR_SPAN) {
+                first = first.min(x);
+                last = last.max(x);
+            }
+            continue;
+        }
+        let ratio = if bounds.y1 - bounds.y0 > longest {
+            JOINED_SEPARATOR_SPAN
+        } else {
+            SEPARATOR_SPAN
+        };
+        if spans_tier(bounds, ratio) && !crossed(bounds) {
+            result.push(x);
+        }
+    }
+    result.extend(
+        parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.page == page)
+            .map(|text| text.bounds)
+            .filter(|bounds| spans_tier(*bounds, SEPARATOR_SPAN) && !reaches_line_head(*bounds))
+            .map(|bounds| (bounds.x0 + bounds.x1) / 2.0),
+    );
+    if first < last {
+        result.extend([first, last]);
+    }
+    result
 }
 
 /// ほぼ同じ位置の切れ端を上下順につなぎ、結合前の最長の罫線も記録する。
@@ -3062,7 +3073,8 @@ mod tests {
     }
 
     /// 行の頭の側の用紙の端まで続く線は、前のページから続く新旧対照表の行の罫線で、段を区切る
-    /// 罫線にしない（官報 0636。区切りにすると、改正後と改正前の欄が別々の段になる）。
+    /// 罫線にしない（官報 0636。区切りにすると、改正後と改正前の欄が別々の段になる）。表の最初と
+    /// 最後の罫線だけは、その段の両端にする（官報 0009）。
     #[test]
     fn rules_running_to_the_line_head_edge_do_not_separate_tiers() {
         let line = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
@@ -3083,7 +3095,30 @@ mod tests {
             line(609.0, 46.0, 595.0),
             line(780.5, 46.0, 595.0),
         ];
-        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0]);
+        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 437.5, 780.5]);
+    }
+
+    /// 区切りの罫線が題字の囲みで途切れて短くても、前のページから続く表の最初と最後の行の罫線
+    /// （切れ端に分けて引かれ、題字の囲みが横切るもの）で段を分ける（官報 0009）。
+    #[test]
+    fn a_continued_table_bounds_its_tier_when_the_separator_is_short() {
+        let line = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(Vec::new());
+        parsed.graphics = vec![
+            line(425.0, 46.0, 425.0, 439.0),
+            line(437.5, 46.0, 437.5, 374.9),
+            line(437.5, 374.9, 437.5, 595.0),
+            line(780.5, 46.0, 780.5, 374.9),
+            line(780.5, 374.9, 780.5, 595.0),
+            // 両方の段にまたがる題字の囲み
+            line(69.5, 482.6, 780.5, 482.6),
+        ];
+        assert_eq!(separators(&parsed, 0, 595.0), vec![437.5, 780.5]);
     }
 
     /// 前後のページへ続く新旧対照表の、行の罫線だけが並ぶ続きは、両端を閉じる。用紙の端の側は
