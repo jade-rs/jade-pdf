@@ -806,21 +806,19 @@ pub(super) fn single_line_paragraph(cell: &Cell) -> Option<Paragraph> {
     )
 }
 
-/// 三角記号とTimes New Romanの前進幅で枠を越える金額だけを原本の幅へ詰める。
+/// 代替fontの送り幅で枠を越える三角記号付きの金額だけを、原本の幅へ詰める。
 fn fallback_accounting_paragraph(
     line: &StructuredTextLine,
     runs: &[StructuredTextRun],
     right: f32,
 ) -> Option<Paragraph> {
     let (sign, amount) = runs.split_first()?;
-    if !matches!(sign.text.as_str(), "△" | "▲")
-        || amount.is_empty()
-        || sign
-            .style
-            .font_name
-            .as_deref()
-            .map(docx_font_name_from_pdf_font_name)?
-            != "Hiragino Mincho ProN"
+    if sign
+        .style
+        .font_name
+        .as_deref()
+        .map(docx_font_name_from_pdf_font_name)?
+        != "Hiragino Mincho ProN"
     {
         return None;
     }
@@ -835,12 +833,20 @@ fn fallback_accounting_paragraph(
     }) {
         return None;
     }
-    let mut nominal = 1.0;
-    let mut digits = 0;
-    for run in amount {
-        nominal += times_compatible_accounting_advance(run)?;
-        digits += run.text.bytes().filter(u8::is_ascii_digit).count();
-    }
+    let (nominal, digits) = if amount.is_empty() {
+        hiragino_mincho_signed_amount_advance(line, sign)?
+    } else {
+        if !matches!(sign.text.as_str(), "△" | "▲") {
+            return None;
+        }
+        let mut width = 1.0;
+        let mut digits = 0;
+        for run in amount {
+            width += times_compatible_accounting_advance(run)?;
+            digits += run.text.bytes().filter(u8::is_ascii_digit).count();
+        }
+        (width, digits)
+    };
     let nominal = nominal * (pdf_font_size_to_half_points(size)? as f32 / 2.);
     let available = right - line.left_x;
     let measured = line.right_x - line.left_x;
@@ -853,6 +859,34 @@ fn fallback_accounting_paragraph(
             paragraph.add_run(cell_run(run).stretch(percent as i32))
         })
     })
+}
+
+/// 原本で送り幅を確認できる単一runの負額を、ヒラギノ明朝W3の送り幅で見積もる。
+fn hiragino_mincho_signed_amount_advance(
+    line: &StructuredTextLine,
+    run: &StructuredTextRun,
+) -> Option<(f32, usize)> {
+    let amount = run.text.strip_prefix('△')?;
+    if line.runs.len() != 1
+        || line.text != run.text
+        || run
+            .style
+            .source_bounds
+            .is_some_and(|bounds| bounds.x0 != line.left_x || bounds.x1 != line.right_x)
+        || run.style.font_weight.is_some_and(|weight| weight > 500)
+        || !amount
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || byte == b',')
+    {
+        return None;
+    }
+    let digits = amount.bytes().filter(u8::is_ascii_digit).count();
+    let separators = amount.len() - digits;
+    // ヒラギノ明朝W3のem当たりの送り幅。△は1em、数字は0.588em、コンマは0.314em。
+    Some((
+        1.0 + digits as f32 * 0.588 + separators as f32 * 0.314,
+        digits,
+    ))
 }
 
 /// 右寄せにする金額の字数の下限。
@@ -1417,6 +1451,41 @@ mod fallback_width_tests {
         let xml = String::from_utf8(paragraph.build()).unwrap();
         assert_eq!(xml.matches(r#"<w:w w:val="95""#).count(), line.runs.len());
         assert!(fallback_accounting_paragraph(&line, &line.runs, 380.0).is_none());
+    }
+
+    /// 符号と数字を一つの明朝runにした金額も、枠内で原本の一行を保つ。
+    #[test]
+    fn a_single_mincho_amount_uses_the_measured_width_in_a_narrow_cell() {
+        let text = "△74,391,105,436";
+        let bounds = ParsedBounds {
+            x0: 347.0,
+            x1: 409.0,
+            y0: 430.0,
+            y1: 438.0,
+        };
+        let line = StructuredTextLine {
+            top_y: bounds.y1,
+            left_x: bounds.x0,
+            right_x: bounds.x1,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_name: Some("DFHSMinchoRPro6N-W3".into()),
+                    font_size: 8.0,
+                    ..StructuredTextStyle::default()
+                },
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.into(),
+        };
+        let paragraph = fallback_accounting_paragraph(&line, &line.runs, 413.0).unwrap();
+        let xml = String::from_utf8(paragraph.build()).unwrap();
+        assert!(xml.contains(r#"<w:w w:val="92""#), "{xml}");
+        assert!(xml.contains(text), "{xml}");
+        assert!(fallback_accounting_paragraph(&line, &line.runs, 420.0).is_none());
     }
 }
 
