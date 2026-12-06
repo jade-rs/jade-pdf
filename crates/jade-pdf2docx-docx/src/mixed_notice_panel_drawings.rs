@@ -3,6 +3,7 @@ use super::*;
 use crate::{
     image_anchor, is_page_sized_image, page_end, split_text_at_vertical_rules, vertical_labels,
 };
+use std::borrow::Cow;
 
 /// すべての罫線枠を組めたページだけ、本文を原本位置の図形に置き換える。
 pub(super) fn extract(
@@ -63,7 +64,7 @@ struct Panel<'a> {
     /// 横書きの表と見出しを割り当てた範囲。
     slots: Vec<ParsedBounds>,
     /// 縦書き公告の範囲と、その文字片。
-    notice: Option<&'a (ParsedBounds, Vec<usize>)>,
+    notice: Option<Cow<'a, (ParsedBounds, Vec<usize>)>>,
 }
 
 /// ページの組版に使う枠と、必要なら縦に分かれた囲みの情報。
@@ -218,12 +219,10 @@ fn plan<'a>(
             .filter(|&bounds| contains(frame, bounds, 0.))
             .collect::<Vec<_>>();
         tables.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-        let mut panel_notices = notices.iter().filter(|(b, _)| contains(frame, *b, 0.));
-        let notice = panel_notices.next();
-        if panel_notices.next().is_some() {
-            return None;
-        }
-        let right = notice.map_or(frame.x1, |(bounds, _)| bounds.x0 - 2.);
+        let notice = notice_in_frame(notices, frame)?;
+        let right = notice
+            .as_deref()
+            .map_or(frame.x1, |(bounds, _)| bounds.x0 - 2.);
         let slots = horizontal_slots(frame, right, &tables)?;
         if tables.is_empty() {
             // 左端の枠が背景画像の中にある構成。文字があるときは通常の組版に任せる。
@@ -238,7 +237,11 @@ fn plan<'a>(
                 return false;
             }
             let owners = slots.iter().filter(|slot| owns(**slot, bounds)).count()
-                + usize::from(notice.is_some_and(|(_, indices)| indices.contains(&i)));
+                + usize::from(
+                    notice
+                        .as_deref()
+                        .is_some_and(|(_, indices)| indices.contains(&i)),
+                );
             owners != 1
         }) {
             return None;
@@ -254,14 +257,14 @@ fn plan<'a>(
             return None;
         }
     } else {
-        // 横書き表が横に並ぶ囲みを繰り返す紙面だけ、画像の欄がなくてもまとめて配置する。
+        // 横書き表が並ぶ囲み、または別々の囲みが同じ高さで並ぶ行の繰り返しを確認する。
         let repeated_mixed_frames = panels
             .iter()
             .filter(|panel| panel.notice.is_some() && panel.slots.len() > 1)
             .take(2)
             .count()
             == 2;
-        if stacked.is_none() && !repeated_mixed_frames
+        if stacked.is_none() && !repeated_mixed_frames && !repeated_neighbor_frames(&panels)
             || source
                 .image_elements
                 .iter()
@@ -275,6 +278,57 @@ fn plan<'a>(
         raster_rail,
         stacked,
     })
+}
+
+/// 同じ文字片を含む二つの縦書き候補を一つの公告に戻す。
+fn notice_in_frame(
+    notices: &[(ParsedBounds, Vec<usize>)],
+    frame: ParsedBounds,
+) -> Option<Option<Cow<'_, (ParsedBounds, Vec<usize>)>>> {
+    let mut candidates = notices
+        .iter()
+        .filter(|(bounds, _)| contains(frame, *bounds, 0.));
+    let Some(first) = candidates.next() else {
+        return Some(None);
+    };
+    let Some(second) = candidates.next() else {
+        return Some(Some(Cow::Borrowed(first)));
+    };
+    let ((a, one), (b, two)) = (first, second);
+    if candidates.next().is_some() || !one.iter().any(|member| two.contains(member)) {
+        return None;
+    }
+    let bounds = ParsedBounds {
+        x0: a.x0.min(b.x0),
+        y0: a.y0.min(b.y0),
+        x1: a.x1.max(b.x1),
+        y1: a.y1.max(b.y1),
+    };
+    let mut members = one.clone();
+    members.extend(two);
+    members.sort_unstable();
+    members.dedup();
+    Some(Some(Cow::Owned((bounds, members))))
+}
+
+/// 同じ上下端の横書き専用枠と混在枠が複数行の中で横に並ぶか調べる。
+fn repeated_neighbor_frames(panels: &[Panel<'_>]) -> bool {
+    panels
+        .iter()
+        .filter(|panel| {
+            panel.notice.is_some()
+                && panel.slots.len() == 1
+                && panels.iter().any(|neighbor| {
+                    neighbor.notice.is_none()
+                        && neighbor.slots.len() == 1
+                        && neighbor.frame.x1 < panel.frame.x0
+                        && (neighbor.frame.y0 - panel.frame.y0).abs() <= EDGE_TOLERANCE
+                        && (neighbor.frame.y1 - panel.frame.y1).abs() <= EDGE_TOLERANCE
+                })
+        })
+        .take(2)
+        .count()
+        == 2
 }
 
 /// すべての範囲が重ならないと確認できたら、原本の位置に内容を作る。
@@ -307,7 +361,7 @@ fn compose(
         notice,
     } in panels
     {
-        if let Some((bounds, members)) = notice {
+        if let Some((bounds, members)) = notice.as_deref() {
             xml.push_str(&vertical_drawing(
                 source, spacing, page, size.1, *bounds, members, id,
             )?);
@@ -506,6 +560,36 @@ fn outline(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 同じ文字片を共有する候補だけを統合し、重複した文字番号を除く。
+    #[test]
+    fn overlapping_notice_candidates_keep_each_character_once() {
+        let frame = ParsedBounds {
+            x0: 50.,
+            y0: 60.,
+            x1: 470.,
+            y1: 200.,
+        };
+        let main = ParsedBounds {
+            x0: 320.,
+            y0: 70.,
+            x1: 460.,
+            y1: 190.,
+        };
+        let signature = ParsedBounds {
+            x0: 300.,
+            y0: 70.,
+            x1: 330.,
+            y1: 120.,
+        };
+        let notices = [(main, vec![0, 1, 2]), (signature, vec![2, 3])];
+        let merged = notice_in_frame(&notices, frame).unwrap().unwrap();
+        assert_eq!(merged.0.x0, signature.x0);
+        assert_eq!(merged.0.x1, main.x1);
+        assert_eq!(merged.1, [0, 1, 2, 3]);
+        let independent = [(main, vec![0, 1, 2]), (signature, vec![3, 4])];
+        assert!(notice_in_frame(&independent, frame).is_none());
+    }
 
     /// 原本の線の端と太さを保持し、短い線や破線だけでは枠を分けない。
     #[test]
