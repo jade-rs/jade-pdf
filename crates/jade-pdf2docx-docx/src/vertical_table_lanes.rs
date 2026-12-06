@@ -4,6 +4,9 @@ use super::*;
 #[path = "vertical_ruled_columns.rs"]
 mod ruled_columns;
 
+#[path = "vertical_comparison_columns.rs"]
+mod comparison_columns;
+
 /// 原本の同じ送り範囲に入る末尾の表・本文を一行にまとめた結果。
 pub(super) struct Plan {
     /// この表にまとめる最初のブロックの位置。以降の末尾までをすべて含む。
@@ -55,6 +58,7 @@ pub(super) fn plan(
             })
         })
         .or_else(|| ruled_columns::plan(blocks, page, page_rules, origin))
+        .or_else(|| comparison_columns::plan(blocks, page, page_rules, origin))
 }
 
 /// 直前の全幅表とそろう範囲で、上・中・下の領域を原本位置へ並べる。

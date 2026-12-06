@@ -445,6 +445,118 @@ fn vertical_tail_with_a_source_divider_keeps_both_lanes() {
     );
 }
 
+/// 二段で対応する比較表と、その前後の本文を原本と同じ並びで組む。
+#[test]
+fn aligned_vertical_comparison_keeps_the_prose_around_each_table() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 360;
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 595.;
+    let sample = parsed.text_elements[0].clone();
+    parsed.text_elements.clear();
+    for (x0, x1, labels) in [
+        (
+            81.,
+            260.,
+            ["UPPER LEAD", "UPPER SECOND", "UPPER FOLLOW", "UPPER LAST"],
+        ),
+        (
+            436.,
+            750.,
+            ["LOWER LEAD", "LOWER SECOND", "LOWER FOLLOW", "LOWER LAST"],
+        ),
+    ] {
+        for (top, text) in [542., 528., 224., 210.].into_iter().zip(labels) {
+            let mut line = sample.clone();
+            line.text = text.into();
+            line.font_size = 8.;
+            line.baseline_y = Some(top - 8.);
+            line.bounds = ParsedBounds {
+                x0,
+                x1,
+                y0: top - 8.,
+                y1: top,
+            };
+            parsed.text_elements.push(line);
+        }
+    }
+    let tables = [
+        (83., 411., "UPPER COMPARISON"),
+        (439., 767., "LOWER COMPARISON"),
+    ]
+    .map(|(x0, x1, name)| {
+        let mut table = positioned_table(0);
+        table.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: 234.,
+            y1: 514.,
+        };
+        table.column_widths_twips = vec![3280; 2];
+        table.row_heights_twips = vec![2800.; 2];
+        table.table.rows[0][0] = name.into();
+        table
+    });
+    for table in &tables {
+        let bounds = table.bounds;
+        for x in [bounds.x0, bounds.x1] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    x1: x,
+                    ..bounds
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            });
+        }
+    }
+    let xml = packaged(parsed.clone(), &tables);
+    let body = xml.split_once("<w:body>").unwrap().1;
+    assert!(body.starts_with("<w:tbl>"));
+    let labels = [
+        "UPPER LEAD",
+        "UPPER COMPARISON",
+        "UPPER LAST",
+        "LOWER LEAD",
+        "LOWER COMPARISON",
+        "LOWER LAST",
+    ];
+    let positions = labels.map(|text| xml.find(text).unwrap());
+    assert!(positions.windows(2).all(|pair| pair[0] < pair[1]));
+    for label in labels {
+        assert_eq!(xml.matches(label).count(), 1);
+    }
+
+    // 片側をまたぐ行があれば、既存の本文と表の流れを保つ。
+    parsed.text_elements[0].bounds.x1 = 450.;
+    let separate = packaged(parsed.clone(), &tables);
+    assert!(
+        separate
+            .split_once("<w:body>")
+            .unwrap()
+            .1
+            .starts_with("<w:p")
+    );
+
+    // 対応する行が片方の送り位置から外れていれば、二段に推定しない。
+    parsed.text_elements[0].bounds.x1 = 260.;
+    parsed.text_elements[4].bounds.y0 -= 3.;
+    parsed.text_elements[4].bounds.y1 -= 3.;
+    parsed.text_elements[4].baseline_y = parsed.text_elements[4].baseline_y.map(|y| y - 3.);
+    let unaligned = packaged(parsed, &tables);
+    assert!(
+        unaligned
+            .split_once("<w:body>")
+            .unwrap()
+            .1
+            .starts_with("<w:p")
+    );
+}
+
 /// 最終ページの表のために前ページの左右段を一つの縦列へ流さない。
 #[test]
 fn table_on_last_page_preserves_earlier_columns_and_cells() {
