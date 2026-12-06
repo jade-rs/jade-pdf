@@ -133,7 +133,7 @@ fn rotated_background(image: &mut ParsedImageElement, page: &ParsedPage) -> Opti
 }
 
 /// 最初の描画の原寸と一致し、回転後のページを覆い尽くす背景かを確認する。
-fn matches_rotated_background(image: &ParsedImageElement, page: &ParsedPage) -> bool {
+pub(super) fn matches_rotated_background(image: &ParsedImageElement, page: &ParsedPage) -> bool {
     let (width, height) = parsed_page_display_size_points(page);
     let bounds = image.bounds;
     image.first_page_paint
