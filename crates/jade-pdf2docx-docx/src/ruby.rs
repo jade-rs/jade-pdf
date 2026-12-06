@@ -327,7 +327,7 @@ fn plain(text: &str) -> String {
 }
 
 /// 1 つの run の本文を、注記ごとの（親文字, ルビ）と通常の本文の並びに分ける。
-fn split_annotations(text: &str) -> Option<Vec<(String, Option<String>)>> {
+pub(super) fn split_annotations(text: &str) -> Option<Vec<(String, Option<String>)>> {
     let mut parts = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find(ANCHOR) {

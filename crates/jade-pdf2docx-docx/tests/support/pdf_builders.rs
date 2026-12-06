@@ -18,6 +18,18 @@ pub fn pdf_with_page_resources(
     height: u32,
     extra_resources: &str,
 ) -> String {
+    pdf_with_page_objects(contents, font, width, height, extra_resources, &[])
+}
+
+/// ページResourceから参照できる間接objectを追加してPDFを作る。
+pub fn pdf_with_page_objects(
+    contents: &str,
+    font: bool,
+    width: u32,
+    height: u32,
+    extra_resources: &str,
+    extra_objects: &[&str],
+) -> String {
     let font_resource = if font { "/Font << /F1 5 0 R >>" } else { "" };
     let resources = match (font, extra_resources.is_empty()) {
         (false, true) => String::new(),
@@ -39,6 +51,7 @@ pub fn pdf_with_page_resources(
     if font {
         objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_owned());
     }
+    objects.extend(extra_objects.iter().map(|object| (*object).to_owned()));
     let mut source = "%PDF-1.4\n".to_owned();
     let mut offsets = Vec::new();
     for (index, object) in objects.iter().enumerate() {

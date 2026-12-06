@@ -28,8 +28,11 @@ const JOIN_GAP_EM: f32 = 0.75;
 /// 段と段の間とみなす、字の無い帯の幅の下限（pt）。
 const MIN_TIER_GAP: f32 = 4.0;
 /// 段を区切る罫線（ページの幅いっぱいの横の線、回した座標では縦の線）とみなす長さの割合と太さ。
-const SEPARATOR_SPAN: f32 = 0.8;
-const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
+pub(super) const SEPARATOR_SPAN: f32 = 0.8;
+/// 段の境界として扱う罫線の最大の太さ（pt）。
+pub(super) const MAX_SEPARATOR_THICKNESS: f32 = 6.0;
+/// 接する罫線の端点で座標の丸め誤差を許す幅（pt）。
+pub(super) const RULE_JOIN_TOLERANCE: f32 = 0.01;
 /// 段を区切る罫線を横切るとみなす、罫線の両側へ出る長さ（pt）。
 const CROSSING_PT: f32 = 2.0;
 #[cfg(test)]
@@ -59,7 +62,7 @@ pub(crate) fn is_vertical(page: &ParsedPage) -> bool {
 }
 
 /// 縦書きのページの段の数（縦書きでなければ 1）。
-fn tier_count(page: &ParsedPage) -> usize {
+pub(super) fn tier_count(page: &ParsedPage) -> usize {
     if is_vertical(page) {
         usize::try_from((page.rotation - MARK) / 360)
             .unwrap_or(1)
@@ -530,7 +533,12 @@ fn rotate_bounds(bounds: ParsedBounds, display_height: f32) -> ParsedBounds {
 /// 文字・罫線・塗り・画像が覆う横の範囲を合わせ、[`MIN_TIER_GAP`] 以上空いた所で分ける。
 /// 文字の無い範囲（罫線だけなど）は段にしない。ページの幅の大半にわたる罫線・塗り（囲み）と、
 /// 段の間の罫線のような細い線は段をつなげてしまうので数えない。
-fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -> Vec<(f32, f32)> {
+fn detect_tiers(
+    parsed: &ParsedDocument,
+    page: usize,
+    width: f32,
+    height: f32,
+) -> (Vec<(f32, f32)>, bool) {
     let mut spans = Vec::new();
     for text in parsed
         .text_elements
@@ -567,7 +575,7 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
         }
     }
     spans.retain(|(x0, x1, _)| x0.is_finite() && x1.is_finite());
-    let mut separators = separators(parsed, page, height);
+    let (mut separators, connected) = separators(parsed, page, height);
     if !separators.is_empty() {
         // 段を区切る罫線があるページでは、罫線で区切られた帯ごとに 1 つの段にする
         // （目次の段の下端のページ番号も同じ段。余白の印が罫線をまたいでも段はつながない）。
@@ -590,7 +598,7 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
                 (None, false) => None,
             };
         }
-        return cells.into_iter().flatten().collect();
+        return (cells.into_iter().flatten().collect(), connected);
     }
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut merged: Vec<(f32, f32, bool)> = Vec::new();
@@ -603,16 +611,19 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
             _ => merged.push((x0, x1, has_text)),
         }
     }
-    merged
-        .into_iter()
-        .filter(|(_, _, has_text)| *has_text)
-        .map(|(x0, x1, _)| (x0, x1))
-        .collect()
+    (
+        merged
+            .into_iter()
+            .filter(|(_, _, has_text)| *has_text)
+            .map(|(x0, x1, _)| (x0, x1))
+            .collect(),
+        false,
+    )
 }
 
 /// 段を区切る罫線（ページの幅いっぱいの細い横線。罫線用フォントの字で引いた線も含む）の、
 /// 回した座標での位置。
-fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
+fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> (Vec<f32>, bool) {
     let is_separator = |bounds: ParsedBounds| {
         bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
             && bounds.y1 - bounds.y0 >= SEPARATOR_SPAN * height
@@ -636,22 +647,65 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
                     && rule.y1 <= bounds.y1
             })
     };
-    parsed
+    let mut positions = parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| graphic.bounds)
         .filter(|bounds| is_separator(*bounds) && !crossed(*bounds))
-        .chain(
-            parsed
-                .text_elements
-                .iter()
-                .filter(|text| text.page == page)
-                .map(|text| text.bounds)
-                .filter(|bounds| is_separator(*bounds)),
-        )
         .map(|bounds| (bounds.x0 + bounds.x1) / 2.0)
-        .collect()
+        .collect::<Vec<_>>();
+    let original_count = positions.len();
+    for rule in connected_rule_fragments(parsed, page, SEPARATOR_SPAN * height) {
+        if !positions.contains(&rule.x0) && !crossed(rule) {
+            positions.push(rule.x0);
+        }
+    }
+    let connected = positions.len() > original_count;
+    positions.extend(
+        parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.page == page)
+            .map(|text| text.bounds)
+            .filter(|bounds| is_separator(*bounds))
+            .map(|bounds| (bounds.x0 + bounds.x1) / 2.0),
+    );
+    (positions, connected)
+}
+
+/// 同じ座標で接する実線の断片から、ページの幅をほぼ横切る連続区間を取り出す。
+fn connected_rule_fragments(
+    parsed: &ParsedDocument,
+    page: usize,
+    min_span: f32,
+) -> Vec<ParsedBounds> {
+    let mut fragments = parsed
+        .graphics
+        .iter()
+        .filter(|rule| rule.page == page && !rule.dashed)
+        .map(|rule| normalized_bounds(rule.bounds))
+        .filter(|bounds| {
+            bounds.x0.is_finite()
+                && bounds.x0 == bounds.x1
+                && (0.0..min_span).contains(&(bounds.y1 - bounds.y0))
+                && bounds.y0 < bounds.y1
+        })
+        .collect::<Vec<_>>();
+    fragments.sort_unstable_by(|a, b| a.x0.total_cmp(&b.x0).then(a.y0.total_cmp(&b.y0)));
+    let mut connected: Vec<ParsedBounds> = Vec::new();
+    for fragment in fragments {
+        if let Some(last) = connected.last_mut()
+            && last.x0 == fragment.x0
+            && fragment.y0 <= last.y1 + RULE_JOIN_TOLERANCE
+        {
+            last.y1 = last.y1.max(fragment.y1);
+        } else {
+            connected.push(fragment);
+        }
+    }
+    connected.retain(|bounds| bounds.y1 - bounds.y0 >= min_span);
+    connected
 }
 
 /// 括弧・約物だけの文字片か。
@@ -1489,6 +1543,8 @@ pub(super) fn rotate(
     spacing: Option<&SourceCharacterSpacing>,
 ) -> Restored {
     let mut mixed = BTreeMap::new();
+    let mut connected_dividers = BTreeSet::new();
+    let mut analysis_edges = BTreeMap::new();
     let pages = parsed
         .pages
         .iter()
@@ -1547,7 +1603,10 @@ pub(super) fn rotate(
         }
         // 段は字形の外接矩形で分け（字の枠に戻すと段の間の空きを埋めてしまう）、
         // 行の文字片はその段の中だけでつなぐ。
-        let tiers = detect_tiers(parsed, page, display_height, display_width);
+        let (tiers, connected) = detect_tiers(parsed, page, display_height, display_width);
+        if connected && tiers.len() > 1 {
+            connected_dividers.insert(page);
+        }
         let pitches = Pitches::measure(parsed, page);
         align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
@@ -1587,7 +1646,17 @@ pub(super) fn rotate(
         {
             shift(&mut image.bounds);
         }
+        let existing_rules = parsed.graphics.len();
         close_cut_tables(parsed, page, display_width, count);
+        if spacing.is_some() && parsed.graphics.len() > existing_rules {
+            analysis_edges.insert(
+                page,
+                parsed.graphics[existing_rules..]
+                    .iter()
+                    .map(|rule| rule.bounds)
+                    .collect(),
+            );
+        }
         if let Some(parsed_page) = parsed
             .pages
             .iter_mut()
@@ -1598,7 +1667,12 @@ pub(super) fn rotate(
             parsed_page.rotation = MARK + 360 * i32::try_from(count).unwrap_or(1);
         }
     }
-    Restored { drawings, mixed }
+    Restored {
+        drawings,
+        mixed,
+        connected_dividers,
+        analysis_edges,
+    }
 }
 
 /// 回転前の向きを保つ図形と、縦書きの本文を分ける原本罫線。
@@ -1608,6 +1682,10 @@ pub(super) struct Restored {
     pub(super) drawings: source_chart_package::Drawings,
     /// 罫線の回転後の位置（混在した本文と横書き表を復元したページだけ）。
     pub(super) mixed: BTreeMap<usize, ParsedBounds>,
+    /// 接する分割罫線で段を認識したページ。
+    pub(super) connected_dividers: BTreeSet<usize>,
+    /// 表の検出のためだけに段の切り口へ追加した罫線。
+    pub(super) analysis_edges: BTreeMap<usize, Vec<ParsedBounds>>,
 }
 
 impl Restored {
@@ -2661,7 +2739,7 @@ mod tests {
             piece("本文の行", 206.0, 400.0, 100.0, 108.0),
         ]);
         assert_eq!(
-            detect_tiers(&parsed, 0, 842.0, 500.0),
+            detect_tiers(&parsed, 0, 842.0, 500.0).0,
             vec![(0.0, 180.0), (190.0, 198.0), (206.0, 400.0)]
         );
         parsed.graphics.push(ParsedGraphicElement {
@@ -2676,8 +2754,62 @@ mod tests {
             dashed: true,
         });
         assert_eq!(
-            detect_tiers(&parsed, 0, 842.0, 500.0),
+            detect_tiers(&parsed, 0, 842.0, 500.0).0,
             vec![(0.0, 198.0), (206.0, 400.0)]
+        );
+    }
+
+    /// ページ全幅に接する分割罫線で、本文が少ない下段も独立させる。
+    #[test]
+    fn touching_rule_fragments_separate_sparse_tiers() {
+        let mut parsed = document(vec![
+            piece("上段の本文", 81.0, 427.0, 525.0, 534.0),
+            piece("（新設）", 437.0, 469.0, 525.0, 534.0),
+        ]);
+        let rule = |x, y0, y1| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        parsed.graphics = vec![
+            rule(425.0, 373.821, 549.0),
+            rule(57.0, 37.5, 557.5),
+            rule(425.0, 186.571, 373.821),
+            rule(425.0, 46.0, 186.571),
+            rule(793.0, 37.5, 557.5),
+        ];
+        assert_eq!(
+            detect_tiers(&parsed, 0, 842.0, 595.0),
+            (vec![(81.0, 425.0), (437.0, 469.0)], true)
+        );
+
+        // 線と線の間に空きがあれば、離れた部分をページ段の区切りにしない。
+        parsed.graphics[2].bounds.y0 += 2.0;
+        assert_eq!(
+            detect_tiers(&parsed, 0, 842.0, 595.0),
+            (vec![(81.0, 469.0)], false)
+        );
+
+        // つながっていても、交差する線があれば表の罫線とみなす。
+        parsed.graphics[2].bounds.y0 = 186.571;
+        parsed.graphics.push(ParsedGraphicElement {
+            bounds: ParsedBounds {
+                x0: 410.0,
+                y0: 300.0,
+                x1: 442.0,
+                y1: 300.0,
+            },
+            ..rule(0.0, 0.0, 0.0)
+        });
+        assert_eq!(
+            detect_tiers(&parsed, 0, 842.0, 595.0),
+            (vec![(81.0, 469.0)], false)
         );
     }
 
@@ -2749,7 +2881,7 @@ mod tests {
             line(69.5, 0.0, 69.5, 549.0),
             line(69.5, 100.0, 412.5, 100.0),
         ];
-        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 69.5]);
+        assert_eq!(separators(&parsed, 0, 595.0), (vec![425.0, 69.5], false));
     }
 
     /// 短い罫線が多くても、ほぼ全幅を横切る図形についてだけ交差を調べる。
@@ -2771,7 +2903,7 @@ mod tests {
             .graphics
             .extend((0..1200).map(|_| line(500.0, 1.0, 500.0, 2.0)));
         SEPARATOR_CROSSING_CHECKS.with(|count| count.set(0));
-        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 30.0]);
+        assert_eq!(separators(&parsed, 0, 595.0), (vec![425.0, 30.0], false));
         assert_eq!(SEPARATOR_CROSSING_CHECKS.with(|count| count.get()), 2);
     }
 

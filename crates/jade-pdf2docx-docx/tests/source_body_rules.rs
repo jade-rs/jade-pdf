@@ -121,3 +121,71 @@ fn non_separator_paints_keep_their_existing_representation() {
         assert!(!document(&source(paint)).contains("<wp:anchor "), "{paint}");
     }
 }
+
+/// モノクロ下地と、透過を変えない線の調整設定を持つ紙面を生成する。
+fn page_with_background(paint: &str, state: &str) -> String {
+    let resources =
+        format!("/XObject << /Im 6 0 R >> /ExtGState << /S << /Type /ExtGState {state} >> >>");
+    fixture::pdf_with_page_objects(
+        paint,
+        true,
+        440,
+        440,
+        &resources,
+        &[
+            "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nx\nendstream",
+        ],
+    )
+}
+
+/// 原本で最初に描く画像と線の調整設定を越えて、その後の横罫の色と線幅を得る。
+#[test]
+fn source_rule_after_page_background_and_stroke_adjustment_is_available() {
+    let pdf = page_with_background(
+        "q 440 0 0 440 0 0 cm /Im Do Q q /S gs .2 .4 .6 RG .6 w 40 365 m 410 365 l S Q",
+        "/SA false /SM .02",
+    );
+    let (_, spacing) = jade_pdf2docx_parser::parse_pdf_bytes_for_word_with_spacing(
+        "body-rule.pdf",
+        pdf.as_bytes(),
+        &Default::default(),
+    )
+    .unwrap();
+    let [rule] = spacing.body_rules() else {
+        panic!("expected a visible source rule");
+    };
+    assert_eq!(rule.bounds.x0, 40.);
+    assert_eq!(rule.bounds.x1, 410.);
+    assert_eq!(rule.bounds.y0, 365.);
+    let stroke = rule.stroke.unwrap();
+    assert_eq!(stroke.color, [51, 102, 153]);
+    assert_eq!(stroke.width, 0.6);
+}
+
+/// 後から線を覆う画像やstrokeの透過があるページは、可視の単色罫線として採用しない。
+#[test]
+fn source_rule_rejects_late_images_and_nonopaque_strokes() {
+    for (paint, state) in [
+        (
+            "q /S gs 40 365 m 410 365 l S Q q 440 0 0 440 0 0 cm /Im Do Q",
+            "/SA false /SM .02",
+        ),
+        (
+            "q 440 0 0 440 0 0 cm /Im Do Q q /S gs 40 365 m 410 365 l S Q",
+            "/CA .4",
+        ),
+        (
+            "q 440 0 0 440 20 0 cm /Im Do Q q /S gs 40 365 m 410 365 l S Q",
+            "/SA false /SM .02",
+        ),
+    ] {
+        let pdf = page_with_background(paint, state);
+        let (_, spacing) = jade_pdf2docx_parser::parse_pdf_bytes_for_word_with_spacing(
+            "body-rule.pdf",
+            pdf.as_bytes(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(spacing.body_rules().is_empty(), "{paint}");
+    }
+}

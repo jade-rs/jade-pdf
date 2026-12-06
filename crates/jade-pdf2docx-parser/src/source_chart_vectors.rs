@@ -7,6 +7,8 @@ use crate::{
     ParsedBounds, ParsedGraphicElement, SourceChartGrid, content_clip,
     decode::DecodeBudget,
     form_clip::Clip,
+    metadata,
+    metadata_names::same_resource_name,
     metadata_workspace::try_push,
     resource_resolver::ResourceResolver,
     source_chart_grid_plan,
@@ -407,6 +409,81 @@ fn append(
     )
 }
 
+/// ページに所属する描画Resourceと、下地を照合する用紙寸法。
+struct PaintResources<'a, 'objects, 'bytes> {
+    /// 間接Resourceの参照をたどるページ内キャッシュ。
+    resolver: &'a mut ResourceResolver<'objects, 'bytes>,
+    /// 継承も解決したページのResources辞書。
+    page: Option<&'bytes [u8]>,
+    /// 回転のない原本の幅と高さ。
+    size: [f32; 2],
+}
+
+impl PaintResources<'_, '_, '_> {
+    /// 用紙の原点から全面を描くImageを確認する。Formは他の描画を含むので扱わない。
+    fn is_page_image(&mut self, name: &[u8], matrix: [f32; 6]) -> bool {
+        let [width, height] = self.size;
+        if matrix != [width, 0., 0., height, 0., 0.] {
+            return false;
+        }
+        let image = self.page.and_then(|page| {
+            let table = unique_named_value(page, b"XObject")?;
+            let (table, _) = self.resolver.resolve(table)?;
+            let image = unique_named_value(table, name)?;
+            let (object, number) = self.resolver.resolve(image)?;
+            number?;
+            let dict = metadata::dictionary_iter(object).next()?;
+            unique_named_value(dict, b"Subtype")
+        });
+        image.is_some_and(|value| metadata::is_name(value, b"Image"))
+    }
+
+    /// 不透明な既定の線・塗りを保つと判明した設定だけを通す。
+    fn has_neutral_graphics_state(&mut self, budget: &DecodeBudget, name: &[u8]) -> bool {
+        let Some(state) =
+            super::image_draws::resources::state_dictionary(budget, self.resolver, self.page, name)
+        else {
+            return false;
+        };
+        let Some(entries) = metadata::entries(state) else {
+            return false;
+        };
+        let mut seen = 0;
+        for (key, value) in entries {
+            let Some((value, _)) = self.resolver.resolve(value) else {
+                return false;
+            };
+            use super::image_draws::resources::{alpha, keyword};
+            let bit = if same_resource_name(key, b"Type") && metadata::is_name(value, b"ExtGState")
+            {
+                1
+            } else if same_resource_name(key, b"SA") && keyword(value) == Some(b"false") {
+                2
+            } else if same_resource_name(key, b"SM") && keyword(value).and_then(alpha).is_some() {
+                4
+            } else {
+                return false;
+            };
+            if seen & bit != 0 {
+                return false;
+            }
+            seen |= bit;
+        }
+        true
+    }
+}
+
+/// 重複や不完全なResource表で、候補を先頭の記述へ丸めない。
+fn unique_named_value<'a>(dictionary: &'a [u8], key: &[u8]) -> Option<&'a [u8]> {
+    if !metadata::dictionary_entries_complete(dictionary) {
+        return None;
+    }
+    let mut matches = metadata::entries(dictionary)?
+        .filter_map(|(name, value)| same_resource_name(name, key).then_some(value));
+    let value = matches.next()?;
+    matches.next().is_none().then_some(value)
+}
+
 /// q/Q、CTM、色、pathを正式なページ内容の順に読み、未確認な合成を除く。
 #[allow(clippy::too_many_arguments)]
 fn scan(
@@ -418,6 +495,7 @@ fn scan(
     device_gray: bool,
     device_rgb: bool,
     capture_body: bool,
+    resources: &mut PaintResources<'_, '_, '_>,
     output: &mut Collection,
 ) -> Option<()> {
     let clips = content_clip::scan(budget, content, IDENTITY);
@@ -444,6 +522,7 @@ fn scan(
     };
     let path_start = output.paths.len();
     let rule_start = output.body_rules.len();
+    let mut opening = capture_body;
     loop {
         let Some((token, span)) = lexer.next_spanned() else {
             return Some(());
@@ -591,6 +670,10 @@ fn scan(
                 path.clear();
             }
             (b"n", []) => path.clear(),
+            (b"Do", [Operand::Name(name)])
+                if opening && resources.is_page_image(name, state.matrix) => {}
+            (b"gs", [Operand::Name(name)])
+                if capture_body && resources.has_neutral_graphics_state(budget, name) => {}
             (b"Do" | b"sh" | b"BI" | b"gs", _) => {
                 // クリップ内で他の描画が覆った位置や表示条件は未確認。
                 break;
@@ -602,6 +685,10 @@ fn scan(
             }
             _ => {}
         }
+        opening &= matches!(
+            (word, &args[..count]),
+            (b"q" | b"Q", []) | (b"cm", [N(_), N(_), N(_), N(_), N(_), N(_)])
+        );
         count = 0;
     }
     output.paths.truncate(path_start);
@@ -758,6 +845,11 @@ pub(super) fn collect(
             gray,
             rgb,
             capture_body,
+            &mut PaintResources {
+                resolver: &mut resolver,
+                page: page_resources,
+                size: [viewport.page.width, viewport.page.height],
+            },
             &mut output,
         )?;
         let paths = &output.paths[start..];
