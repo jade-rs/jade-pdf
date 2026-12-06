@@ -293,6 +293,144 @@ pub(crate) fn compress(xml: &str, next_tate_id: &mut u32) -> String {
     out.replace([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE], "")
 }
 
+/// 横書きの section の本文の段落の、約物の連なりを詰める（[`compress`] の字間と同じ）。縦書きの
+/// section は [`compress`] が詰める。
+pub(crate) fn compress_horizontal_sections(document: &mut Vec<u8>) {
+    let Ok(text) = std::str::from_utf8(document) else {
+        return;
+    };
+    let vertical = "w:textDirection w:val=\"tbRl\"";
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<w:sectPr") {
+        let Some(length) = rest[start..].find("</w:sectPr>") else {
+            break;
+        };
+        let end = start + length + "</w:sectPr>".len();
+        let section = &rest[start..end];
+        if section.contains(vertical) {
+            out.push_str(&rest[..start]);
+        } else {
+            out.push_str(&compressed_paragraphs(&rest[..start]));
+        }
+        out.push_str(section);
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    *document = out.into_bytes();
+}
+
+/// 段落ごとに約物の連なりを詰める。図形の中の段落を持つ段落はそのまま。
+fn compressed_paragraphs(xml: &str) -> String {
+    let mut out = String::with_capacity(xml.len());
+    let mut rest = xml;
+    while let Some(start) = find_element(rest, "w:p") {
+        let Some(length) = rest[start..].find("</w:p>") else {
+            break;
+        };
+        let end = start + length + "</w:p>".len();
+        out.push_str(&rest[..start]);
+        let paragraph = &rest[start..end];
+        if paragraph.contains("<w:txbxContent") || paragraph.contains("<w:drawing") {
+            out.push_str(paragraph);
+        } else {
+            out.push_str(&compressed_paragraph(paragraph));
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// 横書きの文字片の (行の中央の高さ, 左端, 字の大きさ, 字)。
+type Piece = (f32, f32, f32, Vec<char>);
+
+/// 原本が横書きの字の連なりの約物を半角に詰めて組んでいるか（官報など）。
+///
+/// 約物の連なりを含む全角の字だけの文字片の幅と、約物で終わる文字片から約物で始まる次の
+/// 文字片までの送りを、全角で組んだ長さと詰めた長さのどちらに近いかで数え、詰めた長さに
+/// 近いものが多ければ詰めて組んでいるとみなす。
+pub(crate) fn source_compresses(parsed: &jade_pdf2docx_parser::ParsedDocument) -> bool {
+    // 字の座標は表示の向き（回したページも横書きの行が x の向きに並ぶ）。
+    let horizontal_pages = parsed
+        .pages
+        .iter()
+        .filter(|page| !crate::vertical_pages::is_vertical(page))
+        .map(|page| page.page_number)
+        .collect::<std::collections::BTreeSet<_>>();
+    let (mut compressed, mut full) = (0usize, 0usize);
+    let mut vote = |length: f32, set_full: f32, set_compressed: f32| {
+        if (length - set_compressed).abs() < (length - set_full).abs() {
+            compressed += 1;
+        } else {
+            full += 1;
+        }
+    };
+    let mut pieces = std::collections::BTreeMap::<usize, Vec<Piece>>::new();
+    for text in &parsed.text_elements {
+        let body = text.text.trim();
+        let size = text.font_size;
+        // 全角の字だけの文字片（欧文の字の幅は字の大きさから決まらない）。
+        if !horizontal_pages.contains(&text.page)
+            || body.is_empty()
+            || size <= 0.0
+            || !body.chars().all(|ch| ch as u32 >= 0x2E80)
+        {
+            continue;
+        }
+        let b = text.bounds;
+        let (left, right) = (b.x0.min(b.x1), b.x0.max(b.x1));
+        let chars = body.chars().collect::<Vec<_>>();
+        let count = halves(body) as f32;
+        if count > 0.0 {
+            let n = chars.len() as f32;
+            vote(right - left, n * size, (n - 0.5 * count) * size);
+        }
+        pieces
+            .entry(text.page)
+            .or_default()
+            .push(((b.y0 + b.y1) / 2.0, left, size, chars));
+    }
+    for mut page in pieces.into_values() {
+        // 行（中央の高さが字の大きさの 3 割以内に並ぶ文字片）ごとに、左から順に並べる。
+        page.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut lines: Vec<Vec<Piece>> = Vec::new();
+        for piece in page {
+            match lines.last_mut() {
+                Some(line) if (piece.0 - line[0].0).abs() <= 0.3 * piece.2 => line.push(piece),
+                _ => lines.push(vec![piece]),
+            }
+        }
+        for line in &mut lines {
+            line.sort_by(|a, b| a.1.total_cmp(&b.1));
+        }
+        for pair in lines.iter().flat_map(|line| line.windows(2)) {
+            let (a, b) = (&pair[0], &pair[1]);
+            let size = a.2;
+            let (Some(&last), Some(&first)) = (a.3.last(), b.3.first()) else {
+                continue;
+            };
+            if (a.0 - b.0).abs() > 0.3 * size
+                || !(is_opening(last) || is_closing(last))
+                || !(is_opening(first) || is_closing(first))
+                || !(is_closing(last) || is_opening(first))
+            {
+                continue;
+            }
+            let body = a.3.iter().collect::<String>();
+            let n = a.3.len() as f32;
+            let inner = halves(&body) as f32;
+            let set_full = (n - 0.5 * inner) * size;
+            let set_compressed = set_full - 0.5 * size;
+            let advance = b.1 - a.1;
+            if advance > set_compressed - 0.5 * size && advance < set_full + 0.5 * size {
+                vote(advance, set_full, set_compressed);
+            }
+        }
+    }
+    compressed > full
+}
+
 /// `<tag>` か `<tag ...>` の開始位置（`<w:pPr>` など名前の続く要素は除く）。
 fn find_element(xml: &str, tag: &str) -> Option<usize> {
     let open = format!("<{tag}");
@@ -330,7 +468,21 @@ fn compressed_paragraph(paragraph: &str) -> String {
         let Some(length) = paragraph[start..].find("</w:r>") else {
             break;
         };
-        let end = start + length + "</w:r>".len();
+        let mut end = start + length + "</w:r>".len();
+        // ルビの run は rt と rubyBase の中に run を持つ。ルビの run 全体を 1 つにまとめ、字間を
+        // 付けず、字数にも数えない（ルビの小さな字で字の大きさが混ざって見えないように）。
+        if paragraph[start..end].contains("<w:ruby>") {
+            let Some(close) = paragraph[start..].find("</w:ruby>") else {
+                break;
+            };
+            let after = start + close + "</w:ruby>".len();
+            let Some(length) = paragraph[after..].find("</w:r>") else {
+                break;
+            };
+            end = after + length + "</w:r>".len();
+            from = end;
+            continue;
+        }
         let run = &paragraph[start..end];
         let run_text = run_text(run);
         text.push_str(&run_text);
@@ -568,5 +720,84 @@ mod tests {
             run("の").replace("\"16\"", "\"20\"")
         );
         assert_eq!(compress(&mixed), mixed);
+    }
+
+    fn element(text: &str, x0: f32, x1: f32) -> jade_pdf2docx_parser::ParsedTextElement {
+        jade_pdf2docx_parser::ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: jade_pdf2docx_parser::ParsedBounds {
+                x0,
+                y0: 83.6,
+                x1,
+                y1: 92.0,
+            },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: text.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    fn document(
+        text_elements: Vec<jade_pdf2docx_parser::ParsedTextElement>,
+    ) -> jade_pdf2docx_parser::ParsedDocument {
+        jade_pdf2docx_parser::ParsedDocument {
+            quality: Default::default(),
+            path: "horizontal.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: vec![jade_pdf2docx_parser::ParsedPage {
+                page_number: 0,
+                width: 842.0,
+                height: 595.0,
+                rotation: 0,
+            }],
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            text_elements,
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        }
+    }
+
+    /// 約物で終わる文字片から約物で始まる次の文字片までの送りが半角分短ければ、詰めて組んだ
+    /// 原本。全角の送りなら詰めていない（官報 0416 の「という．」と「）」）。
+    #[test]
+    fn half_width_advances_between_marks_mean_the_source_compresses() {
+        let compressed = document(vec![
+            element("Ｏ細胞」という．", 83.25, 147.25),
+            element("）", 143.25, 151.25),
+        ]);
+        assert!(source_compresses(&compressed));
+        let full = document(vec![
+            element("Ｏ細胞」という．", 83.25, 147.25),
+            element("）", 147.25, 155.25),
+        ]);
+        assert!(!source_compresses(&full));
+    }
+
+    /// 横書きの section の段落の約物の連なりを詰め、縦書きの section の段落はそのまま
+    /// （縦書きは [`compress`] が詰める）。ルビの run は詰める字に数えない。
+    #[test]
+    fn horizontal_sections_get_their_punctuation_compressed() {
+        let ruby = "<w:r><w:ruby><w:rubyPr /><w:rt><w:r><w:rPr><w:sz w:val=\"8\" /></w:rPr><w:t>ほうしん</w:t></w:r></w:rt><w:rubyBase><w:r><w:rPr><w:sz w:val=\"16\" /></w:rPr><w:t>疱疹</w:t></w:r></w:rubyBase></w:ruby></w:r>";
+        let paragraph = format!("<w:p>{}{}{}</w:p>", run("という．"), ruby, run("）により"));
+        let horizontal = "<w:sectPr><w:pgSz w:w=\"16840\" w:h=\"11900\" /></w:sectPr>";
+        let vertical = "<w:sectPr><w:textDirection w:val=\"tbRl\" /></w:sectPr>";
+        let mut document = format!("{paragraph}{horizontal}{paragraph}{vertical}").into_bytes();
+        compress_horizontal_sections(&mut document);
+        let document = String::from_utf8(document).unwrap();
+        let (first, second) = document.split_once(horizontal).unwrap();
+        assert_eq!(first.matches("<w:spacing w:val=\"-").count(), 2, "{first}");
+        assert!(!first.contains("<w:sz w:val=\"8\" /><w:spacing"), "{first}");
+        assert!(!second.contains("<w:spacing"), "{second}");
     }
 }
