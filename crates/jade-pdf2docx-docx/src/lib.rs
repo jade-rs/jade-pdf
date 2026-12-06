@@ -69,6 +69,7 @@ mod layout_space;
 mod long_text_lists;
 mod normal_weight_package;
 mod notice_frames;
+mod notice_panel_rows;
 mod partially_ruled_amount_table;
 mod positioned_type1;
 mod record_tables;
@@ -3472,6 +3473,25 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             image_payloads,
             image_rows,
             page_rules,
+        );
+    }
+    if vertical.is_none()
+        && section_refs.band.is_none()
+        && text_column_layout.is_none()
+        && !page.has_charts
+        && !anchor_chart
+        && let Some(plan) = notice_panel_rows::plan(parsed, page, positioned_tables)
+    {
+        return notice_panel_rows::render(
+            container,
+            plan,
+            parsed,
+            page,
+            positioned_tables,
+            image_payloads,
+            image_rows,
+            page_rules,
+            section_refs.page_end,
         );
     }
     let image_inside_table = if page.lines.is_empty()
