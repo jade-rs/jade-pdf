@@ -97,6 +97,7 @@ mod verified_source_grid_heights;
 
 mod bare_page_footers;
 mod cell_line_rounding;
+mod column_ruled_frame;
 mod fractional_table_rules;
 mod html_table;
 mod image_anchor;
@@ -8698,6 +8699,8 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     {
         return vec![table];
     }
+    let closing = column_ruled_frame::closing_edges(&page_graphics);
+    page_graphics.extend(closing);
     let double_rules = double_table_rules::DoubleRules::collapse(
         parsed,
         page,
