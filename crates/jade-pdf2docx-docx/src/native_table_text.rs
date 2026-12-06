@@ -1133,12 +1133,11 @@ fn record_source_accounting_width(run: &mut StructuredTextRun, raw: &ParsedTextE
         && !text.is_empty()
         // 数字だけ・区切りだけ・数字と区切りの金額のどれでも、原本の幅を記録する。
         && text.iter().all(|b| b.is_ascii_digit() || matches!(b, b',' | b'.'))
-        && run.style.font_name.as_deref().is_some_and(|name| {
-            matches!(
-                docx_font_name_from_pdf_font_name(name).as_str(),
-                "Hiragino Mincho ProN" | "Noto Sans CJK JP"
-            )
-        })
+        && run
+            .style
+            .font_name
+            .as_deref()
+            .is_some_and(|name| docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN")
     {
         let width = raw.bounds.x1 - raw.bounds.x0;
         if width.is_finite() && width > 0. {
@@ -1367,6 +1366,9 @@ fn positioned_cell(
 /// 原本セルでも既存の代替字幅を使い、埋め込みfontと確定した字形配置は上書きしない。
 pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
     let mut run = docx_run_from_structured_run(source);
+    if let Some(stretch) = mixed_mincho_amount_stretch(source, run.run_property.bold.as_ref()) {
+        return run.stretch(stretch);
+    }
     if has_times_compatible_accounting_advance(source) {
         return run.fonts(run_fonts("Times New Roman"));
     }
@@ -1383,6 +1385,53 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
         run = run.stretch(stretch);
     }
     run
+}
+
+/// 字形や基線を変更せず、半em数字と四分em区切りを含む明朝の金額を原本の幅に収める。
+fn mixed_mincho_amount_stretch(
+    run: &StructuredTextRun,
+    bold: Option<&docx_rs::Bold>,
+) -> Option<i32> {
+    let style = &run.style;
+    let measured = style
+        .source_accounting_width
+        .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0))?;
+    if !measured.is_finite()
+        || style.font_embedded
+        || style.placement.is_some()
+        || style.source_stretch.is_some()
+        || style.source_spacing.is_some()
+        || !style.font_size.is_finite()
+        || style.font_size <= 0.
+    {
+        return None;
+    }
+    let mut digits = 0;
+    let mut separators = 0;
+    for byte in run.text.bytes() {
+        match byte {
+            b'0'..=b'9' => digits += 1,
+            b',' | b'.' => separators += 1,
+            _ => return None,
+        }
+    }
+    if digits == 0
+        || separators == 0
+        || (measured - style.font_size * (0.5 * digits as f32 + 0.25 * separators as f32)).abs()
+            > 0.025
+        || docx_font_name_from_pdf_font_name(style.font_name.as_deref()?) != "Hiragino Mincho ProN"
+    {
+        return None;
+    }
+    // ヒラギノ明朝ProNのhmtxは、W3で数字588・区切り314、W6で数字614・区切り320（1000 units/em）。
+    let (digit, separator) = if bold == Some(&docx_rs::Bold::new()) {
+        (0.614, 0.320)
+    } else {
+        (0.588, 0.314)
+    };
+    let natural = style.font_size * (digit * digits as f32 + separator * separators as f32);
+    let percent = (100. * measured / natural).round() as i32;
+    (1..100).contains(&percent).then_some(percent)
 }
 
 /// ゴシックの原本で半em送りの数字・四分em送りの区切りを Noto Sans CJK JP で出すときの字間
@@ -1450,27 +1499,11 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
         .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0));
     let mincho =
         measured.is_some() && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
-    // 数字と区切りが一つのrunになった明朝の金額は、数字を半em・区切りを四分emとして合計する。
-    let mixed_amount = !digits
-        && !separators
-        && run.text.bytes().any(|byte| byte.is_ascii_digit())
-        && run
-            .text
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b',' | b'.'));
     let advance = match family {
         "MFMingRailwayNum" if digits => 0.5,
         "MFRoman" if separators => 0.25,
         _ if mincho && digits => 0.5,
         _ if mincho && separators => 0.25,
-        _ if mincho && mixed_amount => {
-            let ems = run
-                .text
-                .bytes()
-                .map(|byte| if byte.is_ascii_digit() { 0.5 } else { 0.25 })
-                .sum::<f32>();
-            ems / run.text.len() as f32
-        }
         _ => return None,
     };
     if run.text.is_empty()
@@ -1655,10 +1688,9 @@ mod fallback_width_tests {
         assert!(xml.contains("<w:spacing w:val=\"7\""));
     }
 
-    /// 数字と区切りが一つのrunになった明朝の金額（官報 1038 の「19,253,329,067,616」）も、
-    /// 原本の幅が数字半em・区切り四分emの合計と一致すれば Times で出す。
+    /// 数字と区切りが一つの明朝runを、カンマの字形を維持して原本の幅に収める。
     #[test]
-    fn mixed_mincho_amount_with_measured_width_uses_times() {
+    fn mixed_mincho_amount_keeps_the_font_at_the_measured_width() {
         let run = |width: f32| StructuredTextRun {
             text: "19,253,329".into(),
             style: StructuredTextStyle {
@@ -1670,8 +1702,44 @@ mod fallback_width_tests {
         };
         // 8 字 × 4pt + 2 字 × 2pt = 36pt。
         let xml = |width| String::from_utf8(cell_run(&run(width)).build()).unwrap();
-        assert!(xml(36.0).contains(r#"w:ascii="Times New Roman""#));
-        assert!(!xml(40.0).contains("Times New Roman"));
+        let measured = xml(36.0);
+        assert!(
+            measured.contains(r#"w:ascii="Hiragino Mincho ProN""#),
+            "{measured}"
+        );
+        assert!(measured.contains(r#"<w:w w:val="84""#), "{measured}");
+        assert!(!xml(40.0).contains("<w:w w:val="));
+        let mut bold = run(36.0);
+        bold.style.font_weight = Some(700);
+        let bold_xml = String::from_utf8(cell_run(&bold).build()).unwrap();
+        assert!(bold_xml.contains(r#"<w:w w:val="81""#), "{bold_xml}");
+        let mut tiny = run(0.02);
+        tiny.style.font_size = 0.001;
+        assert_eq!(mixed_mincho_amount_stretch(&tiny, None), None);
+    }
+
+    /// 別のフォントに使う混在金額の幅を記録しても、ゴシックの既定の半em詰めを変えない。
+    #[test]
+    fn measuring_mincho_does_not_change_the_noto_digit_spacing() {
+        let mut parsed = source_grid_selection_tests::source();
+        let raw = &mut parsed.text_elements[0];
+        raw.text = "891".into();
+        raw.font_name = Some("ONCMNP+MFGothicRailwayNum".into());
+        raw.font_size = 8.0;
+        raw.baseline_y = None;
+        raw.bounds.x1 = raw.bounds.x0 + 13.;
+        let mut run = StructuredTextRun {
+            text: raw.text.clone(),
+            style: StructuredTextStyle {
+                font_name: raw.font_name.clone(),
+                font_size: raw.font_size,
+                ..Default::default()
+            },
+        };
+        let spacing = noto_accounting_spacing(&run);
+        assert_eq!(spacing, Some(-9));
+        record_source_accounting_width(&mut run, raw);
+        assert_eq!(noto_accounting_spacing(&run), spacing);
     }
 
     /// 明朝の原本で半em送りの数字と四分em送りの区切りは、ヒラギノ明朝（数字が半emより広い）
