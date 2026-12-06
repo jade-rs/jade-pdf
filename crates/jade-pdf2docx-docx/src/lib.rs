@@ -3706,6 +3706,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     };
     let mut previous_line: Option<StructuredTextLine> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
+    let mut previous_inline_table = None;
+    let mut carries_table_bottom = false;
     let mut previous_column_index = 0usize;
     // 縦書きの最初の段の上端（ほかの段の上端は 1 段の高さずつ下）。
     let vertical_top = blocks
@@ -4013,12 +4015,28 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     paragraph = source_chart_package::mark(paragraph, page.page);
                 }
                 container = container.add_structured_paragraph(paragraph);
-                previous_line = Some(line);
-                previous_nonparagraph_bottom_y = None;
+                let side_label = previous_inline_table
+                    .take()
+                    .is_some_and(|bounds| is_inline_table_side_label(&line, bounds));
+                if (carries_table_bottom || side_label)
+                    && let Some(bottom_y) = previous_nonparagraph_bottom_y
+                    && line.top_y > bottom_y
+                {
+                    // 表の横のラベルは Word では表の後に積む。組んだ高さを表の下端から数える。
+                    carries_table_bottom = true;
+                    previous_line = None;
+                    previous_nonparagraph_bottom_y =
+                        Some(bottom_y - structured_line_max_font_size(&line));
+                } else {
+                    carries_table_bottom = false;
+                    previous_line = Some(line);
+                    previous_nonparagraph_bottom_y = None;
+                }
             }
             StructuredBlock::Table { mut table, .. } => {
                 previous_line = None;
                 let placement = adjacent_tables[block_index];
+                carries_table_bottom = false;
                 if placement.is_none()
                     && plain_page
                     && text_column_layout.is_none()
@@ -4035,11 +4053,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         section_refs.page_end.is_some(),
                     );
                 }
+                let table_bounds = normalized_bounds(positioned_table_layout_bounds(&table));
                 previous_nonparagraph_bottom_y =
-                    Some(placement.map(|p| p.bottom).unwrap_or_else(|| {
-                        let bounds = positioned_table_layout_bounds(&table);
-                        bounds.y0.min(bounds.y1)
-                    }));
+                    Some(placement.map_or(table_bounds.y0, |p| p.bottom));
+                previous_inline_table =
+                    (placement.is_none() && vertical.is_none() && text_column_layout.is_none())
+                        .then_some(table_bounds);
                 table
                     .table
                     .validate()
@@ -4086,6 +4105,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     image.png_bytes = std::mem::take(&mut payloads[image_index]);
                 }
                 previous_line = None;
+                previous_inline_table = None;
+                carries_table_bottom = false;
                 previous_nonparagraph_bottom_y = Some(image.bounds.y0.min(image.bounds.y1));
                 let source_page = parsed
                     .pages
@@ -5540,6 +5561,18 @@ fn pdf_vertical_blank_gap_from_line_to_y(
 ) -> Option<u32> {
     let line_bottom = line.top_y - structured_line_max_font_size(line);
     pdf_vertical_blank_gap_between_y(line_bottom, next_top_y)
+}
+
+/// 表の左右のすぐ脇に同じ高さで置かれた短いラベルだけを、本文の流れから除外して測る。
+fn is_inline_table_side_label(line: &StructuredTextLine, table: ParsedBounds) -> bool {
+    let em = structured_line_max_font_size(line);
+    let width = line.right_x - line.left_x;
+    let gap = (line.left_x - table.x1).max(table.x0 - line.right_x);
+    width > 0.
+        && width <= 5. * em
+        && (0. ..=1.5 * em).contains(&gap)
+        && line.top_y <= table.y1
+        && line.top_y - em >= table.y0
 }
 
 /// 2 つの図が同じ高さに横に並ぶか（高さの半分以上が重なり、左右に重ならない）。
