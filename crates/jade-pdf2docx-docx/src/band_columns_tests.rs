@@ -606,3 +606,106 @@ fn raster_text_on_a_landscape_line_stays_between_its_text_runs() {
     assert!(!xml.contains("<w:tbl>"), "{xml}");
     assert!(xml.contains("<wp:anchor"));
 }
+
+/// 表のセルと隣の段で、文字画像をそれぞれの表示段落へ戻す。
+#[test]
+fn raster_text_in_a_source_table_and_its_neighbor_keeps_both_lanes() {
+    let (mut parsed, _) = banded_source_with(
+        false,
+        Some(ParsedBounds {
+            x0: 91.,
+            x1: 126.,
+            y0: 466.,
+            y1: 474.,
+        }),
+        true,
+    );
+    parsed.pages[0].rotation = 270;
+    parsed.pages[0].height = 580.;
+    parsed.graphics[0].bounds.y0 = 120.;
+    parsed.graphics[0].bounds.y1 = 550.;
+    parsed.image_elements[0].width_px = 47;
+    parsed.image_elements[0].height_px = 11;
+    let mut wide = parsed.image_elements[0].clone();
+    wide.bounds = ParsedBounds {
+        x0: 350.,
+        x1: 513.25,
+        y0: 390.,
+        y1: 398.,
+    };
+    wide.width_px = 218;
+    parsed.image_elements.push(wide);
+    let mut text = parsed.text_elements[0].clone();
+    parsed.text_elements.retain(|text| text.page != 0);
+    text.page = 0;
+    text.font_size = 8.;
+    for (body, font, x0, x1, y) in [
+        ("New", "Helvetica", 60., 77., 510.),
+        ("Old", "Helvetica", 160., 175., 510.),
+        ("Entry A", "Helvetica", 60., 86., 479.),
+        ("(Source:", "Helvetica", 60., 90., 466.),
+        (")", "Times-Roman", 126.1, 129., 466.),
+        ("End of cell", "Helvetica", 60., 103., 453.),
+        ("Entry B", "Helvetica", 160., 186., 479.),
+        ("Continuation", "Helvetica", 160., 208., 466.),
+        ("Right lane", "Helvetica", 334., 372., 520.),
+        ("Parallel text", "Helvetica", 350., 393., 496.),
+        ("Script:", "Helvetica", 350., 372., 403.),
+        (")", "Times-Roman", 513.3, 516., 390.),
+        ("End of lane", "Helvetica", 350., 391., 363.),
+    ] {
+        text.text = body.into();
+        text.font_name = Some(font.into());
+        text.baseline_y = Some(y);
+        text.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: y,
+            y1: y + 8.,
+        };
+        parsed.text_elements.push(text.clone());
+    }
+    for (x0, x1, y0, y1) in [
+        (48., 248., 530., 530.),
+        (48., 248., 495., 495.),
+        (48., 248., 440., 440.),
+        (48., 48., 440., 530.),
+        (148., 148., 440., 530.),
+        (248., 248., 440., 530.),
+    ] {
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, x1, y0, y1 },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+    }
+    let mut table = infer_positioned_table_from_graphics(&parsed, 0, &parsed.graphics[1..])
+        .expect("source comparison grid");
+    table
+        .docx_table
+        .get_or_insert_with(|| docx_table_model_from_ocr_table(&table.table));
+
+    let xml = packaged(parsed.clone(), std::slice::from_ref(&table));
+    assert_eq!(xml.matches("<w:tbl>").count(), 2, "{xml}");
+    assert_eq!(xml.matches("<wp:inline").count(), 2, "{xml}");
+    let (_, after_label) = xml.split_once("(Source:").unwrap();
+    let (paragraph, _) = after_label.split_once("</w:p>").unwrap();
+    let (_, after_image) = paragraph.split_once("</wp:inline>").unwrap();
+    assert!(after_image.contains(")</w:t>"));
+    assert!(xml.contains("w:hRule=\"atLeast\""));
+
+    // 本文の上に描いた図は、文字画像として再配置しない。
+    text.text = "Overlay".into();
+    text.bounds = ParsedBounds {
+        x0: 382.,
+        x1: 414.,
+        y0: 390.,
+        y1: 398.,
+    };
+    text.baseline_y = Some(390.);
+    parsed.text_elements.push(text);
+    let xml = packaged(parsed, &[table]);
+    assert!(!xml.contains("<wp:inline"), "{xml}");
+    assert_eq!(xml.matches("<wp:anchor").count(), 2, "{xml}");
+}

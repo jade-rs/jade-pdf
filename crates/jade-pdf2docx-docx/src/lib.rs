@@ -2350,17 +2350,13 @@ fn band_layout_with_split_lines<'a>(
 ) -> Option<(std::borrow::Cow<'a, StructuredTextPage>, BandLayout)> {
     let attempt = |candidate: &StructuredTextPage| {
         let mut layout = band_columns(parsed, candidate, positioned_tables, edges, range)?;
-        let allow_raster_text = range.is_none()
-            && !positioned_tables
-                .iter()
-                .any(|table| table.page == candidate.page);
         layout.raster_text = pictures_inside_bands(
             parsed,
             candidate,
             &layout,
             range,
             band_page_width,
-            allow_raster_text,
+            positioned_tables,
         )?;
         Some(layout)
     };
@@ -2435,7 +2431,7 @@ fn pictures_inside_bands(
     layout: &BandLayout,
     range: Option<BandRange>,
     page_width: f32,
-    allow_raster_text: bool,
+    positioned_tables: &[PositionedTable],
 ) -> Option<Vec<raster_text_runs::Attachment>> {
     let mut raster_text = Vec::new();
     for (index, image) in parsed
@@ -2460,11 +2456,18 @@ fn pictures_inside_bands(
             return None;
         }
         if image_anchor::uses_floating_anchor(image) {
-            if !allow_raster_text {
+            if range.is_some() || layout.split.is_some() {
                 return None;
             }
-            let attachment =
-                raster_text_runs::locate(parsed, page, layout, index, left, right.min(page_width))?;
+            let attachment = raster_text_runs::locate(
+                parsed,
+                page,
+                layout,
+                positioned_tables,
+                index,
+                left,
+                right.min(page_width),
+            )?;
             if raster_text.iter().any(|other| attachment.same_line(other)) {
                 return None;
             }
@@ -4294,7 +4297,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         };
                         (origin, TablePlacement::Inline)
                     };
-                    let output = docx_table_from_structured_table(&table, origin, table_placement);
+                    let mut output =
+                        docx_table_from_structured_table(&table, origin, table_placement);
+                    for attachment in section_refs.raster_text {
+                        attachment.add_to_table(&table, &mut output, parsed, image_payloads)?;
+                    }
                     match placement {
                         Some(p) => p.table(output),
                         None => output,
