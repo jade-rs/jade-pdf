@@ -1,10 +1,10 @@
 //! 添字復元をまたいで、本文の水平分割の根拠を保持する。
 use super::{ParsedTextElement, TextRowSegment, text_column_gutter};
 
-/// 添字を復元する前の本文行から、元の水平分割位置を確定する。
 /// 数値の断片も同じ行の欄とみる、行の中の欄の値（数値・「－」・「〃」）の最小の数。
 const MIN_TABLE_ROW_VALUES: usize = 3;
 
+/// 添字を復元する前の本文行から、元の水平分割位置を確定する。
 pub(super) fn cuts(
     row: &[&ParsedTextElement],
     gutter: Option<text_column_gutter::Gutter>,
@@ -29,12 +29,9 @@ pub(super) fn cuts(
     // 一覧の欄の「〃」（上と同じ）・「－」は、離れていても同じ行の欄（行を分けると一行ごとに行が
     // 増える。官報 0678 の型式承認の一覧）。数値だけの断片も、数値の欄が 3 つ以上並ぶ統計表の行では
     // 同じ行の欄（官報 0718）。
-    let filler = |text: &ParsedTextElement| {
-        matches!(
-            text.text.trim(),
-            "〃" | "同" | "同上" | "－" | "―" | "‐" | "—" | "-"
-        )
-    };
+    let dash = |text: &ParsedTextElement| matches!(text.text.trim(), "－" | "―" | "‐" | "—" | "-");
+    let filler =
+        |text: &ParsedTextElement| matches!(text.text.trim(), "〃" | "同" | "同上") || dash(text);
     let number = |text: &ParsedTextElement| {
         let body = text.text.trim();
         !body.is_empty()
@@ -50,9 +47,22 @@ pub(super) fn cuts(
         .count()
         >= MIN_TABLE_ROW_VALUES;
     let mut cuts = Vec::new();
-    for text in row.iter().skip(1) {
-        let column_value = filler(text) || (table_row && number(text));
-        if (text.bounds.x0 - right > avg_height * 8.0 && !column_value)
+    for (index, text) in row.iter().enumerate().skip(1) {
+        let keep_wide_gap = || {
+            // 「12－８」のように密着した番地は一つの値で、左隣の欄まで連結する根拠にしない。
+            let compact_identifier = || {
+                row.get(index + 1)
+                    .zip(row.get(index + 2))
+                    .is_some_and(|(hyphen, tail)| {
+                        dash(hyphen)
+                            && number(tail)
+                            && hyphen.bounds.x0 - text.bounds.x1 <= avg_height * 0.5
+                            && tail.bounds.x0 - hyphen.bounds.x1 <= avg_height * 0.5
+                    })
+            };
+            !filler(text) && (!table_row || !number(text) || compact_identifier())
+        };
+        if (text.bounds.x0 - right > avg_height * 8.0 && keep_wide_gap())
             || gutter.is_some_and(|g| {
                 g.cuts_row(first) && right < g.x && g.x < text.bounds.x0 && !numeric_only
             })
@@ -193,6 +203,23 @@ mod tests {
         row[2].text = "本文".into();
         let refs = row.iter().collect::<Vec<_>>();
         assert_eq!(cuts(&refs, None), vec![296.5]);
+    }
+
+    /// 隣の欄の「12－８」は住所の一部で、数値3欄として広い欄間を閉じない。
+    #[test]
+    fn a_compact_hyphenated_identifier_does_not_close_a_wide_cut() {
+        let mut row = [
+            text(204., 212., 524.),
+            text(217., 249., 524.),
+            text(369., 385., 524.),
+            text(385., 393., 524.),
+            text(393., 401., 524.),
+        ];
+        for (fragment, value) in row.iter_mut().zip(["⑼", "6520", "12", "－", "８"]) {
+            fragment.text = value.into();
+        }
+        let refs = row.iter().collect::<Vec<_>>();
+        assert_eq!(cuts(&refs, None), vec![309.0]);
     }
 
     /// 本文の外にある全幅数値行は狭い段間で割らず、本文内と従来の広い間隔は分割する。
