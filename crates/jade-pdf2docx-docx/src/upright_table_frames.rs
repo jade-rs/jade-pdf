@@ -473,3 +473,35 @@ pub(super) fn extract_mixed_notice_panels(
 ) -> bool {
     mixed_notice_panels::extract(source, spacing, page, notices, drawings)
 }
+
+/// 縦書きセルを原本の上端と右端に置く。
+pub(super) fn vertical_drawing(
+    source: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    page: usize,
+    page_height: f32,
+    bounds: ParsedBounds,
+    members: &[usize],
+    id: u32,
+) -> Option<String> {
+    let table = super::vertical_notice_cells::notice_table(source, spacing, page, bounds, members)?;
+    let mut content = table.vertical_notice.as_deref()?.build();
+    content.extend(super::page_end::empty_page(None).build());
+    let size = [
+        pdf_points_to_emu(bounds.x1 - bounds.x0 + 2.)?,
+        pdf_points_to_emu(table.row_heights_twips[0] / 20. + 2.)?,
+    ];
+    let offset = [
+        pdf_points_to_emu(bounds.x0)?,
+        pdf_points_to_emu(page_height - bounds.y1)?,
+    ];
+    let geometry = geometry(bounds, page_height, 0., size[0], size[1], None)?;
+    Some(anchored_box(
+        id,
+        offset,
+        size,
+        [0; 3],
+        &geometry,
+        std::str::from_utf8(&content).ok()?,
+    ))
+}

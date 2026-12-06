@@ -30,6 +30,7 @@ mod column_frame;
 #[cfg(test)]
 mod conversion_cancellation_tests;
 mod conversion_control;
+mod illustrated_forms;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
@@ -3687,7 +3688,13 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         );
     }
     if blocks.is_empty() {
-        return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
+        let paragraph = page_end::empty_page(section_refs.page_end);
+        let paragraph = if anchor_chart {
+            source_chart_package::mark(paragraph, page.page)
+        } else {
+            paragraph
+        };
+        return Ok(container.add_structured_paragraph(paragraph));
     }
     if let Some(index) = image_inside_table {
         let paragraph = page_end::empty_page(None).add_run(source_image_rows::anchored_run(
@@ -4450,6 +4457,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     );
                     paragraph = paragraph
                         .add_run(Run::new().add_image(image_anchor::picture(image, source_page)));
+                }
+                if page.lines.is_empty() && std::mem::take(&mut anchor_chart) {
+                    paragraph = source_chart_package::mark(paragraph, page.page);
                 }
                 let paragraph = page_end::paragraph(
                     paragraph,

@@ -2,7 +2,6 @@
 use super::*;
 use crate::{
     image_anchor, is_page_sized_image, page_end, split_text_at_vertical_rules, vertical_labels,
-    vertical_notice_cells,
 };
 
 /// すべての罫線枠を組めたページだけ、本文を原本位置の図形に置き換える。
@@ -251,38 +250,6 @@ fn horizontal_drawing(
     };
     std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
     xml
-}
-
-/// 縦書きセルを原本の上端と右端に置く。
-fn vertical_drawing(
-    source: &mut ParsedDocument,
-    spacing: &SourceCharacterSpacing,
-    page: usize,
-    page_height: f32,
-    bounds: ParsedBounds,
-    members: &[usize],
-    id: u32,
-) -> Option<String> {
-    let table = vertical_notice_cells::notice_table(source, spacing, page, bounds, members)?;
-    let mut content = table.vertical_notice.as_deref()?.build();
-    content.extend(page_end::empty_page(None).build());
-    let size = [
-        pdf_points_to_emu(bounds.x1 - bounds.x0 + 2.)?,
-        pdf_points_to_emu(table.row_heights_twips[0] / 20. + 2.)?,
-    ];
-    let offset = [
-        pdf_points_to_emu(bounds.x0)?,
-        pdf_points_to_emu(page_height - bounds.y1)?,
-    ];
-    let geometry = geometry(bounds, page_height, 0., size[0], size[1], None)?;
-    Some(anchored_box(
-        id,
-        offset,
-        size,
-        [0; 3],
-        &geometry,
-        std::str::from_utf8(&content).ok()?,
-    ))
 }
 
 /// 背景のある枠にも、横書きと縦書きを囲む元の外罫を描く。
