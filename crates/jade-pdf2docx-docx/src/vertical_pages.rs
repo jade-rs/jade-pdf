@@ -61,7 +61,7 @@ pub(crate) fn is_vertical(page: &ParsedPage) -> bool {
 }
 
 /// 縦書きのページの段の数（縦書きでなければ 1）。
-fn tier_count(page: &ParsedPage) -> usize {
+pub(super) fn tier_count(page: &ParsedPage) -> usize {
     if is_vertical(page) {
         usize::try_from((page.rotation - MARK) / 360)
             .unwrap_or(1)

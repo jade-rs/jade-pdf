@@ -188,6 +188,7 @@ mod table_cell_text;
 mod table_grid;
 mod vertical_blocks;
 mod vertical_forms;
+mod vertical_grid_frames;
 mod vertical_labels;
 mod vertical_mixed_layout;
 mod vertical_notice_cells;
@@ -1967,9 +1968,21 @@ fn build_structured_docx_with_image_payloads(
     for (page, drawing) in frame_drawings.drawings {
         chart_drawings.entry(page).or_default().push_str(&drawing);
     }
+    let mut positioned_grids = if use_source_sections {
+        vertical_grid_frames::plan(parsed, &pages, positioned_tables)
+    } else {
+        BTreeMap::new()
+    };
+    let framed_grid_pages = positioned_grids.keys().copied().collect::<BTreeSet<_>>();
+    for (page, drawing) in &mut positioned_grids {
+        if let Some(other_drawings) = chart_drawings.remove(page) {
+            drawing.insert_str(0, &other_drawings);
+        }
+    }
     if can_restore_multi_page_text_columns
         || needs_source_table_page_origins
         || !vertical_pages.is_empty()
+        || !framed_grid_pages.is_empty()
     {
         return build_docx_with_page_sections(
             parsed,
@@ -1982,8 +1995,12 @@ fn build_structured_docx_with_image_payloads(
             &chart_drawings,
             &frame_drawings.mixed,
             &frame_drawings.connected_dividers,
+            &framed_grid_pages,
         )
-        .map(|docx| docx.with_chart_drawings(chart_drawings));
+        .map(|docx| {
+            docx.with_chart_drawings(chart_drawings)
+                .with_framed_grids(positioned_grids)
+        });
     }
 
     // 縦書きのページは段組み・柱がページごとに違うので、ページごとの section にする。
@@ -2129,6 +2146,7 @@ fn build_structured_docx_with_image_payloads(
                         connected_divider: frame_drawings.connected_dividers.contains(&page.page),
                         ruled_strip_cell: false,
                         vertical_notice_cell: false,
+                        framed_vertical_grids: false,
                         raster_text: &[],
                         header_pictures: page_index + 1 == pages.len()
                             && (pages.len() == 1 || has_mixed_page_sizes),
@@ -3601,6 +3619,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .collect::<Vec<_>>();
     for table in positioned_tables.iter().filter(|table| {
         table.page == page.page
+            && !section_refs.framed_vertical_grids
             && section_refs
                 .band
                 .is_none_or(|range| range.holds_table(&table.bounds))
@@ -4551,6 +4570,7 @@ fn build_docx_with_page_sections(
     chart_drawings: &source_chart_package::Drawings,
     mixed_dividers: &BTreeMap<usize, ParsedBounds>,
     connected_dividers: &BTreeSet<usize>,
+    framed_grid_pages: &BTreeSet<usize>,
 ) -> Result<PreparedDocx, ConvertError> {
     let last_page = pages
         .last()
@@ -4624,12 +4644,13 @@ fn build_docx_with_page_sections(
                 connected_divider: connected_dividers.contains(&page.page),
                 ruled_strip_cell: false,
                 vertical_notice_cell: false,
+                framed_vertical_grids: framed_grid_pages.contains(&page.page),
                 raster_text: &[],
                 header_pictures: is_last_page,
             },
             None,
             image_payloads,
-            chart_drawings.contains_key(&page.page),
+            chart_drawings.contains_key(&page.page) || framed_grid_pages.contains(&page.page),
             &image_rows,
             &page_rules,
         )?;
@@ -6729,6 +6750,8 @@ struct StructuredPageSectionRefs<'a> {
     ruled_strip_cell: bool,
     /// 横に回した縦書き公告のセルで、原本の同じ文字列に属する断片をまとめる。
     vertical_notice_cell: bool,
+    /// 原本の表を本文flowではなく用紙固定の枠にまとめたページ。
+    framed_vertical_grids: bool,
     /// 同じ段の本文へ置く、原本で隣り合う文字と画像。
     raster_text: &'a [raster_text_runs::Attachment],
     /// 縦書きのページの浮かせた図を、本文ではなく最終 section の header に置くか。

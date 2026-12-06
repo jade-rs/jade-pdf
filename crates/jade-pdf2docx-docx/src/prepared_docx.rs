@@ -23,6 +23,8 @@ impl From<Docx> for PreparedBody {
 pub(super) struct PreparedDocx {
     /// 用紙に固定する原本グラフの描画。
     pub(super) chart_drawings: crate::source_chart_package::Drawings,
+    /// 本文と同じ文字補正を、書き出す前に適用する用紙固定の表。
+    pub(super) framed_grids: crate::source_chart_package::Drawings,
     /// 通常のWord本文と関連部品。
     pub(super) docx: Docx,
     /// 本文XMLに出現する二段section順の実段領域。
@@ -48,6 +50,7 @@ impl PreparedDocx {
         } = docx.into();
         Self {
             chart_drawings,
+            framed_grids: Default::default(),
             docx,
             column_frames,
             vertical_tiers: Vec::new(),
@@ -89,6 +92,15 @@ impl PreparedDocx {
         drawings: crate::source_chart_package::Drawings,
     ) -> Self {
         self.chart_drawings = drawings;
+        self
+    }
+
+    /// 縦書きセルを含む枠を、文字補正前に梱包する部品として保持する。
+    pub(super) fn with_framed_grids(
+        mut self,
+        grids: crate::source_chart_package::Drawings,
+    ) -> Self {
+        self.framed_grids = grids;
         self
     }
 }
