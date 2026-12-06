@@ -113,6 +113,84 @@ pub(super) fn combine(
     count
 }
 
+/// 横書きの段で、同じ高さに離れて置かれた本文断片を一行にする。
+pub(super) fn combine_shared_rows(
+    blocks: &mut [StructuredBlock],
+    origin_x: f32,
+    width: f32,
+    fonts: &[ParsedEmbeddedFont],
+) -> usize {
+    let (Some(origin), Some(limit)) = (
+        super::pdf_points_to_indent_twips(origin_x).map(f64::from),
+        super::pdf_points_to_twips(width).map(|width| width as f64),
+    ) else {
+        return blocks.len();
+    };
+    let mut widths = body_tab_font_width::Widths::new(fonts);
+    let mut count = 0;
+    for index in 0..blocks.len() {
+        if count > 0 {
+            let (before, remaining) = blocks.split_at_mut(index);
+            let left = &mut before[count - 1];
+            let right = &mut remaining[0];
+            if let Some(stop) = shared_row_stop(left, right, origin, limit, &mut widths)
+                && merge_positioned_tab(left, right, stop, TabValueType::Left)
+            {
+                continue;
+            }
+        }
+        blocks.swap(count, index);
+        count += 1;
+    }
+    count
+}
+
+/// 字形の上端と行高が近く、代替fontでも互いの欄へはみ出さない断片のタブ位置を返す。
+fn shared_row_stop(
+    left: &StructuredBlock,
+    right: &StructuredBlock,
+    origin: f64,
+    limit: f64,
+    widths: &mut body_tab_font_width::Widths<'_>,
+) -> Option<usize> {
+    let (
+        StructuredBlock::Paragraph {
+            line: left,
+            tabs: None,
+            ..
+        },
+        StructuredBlock::Paragraph {
+            line: right,
+            tabs: None,
+            ..
+        },
+    ) = (left, right)
+    else {
+        return None;
+    };
+    let height = native_line_pitch::height_twips(structured_line_max_font_size(left))?;
+    let left_start = (f64::from(left.left_x) * 20.).round();
+    let stop = (f64::from(right.left_x) * 20. - origin).round();
+    let contains_body = |line: &StructuredTextLine| {
+        line.text.chars().any(char::is_alphanumeric) && !super::is_amount_text(&line.text)
+    };
+    // 引用符だけの断片や表の脇の記号は、元の段落位置に残す。
+    if (left.top_y - right.top_y).abs() > 0.35
+        || height != native_line_pitch::height_twips(structured_line_max_font_size(right))?
+        || left_start < origin
+        || left.right_x + 0.5 >= right.left_x
+        || !(1.0..=f64::from(i32::MAX)).contains(&stop)
+        || !contains_body(left)
+        || !contains_body(right)
+    {
+        return None;
+    }
+    let target = origin + stop;
+    (occupied_end(left, left_start, widths, true)? + 1. < target
+        && occupied_end(right, target, widths, true)? + 1. <= limit)
+        .then_some(stop as usize)
+}
+
 /// 次の断片が明示タブと用紙幅の内側に収まる場合にだけ連結する。
 fn merge(
     left: &mut StructuredBlock,
@@ -154,9 +232,9 @@ fn merge(
         }
         Some(stops.right)
     } else {
-        occupied_end(left, (f64::from(left.left_x) * 20.).round(), widths)
+        occupied_end(left, (f64::from(left.left_x) * 20.).round(), widths, false)
     };
-    let Some(right_end) = occupied_end(right, target, widths) else {
+    let Some(right_end) = occupied_end(right, target, widths, false) else {
         return false;
     };
     if left_end.is_none_or(|end| end + 1. >= target) {
@@ -234,6 +312,7 @@ fn occupied_end(
     line: &StructuredTextLine,
     origin: f64,
     widths: &mut body_tab_font_width::Widths<'_>,
+    allow_fullwidth: bool,
 ) -> Option<f64> {
     let mut end = origin;
     for run in &line.runs {
@@ -252,11 +331,11 @@ fn occupied_end(
         let advance = if style.font_embedded {
             widths.advance(style.font_name.as_deref()?, &run.text)?
         } else {
-            if !run
-                .text
-                .chars()
-                .all(|c| matches!(c, ' '..='~' | '\u{00a0}'..='\u{00ff}'))
-            {
+            if !run.text.chars().all(|c| {
+                matches!(c, ' '..='~' | '\u{00a0}'..='\u{00ff}')
+                    || (allow_fullwidth
+                        && (c == '\u{3000}' || super::body_fragment_tabs::is_fullwidth_cjk(c)))
+            }) {
                 return None;
             }
             // 実際にWordへ出す代替familyを判定し、Courier Newには丸めを含む等幅上限を使う。
@@ -270,4 +349,56 @@ fn occupied_end(
     }
     let source_end = f64::from(line.right_x) * 20.;
     (end.is_finite() && source_end.is_finite()).then_some(end.max(source_end))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::StructuredTextStyle;
+
+    /// 原本から揃った字形上端と左右位置だけが復元された本文段落を作る。
+    fn paragraph(text: &str, x: f32) -> StructuredBlock {
+        StructuredBlock::Paragraph {
+            top_y: 400.,
+            flow_index: 0,
+            tabs: None,
+            line: StructuredTextLine {
+                top_y: 400.,
+                left_x: x,
+                right_x: x + text.chars().count() as f32 * 8.,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![StructuredTextRun {
+                    text: text.into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.,
+                        ..Default::default()
+                    },
+                }],
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+                split_from_row: false,
+                text: text.into(),
+            },
+        }
+    }
+
+    /// 段内の和文を原本の位置で一行にし、引用符だけの段落は独立させる。
+    #[test]
+    fn band_rows_keep_the_text_positions_and_leave_quote_markers_apart() {
+        let mut paired = [paragraph("令和八年", 40.), paragraph("農林水産大臣", 180.)];
+        assert_eq!(combine_shared_rows(&mut paired, 32., 260., &[]), 1);
+        let StructuredBlock::Paragraph {
+            line,
+            tabs: Some(tabs),
+            ..
+        } = &paired[0]
+        else {
+            panic!("両方の断片を持つタブ付き段落が必要");
+        };
+        assert_eq!(line.text, "令和八年農林水産大臣");
+        assert_eq!(tabs.positions, [(1, 2960, TabValueType::Left)]);
+
+        let mut markers = [paragraph("「", 40.), paragraph("「", 180.)];
+        assert_eq!(combine_shared_rows(&mut markers, 32., 260., &[]), 2);
+    }
 }
