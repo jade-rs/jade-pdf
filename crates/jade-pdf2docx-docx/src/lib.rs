@@ -481,11 +481,15 @@ fn convert_pdf_file_with_check(
     recover_angle_marks(&mut parsed);
     let preserve_frames =
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
-    let frame_drawings =
+    let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed);
-    let notice_tables = vertical_notice_cells::extract(&mut parsed, &character_spacing);
+    let notice_tables = vertical_notice_cells::extract(
+        &mut parsed,
+        &character_spacing,
+        preserve_frames.then_some(&mut frame_drawings.drawings),
+    );
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
@@ -629,10 +633,14 @@ fn convert_pdf_bytes_with_check(
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
-    let frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
+    let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed);
-    let notice_tables = vertical_notice_cells::extract(&mut parsed, &character_spacing);
+    let notice_tables = vertical_notice_cells::extract(
+        &mut parsed,
+        &character_spacing,
+        Some(&mut frame_drawings.drawings),
+    );
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);

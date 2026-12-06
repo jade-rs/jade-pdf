@@ -61,7 +61,11 @@ impl Notices {
 
 /// 原本の縦書きの範囲から作った縦書きのセルの表を返す。範囲の字は本文に残す（段の区切りの判定が
 /// 両側の字を数える）。表の範囲の字は表のものとして本文の行から外れる。
-pub(super) fn extract(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) -> Notices {
+pub(super) fn extract(
+    parsed: &mut ParsedDocument,
+    spacing: &SourceCharacterSpacing,
+    mut drawings: Option<&mut source_chart_package::Drawings>,
+) -> Notices {
     let pages = parsed
         .pages
         .iter()
@@ -73,6 +77,13 @@ pub(super) fn extract(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpac
         // 段の区切りをまたぐ範囲（囲みの列の間に置いた公告）は、表にすると段が分けられなくなる。
         // 段の区切りには、縦書きの範囲の脇の区切りの破線（組み直すときに置くもの）も使う。
         let notices = vertical_blocks::notices(parsed, page);
+        if let Some(drawings) = drawings.as_deref_mut()
+            && upright_table_frames::extract_mixed_notice_panels(
+                parsed, spacing, page, &notices, drawings,
+            )
+        {
+            continue;
+        }
         if notices.is_empty() {
             continue;
         }
@@ -185,7 +196,7 @@ fn has_rules_inside(parsed: &ParsedDocument, page: usize, bounds: ParsedBounds) 
 }
 
 /// 範囲の字を回した 1 ページの文書を横書きの本文として組み、縦書きのセルの表にする。
-fn notice_table(
+pub(super) fn notice_table(
     parsed: &mut ParsedDocument,
     spacing: &SourceCharacterSpacing,
     page: usize,
@@ -408,7 +419,7 @@ mod tests {
     #[test]
     fn a_band_of_vertical_notices_becomes_a_vertical_cell() {
         let mut parsed = page_with_notice(Vec::new());
-        let tables = extract(&mut parsed, &SourceCharacterSpacing::default());
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         let [table] = tables.regular.as_slice() else {
             panic!("expected one notice table, got {}", tables.regular.len());
         };
@@ -423,7 +434,7 @@ mod tests {
         assert!(first < last, "{xml}");
 
         let mut parsed = page_with_notice(vec![text("代表取締役", 400.0, 650.0, 480.0, 658.0)]);
-        let tables = extract(&mut parsed, &SourceCharacterSpacing::default());
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
     }
 }
