@@ -1,5 +1,22 @@
 //! 子表の親行に、編集で拡張できる原本由来の最小高を設定する。
 use super::*;
+use docx_rs::{TableCellContent, TableChild, TableRowChild};
+
+/// 親行をページ間で分ける場合、子表の実測値を最小高として維持する。
+/// 内側の行高を固定すると、改ページ位置によって子表の文字が欠ける。
+pub(super) fn allow_nested_rows_to_grow(row: &mut TableRow) {
+    for TableRowChild::TableCell(cell) in &mut row.cells {
+        for child in &mut cell.children {
+            let TableCellContent::Table(table) = child else {
+                continue;
+            };
+            for TableChild::TableRow(row) in &mut table.rows {
+                row.property = std::mem::take(&mut row.property).height_rule(HeightRule::AtLeast);
+                allow_nested_rows_to_grow(row);
+            }
+        }
+    }
+}
 
 /// 原本の行境界から、Wordの行boxとは別に描画される上下罫線の厚みを引く。
 pub(super) fn minimums(
