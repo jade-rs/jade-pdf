@@ -1258,7 +1258,8 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
     let digits = run.text.bytes().all(|byte| byte.is_ascii_digit());
     let separators = run.text.bytes().all(|byte| matches!(byte, b',' | b'.'));
     // 明朝の原本の数字は半em・区切りは四分em送りが多いが、代わりのヒラギノ明朝の数字は半emより広い。
-    let mincho = docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
+    let mincho = style.source_bounds.is_some()
+        && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
     let advance = match family {
         "MFMingRailwayNum" if digits => 0.5,
         "MFRoman" if separators => 0.25,
@@ -1361,6 +1362,9 @@ mod fallback_width_tests {
         assert!(font(&run(",", 2.0)).contains(r#"w:ascii="Times New Roman""#));
         // 送りが半emでない数字や、数字以外の字はそのまま。
         assert!(!font(&run("139", 14.0)).contains("Times New Roman"));
+        let mut unmeasured = run("139", 12.0);
+        unmeasured.style.source_bounds = None;
+        assert!(!font(&unmeasured).contains("Times New Roman"));
         assert!(!font(&run("合計", 16.0)).contains("Times New Roman"));
     }
 
