@@ -162,8 +162,16 @@ fn clipped(bounds: ParsedBounds, clip: Option<[f32; 4]>) -> Option<ParsedBounds>
 const CLIP_SLACK_PT: f32 = 0.5;
 const MIN_CLIPPED_PT: f32 = 1.0;
 
-/// clip で見えない部分のある罫線（結果配列の位置と、clip の内側の範囲。見えなければ `None`）。
-type Trim = (usize, Option<ParsedBounds>);
+/// 矩形clipで見えない部分を持つ罫線。
+#[derive(Clone, Copy)]
+struct Trim {
+    /// 結果配列に入れた原本罫線の位置。
+    index: usize,
+    /// clip内の範囲。見えなければ `None`。
+    visible: Option<ParsedBounds>,
+    /// ページ空間での矩形clipの座標。同じ矩形で切られた罫線を識別する。
+    clip: [f32; 4],
+}
 
 /// 有限座標だけを結果へ保存し、全slotを確保前に予約する。clip で見えない部分のある罫線は、
 /// 元の長さのまま保存して `trims` に記録する（見えない部分が他の罫線をまたぐときだけ、後で
@@ -179,26 +187,36 @@ fn emit(
     clip: Option<[f32; 4]>,
     trims: &mut Vec<Trim>,
 ) -> Option<()> {
-    let visible = clipped(bounds, clip);
-    if visible != Some(bounds) && clip.is_some() {
-        push(budget, trims, (output.len(), visible))?;
-    }
-    if [bounds.x0, bounds.y0, bounds.x1, bounds.y1, width]
+    if ![bounds.x0, bounds.y0, bounds.x1, bounds.y1, width]
         .iter()
         .all(|v| v.is_finite())
     {
-        push(
-            budget,
-            output,
-            ParsedGraphicElement {
-                dashed,
-                page,
-                bounds,
-                stroke_width: width,
-            },
-        )?;
+        return Some(());
     }
-    Some(())
+    if let Some(clip) = clip {
+        let visible = clipped(bounds, Some(clip));
+        if visible != Some(bounds) {
+            push(
+                budget,
+                trims,
+                Trim {
+                    index: output.len(),
+                    visible,
+                    clip,
+                },
+            )?;
+        }
+    }
+    push(
+        budget,
+        output,
+        ParsedGraphicElement {
+            dashed,
+            page,
+            bounds,
+            stroke_width: width,
+        },
+    )
 }
 
 /// 可視のstrokeと隙間を両方持つdash配列かを検証する。奇数長の配列は2回繰り返される。
@@ -668,6 +686,8 @@ pub(super) fn append_filtered(
     }
     if trim_hidden {
         apply_crossing_trims(output, first_output, &trims);
+    } else {
+        apply_parallel_trims(output, &mut trims);
     }
     Some(())
 }
@@ -716,19 +736,130 @@ fn apply_crossing_trims(output: &mut Vec<ParsedGraphicElement>, first: usize, tr
     };
     let decisions = trims
         .iter()
-        .filter(|&&(index, visible)| index < output.len() && crosses_hidden_part(index, visible))
+        .filter(|trim| trim.index < output.len() && crosses_hidden_part(trim.index, trim.visible))
         .copied()
         .collect::<Vec<_>>();
     let mut removed = Vec::new();
-    for (index, visible) in decisions {
-        match visible {
-            Some(bounds) => output[index].bounds = bounds,
-            None => removed.push(index),
+    for trim in decisions {
+        match trim.visible {
+            Some(bounds) => output[trim.index].bounds = bounds,
+            None => removed.push(trim.index),
         }
     }
     removed.sort_unstable();
     for index in removed.into_iter().rev() {
         output.remove(index);
+    }
+}
+
+/// 同じ矩形、向き、原本区間、表示区間を持つ罫線をひとまとめにするキー。
+type ParallelClipSpan = ([u32; 4], bool, [u32; 4]);
+
+/// 切られ方と、同じ場所の重ね描きを除くための罫線の固定座標を返す。
+fn parallel_clip_key(
+    output: &[ParsedGraphicElement],
+    trim: &Trim,
+) -> Option<(ParallelClipSpan, u32)> {
+    let rule = output.get(trim.index)?;
+    let visible = trim.visible?;
+    if rule.dashed {
+        return None;
+    }
+    let source = normalized_bounds(rule.bounds);
+    let vertical = source.x0 == source.x1;
+    let (coordinate, extent) = if vertical {
+        (source.x0, [source.y0, source.y1, visible.y0, visible.y1])
+    } else if source.y0 == source.y1 {
+        (source.y0, [source.x0, source.x1, visible.x0, visible.x1])
+    } else {
+        return None;
+    };
+    Some((
+        (
+            trim.clip.map(f32::to_bits),
+            vertical,
+            extent.map(f32::to_bits),
+        ),
+        coordinate.to_bits(),
+    ))
+}
+
+/// 二つの欄に同じ長さの表が流れ、原本の罫線を別々の端で切るclipを照合する。
+fn paired_clip_spans(first: ParallelClipSpan, second: ParallelClipSpan) -> bool {
+    let (first_clip, vertical, first_extent) = first;
+    let (second_clip, other_vertical, second_extent) = second;
+    let [start, end, visible_start, visible_end] = first_extent.map(f32::from_bits);
+    let [
+        other_start,
+        other_end,
+        other_visible_start,
+        other_visible_end,
+    ] = second_extent.map(f32::from_bits);
+    let first_clip = first_clip.map(f32::from_bits);
+    let second_clip = second_clip.map(f32::from_bits);
+    let across = usize::from(!vertical);
+    let end_clipped =
+        |start, end, visible_start, visible_end| match (visible_start > start, visible_end < end) {
+            (true, false) => Some(false),
+            (false, true) => Some(true),
+            _ => None,
+        };
+    vertical == other_vertical
+        && (first_clip[across + 2] <= second_clip[across]
+            || second_clip[across + 2] <= first_clip[across])
+        && ((end - start) - (other_end - other_start)).abs() <= CROSS_SLACK_PT
+        && ((visible_start - other_visible_start).abs() <= CROSS_SLACK_PT
+            || (visible_end - other_visible_end).abs() <= CROSS_SLACK_PT)
+        && matches!(
+            (
+                end_clipped(start, end, visible_start, visible_end),
+                end_clipped(
+                    other_start,
+                    other_end,
+                    other_visible_start,
+                    other_visible_end
+                ),
+            ),
+            (Some(false), Some(true)) | (Some(true), Some(false))
+        )
+}
+
+/// 別々の欄に三本以上の罫線があり、両欄で表の端を確認できたときだけ切り詰める。
+fn apply_parallel_trims(output: &mut [ParsedGraphicElement], trims: &mut [Trim]) {
+    if trims.len() < 6 {
+        return;
+    }
+    trims.sort_unstable_by_key(|trim| parallel_clip_key(output, trim));
+    let mut spans = [None, None];
+    for group in trims.chunk_by_mut(|a, b| {
+        parallel_clip_key(output, a).map(|(span, _)| span)
+            == parallel_clip_key(output, b).map(|(span, _)| span)
+    }) {
+        let distinct = group
+            .windows(2)
+            .filter(|pair| {
+                parallel_clip_key(output, &pair[0]) != parallel_clip_key(output, &pair[1])
+            })
+            .take(2)
+            .count();
+        if distinct < 2 {
+            group.iter_mut().for_each(|trim| trim.visible = None);
+        } else if let Some(slot) = spans.iter_mut().find(|slot| slot.is_none()) {
+            *slot = parallel_clip_key(output, &group[0]).map(|(span, _)| span);
+        } else {
+            return;
+        }
+    }
+    let [Some(first), Some(second)] = spans else {
+        return;
+    };
+    if !paired_clip_spans(first, second) {
+        return;
+    }
+    for trim in trims {
+        if let Some(bounds) = trim.visible {
+            output[trim.index].bounds = bounds;
+        }
     }
 }
 
