@@ -1543,6 +1543,7 @@ pub(super) fn rotate(
 ) -> Restored {
     let mut mixed = BTreeMap::new();
     let mut connected_dividers = BTreeSet::new();
+    let mut analysis_edges = BTreeMap::new();
     let pages = parsed
         .pages
         .iter()
@@ -1644,7 +1645,17 @@ pub(super) fn rotate(
         {
             shift(&mut image.bounds);
         }
+        let existing_rules = parsed.graphics.len();
         close_cut_tables(parsed, page, display_width, count);
+        if spacing.is_some() && parsed.graphics.len() > existing_rules {
+            analysis_edges.insert(
+                page,
+                parsed.graphics[existing_rules..]
+                    .iter()
+                    .map(|rule| rule.bounds)
+                    .collect(),
+            );
+        }
         if let Some(parsed_page) = parsed
             .pages
             .iter_mut()
@@ -1659,6 +1670,7 @@ pub(super) fn rotate(
         drawings,
         mixed,
         connected_dividers,
+        analysis_edges,
     }
 }
 
@@ -1671,6 +1683,8 @@ pub(super) struct Restored {
     pub(super) mixed: BTreeMap<usize, ParsedBounds>,
     /// 接する分割罫線で段を認識したページ。
     pub(super) connected_dividers: BTreeSet<usize>,
+    /// 表の検出のためだけに段の切り口へ追加した罫線。
+    pub(super) analysis_edges: BTreeMap<usize, Vec<ParsedBounds>>,
 }
 
 impl Restored {

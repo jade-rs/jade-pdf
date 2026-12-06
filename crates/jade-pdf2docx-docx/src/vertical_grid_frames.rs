@@ -17,6 +17,7 @@ pub(super) fn plan(
     parsed: &ParsedDocument,
     pages: &[StructuredTextPage],
     tables: &[PositionedTable],
+    analysis_edges: &BTreeMap<usize, Vec<ParsedBounds>>,
 ) -> source_chart_package::Drawings {
     if tables.len() < 2 {
         return BTreeMap::new();
@@ -46,10 +47,22 @@ pub(super) fn plan(
                 return None;
             }
             let rules = rules.rules(page.page);
+            let source_rules = analysis_edges.get(&page.page).map(|synthetic| {
+                rules
+                    .iter()
+                    .copied()
+                    .filter(|rule| !synthetic.contains(&rule.bounds))
+                    .collect::<Vec<_>>()
+            });
             let mut tiers = BTreeSet::new();
             let mut placed = Vec::with_capacity(tables.len() + prose.len());
             let mut occupied = Vec::with_capacity(tables.len() + prose.len());
             for table in tables {
+                let rules = if table.nested_tables.is_empty() {
+                    rules
+                } else {
+                    source_rules.as_deref().unwrap_or(rules)
+                };
                 let grid = source_grid(table, rules)?;
                 let bounds = grid.edges.bounds();
                 let tier = vertical_pages::tier_of(vertical, bounds.y1);

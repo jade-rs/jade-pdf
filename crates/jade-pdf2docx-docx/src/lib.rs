@@ -1969,7 +1969,12 @@ fn build_structured_docx_with_image_payloads(
         chart_drawings.entry(page).or_default().push_str(&drawing);
     }
     let mut positioned_grids = if use_source_sections {
-        vertical_grid_frames::plan(parsed, &pages, positioned_tables)
+        vertical_grid_frames::plan(
+            parsed,
+            &pages,
+            positioned_tables,
+            &frame_drawings.analysis_edges,
+        )
     } else {
         BTreeMap::new()
     };
