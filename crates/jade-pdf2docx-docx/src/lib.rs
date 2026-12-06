@@ -167,6 +167,7 @@ mod output_path;
 pub use output_path::resolve_output_parent;
 mod column_bands;
 mod landscape_forms;
+mod landscape_parallel_tables;
 mod landscape_prose_bands;
 mod landscape_table_quotes;
 mod raw_cid_glyphs;
@@ -3374,6 +3375,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     page_rules: &table_rule_topology::PageRules<'_>,
 ) -> Result<C, ConvertError> {
     let vertical = vertical_page(parsed, page.page);
+    if vertical.is_none()
+        && section_refs.band.is_none()
+        && section_refs.mixed_divider.is_none()
+        && text_column_layout.is_none()
+        && !page.has_charts
+        && !anchor_chart
+        && let Some(plan) = landscape_parallel_tables::plan(parsed, page, positioned_tables)
+    {
+        return Ok(plan.render(container, parsed, image_payloads, section_refs.page_end));
+    }
     if vertical.is_none()
         && section_refs.band.is_none()
         && text_column_layout.is_none()

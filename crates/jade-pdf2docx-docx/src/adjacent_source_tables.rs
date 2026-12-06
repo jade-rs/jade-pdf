@@ -160,7 +160,7 @@ fn framed(table: &PositionedTable, graphics: &[ParsedGraphicElement]) -> bool {
 }
 
 /// 独立した罫線表の間を、両表の高さを覆う実線で分けた段か確認する。
-fn has_column_rule(
+pub(super) fn has_column_rule(
     left: &PositionedTable,
     right: &PositionedTable,
     graphics: &[ParsedGraphicElement],
