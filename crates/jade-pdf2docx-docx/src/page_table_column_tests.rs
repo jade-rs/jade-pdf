@@ -185,6 +185,45 @@ fn vertical_table_pair_shares_the_source_width_with_verified_edges() {
     assert_eq!(separate.matches("SECOND TABLE").count(), 1);
 }
 
+/// 二つの描画命令に分けられた端の罫線も、つながっていれば上段・下段で送り幅を共有する。
+#[test]
+fn vertical_table_pair_uses_contiguous_segments_at_the_source_edge() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.text_elements.clear();
+    parsed.pages[0].rotation = vertical_pages::MARK + 360;
+    let first = positioned_table(0);
+    let mut second = positioned_table(0);
+    second.bounds.x0 = 280.0;
+    second.bounds.x1 = 480.0;
+    let tables = [first, second];
+    for table in &tables {
+        let bounds = table.bounds;
+        for x in [bounds.x0, bounds.x1] {
+            for (y0, y1) in [(530.0, bounds.y1), (bounds.y0, 530.0)] {
+                parsed.graphics.push(ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        y0,
+                        x1: x,
+                        y1,
+                    },
+                    stroke_width: 0.5,
+                    dashed: false,
+                });
+            }
+        }
+    }
+    let paired = packaged(parsed.clone(), &tables);
+    assert_eq!(paired.matches("<w:tbl>").count(), 3);
+
+    parsed.graphics.last_mut().unwrap().bounds.y1 -= 4.0;
+    let separate = packaged(parsed, &tables);
+    assert_eq!(separate.matches("<w:tbl>").count(), 2);
+}
+
 /// 縦書きの上段本文と下段の罫線表は、原本で重なる送り幅を共有する。
 #[test]
 fn vertical_prose_shares_the_source_width_with_the_ruled_table_below_it() {
@@ -241,6 +280,82 @@ fn vertical_prose_shares_the_source_width_with_the_ruled_table_below_it() {
     let separate = packaged(parsed, &[table]);
     assert_eq!(separate.matches("<w:tbl>").count(), 1);
     assert_eq!(separate.matches("UPPER THIRD LINE").count(), 1);
+}
+
+/// 狭い表を挟む上下段も、原本と同じ送り幅で同時に組む。
+#[test]
+fn vertical_tables_and_side_prose_share_one_source_region() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 360;
+    parsed.pages[0].width = 842.0;
+    parsed.pages[0].height = 595.0;
+    let sample = parsed.text_elements[0].clone();
+    parsed.text_elements.clear();
+    for (left, right, top, text) in [
+        (70., 210., 350., "TOP OUTER PROSE"),
+        (645., 780., 348., "BOTTOM OUTER PROSE"),
+        (72., 210., 300., "TOP MORE PROSE"),
+        (645., 780., 290., "BOTTOM MORE PROSE"),
+        (72., 210., 188., "TOP LAST PROSE"),
+    ] {
+        let mut line = sample.clone();
+        line.text = text.into();
+        line.font_size = 8.;
+        line.baseline_y = Some(top - 8.);
+        line.bounds = ParsedBounds {
+            x0: left,
+            x1: right,
+            y0: top - 8.,
+            y1: top,
+        };
+        parsed.text_elements.push(line);
+    }
+    let tables = [
+        (70., 780., 363., 430., "PRECEDING TABLE"),
+        (260., 415., 180., 360., "FIRST MIDDLE TABLE"),
+        (440., 600., 180., 360., "SECOND MIDDLE TABLE"),
+        (625., 780., 180., 240., "BOTTOM OUTER TABLE"),
+    ]
+    .map(|(x0, x1, y0, y1, name)| {
+        let mut table = positioned_table(0);
+        table.bounds = ParsedBounds { x0, x1, y0, y1 };
+        table.column_widths_twips = vec![((x1 - x0) * 10.0) as usize; 2];
+        table.row_heights_twips = vec![(y1 - y0) * 10.; 2];
+        table.table.rows[0][0] = name.into();
+        table
+    });
+    for table in &tables {
+        let bounds = table.bounds;
+        for x in [bounds.x0, bounds.x1] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    x1: x,
+                    ..bounds
+                },
+                stroke_width: 0.5,
+                dashed: false,
+            });
+        }
+    }
+    let xml = packaged(parsed.clone(), &tables);
+    let position = |text| xml.find(text).unwrap();
+    assert!(position("TOP OUTER PROSE") < position("FIRST MIDDLE TABLE"));
+    assert!(position("FIRST MIDDLE TABLE") < position("SECOND MIDDLE TABLE"));
+    assert!(position("SECOND MIDDLE TABLE") < position("BOTTOM OUTER PROSE"));
+    assert!(position("BOTTOM OUTER PROSE") < position("BOTTOM OUTER TABLE"));
+    for label in ["TOP LAST PROSE", "BOTTOM OUTER TABLE", "TOP OUTER PROSE"] {
+        assert_eq!(xml.matches(label).count(), 1);
+    }
+
+    parsed.text_elements[0].bounds.x1 = 280.;
+    let separate = packaged(parsed, &tables);
+    assert!(
+        separate.find("FIRST MIDDLE TABLE").unwrap() < separate.find("TOP OUTER PROSE").unwrap()
+    );
 }
 
 /// 最終ページの表のために前ページの左右段を一つの縦列へ流さない。
