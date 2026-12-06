@@ -1255,9 +1255,15 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
         Some(_) => return None,
         None => name,
     };
+    let digits = run.text.bytes().all(|byte| byte.is_ascii_digit());
+    let separators = run.text.bytes().all(|byte| matches!(byte, b',' | b'.'));
+    // 明朝の原本の数字は半em・区切りは四分em送りが多いが、代わりのヒラギノ明朝の数字は半emより広い。
+    let mincho = docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
     let advance = match family {
-        "MFMingRailwayNum" if run.text.bytes().all(|byte| byte.is_ascii_digit()) => 0.5,
-        "MFRoman" if run.text.bytes().all(|byte| matches!(byte, b',' | b'.')) => 0.25,
+        "MFMingRailwayNum" if digits => 0.5,
+        "MFRoman" if separators => 0.25,
+        _ if mincho && digits => 0.5,
+        _ if mincho && separators => 0.25,
         _ => return None,
     };
     if run.text.is_empty()
@@ -1330,6 +1336,32 @@ mod fallback_width_tests {
         assert!(xml.contains("<w:w w:val=\"83\""));
         assert!(!xml.contains("<w:w w:val=\"92\""));
         assert!(xml.contains("<w:spacing w:val=\"7\""));
+    }
+
+    /// 明朝の原本で半em送りの数字と四分em送りの区切りは、ヒラギノ明朝（数字が半emより広い）
+    /// ではなく同じ送りの Times で出す（官報 1216 の財務表で、金額がセルの中で折り返していた）。
+    #[test]
+    fn mincho_amounts_with_half_em_digits_use_times() {
+        let run = |text: &str, width: f32| StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_name: Some("ABCDEF+DFHSMinchoRPro6N-W3".into()),
+                font_size: 8.0,
+                source_bounds: Some(ParsedBounds {
+                    x0: 100.0,
+                    y0: 200.0,
+                    x1: 100.0 + width,
+                    y1: 208.0,
+                }),
+                ..StructuredTextStyle::default()
+            },
+        };
+        let font = |run: &StructuredTextRun| String::from_utf8(cell_run(run).build()).unwrap();
+        assert!(font(&run("139", 12.0)).contains(r#"w:ascii="Times New Roman""#));
+        assert!(font(&run(",", 2.0)).contains(r#"w:ascii="Times New Roman""#));
+        // 送りが半emでない数字や、数字以外の字はそのまま。
+        assert!(!font(&run("139", 14.0)).contains("Times New Roman"));
+        assert!(!font(&run("合計", 16.0)).contains("Times New Roman"));
     }
 
     /// 原本の半em数字と四分emの区切りを、同じ送り幅の代替fontで出力する。
