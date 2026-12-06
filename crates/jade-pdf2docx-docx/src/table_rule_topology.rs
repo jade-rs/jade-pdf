@@ -54,7 +54,7 @@ impl<'a> PageRules<'a> {
     }
 
     /// 描画順を維持した指定ページの原本罫線を返す。
-    fn rules(&self, page_number: usize) -> &[&'a ParsedGraphicElement] {
+    pub(super) fn rules(&self, page_number: usize) -> &[&'a ParsedGraphicElement] {
         self.by_page
             .get_or_init(|| {
                 let mut pages = BTreeMap::<usize, Vec<_>>::new();
