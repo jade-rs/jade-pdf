@@ -106,8 +106,31 @@ pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) 
         if image.rotation_degrees != 0 {
             pic = pic.rotate(image.rotation_degrees);
         }
+    } else if let Some(rotation) = page.and_then(|page| inline_page_rotation(&image, page))
+        && let (Some(width), Some(height)) = (
+            axis_extent(image.bounds.y0, image.bounds.y1),
+            axis_extent(image.bounds.x0, image.bounds.x1),
+        )
+    {
+        // 回したページの行内の図は、画素が表示の向きに対して回ったまま入っているので、画素の
+        // 向きの寸法で置き、ページの回転だけ回して正立させる。
+        pic = pic.size(width, height).rotate(rotation);
     }
     pic
+}
+
+/// 回したページ（90・270 度）で、CTM に回転の無い行内の図を正立させる回転。
+fn inline_page_rotation(image: &ParsedImageElement, page: &ParsedPage) -> Option<u16> {
+    let rotation = page.rotation.rem_euclid(360);
+    (matches!(rotation, 90 | 270)
+        && !image.floating
+        && !image.first_page_paint
+        && image.rotation_degrees == 0
+        // 表示の矩形と画素の縦横が入れ替わっているもの（画素が表示に対して 90 度回っている）。
+        && !bounds_match_display_estimate(image)
+        && matches_display_pixels(image.bounds.x1 - image.bounds.x0, image.height_px)
+        && matches_display_pixels(image.bounds.y1 - image.bounds.y0, image.width_px))
+    .then_some(rotation as u16)
 }
 
 /// 検証済みの最初の画像が回転page全面を覆うとき、元画素のまま表示pageの中心へ置く。
@@ -324,6 +347,39 @@ pub(super) fn restore_rotated_form_offsets(document: &mut Vec<u8>) {
 mod tests {
     use super::*;
     use crate::ParsedBounds;
+
+    /// 回したページの行内の図で、表示の矩形と画素の縦横が入れ替わっているもの（官報 0174 の
+    /// 概念図）は、ページの回転だけ回して正立させる。縦横がそろう図や浮かせた図は回さない。
+    #[test]
+    fn inline_image_with_swapped_pixels_turns_with_the_page() {
+        let page = ParsedPage {
+            page_number: 0,
+            width: 595.,
+            height: 842.,
+            rotation: 270,
+        };
+        let mut image = ParsedImageElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 428.96,
+                y0: 186.,
+                x1: 773.,
+                y1: 420.277,
+            },
+            png_bytes: Vec::new(),
+            width_px: 312,
+            height_px: 459,
+            floating: false,
+            first_page_paint: false,
+            rotation_degrees: 0,
+        };
+        assert_eq!(inline_page_rotation(&image, &page), Some(270));
+        std::mem::swap(&mut image.width_px, &mut image.height_px);
+        assert_eq!(inline_page_rotation(&image, &page), None);
+        std::mem::swap(&mut image.width_px, &mut image.height_px);
+        image.floating = true;
+        assert_eq!(inline_page_rotation(&image, &page), None);
+    }
 
     /// 表示用紙上にある横長の矩形から、原寸の縦長描画を中央で回す。
     #[test]
