@@ -1,5 +1,5 @@
 //! 横書きのページの中の縦書きの公告（決算公告の囲みの横の合併公告など）を、原本の範囲に置いた
-//! 縦書きのセル（`w:textDirection="tbRl"`）の表にする。
+//! 縦書きのセルの表にする。和文などの正立する字を含むセルには `tbRlV` を指定する。
 //!
 //! 縦の字の列を横の行に組み直すと（[`vertical_blocks::transpose`]）、範囲の幅に収まらない列
 //! （住所や社名の 1 列）が 2 行に折り返し、範囲からあふれてページが延びる。範囲の字だけを範囲の
@@ -305,7 +305,7 @@ pub(super) fn notice_table(
     })
 }
 
-/// 回した範囲の字を横書きの本文として組み、縦書きのセルに入れる。
+/// 回した範囲の字を横書きの本文として組み、原本の字形の向きに合う縦書きセルに入れる。
 fn notice_cell(
     region: &ParsedDocument,
     spacing: &SourceCharacterSpacing,
@@ -315,12 +315,22 @@ fn notice_cell(
     let [body] = pages.as_slice() else {
         return None;
     };
+    let direction = if region
+        .text_elements
+        .iter()
+        .any(|text| contains_cjk(&text.text))
+    {
+        // Word のセルでは tbRl の和文は横倒しになり、tbRlV の和文は正立する。
+        TextDirectionType::TbRlV
+    } else {
+        TextDirectionType::TbRl
+    };
     let rules = table_rule_topology::PageRules::new(region);
     let BandCell(cell) = add_structured_page_blocks(
         BandCell(
             TableCell::new()
                 .vertical_align(VAlignType::Top)
-                .text_direction(TextDirectionType::TbRl)
+                .text_direction(direction)
                 .clear_all_border(),
         ),
         region,
@@ -494,7 +504,10 @@ mod tests {
         assert!(tables.framed.is_empty());
         assert!((table.bounds.x0 - 472.0).abs() < 0.01 && (table.bounds.x1 - 528.0).abs() < 0.01);
         let xml = String::from_utf8(table.vertical_notice.as_ref().unwrap().build()).unwrap();
-        assert!(xml.contains(r#"<w:textDirection w:val="tbRl" />"#), "{xml}");
+        assert!(
+            xml.contains(r#"<w:textDirection w:val="tbRlV" />"#),
+            "{xml}"
+        );
         assert!((table.bounds.y1 - table.bounds.y0 - 112.0).abs() < 0.01);
         assert!(xml.contains(r#"<w:trHeight w:val="2480""#), "{xml}");
         let first = xml.find("左記会社は").expect("first column");
