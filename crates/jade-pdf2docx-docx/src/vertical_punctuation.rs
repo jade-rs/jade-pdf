@@ -563,7 +563,7 @@ fn run_text(run: &str) -> String {
 }
 
 /// run の字の大きさ（半ポイント）。
-fn half_points(run: &str) -> Option<usize> {
+pub(super) fn half_points(run: &str) -> Option<usize> {
     let start = run.find("<w:sz w:val=\"")? + "<w:sz w:val=\"".len();
     run[start..start + run[start..].find('"')?].parse().ok()
 }

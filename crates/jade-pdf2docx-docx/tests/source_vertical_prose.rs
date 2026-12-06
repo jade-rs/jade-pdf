@@ -147,6 +147,59 @@ fn vertical_prose_preserves_an_upright_table_and_caption_in_the_body() {
     }
 }
 
+/// 上下二段に並ぶ縦書きの表を、用紙上の位置と編集可能なセルを保って復元する。
+#[test]
+fn ruled_vertical_grids_keep_physical_rows_and_columns() {
+    let mut content = String::from("0.5 w 23 200 m 142 200 l S 142 200 m 279 200 l S\n");
+    for (tier, ys) in [[226, 276, 335], [52, 112, 174]].into_iter().enumerate() {
+        for y in ys {
+            writeln!(content, "36 {y} m 265 {y} l S").unwrap();
+        }
+        for x in [36, 112, 191, 265] {
+            writeln!(content, "{x} {} m {x} {} l S", ys[0], ys[2]).unwrap();
+        }
+        for (row, y) in [ys[2] - 8, ys[1] - 8].into_iter().enumerate() {
+            for (column, x) in [53, 137, 215].into_iter().enumerate() {
+                let codes = if [tier, row, column] == [0, 0, 2] {
+                    "FGHIJ"
+                } else {
+                    "ABCDE"
+                };
+                writeln!(content, "BT /J 12 Tf 0 -1 1 0 {x} {y} Tm ({codes}) Tj ET").unwrap();
+            }
+        }
+    }
+    for docx in convert_both(&source(&content, None)) {
+        let document = xml(&docx, "word/document.xml");
+        let frames: Vec<_> = document
+            .split("<w:txbxContent>")
+            .skip(1)
+            .map(|tail| tail.split_once("</w:txbxContent>").unwrap().0)
+            .collect();
+        assert_eq!(
+            frames.len(),
+            2,
+            "body has {} tables, {} column breaks",
+            document.matches("<w:tbl>").count(),
+            document.matches(r#"w:type="column""#).count()
+        );
+        assert_eq!(document.matches("<w:tbl>").count(), 2);
+        assert!(!document.contains(r#"w:type="column""#));
+        assert!(document.contains(r#"tIns="381000""#));
+        assert!(document.contains(r#"tIns="2425700""#));
+        for frame in frames {
+            assert_eq!(frame.matches("<w:tr>").count(), 2);
+            assert_eq!(frame.matches("<w:tc>").count(), 6);
+            assert_eq!(frame.matches(r#"w:val="tbRlV""#).count(), 6);
+            for width in ["1520", "1580", "1480"] {
+                assert!(frame.contains(&format!(r#"<w:gridCol w:w="{width}""#)));
+            }
+        }
+        assert_eq!(document.matches("さようなら").count(), 1);
+        assert_eq!(document.matches("こんにちは").count(), 11);
+    }
+}
+
 /// 縦書きと同程度の字数を持つ横書き表も、区切り罫が明確なら別々の向きで復元する。
 #[test]
 fn mixed_vertical_prose_preserves_two_horizontal_frames() {

@@ -298,7 +298,24 @@ fn error(value: impl std::fmt::Display) -> ConvertError {
 }
 
 /// 予約したbookmarkを図形へ置換する。
-pub(super) fn apply(document: &mut Vec<u8>, mut drawings: Drawings) -> Result<(), ConvertError> {
+pub(super) fn apply(document: &mut Vec<u8>, drawings: Drawings) -> Result<(), ConvertError> {
+    replace_bookmarks(document, drawings, false)
+}
+
+/// 用紙固定の表だけを先に取り込み、他の図形の bookmark は梱包の後段に残す。
+pub(super) fn apply_framed_grids(
+    document: &mut Vec<u8>,
+    drawings: Drawings,
+) -> Result<(), ConvertError> {
+    replace_bookmarks(document, drawings, true)
+}
+
+/// 指定した原本図形の bookmark に絞り、対応が不完全ならエラーにする。
+fn replace_bookmarks(
+    document: &mut Vec<u8>,
+    mut drawings: Drawings,
+    preserve_other_bookmarks: bool,
+) -> Result<(), ConvertError> {
     if drawings.is_empty() {
         return Ok(());
     }
@@ -327,9 +344,13 @@ pub(super) fn apply(document: &mut Vec<u8>, mut drawings: Drawings) -> Result<()
                         .map_err(error)?
                         .parse()
                         .map_err(error)?;
-                    let xml = drawings
-                        .remove(&index)
-                        .ok_or_else(|| error("unexpected generated anchor"))?;
+                    let Some(xml) = drawings.remove(&index) else {
+                        if !preserve_other_bookmarks {
+                            return Err(error("unexpected generated anchor"));
+                        }
+                        writer.write_event(event).map_err(error)?;
+                        continue;
+                    };
                     expected_end = Some(
                         tag.try_get_attribute(b"w:id")
                             .map_err(error)?

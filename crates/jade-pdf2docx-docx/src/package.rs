@@ -12,6 +12,7 @@ mod source_font_names;
 fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertError> {
     let PreparedDocx {
         chart_drawings,
+        framed_grids,
         docx,
         column_frames,
         vertical_tiers,
@@ -23,6 +24,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     crate::column_frame::apply(&mut package.document, &column_frames)?;
     crate::vertical_pages::apply_columns(&mut package.document, &vertical_tiers);
     crate::image_anchor::restore_rotated_form_offsets(&mut package.document);
+    crate::source_chart_package::apply_framed_grids(&mut package.document, framed_grids)?;
     for part in std::iter::once(&mut package.document)
         .chain(package.headers.iter_mut())
         .chain(package.footers.iter_mut())
