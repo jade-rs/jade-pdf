@@ -2506,25 +2506,31 @@ fn decode_single_filter_image(
     if width == 0 || height == 0 {
         return None;
     }
-    if parse_number_after_name(&dict_text, "/BitsPerComponent")? as u32 != 8 {
+    let bits = parse_number_after_name(&dict_text, "/BitsPerComponent")?;
+    let color_space = image_attribute(decode_budget, pdf_bytes, dict, b"ColorSpace")?;
+    let gray = crate::metadata::is_name(&color_space, b"DeviceGray");
+    let packed_gray = bits == 1.0 && gray && filter == ImageFilter::Flate;
+    if !packed_gray && bits as u32 != 8 {
         return None;
     }
     let sample_decode = image_sample_decode::SampleDecode::read(decode_budget, pdf_bytes, dict)?;
     let mut decoded = decode_zlib(data, decode_budget)?;
     let pixel_count = pixel_count as usize;
-    let color_space = image_attribute(decode_budget, pdf_bytes, dict, b"ColorSpace")?;
     let components = if crate::metadata::is_name(&color_space, b"DeviceRGB") {
         3
     } else {
         1
     };
-    image_predictor::apply(
-        decode_budget,
-        pdf_bytes,
-        dict,
-        &mut decoded,
-        pixel_count.checked_mul(components)?,
-    )?;
+    let expected = if packed_gray {
+        (width as usize).div_ceil(8).checked_mul(height as usize)?
+    } else {
+        pixel_count.checked_mul(components)?
+    };
+    image_predictor::apply(decode_budget, pdf_bytes, dict, &mut decoded, expected)?;
+    if packed_gray {
+        decoded =
+            image_pixels::packed_gray(decode_budget, &decoded, width as usize, height as usize)?;
+    }
     let source_mask = if image_smask::is_present(dict) {
         Some(image_smask::decode(
             decode_budget,
@@ -2544,7 +2550,7 @@ fn decode_single_filter_image(
             decoded.get_mut(..pixel_count.checked_mul(components)?)?,
         )?;
     }
-    if source_mask.is_none() && crate::metadata::is_name(&color_space, b"DeviceGray") {
+    if source_mask.is_none() && gray {
         return encode_gray8_png(decode_budget, width, height, decoded.get(..pixel_count)?);
     }
     let rgb = if crate::metadata::array_values(&color_space, 4).is_some() {
