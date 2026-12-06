@@ -1137,6 +1137,9 @@ fn positioned_cell(
 /// 原本セルでも既存の代替字幅を使い、埋め込みfontと確定した字形配置は上書きしない。
 pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
     let mut run = docx_run_from_structured_run(source);
+    if has_times_compatible_accounting_advance(source) {
+        return run.fonts(run_fonts("Times New Roman"));
+    }
     if !source.style.font_embedded
         && source.style.placement.is_none()
         && let Some(stretch) = source.style.source_stretch.map(i32::from).or_else(|| {
@@ -1152,9 +1155,47 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
     run
 }
 
+/// Timesと標準送りが一致する、未埋め込みの会計用数字・区切りだけを照合する。
+fn has_times_compatible_accounting_advance(run: &StructuredTextRun) -> bool {
+    let style = &run.style;
+    let Some(name) = style.font_name.as_deref() else {
+        return false;
+    };
+    let family = match name.split_once('+') {
+        Some((prefix, family))
+            if prefix.len() == 6 && prefix.bytes().all(|byte| byte.is_ascii_uppercase()) =>
+        {
+            family
+        }
+        Some(_) => return false,
+        None => name,
+    };
+    let advance = match family {
+        "MFMingRailwayNum" if run.text.bytes().all(|byte| byte.is_ascii_digit()) => 0.5,
+        "MFRoman" if run.text.bytes().all(|byte| matches!(byte, b',' | b'.')) => 0.25,
+        _ => return false,
+    };
+    if run.text.is_empty()
+        || style.font_embedded
+        || style.placement.is_some()
+        || style.source_stretch.is_some()
+        || style.source_spacing.is_some()
+        || !style.font_size.is_finite()
+        || style.font_size <= 0.0
+    {
+        return false;
+    }
+    let expected = style.font_size * run.text.len() as f32 * advance;
+    // native解析のboundsは字面なので、前進幅として確認できた場合だけ標準送りと比較する。
+    style
+        .source_bounds
+        .is_none_or(|bounds| (bounds.x1 - bounds.x0 - expected).abs() <= 0.025)
+}
+
 #[cfg(test)]
 mod fallback_width_tests {
     use super::*;
+    use docx_rs::BuildXML;
     use std::io::{Cursor, Read};
 
     /// 共通run builderを実際のWord XMLへ通し、幅の重複・上書きを検査する。
@@ -1202,6 +1243,55 @@ mod fallback_width_tests {
         assert!(xml.contains("<w:w w:val=\"83\""));
         assert!(!xml.contains("<w:w w:val=\"92\""));
         assert!(xml.contains("<w:spacing w:val=\"7\""));
+    }
+
+    /// 原本の半em数字と四分emの区切りを、同じ送り幅の代替fontで出力する。
+    #[test]
+    fn accounting_cell_fallback_matches_the_measured_advance() {
+        for (text, name, width, embedded, expected) in [
+            (
+                "613",
+                "MKLOHO+MFMingRailwayNum",
+                None,
+                false,
+                "Times New Roman",
+            ),
+            (",", "MFRoman", None, false, "Times New Roman"),
+            (
+                "613",
+                "MFMingRailwayNum",
+                Some(14.0),
+                false,
+                "MFMingRailwayNum",
+            ),
+            (
+                "613",
+                "MFMingRailwayNum",
+                Some(12.0),
+                true,
+                "MFMingRailwayNum",
+            ),
+            ("X", "MFRoman", Some(2.0), false, "MFRoman"),
+        ] {
+            let source = StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_name: Some(name.into()),
+                    font_size: 8.0,
+                    font_embedded: embedded,
+                    source_bounds: width.map(|width| ParsedBounds {
+                        x0: 100.0,
+                        y0: 200.0,
+                        x1: 100.0 + width,
+                        y1: 208.0,
+                    }),
+                    ..StructuredTextStyle::default()
+                },
+            };
+            let xml = String::from_utf8(cell_run(&source).build()).unwrap();
+            assert!(xml.contains(&format!(r#"w:ascii="{expected}""#)), "{xml}");
+            assert!(xml.contains(&format!(">{text}</w:t>")), "{xml}");
+        }
     }
 }
 
