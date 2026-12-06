@@ -167,7 +167,7 @@ fn assemble(
 }
 
 /// 同じ領域に入る本文行の字下げと送りを原本座標から求める。
-fn prose(
+pub(super) fn prose(
     mut cell: TableCell,
     lines: &[&StructuredTextLine],
     origin: f32,
@@ -192,7 +192,7 @@ fn prose(
 }
 
 /// 表の字下げを領域の原点で求め、セルの末尾に必要な段落も置く。
-fn with_table(cell: TableCell, table: &PositionedTable, origin: f32) -> TableCell {
+pub(super) fn with_table(cell: TableCell, table: &PositionedTable, origin: f32) -> TableCell {
     cell.add_table(docx_table_from_structured_table(
         table,
         origin,

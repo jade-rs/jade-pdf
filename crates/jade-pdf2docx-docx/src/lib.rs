@@ -178,6 +178,7 @@ mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
 mod vertical_shared_rows;
+mod vertical_side_prose;
 mod vertical_table_lanes;
 mod vertical_table_pairs;
 mod vertical_table_prose;
@@ -3769,6 +3770,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 && anchored_images.is_empty()
         })
         .and_then(|page| vertical_table_lanes::plan(&blocks, page, page_rules, origin_x));
+    let mut tier_table_lanes = vertical
+        .zip(vertical_tiers.as_deref())
+        .filter(|_| {
+            section_refs.band.is_none()
+                && text_column_layout.is_none()
+                && !anchor_chart
+                && !page.has_charts
+        })
+        .map(|(page, tiers)| {
+            vertical_side_prose::plans(&blocks, page, page_rules, tiers, tier_origin)
+        })
+        .unwrap_or_default();
     let mut pending_vertical_table: Option<vertical_table_prose::Pending> = None;
     let mut leading_tier_gap = vertical.is_some();
     let mut blocks = blocks.into_iter().enumerate().peekable();
@@ -3780,6 +3793,21 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             let plan = terminal_table_lanes.take().expect("terminal table lanes");
             container = container.add_structured_table(plan.table);
             break;
+        }
+        if pending_vertical_table.is_none()
+            && let Some(plan) = tier_table_lanes.remove(&block_index)
+        {
+            if plan.before > 0 {
+                container =
+                    container.add_structured_paragraph(vertical_table_lanes::gap(plan.before));
+            }
+            container = container.add_structured_table(plan.table);
+            for _ in block_index..plan.last {
+                blocks.next();
+            }
+            previous_line = None;
+            previous_nonparagraph_bottom_y = Some(plan.bottom);
+            continue;
         }
         // 縦書きの最初の段が、ほかの段より下から始まるときは（題字の図の下から始まる目次など）、
         // その空きを空きの高さの空の段落で置く（LibreOffice は縦書きの section の最初の段落の
