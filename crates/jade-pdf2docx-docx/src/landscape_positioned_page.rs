@@ -1,0 +1,121 @@
+//! 表示用紙を原点として、図・編集可能な本文・表を一枚に組む。
+use super::*;
+
+/// 同じsource pageの画像・本文フレーム・編集可能な表。
+pub(super) struct Plan<'a> {
+    /// 画像と表の表示座標に対応する原本用紙。
+    pub(super) page: &'a ParsedPage,
+    /// 描画順で保持した原本画像のindex。
+    pub(super) images: Vec<usize>,
+    /// 柱を含む本文段落と元の位置に固定した注記。
+    pub(super) paragraphs: Vec<(f32, Paragraph)>,
+    /// 用紙原点から位置を指定した表。
+    pub(super) tables: Vec<(f32, Table)>,
+}
+
+/// 表示用紙の寸法と直角回転が確認できた横長ページを返す。
+pub(super) fn quarter_turn_page(
+    parsed: &ParsedDocument,
+    page_number: usize,
+) -> Option<&ParsedPage> {
+    let page = parsed.pages.iter().find(|p| p.page_number == page_number)?;
+    if !matches!(page.rotation.rem_euclid(360), 90 | 270)
+        || parsed
+            .quality
+            .issues
+            .contains(&jade_pdf2docx_parser::QualityIssue::PageResizedForWord { page: page_number })
+    {
+        return None;
+    }
+    Some(page)
+}
+
+/// 有限の正面積の矩形が表示用紙に収まるか確認する。
+pub(super) fn inside_page(b: ParsedBounds, width: f32, height: f32) -> bool {
+    b.x0 >= 0. && b.x0 < b.x1 && b.x1 <= width && b.y0 >= 0. && b.y0 < b.y1 && b.y1 <= height
+}
+
+/// 原本行の表示位置と、段落に使うem高から矩形を求める。
+pub(super) fn line_bounds(line: &StructuredTextLine) -> ParsedBounds {
+    ParsedBounds {
+        x0: line.left_x,
+        x1: line.right_x,
+        y0: line.top_y - structured_line_max_font_size(line),
+        y1: line.top_y,
+    }
+}
+
+/// 既存の文字runを保持し、柱以外の行を元の位置へ置く。
+pub(super) fn paragraphs(
+    text: &StructuredTextPage,
+    width: f32,
+    height: f32,
+    obstructed: impl Fn(ParsedBounds) -> bool,
+) -> Option<Vec<(f32, Paragraph)>> {
+    let mut paragraphs = Vec::new();
+    for line in &text.lines {
+        let size = structured_line_max_font_size(line);
+        let bounds = line_bounds(line);
+        let paragraph = if line.top_y > height && bounds.y0 >= height - 1. {
+            // 柱は横長ページの先頭に置く既存の変換を保つ。
+            paragraph_from_structured_line(line, 0., Some(width), Some(0.))
+                .line_spacing(native_line_pitch::spacing(size, 0, 0)?)
+        } else {
+            if !inside_page(bounds, width, height) || obstructed(bounds) {
+                return None;
+            }
+            let right = (bounds.x1 + size * 3.).min(width);
+            source_chart_labels::frame(
+                structured_line_runs(line),
+                bounds.x0,
+                right,
+                bounds.y1 - size * 0.8,
+                size,
+                height,
+            )?
+        };
+        paragraphs.push((line.top_y, paragraph));
+    }
+    Some(paragraphs)
+}
+
+impl Plan<'_> {
+    /// 図のアンカーをページ先頭にまとめ、表と注記で後続ページを押し下げない。
+    pub(super) fn render<C: StructuredPageContainer>(
+        self,
+        mut container: C,
+        parsed: &ParsedDocument,
+        image_payloads: &mut Option<Vec<Vec<u8>>>,
+        section_end: Option<&SectionProperty>,
+    ) -> C {
+        let mut anchors = page_end::empty_page(None);
+        for index in self.images {
+            let mut image = parsed.image_elements[index].clone();
+            if let Some(payloads) = image_payloads.as_mut() {
+                image.png_bytes = std::mem::take(&mut payloads[index]);
+            }
+            let background = image.first_page_paint;
+            image.floating = true;
+            let mut picture = image_anchor::picture(image, Some(self.page));
+            if background {
+                picture = picture.relative_height(vertical_pages::FLOATING_PICTURE_MARK);
+            }
+            anchors = anchors.add_run(Run::new().add_image(picture));
+        }
+        container = container.add_structured_paragraph(anchors);
+        let mut paragraphs = self.paragraphs.into_iter().peekable();
+        for (top, table) in self.tables {
+            while let Some((_, paragraph)) = paragraphs.next_if(|(y, _)| *y >= top) {
+                container = container.add_structured_paragraph(paragraph);
+            }
+            container = container.add_structured_table(table);
+        }
+        for (_, paragraph) in paragraphs {
+            container = container.add_structured_paragraph(paragraph);
+        }
+        if let Some(section) = section_end {
+            container = container.add_structured_paragraph(page_end::empty_page(Some(section)));
+        }
+        container
+    }
+}

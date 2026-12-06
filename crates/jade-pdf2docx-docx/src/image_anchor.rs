@@ -148,7 +148,7 @@ pub(super) fn matches_rotated_background(image: &ParsedImageElement, page: &Pars
 }
 
 /// 画像の原寸が90度回転した矩形に限り、回転中心を用紙座標に合わせる。
-fn rotated_form_frame(
+pub(super) fn rotated_form_frame(
     image: &ParsedImageElement,
     page: &ParsedPage,
 ) -> Option<((u32, u32), (i32, i32), u16)> {

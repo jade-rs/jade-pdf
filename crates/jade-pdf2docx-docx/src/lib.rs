@@ -166,8 +166,10 @@ mod output_path;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output_path::resolve_output_parent;
 mod column_bands;
+mod landscape_column_form;
 mod landscape_forms;
 mod landscape_parallel_tables;
+mod landscape_positioned_page;
 mod landscape_prose_bands;
 mod landscape_table_quotes;
 mod raw_cid_glyphs;
@@ -3382,6 +3384,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && !page.has_charts
         && !anchor_chart
         && let Some(plan) = landscape_parallel_tables::plan(parsed, page, positioned_tables)
+            .or_else(|| landscape_column_form::plan(parsed, page, positioned_tables, page_rules))
     {
         return Ok(plan.render(container, parsed, image_payloads, section_refs.page_end));
     }
