@@ -276,6 +276,6 @@ fn positive(bounds: ParsedBounds) -> bool {
 }
 
 /// 正面積の交差だけを重なりとして扱い、接する原本端を推測で広げない。
-fn overlap(a: ParsedBounds, b: ParsedBounds) -> bool {
+pub(super) fn overlap(a: ParsedBounds, b: ParsedBounds) -> bool {
     a.x0.max(b.x0) < a.x1.min(b.x1) && a.y0.max(b.y0) < a.y1.min(b.y1)
 }
