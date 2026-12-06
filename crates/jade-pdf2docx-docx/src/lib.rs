@@ -166,6 +166,7 @@ mod output_path;
 pub use output_path::resolve_output_parent;
 mod column_bands;
 mod landscape_prose_bands;
+mod landscape_table_quotes;
 mod raw_cid_glyphs;
 mod ruby;
 mod rule_glyphs;
@@ -173,6 +174,7 @@ mod ruled_notice_strips;
 mod spaced_labels;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
+mod stepped_table_grid;
 mod table_cell_text;
 mod table_grid;
 mod vertical_blocks;
@@ -2554,11 +2556,13 @@ fn band_columns(
     {
         return None;
     }
-    let page_width = parsed
+    let source = parsed
         .pages
         .iter()
-        .find(|parsed_page| parsed_page.page_number == page.page)
-        .map(|parsed_page| parsed_page_display_size_points(parsed_page).0)?;
+        .find(|source| source.page_number == page.page)?;
+    let (page_width, _) = parsed_page_display_size_points(source);
+    let ruled_landscape = range.is_none()
+        && matches!(edges, [separator] if landscape_table_quotes::ruled_divider(parsed, source, *separator));
     let (outer_x0, outer_x1) = range.map_or((f32::NEG_INFINITY, f32::INFINITY), |range| {
         (range.x0, range.x1)
     });
@@ -2730,12 +2734,15 @@ fn band_columns(
             }
             let band = band_of(band_span(line, &page.lines, &edges).0 + 1.0);
             let y = line.top_y - 0.5 * structured_line_max_font_size(line);
-            if tables.iter().any(|table| {
-                band_of(table.x0 + 1.0) == band
-                    && y > table.y0
-                    && y < table.y1
-                    && stands_beside_table(line.left_x, line.right_x, table, &removed)
-            }) {
+            let neighbors = || {
+                tables
+                    .iter()
+                    .filter(|table| band_of(table.x0 + 1.0) == band && y > table.y0 && y < table.y1)
+            };
+            if neighbors()
+                .any(|table| stands_beside_table(line.left_x, line.right_x, table, &removed))
+                && !(ruled_landscape && neighbors().any(|table| quoted_table_label(line, *table)))
+            {
                 *beside_counts.entry(band).or_default() += 1;
             }
         }
@@ -3023,6 +3030,18 @@ fn stands_beside_table(left_x: f32, right_x: f32, table: &ParsedBounds, removed:
         |from: f32, to: f32| removed.iter().any(|edge| (from..=to).contains(edge));
     (right_x <= table.x0 && !removed_between(right_x, table.x0))
         || (left_x >= table.x1 && !removed_between(table.x1, left_x))
+}
+
+/// 引用した表にぴったり接する開き括弧・閉じ括弧と、その短い続きだけを識別する。
+fn quoted_table_label(line: &StructuredTextLine, table: ParsedBounds) -> bool {
+    let em = structured_line_max_font_size(line);
+    let label = line.text.trim();
+    let width = line.right_x - line.left_x;
+    width <= 6. * em + 0.5
+        && ((-0.5..=0.5 * em).contains(&(table.x0 - line.right_x))
+            && matches!(label, "「" | "『" | "（")
+            || (-0.5..=0.5 * em).contains(&(line.left_x - table.x1))
+                && label.starts_with(['」', '』', '）']))
 }
 
 /// ページの端の狭い帯にある、字数に比べて幅のごく狭い行（横に倒して組んだ柱の字を縦に
@@ -3891,6 +3910,20 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             vertical_side_prose::plans(&blocks, page, page_rules, tiers, tier_origin)
         })
         .unwrap_or_default();
+    if let Some(band) = section_refs.band.filter(|band| !band.flat)
+        && row_amounts.is_empty()
+        && section_refs.raster_text.is_empty()
+        && let Some(source) = source_page
+        && [band.x0, band.x1]
+            .into_iter()
+            .any(|x| landscape_table_quotes::ruled_divider(parsed, source, x))
+    {
+        tier_table_lanes.extend(landscape_table_quotes::plans(
+            &blocks,
+            origin_x,
+            band.x1.min(band_page_width),
+        ));
+    }
     if let Some(divider) = section_refs.mixed_divider {
         tier_table_lanes.extend(vertical_mixed_layout::plans(&blocks, divider, origin_x));
     }
@@ -9682,7 +9715,13 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let open_side_grid =
         open_side_table_grid::detect(&xs, &ys, &horizontal, &vertical, table_text, page);
     let open_side_rows = open_side_grid.is_some();
-    if let Some(grid) = open_side_grid {
+    let stepped_grid = stepped_table_grid::detect(&horizontal, &vertical);
+    let stepped = stepped_grid.is_some();
+    if let Some((cols, rows)) = stepped_grid {
+        xs = cols;
+        ys = rows;
+        text_augmented_columns = false;
+    } else if let Some(grid) = open_side_grid {
         xs = grid.xs;
         ys = grid.ys;
         text_augmented_columns = false;
@@ -9690,6 +9729,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     if xs.len() < 2
         || ys.len() < 2
         || (!open_side_rows
+            && !stepped
             && !unruled_labels
             && !framed_columns
             && (graphic_table_free_ends::has_unanchored_column(&xs, &ys, &vertical, &horizontal)
@@ -9705,7 +9745,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     }
 
     // 確かめた格子に、切り取った縦罫線の先の行を足す（罫線の無い行で格子の判定を外さない）。
-    if !horizontal_only && xs.len() >= 3 {
+    if !horizontal_only && !stepped && xs.len() >= 3 {
         ys = rows_past_open_ends(&xs, &ys, &vertical, table_text, page);
         xs = columns_past_open_sides(&xs, &ys, &horizontal, table_text, page);
         xs = without_empty_frame_gaps(&xs, &ys, table_text, page);
@@ -9734,6 +9774,10 @@ fn infer_positioned_table_from_graphics_with_table_text(
         let Some(row) = row_index_for_y(center_y, &ys) else {
             continue;
         };
+        if stepped && row + col + 1 < cols {
+            // 罫線で囲まれていない階段の外に本文がある場合は、表へ取り込まない。
+            return None;
+        }
         let source_texts = &mut cell_source_texts[row][col];
         if source_texts.last().is_some_and(|previous| {
             table_monospace_spacing::between(previous, text)
@@ -9904,7 +9948,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         vertical_notice: None,
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
-    (!horizontal_only && !open_side_rows
+    (!horizontal_only && !open_side_rows && !stepped
         || (positioned.docx_table.is_some() && text_grid_ownership::preserves(parsed, &positioned)))
     .then_some(positioned)
 }
