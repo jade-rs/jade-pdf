@@ -166,6 +166,7 @@ mod output_path;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output_path::resolve_output_parent;
 mod column_bands;
+mod landscape_forms;
 mod landscape_prose_bands;
 mod landscape_table_quotes;
 mod raw_cid_glyphs;

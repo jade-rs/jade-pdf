@@ -74,6 +74,11 @@ pub(super) fn extract(
         .collect::<Vec<_>>();
     let mut tables = Notices::default();
     for page in pages {
+        if let Some(drawings) = drawings.as_deref_mut()
+            && landscape_forms::extract(parsed, spacing, page, drawings)
+        {
+            continue;
+        }
         // 段の区切りをまたぐ範囲（囲みの列の間に置いた公告）は、表にすると段が分けられなくなる。
         // 段の区切りには、縦書きの範囲の脇の区切りの破線（組み直すときに置くもの）も使う。
         if let Some(drawings) = drawings.as_deref_mut()
