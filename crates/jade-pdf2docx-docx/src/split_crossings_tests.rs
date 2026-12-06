@@ -57,3 +57,54 @@ fn notice_grid_is_split_above_a_differently_divided_bottom_row() {
     // 区切りが一本だけなら、この分け方は使わない。
     assert!(band_columns(&parsed, &page, &[], &[200.], None).is_none());
 }
+
+/// 全幅の表（区切りをまたぐ）の下から始まる区切り線で左右に分かれる部分（官報 1216 の財務諸表）
+/// は、表の下で分け、表を全幅に、下を段に組む。区切り線が表の上から通るなら分けない。
+#[test]
+fn full_width_table_stays_above_a_divider_that_starts_below_it() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 600.;
+    parsed.pages[0].height = 800.;
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let mut table =
+        infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source()).remove(0);
+    table.bounds = ParsedBounds {
+        x0: 60.,
+        y0: 600.,
+        x1: 540.,
+        y1: 760.,
+    };
+    parsed.graphics.push(ParsedGraphicElement {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 300.,
+            y0: 100.,
+            x1: 300.,
+            y1: 580.,
+        },
+        stroke_width: 0.36,
+        dashed: false,
+    });
+    let mut lines = vec![line("表の題名", 60., 200., 775.)];
+    for y in [560., 540., 520., 500.] {
+        lines.push(line("左の段", 60., 280., y));
+        lines.push(line("右の段", 320., 540., y));
+    }
+    let page = StructuredTextPage {
+        page: 0,
+        lines,
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    let tables = [table];
+    let layout = band_columns(&parsed, &page, &tables, &[300.], None).unwrap();
+    assert_eq!(layout.bands.len(), 2);
+    assert_eq!(layout.above, vec![0]);
+    // 区切り線が表の上から通るなら、この分け方は使わない。
+    parsed.graphics[0].bounds.y1 = 780.;
+    assert!(band_columns(&parsed, &page, &tables, &[300.], None).is_none());
+}

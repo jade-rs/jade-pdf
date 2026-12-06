@@ -2727,6 +2727,20 @@ fn band_columns(
             ) {
                 return Some(layout);
             }
+            // またぐ行や表がどれも上の部分だけにあるとき（全幅の表の下に、一部の高さだけの
+            // 区切り線で左右に分かれた部分が続くページ）は、その下で分け、上を全幅に、下を段に
+            // する。
+            if let Some(layout) = split_below_crossings(
+                parsed,
+                page,
+                positioned_tables,
+                &edges,
+                range,
+                &merge_heads,
+                &merged_tables,
+            ) {
+                return Some(layout);
+            }
             let before = edges.len();
             edges.retain(|edge| {
                 !merge
@@ -2969,6 +2983,86 @@ fn split_above_crossings(
         ..layout
     })
 }
+
+/// 区切りをまたぐ行（`heads`）や表（`tables`）がどれも上の部分にあるとき、それらの一番下の
+/// 下端の下で分け、上を全幅の `above` に、下を段にする。
+fn split_below_crossings(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    positioned_tables: &[PositionedTable],
+    edges: &[f32],
+    range: Option<BandRange>,
+    heads: &[(f32, f32, f32, f32)],
+    tables: &[ParsedBounds],
+) -> Option<BandLayout> {
+    // 全幅の表が区切りの上にあるときだけ（題名の行だけがまたぐページは、従来どおり区切りを外す）。
+    if tables.is_empty() {
+        return None;
+    }
+    let lowest = heads
+        .iter()
+        .map(|&(_, _, _, bottom)| bottom)
+        .chain(tables.iter().map(|bounds| bounds.y0))
+        .fold(f32::INFINITY, f32::min);
+    if !lowest.is_finite() {
+        return None;
+    }
+    // またぐものの下端から下へ、行も表も分けずに済む高さを探す。
+    let (cut, upper, lower) = (0..=MAX_SPLIT_SEARCH_STEPS).find_map(|step| {
+        let cut = lowest - SPLIT_SLACK_PT - step as f32 * SPLIT_SEARCH_STEP_PT;
+        let (upper, lower) = parts_at(page, positioned_tables, range, cut)?;
+        (!upper.is_empty() && !lower.is_empty()).then_some((cut, upper, lower))
+    })?;
+    // 上の部分は、またぐ表とその題名だけ（上の部分にほかの表があれば、それも段に組むべき部分）。
+    let other_table_above = positioned_tables.iter().any(|table| {
+        let bounds = normalized_bounds(table.bounds);
+        table.page == page.page
+            && range.is_none_or(|range| range.holds_table(&bounds))
+            && bounds.y0 >= cut - SPLIT_SLACK_PT
+            && !tables.iter().any(|crossing| {
+                (crossing.x0 - bounds.x0).abs() <= 1.0 && (crossing.y1 - bounds.y1).abs() <= 1.0
+            })
+    });
+    if other_table_above {
+        return None;
+    }
+    // 区切りは、分ける高さの下から始まる縦罫線（全幅の表の下だけを左右に分ける線）であること。
+    let divider_starts_below = |edge: f32| {
+        parsed.graphics.iter().any(|graphic| {
+            let g = normalized_bounds(graphic.bounds);
+            graphic.page == page.page
+                && (g.x0 - edge).abs() <= 1.0
+                && (g.x1 - g.x0) <= 1.0
+                && g.y1 <= cut + SPLIT_SLACK_PT + SPLIT_SEARCH_STEP_PT
+                && g.y1 >= cut - MAX_DIVIDER_START_GAP_PT
+                && g.y1 - g.y0 > 0.0
+        })
+    };
+    if !edges.iter().all(|&edge| divider_starts_below(edge)) {
+        return None;
+    }
+    let layout = band_columns(
+        parsed,
+        &sub_page(page, &lower),
+        positioned_tables,
+        edges,
+        Some(BandRange {
+            y1: cut,
+            ..range.unwrap_or(UNBOUNDED_BAND)
+        }),
+    )?;
+    let mut above = upper;
+    above.extend(layout.above.iter().map(|&index| lower[index]));
+    above.sort_unstable();
+    Some(BandLayout {
+        above,
+        below: layout.below.iter().map(|&index| lower[index]).collect(),
+        ..layout
+    })
+}
+
+/// 分ける高さから区切りの縦罫線の上端までの、空いてよい高さ（pt）。
+const MAX_DIVIDER_START_GAP_PT: f32 = 40.0;
 
 /// 下の部分との境を探す刻み（pt）と回数（合わせて二、三行分）。
 const SPLIT_SEARCH_STEP_PT: f32 = 2.0;
