@@ -166,6 +166,7 @@ mod column_bands;
 mod raw_cid_glyphs;
 mod ruby;
 mod rule_glyphs;
+mod ruled_notice_strips;
 mod spaced_labels;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
@@ -499,7 +500,7 @@ fn convert_pdf_file_with_check(
             &parsed,
             Some(&character_spacing),
         );
-        tables.extend(notice_tables);
+        notice_tables.extend_tables(&mut tables, &parsed, &character_spacing);
         tables
     } else {
         Vec::new()
@@ -633,7 +634,7 @@ fn convert_pdf_bytes_with_check(
     vertical_labels::merge(&mut parsed);
     let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
-    positioned_tables.extend(notice_tables);
+    notice_tables.extend_tables(&mut positioned_tables, &parsed, &character_spacing);
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
     let mut request = MinimumPdfToDocxBytesRequest {
         source_pdf_path: source_name,
@@ -2101,6 +2102,7 @@ fn build_structured_docx_with_image_payloads(
                         page_end: None,
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
+                        ruled_strip_cell: false,
                         header_pictures: page_index + 1 == pages.len()
                             && (pages.len() == 1 || has_mixed_page_sizes),
                     },
@@ -3286,9 +3288,30 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     page_rules: &table_rule_topology::PageRules<'_>,
 ) -> Result<C, ConvertError> {
     let vertical = vertical_page(parsed, page.page);
+    if vertical.is_none()
+        && section_refs.band.is_none()
+        && text_column_layout.is_none()
+        && !page.has_charts
+        && !anchor_chart
+        && let Some(plan) = ruled_notice_strips::page_plan(parsed, page, positioned_tables)
+    {
+        return ruled_notice_strips::render(
+            container,
+            plan,
+            parsed,
+            page,
+            positioned_tables,
+            image_payloads,
+            image_rows,
+            page_rules,
+            section_refs.page_end,
+        );
+    }
     // 縦書きのページの段（回した座標では上から下へ積んだ段。段ごとに Word の段にする）。
     let vertical_tiers = vertical.map(|vertical| vertical_pages::tiers(parsed, vertical));
-    let (band_edges, band_extent) = if vertical.is_some() {
+    let (band_edges, band_extent) = if section_refs.ruled_strip_cell {
+        (Vec::new(), None)
+    } else if vertical.is_some() {
         (
             Vec::new(),
             column_bands::band_edge_extent(parsed, page.page, positioned_tables),
@@ -4379,6 +4402,7 @@ fn build_docx_with_page_sections(
                 page_end: (!is_last_page).then_some(&sections.final_section),
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
+                ruled_strip_cell: false,
                 header_pictures: is_last_page,
             },
             None,
@@ -6461,6 +6485,8 @@ struct StructuredPageSectionRefs<'a> {
     band: Option<BandRange>,
     /// 横書きの囲みを復元したページで、縦書き本文の段を分ける原本罫線。
     mixed_divider: Option<ParsedBounds>,
+    /// 原本の横長枠の内側では、ページ全体の段で表の挿入順を決めない。
+    ruled_strip_cell: bool,
     /// 縦書きのページの浮かせた図を、本文ではなく最終 section の header に置くか。
     /// Word・LibreOffice は header を横に組むので、ページ基準の位置を原本の向きのまま使える
     /// （LibreOffice は縦書きの本文に置いた図のページ基準の位置を回して解釈する）。

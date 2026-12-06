@@ -208,6 +208,82 @@ fn mixed_vertical_prose_preserves_two_horizontal_frames() {
     }
 }
 
+/// 横書き表と縦書き公告を囲む罫線を、上下に並べたまま組む。
+#[test]
+fn ruled_strips_keep_financial_tables_beside_vertical_notices() {
+    let content = |closed: bool| {
+        let mut pdf = String::from("BT /L 10 Tf 24 375 Td (GAZETTE) Tj ET\n");
+        for (index, y) in [228, 91].into_iter().enumerate() {
+            pdf.push_str("1.08 w\n");
+            if closed || index == 0 {
+                writeln!(pdf, "24 {y} 252 122 re S 0.36 w 26 {} 248 118 re S", y + 2).unwrap();
+            } else {
+                writeln!(
+                    pdf,
+                    "276 {y} m 24 {y} l 24 {} l 276 {} l S",
+                    y + 122,
+                    y + 122
+                )
+                .unwrap();
+            }
+            writeln!(
+                pdf,
+                "BT /L 9 Tf 34 {} Td (STRIP {index} FINANCIAL STATEMENT) Tj ET",
+                y + 104
+            )
+            .unwrap();
+            writeln!(
+                pdf,
+                "BT /L 8 Tf 34 {} Td (Year-end assets and balances) Tj ET",
+                y + 91
+            )
+            .unwrap();
+            writeln!(
+                pdf,
+                "1.08 w 34 {} 140 74 re S 0.36 w 102 {} m 102 {} l S",
+                y + 12,
+                y + 12,
+                y + 86
+            )
+            .unwrap();
+            for (offset, label, amount) in [
+                (18, "Total assets", "7100.00"),
+                (28, "Equity", "4200.00"),
+                (38, "Liabilities", "2900.00"),
+                (48, "Capital", "3200.00"),
+                (58, "Reserves", "1000.00"),
+                (68, "Fixed assets", "2100.00"),
+                (78, "Current assets", "5000.00"),
+            ] {
+                writeln!(pdf, "34 {} m 174 {} l S", y + offset - 4, y + offset - 4).unwrap();
+                writeln!(pdf, "BT /L 6 Tf 39 {} Td ({label}) Tj ET", y + offset).unwrap();
+                writeln!(pdf, "BT /L 6 Tf 110 {} Td ({amount}) Tj ET", y + offset).unwrap();
+            }
+            for x in [202, 214, 226, 238, 250, 262] {
+                writeln!(
+                    pdf,
+                    "BT /L 8 Tf 0 -1 1 0 {x} {} Tm (MERGER NOTICE) Tj ET",
+                    y + 104
+                )
+                .unwrap();
+            }
+        }
+        pdf
+    };
+    let marker = r#"w:val="2440" w:hRule="atLeast""#;
+    for docx in convert_both(&source(&content(true), None)) {
+        let document = xml(&docx, "word/document.xml");
+        assert_eq!(document.matches(marker).count(), 2);
+        assert_eq!(document.matches(r#"w:val="tbRl""#).count(), 2);
+        for title in ["STRIP 0 FINANCIAL STATEMENT", "STRIP 1 FINANCIAL STATEMENT"] {
+            assert_eq!(document.matches(title).count(), 1);
+        }
+    }
+    for docx in convert_both(&source(&content(false), None)) {
+        assert!(!xml(&docx, "word/document.xml").contains(marker));
+    }
+}
+
 /// PDFの描画順と異なっていても縦の列を右から左へ読み、次ページを横書きで開く。
 #[test]
 fn vertical_prose_keeps_columns_and_does_not_turn_the_next_page() {
