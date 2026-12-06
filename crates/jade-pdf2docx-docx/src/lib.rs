@@ -163,6 +163,7 @@ mod output_path;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output_path::resolve_output_parent;
 mod column_bands;
+mod landscape_prose_bands;
 mod raw_cid_glyphs;
 mod ruby;
 mod rule_glyphs;
@@ -2451,6 +2452,8 @@ const BAND_VERTICAL_OVERLAP_PT: f32 = 1.0;
 struct BandLayout {
     bands: Vec<(f32, f32, f32)>,
     above: Vec<usize>,
+    /// 原本の高さと字の位置から復元した全幅注記。
+    source_note: Option<Vec<StructuredTextLine>>,
     below: Vec<usize>,
     /// 段の中身の上端・下端（これより上・下の全幅の表は段の外に組む）。
     top: f32,
@@ -2629,6 +2632,18 @@ fn band_columns(
             {
                 return Some(layout);
             }
+            if merge.len() == merge_heads.len()
+                && let Some(layout) = landscape_prose_bands::split(
+                    parsed,
+                    page,
+                    positioned_tables,
+                    &edges,
+                    range,
+                    &merge_heads,
+                )
+            {
+                return Some(layout);
+            }
             let before = edges.len();
             edges.retain(|edge| {
                 !merge
@@ -2707,6 +2722,7 @@ fn band_columns(
                 })
                 .collect(),
             above,
+            source_note: None,
             below,
             top: banded_top,
             bottom: banded_bottom,
@@ -3089,10 +3105,14 @@ fn add_band_columns<C: StructuredPageContainer>(
         .iter()
         .any(|image| image.page == page.page && is_page_sized_image(parsed, image));
     if !layout.above.is_empty() || has_table_in(&above_range) || has_background {
+        let mut above = full_width(&layout.above);
+        if let Some(lines) = &layout.source_note {
+            above.lines.clone_from(lines);
+        }
         container = add_structured_page_blocks(
             container,
             parsed,
-            &full_width(&layout.above),
+            &above,
             positioned_tables,
             None,
             StructuredPageSectionRefs {

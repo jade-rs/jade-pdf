@@ -132,18 +132,31 @@ pub(super) fn column_band_edges_and_extent(
 
 /// 検出した区切り線をまとめ、文字が両側にある段の境界を求める。
 fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> Vec<f32> {
-    let mut xs = rules.iter().map(|bounds| bounds.x0).collect::<Vec<_>>();
-    xs.sort_by(f32::total_cmp);
-    let mut edges: Vec<Vec<f32>> = Vec::new();
-    for x in xs {
-        match edges.last_mut() {
-            Some(group) if x - group[group.len() - 1] <= RULE_CLUSTER_PT => group.push(x),
-            _ => edges.push(vec![x]),
-        }
-    }
-    edges
-        .into_iter()
-        .map(|group| group.iter().sum::<f32>() / group.len() as f32)
+    let landscape_height = parsed
+        .pages
+        .iter()
+        .find(|source| source.page_number == page)
+        .filter(|source| matches!(source.rotation.rem_euclid(360), 90 | 270))
+        .map(|source| parsed_page_display_size_points(source).1);
+    let mut sorted = rules.to_vec();
+    sorted.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    sorted
+        .chunk_by(|a, b| b.x0 - a.x0 <= RULE_CLUSTER_PT)
+        .map(|group| {
+            if let Some(height) = landscape_height
+                && let Some(long) = group.iter().find(|candidate| {
+                    let span = candidate.y1 - candidate.y0;
+                    span >= height * 0.75
+                        && group.iter().all(|other| {
+                            std::ptr::eq(*candidate, other)
+                                || span - (other.y1 - other.y0) >= height * 0.15
+                        })
+                })
+            {
+                return long.x0;
+            }
+            group.iter().map(|bounds| bounds.x0).sum::<f32>() / group.len() as f32
+        })
         .filter(|edge| {
             let (mut left, mut right) = (0usize, 0usize);
             for text in parsed.text_elements.iter().filter(|text| text.page == page) {
