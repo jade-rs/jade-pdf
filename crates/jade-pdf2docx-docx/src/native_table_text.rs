@@ -101,6 +101,8 @@ pub(super) struct Cell {
     source_tabs: Option<source_cell_tab_stops::CellTabs>,
     /// 原本の右辺近くに収まる、代替fontを使う混植一行の前進幅。
     fitted_source_width: Option<usize>,
+    /// 段の端から内側へ閉じた表に属するセル。
+    pub(super) closes_at_tier_edge: bool,
 }
 
 /// 子表の上下で位置を確認した親セル本文を分ける。
@@ -504,6 +506,7 @@ fn cells_impl(
                             logical_row_right_anchor: None,
                             source_tabs: None,
                             fitted_source_width: None,
+                            closes_at_tier_edge: false,
                         });
                     }
                     if elements.is_empty() {
@@ -610,6 +613,7 @@ fn cells_impl(
                                 .all(|v| v.is_finite())
                         }))
                     .then(|| Cell {
+                        closes_at_tier_edge: false,
                         background,
                         logical_row_right_anchor: None,
                         fitted_source_width: if single_physical_line && source_tabs.is_none() {
@@ -1357,10 +1361,43 @@ fn positioned_cell(
                 Some(right),
                 None,
             );
+        } else if cell.closes_at_tier_edge
+            && cell.source_tabs.is_none()
+            && cell.fitted_source_width.is_none()
+            && let Some(left) = punctuation_fit_indent(line, cell.left, cell.right)
+        {
+            paragraph = paragraph.indent(Some(left), None, Some(0), None);
         }
         out = out.add_paragraph(paragraph);
     }
     Some(out)
+}
+
+/// 罫線に近い和文行の末尾の句読点が折り返す場合、元の字下げから必要な分だけ引く。
+fn punctuation_fit_indent(line: &StructuredTextLine, left: f32, right: f32) -> Option<i32> {
+    let [run] = line.runs.as_slice() else {
+        return None;
+    };
+    let text = run.text.as_str();
+    let style = &run.style;
+    let em = style.font_size;
+    if !matches!(line.alignment, ParagraphAlignment::Left)
+        || !matches!(text.chars().next_back(), Some('、' | '。'))
+        || style.placement.is_some()
+        || style.source_spacing.is_some()
+        || style.source_stretch.is_some()
+        || style.ruby.is_some()
+        || (line.right_x - right).abs() > em / 2.0
+        || !text.chars().all(|ch| matches!(ch, '\u{3000}'..='\u{30ff}' | '\u{3400}'..='\u{9fff}' | '\u{ff01}'..='\u{ff60}'))
+    {
+        return None;
+    }
+
+    // 罫線ちょうどの送り幅でも折り返すため、末尾に1ptの空きを残す。
+    let fitted_left = right - text.chars().count() as f32 * em - 1.0;
+    (fitted_left >= left && fitted_left < line.left_x)
+        .then(|| pdf_points_to_indent_twips(fitted_left - left))
+        .flatten()
 }
 
 /// 原本セルでも既存の代替字幅を使い、埋め込みfontと確定した字形配置は上書きしない。
@@ -1566,6 +1603,7 @@ mod unplaced_amount_tests {
             logical_row_right_anchor: None,
             source_tabs: None,
             fitted_source_width: None,
+            closes_at_tier_edge: false,
         }
     }
 
@@ -1585,6 +1623,31 @@ mod unplaced_amount_tests {
         // (45 - 2) / 48 = 89%。
         assert!(xml.contains(r#"<w:w w:val="89" />"#), "{xml}");
         assert!(xml.contains(r#"<w:jc w:val="right" />"#), "{xml}");
+    }
+
+    /// 罫線のそばの読点が折り返さず、通常の本文行の字下げは変わらない。
+    #[test]
+    fn positioned_prose_keeps_trailing_punctuation_inside_the_cell() {
+        let render = |text, closes_at_tier_edge| {
+            let mut source = cell(100.0, 150.0, 153.0, text);
+            source.closes_at_tier_edge = closes_at_tier_edge;
+            String::from_utf8(
+                positioned_cell(
+                    &source,
+                    [Some((0, 160))].into_iter(),
+                    TablePlacement::Inline,
+                )
+                .unwrap()
+                .build(),
+            )
+            .unwrap()
+        };
+        let punctuation = render("法令の本文、", true);
+        assert!(punctuation.contains(r#"w:left="20""#), "{punctuation}");
+        let ordinary = render("法令の本文語", true);
+        assert!(ordinary.contains(r#"w:left="100""#), "{ordinary}");
+        let unmodified = render("法令の本文、", false);
+        assert!(unmodified.contains(r#"w:left="100""#), "{unmodified}");
     }
 
     /// セルに収まる金額は細くせず、原本の右の空きを右の字下げに残す。
@@ -2197,6 +2260,7 @@ mod cell_line_alignment_tests {
             logical_row_right_anchor: None,
             source_tabs: None,
             fitted_source_width: None,
+            closes_at_tier_edge: false,
         };
         for (placement, ruby_before) in [
             (TablePlacement::Inline, 20),
