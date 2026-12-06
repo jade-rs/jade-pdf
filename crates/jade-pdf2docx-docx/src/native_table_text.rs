@@ -1284,6 +1284,23 @@ pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[Struct
 }
 
 /// 確認済み行間を使って、セル内の各表示行を編集可能な段落にする。
+/// 字の送りで欄に収める行の後ろに残す空き（pt。欄の幅ちょうどの行は折り返される）。
+const CELL_FIT_SLACK_PT: f32 = 1.0;
+
+/// 全角の字は字の大きさ、半角の字はその半分で送るとみた、行の字の送りの長さ（pt）。全角の字が
+/// 無い行は扱わない。
+fn full_width_advance(runs: &[StructuredTextRun]) -> Option<f32> {
+    let chars = || {
+        runs.iter()
+            .flat_map(|run| run.text.chars().map(move |c| (c, run.style.font_size)))
+    };
+    chars().any(|(c, _)| !c.is_ascii()).then(|| {
+        chars()
+            .map(|(c, size): (char, f32)| if c.is_ascii() { size / 2.0 } else { size })
+            .sum()
+    })
+}
+
 fn positioned_cell(
     cell: &Cell,
     spacings: impl Iterator<Item = Option<(u32, i32)>>,
@@ -1357,6 +1374,16 @@ fn positioned_cell(
                 Some(right),
                 None,
             );
+        } else if matches!(line.alignment, ParagraphAlignment::Left)
+            && let Some(advance) = full_width_advance(&line.runs)
+            && line.left_x + advance > cell.right - CELL_FIT_SLACK_PT
+        {
+            // 字の送りが欄の罫線より先へ出る行（原本で罫線からはみ出す行や、括弧を詰めて組んだ
+            // 行）は、欄の中で折り返して後ろの行を隠さないよう、出る分だけ前へ寄せる（官報 1209
+            // の縦書きの新旧対照表）。
+            let left = (cell.right - cell.left - advance - CELL_FIT_SLACK_PT).max(0.0);
+            paragraph =
+                paragraph.indent(Some(pdf_points_to_indent_twips(left)?), None, Some(0), None);
         }
         out = out.add_paragraph(paragraph);
     }
@@ -1528,6 +1555,31 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
     measured
         .is_none_or(|width| (width - expected).abs() <= 0.025)
         .then_some(width)
+}
+
+#[cfg(test)]
+mod full_width_advance_tests {
+    use super::*;
+
+    fn run(text: &str) -> StructuredTextRun {
+        StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_size: 8.0,
+                ..StructuredTextStyle::default()
+            },
+        }
+    }
+
+    /// 全角の字は字の大きさ、半角の字はその半分で送るとみる。全角の字の無い行は測らない。
+    #[test]
+    fn full_width_characters_advance_a_whole_em() {
+        assert_eq!(
+            full_width_advance(&[run("ヘ　"), run("借地借家法（ii）")]),
+            Some(8.0 * 9.0 + 4.0 * 2.0)
+        );
+        assert_eq!(full_width_advance(&[run("123")]), None);
+    }
 }
 
 #[cfg(test)]
