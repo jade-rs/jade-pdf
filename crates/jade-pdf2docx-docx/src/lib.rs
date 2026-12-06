@@ -172,6 +172,7 @@ mod landscape_forms;
 mod landscape_parallel_tables;
 mod landscape_positioned_page;
 mod landscape_prose_bands;
+mod landscape_regulatory_columns;
 mod landscape_table_quotes;
 mod raw_cid_glyphs;
 mod ruby;
@@ -3387,6 +3388,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && let Some(plan) = landscape_parallel_tables::plan(parsed, page, positioned_tables)
             .or_else(|| landscape_column_form::plan(parsed, page, positioned_tables, page_rules))
             .or_else(|| landscape_clipped_grids::plan(parsed, page, positioned_tables, page_rules))
+            .or_else(|| {
+                landscape_regulatory_columns::plan(parsed, page, positioned_tables, page_rules)
+            })
     {
         return Ok(plan.render(container, parsed, image_payloads, section_refs.page_end));
     }
@@ -8653,6 +8657,15 @@ fn infer_positioned_tables_from_pdf_graphics_page(
         && positioned_table_is_supported_graphic_table(table)
     {
         return component_candidates;
+    }
+    if let Some([left, right]) = landscape_regulatory_columns::recover_pair(
+        parsed,
+        page,
+        &component_candidates,
+        &page_graphics,
+        &table_text.rules,
+    ) {
+        return vec![left.clone(), right.clone()];
     }
     let component_tables = component_candidates
         .iter()

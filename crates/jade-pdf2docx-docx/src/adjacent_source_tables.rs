@@ -128,7 +128,7 @@ mod tests {
 }
 
 /// 原本の上下左右を覆う実罫線があり、文字揃えだけから作った表ではないと確認する。
-fn framed(table: &PositionedTable, graphics: &[ParsedGraphicElement]) -> bool {
+pub(super) fn framed(table: &PositionedTable, graphics: &[ParsedGraphicElement]) -> bool {
     let b = table.bounds;
     let valid = |g: &&ParsedGraphicElement| {
         let r = g.bounds;
