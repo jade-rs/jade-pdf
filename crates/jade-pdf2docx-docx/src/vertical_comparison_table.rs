@@ -20,6 +20,7 @@ pub(super) fn page_plan(
     tiers: &[(f32, f32)],
     margin: &PageMargin,
     rules: &table_rule_topology::PageRules<'_>,
+    split_at_gap: bool,
 ) -> Option<Vec<(u32, Table)>> {
     let tier_count = vertical_pages::tier_count(page);
     if tier_count < 2 || tiers.len() != tier_count {
@@ -29,9 +30,6 @@ pub(super) fn page_plan(
     let has_continuation = blocks.iter().any(|block| {
         matches!(block, StructuredBlock::Table { table, .. } if table.tier_cut_edges != [None; 2])
     });
-    if !has_continuation && !aligned_complete_tables(blocks, tier_count, page_width) {
-        return None;
-    }
     let position = |y| pdf_points_to_twips(y).and_then(|twips| u32::try_from(twips).ok());
     let mut end = u32::try_from(margin.top).ok()?;
     let bottom = u32::try_from(margin.bottom).ok()?;
@@ -42,6 +40,16 @@ pub(super) fn page_plan(
         .chunk_by(|a, b| tier_of(a) == tier_of(b))
         .enumerate()
         .peekable();
+    if !has_continuation
+        && ((!split_at_gap && blocks.len() != tier_count)
+            || !aligned_complete_tables(
+                groups.clone().map(|(_, group)| group),
+                tier_count,
+                page_width,
+            ))
+    {
+        return None;
+    }
     let mut previous = None;
     while let Some((index, group)) = groups.next() {
         if tier_of(&group[0]) != index {
@@ -60,6 +68,7 @@ pub(super) fn page_plan(
                     page_width,
                     margin.left as f32 / 20.0,
                     rules.rules(page.page_number),
+                    split_at_gap && !has_continuation,
                 )?;
                 let top = position(bounds.x0)?;
                 if !has_continuation {
@@ -68,13 +77,14 @@ pub(super) fn page_plan(
                             position(normalized_bounds(positioned_table_layout_bounds(next)).x0)?
                         }
                         None => page_end,
-                        _ => return None,
+                        Some((index, _)) => position(tiers[*index].0)?,
                     };
                     height = complete_table_row_clearance(
                         &mut output,
                         &table.column_widths_twips,
                         height,
                         limit.checked_sub(top)?,
+                        COMPLETE_TABLE_ROW_CLEARANCE_TWIPS,
                     )?;
                 }
                 (top, height, output)
@@ -91,7 +101,7 @@ pub(super) fn page_plan(
                     .any(|block| matches!(block, StructuredBlock::Table { .. }))
                 {
                     let next = groups.peek().map(|(_, group)| *group);
-                    if !mixed_tier::has_partner(group, previous, next) {
+                    if has_continuation && !mixed_tier::has_partner(group, previous, next) {
                         return None;
                     }
                     let height = bottom.checked_sub(top)?;
@@ -102,6 +112,7 @@ pub(super) fn page_plan(
                         page_width,
                         margin,
                         rules.rules(page.page_number),
+                        !has_continuation,
                     )?;
                     (height, table)
                 } else {
@@ -131,40 +142,61 @@ fn complete_table_row_clearance(
     source_columns: &[usize],
     source_height: u32,
     available: u32,
+    clearance_per_row: u32,
 ) -> Option<u32> {
     if source_columns.len() != table.rows.len() {
         return None;
     }
     let extra = u32::try_from(table.rows.len())
         .ok()?
-        .checked_mul(COMPLETE_TABLE_ROW_CLEARANCE_TWIPS)?;
+        .checked_mul(clearance_per_row)?;
     let height = source_height.checked_add(extra)?;
     if height > available {
         return None;
     }
     for (TableChild::TableRow(row), &source) in table.rows.iter_mut().zip(source_columns) {
-        row.property = std::mem::take(&mut row.property)
-            .row_height(source as f32 + COMPLETE_TABLE_ROW_CLEARANCE_TWIPS as f32);
+        row.property =
+            std::mem::take(&mut row.property).row_height(source as f32 + clearance_per_row as f32);
     }
     Some(height)
 }
 
-/// 一つの表だけを置いた段が続き、原本の左右の罫線位置がそろうことを確かめる。
-fn aligned_complete_tables(blocks: &[StructuredBlock], tiers: usize, page_width: f32) -> bool {
-    let [StructuredBlock::Table { table: first, .. }, rest @ ..] = blocks else {
-        return false;
-    };
-    let first = normalized_bounds(positioned_table_layout_bounds(first));
-    blocks.len() == tiers
-        && rest.iter().enumerate().all(|(index, block)| {
-            let StructuredBlock::Table { table, .. } = block else {
-                return false;
-            };
-            let bounds = normalized_bounds(positioned_table_layout_bounds(table));
-            let offset = page_width * (index + 1) as f32;
-            (bounds.y0 + offset - first.y0).abs() <= 1.0
-                && (bounds.y1 + offset - first.y1).abs() <= 1.0
-        })
+/// 各段に完結した表が一つずつあり、原本の左右の罫線位置がそろうことを確かめる。
+fn aligned_complete_tables<'a>(
+    groups: impl Iterator<Item = &'a [StructuredBlock]>,
+    tiers: usize,
+    page_width: f32,
+) -> bool {
+    let mut first = None;
+    let mut count = 0;
+    for (index, group) in groups.enumerate() {
+        let Some(table) = single_complete_table(group) else {
+            return false;
+        };
+        let bounds = normalized_bounds(positioned_table_layout_bounds(table));
+        let start = first.get_or_insert(bounds);
+        let offset = page_width * index as f32;
+        if (bounds.y0 + offset - start.y0).abs() > 1.0
+            || (bounds.y1 + offset - start.y1).abs() > 1.0
+        {
+            return false;
+        }
+        count += 1;
+    }
+    count == tiers
+}
+
+/// 同じ段の本文を許し、表が複数ある段や図を含む段を除く。
+fn single_complete_table(group: &[StructuredBlock]) -> Option<&PositionedTable> {
+    let mut result = None;
+    for block in group {
+        match block {
+            StructuredBlock::Table { table, .. } if result.is_none() => result = Some(table),
+            StructuredBlock::Paragraph { .. } => {}
+            _ => return None,
+        }
+    }
+    result
 }
 
 /// 段を閉じる前の原本の罫線位置を使い、表を用紙座標に戻す。
@@ -175,8 +207,9 @@ fn continued_table(
     page_width: f32,
     left: f32,
     rules: &[&ParsedGraphicElement],
+    allow_open_tail: bool,
 ) -> Option<Table> {
-    if !has_physical_bounds(table, bounds, offset, page_width, rules) {
+    if !has_physical_bounds(table, bounds, offset, page_width, rules, allow_open_tail) {
         return None;
     }
     let physical = ParsedBounds {
@@ -236,12 +269,14 @@ fn has_physical_bounds(
     offset: f32,
     page_width: f32,
     rules: &[&ParsedGraphicElement],
+    allow_open_tail: bool,
 ) -> bool {
     bounds.y0 >= offset
         && bounds.y1 <= offset + page_width
         && table.nested_tables.is_empty()
         && table.vertical_notice.is_none()
-        && vertical_table_pairs::has_source_ends(rules, bounds)
+        && (vertical_table_pairs::has_source_ends(rules, bounds)
+            || (allow_open_tail && has_ruled_open_tail(table, bounds, rules)))
         && table.table.validate().is_ok()
         && (table.docx_table.is_some()
             || table
@@ -250,6 +285,65 @@ fn has_physical_bounds(
                 .iter()
                 .flatten()
                 .all(|span| span.row_span == 1 && span.col_span == 1))
+}
+
+/// 空欄を閉じる破線と内側の実線があり、本文のある表は両側で閉じているか確かめる。
+fn has_ruled_open_tail(
+    table: &PositionedTable,
+    bounds: ParsedBounds,
+    rules: &[&ParsedGraphicElement],
+) -> bool {
+    let Some([cell]) = table
+        .docx_table
+        .as_ref()
+        .and_then(|table| table.rows.last().map(Vec::as_slice))
+    else {
+        return false;
+    };
+    let Some(height) = table
+        .source_row_heights_twips
+        .as_ref()
+        .and_then(|rows| rows.last())
+    else {
+        return false;
+    };
+    if !(cell.text.trim().is_empty()
+        && cell.grid_span == table.column_widths_twips.len()
+        && cell.vertical_merge.is_none()
+        && cell.borders.is_some_and(|borders| {
+            borders.top
+                && borders.bottom
+                && !borders.left
+                && !borders.right
+                && borders.source_side_dashes[2]
+                && borders.diagonal_tl2br.is_none()
+                && borders.diagonal_tr2bl.is_none()
+        }))
+    {
+        return false;
+    }
+    let shoulder = bounds.y0 + height / 20.0;
+    let rail = |y: f32, dashed: bool, reach: f32| {
+        rules.iter().any(|rule| {
+            let rule_bounds = normalized_bounds(rule.bounds);
+            rule.dashed == dashed
+                && (rule_bounds.y0 - y).abs() <= 1.0
+                && (rule_bounds.y1 - rule_bounds.y0) <= 0.25
+                && (rule_bounds.x0 - bounds.x0).abs() <= reach
+                && (rule_bounds.x1 - bounds.x1).abs() <= reach
+        })
+    };
+    bounds.y0 < shoulder
+        && shoulder < bounds.y1
+        && rail(shoulder, false, 1.0)
+        && rail(bounds.y0, true, 2.5)
+        && vertical_table_pairs::has_source_ends(
+            rules,
+            ParsedBounds {
+                y0: shoulder,
+                ..bounds
+            },
+        )
 }
 
 /// 回した座標の行を原本の右から左へ並べ、横の結合は物理表の縦の結合に戻す。
@@ -679,7 +773,7 @@ mod tests {
         let margin = PageMargin::new().top(1140).bottom(0).left(0);
         let rules = table_rule_topology::PageRules::new(&parsed);
         let tiers = [(69.5, 412.5), (437.5, 780.5)];
-        let layout = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let layout = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         assert_eq!(layout.len(), 2);
         assert!(layout.iter().all(|(_, table)| table.grid == [5020, 5000]));
         assert_eq!(layout[1].0, 300);
@@ -695,11 +789,118 @@ mod tests {
         table.table.rows[1][0].clear();
         table.table.spans[0][0].row_span = 2;
         table.docx_table = Some(docx_table_model_from_ocr_table(&table.table));
-        let layout = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let layout = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         let xml = String::from_utf8(layout[0].1.build()).unwrap();
         assert_eq!(xml.matches("対象").count(), 1);
         assert!(xml.contains(r#"<w:gridSpan w:val="2""#));
         assert!(!xml.contains("<w:vMerge"));
+    }
+
+    /// 完結した上下の表のわきに本文がある段も、本文を残して用紙上の位置を保つ。
+    #[test]
+    fn aligned_complete_tables_keep_prose_beside_the_table() {
+        let (parsed, mut blocks) = comparison_fixture();
+        for (index, block) in blocks.iter_mut().enumerate() {
+            let StructuredBlock::Table { table, top_y, .. } = block else {
+                unreachable!();
+            };
+            let offset = 595.0 * (1 - index) as f32;
+            table.bounds.y0 = offset + 85.0;
+            table.bounds.y1 = offset + 546.0;
+            *top_y = table.bounds.y1;
+            table.tier_cut_edges = [None; 2];
+            table.row_heights_twips = vec![4600.0, 4620.0];
+            table.table = OcrTable::new(vec![
+                vec!["対象".into(), "件数".into()],
+                vec!["報告".into(), "一".into()],
+            ]);
+        }
+        blocks.insert(
+            1,
+            StructuredBlock::Paragraph {
+                flow_index: 0,
+                top_y: 657.0,
+                line: StructuredTextLine {
+                    top_y: 657.0,
+                    left_x: 82.0,
+                    right_x: 114.0,
+                    alignment: ParagraphAlignment::Left,
+                    runs: vec![StructuredTextRun {
+                        text: "上段の本文".into(),
+                        style: StructuredTextStyle {
+                            font_size: 8.0,
+                            ..StructuredTextStyle::default()
+                        },
+                    }],
+                    tab_baseline: None,
+                    algorithm_marker_baseline: None,
+                    split_from_row: false,
+                    text: "上段の本文".into(),
+                },
+                tabs: None,
+            },
+        );
+        let margin = PageMargin::new().top(1140).bottom(0).left(0);
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let tiers = [(57.0, 421.0), (437.5, 793.0)];
+        assert!(page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).is_none());
+        let layout = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, true).unwrap();
+        let xml = String::from_utf8(layout[0].1.build()).unwrap();
+        assert_eq!(layout.len(), 2);
+        assert_eq!(xml.matches("上段の本文").count(), 1);
+        assert_eq!(xml.matches("対象").count(), 1);
+        assert!(xml.contains(r#"<w:trHeight w:val="3504""#));
+        assert_eq!(layout[1].0, 330);
+    }
+
+    /// 仕切りの実線と段末の破線で囲まれた空欄は、側面が開いていても原本の形で残す。
+    #[test]
+    fn complete_table_can_keep_a_ruled_open_tail() {
+        let (mut parsed, mut blocks) = comparison_fixture();
+        let StructuredBlock::Table { table, .. } = &mut blocks[1] else {
+            unreachable!();
+        };
+        let bounds = table.bounds;
+        table.tier_cut_edges = [None; 2];
+        table.row_heights_twips = vec![9600.0, 420.0];
+        table.source_row_heights_twips = Some(table.row_heights_twips.clone());
+        table.table = OcrTable::new(vec![
+            vec!["対象".into(), "件数".into()],
+            vec!["".into(), "".into()],
+        ]);
+        table.table.spans[1][0].col_span = 2;
+        let mut model = docx_table_model_from_ocr_table(&table.table);
+        let mut borders = DocxCellBorders::all();
+        borders.left = false;
+        borders.right = false;
+        borders.source_side_dashes[2] = true;
+        model.rows[1][0].borders = Some(borders);
+        table.docx_table = Some(model);
+        let shoulder = bounds.y0 + 21.0;
+        for rule in &mut parsed.graphics[2..] {
+            rule.bounds.y0 = shoulder;
+        }
+        for (y, dashed) in [(bounds.y0, true), (shoulder, false)] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    y0: y,
+                    y1: y,
+                    ..bounds
+                },
+                stroke_width: 0.36,
+                dashed,
+            });
+        }
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        assert!(has_physical_bounds(
+            table,
+            bounds,
+            0.0,
+            595.0,
+            rules.rules(0),
+            true
+        ));
     }
 
     /// 上下に並ぶ表は別々の段として回転を戻し、補った罫線より先の原本の端まで使う。
@@ -709,7 +910,7 @@ mod tests {
         let margin = PageMargin::new().top(1140).bottom(0).left(0);
         let rules = table_rule_topology::PageRules::new(&parsed);
         let tiers = [(69.5, 412.5), (437.5, 780.5)];
-        let output = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let output = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         assert_eq!(output[0].0, 250);
         assert_eq!(output[1].0, 500);
         assert_eq!(output[0].1.grid, vec![10980]);
@@ -745,7 +946,7 @@ mod tests {
         let margin = PageMargin::new().top(1140).right(980).bottom(0).left(0);
         let rules = table_rule_topology::PageRules::new(&parsed);
         let tiers = [(69.5, 412.5), (437.5, 780.5)];
-        let output = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let output = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         let xml = String::from_utf8(output[0].1.build()).unwrap();
         assert!(xml.contains("上段の本文"));
         assert!(xml.contains(r#"w:val="tbRlV""#));
@@ -800,7 +1001,7 @@ mod tests {
         let margin = PageMargin::new().top(1140).bottom(0).left(0);
         let rules = table_rule_topology::PageRules::new(&parsed);
         let tiers = [(69.5, 412.5), (437.5, 780.5)];
-        assert!(page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).is_none());
+        assert!(page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).is_none());
     }
 
     /// 同じ段の本文と表が左右に並ぶ場合も、続き表の段へ送らない。
@@ -841,7 +1042,7 @@ mod tests {
         let margin = PageMargin::new().top(1140).bottom(0).left(0);
         let rules = table_rule_topology::PageRules::new(&parsed);
         let tiers = [(69.5, 412.5), (437.5, 780.5)];
-        let bands = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let bands = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         let xml = String::from_utf8(bands[0].1.build()).unwrap();
         assert_eq!(bands[0].1.rows.len(), 1);
         assert_eq!(bands[0].1.grid, vec![7100, 4340, 200, 160]);
@@ -855,7 +1056,7 @@ mod tests {
                 table.column_widths_twips = vec![4620, 2240];
             }
         }
-        assert!(page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).is_none());
+        assert!(page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).is_none());
     }
 
     /// 回転座標で二欄にまたがるセルは、物理表の上下の結合セルに戻す。
@@ -893,7 +1094,7 @@ mod tests {
         let margin = PageMargin::new().top(1140).bottom(0).left(0);
         let rules = table_rule_topology::PageRules::new(&parsed);
         let tiers = [(69.5, 412.5), (437.5, 780.5)];
-        let bands = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules).unwrap();
+        let bands = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         assert_eq!(bands[1].1.grid, vec![7000, 4000]);
     }
 
