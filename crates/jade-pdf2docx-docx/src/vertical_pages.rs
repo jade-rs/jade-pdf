@@ -2675,13 +2675,24 @@ pub(crate) fn apply_columns(
                     inserted_sections += 1;
                 }
                 None => {
-                    out.push_str(&body);
                     match tiers
                         .get(index)
                         .and_then(|tiers| section_with_columns(section, tiers))
                     {
-                        Some(rewritten) => out.push_str(&rewritten),
-                        None => out.push_str(section),
+                        Some(rewritten) => {
+                            let widths = rewritten
+                                .match_indices("<w:col ")
+                                .filter_map(|(start, _)| {
+                                    attribute(&rewritten[start..], "w:col", "w:w")
+                                })
+                                .collect::<Vec<_>>();
+                            out.push_str(&vertical_punctuation::fit_column_widths(body, &widths));
+                            out.push_str(&rewritten);
+                        }
+                        None => {
+                            out.push_str(&body);
+                            out.push_str(section);
+                        }
                     }
                 }
             }
@@ -2825,6 +2836,24 @@ fn section_with_columns(section: &str, tiers: &[(f32, f32)]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaced_vertical_line_fits_its_measured_column() {
+        let line = "一".repeat(48);
+        let wrapped = "二".repeat(54);
+        let xml = format!(
+            r#"<w:p><w:pPr><w:ind w:left="105" w:right="0" /></w:pPr><w:r><w:rPr><w:spacing w:val="-7" /><w:sz w:val="16" /></w:rPr><w:t>{line}</w:t></w:r></w:p><w:p><w:pPr><w:ind w:left="105" w:right="0" /></w:pPr><w:r><w:rPr><w:spacing w:val="-7" /><w:sz w:val="16" /></w:rPr><w:t>{wrapped}</w:t></w:r></w:p><w:p><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:pPr><w:ind w:left="105" w:right="0" /></w:pPr><w:r><w:rPr><w:spacing w:val="-7" /><w:sz w:val="16" /></w:rPr><w:t>{line}</w:t></w:r></w:p><w:sectPr><w:pgSz w:h="16840" /><w:pgMar w:top="1140" w:bottom="0" /><w:cols /><w:textDirection w:val="tbRl" /></w:sectPr>"#
+        );
+        let mut output = xml.into_bytes();
+        apply_columns(
+            &mut output,
+            &[vec![(57.0, 427.3), (429.3, 842.0)]],
+            &mut BTreeSet::new(),
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches(r#"<w:spacing w:val="-8" />"#).count(), 1);
+        assert_eq!(output.matches(r#"<w:spacing w:val="-7" />"#).count(), 2);
+    }
 
     /// テスト用の文字片。
     fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
