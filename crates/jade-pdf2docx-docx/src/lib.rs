@@ -10220,13 +10220,16 @@ fn rows_past_open_ends(
         };
         !xs[1..xs.len() - 1].iter().any(|&x| across(x as f32))
     };
+    // 列の罫線をまたぐ字（表の下の見出しなど）のある範囲は、どの場合も表の行にしない
+    // （官報 1242 の、clip で隠れた縦罫線の先にある「財務諸表の概要」の見出し）。
     let one_row = |from: f32, to: f32| {
-        to - from <= MAX_OPEN_END_ROWS * row
-            || (to - from <= MAX_CONTINUED_END_ROWS * row && inside_paper(from, to))
-            || (inside_paper(from, to)
-                && at_body_edge(from, to)
-                && within_columns(from, to)
-                && paper_height.is_some_and(|height| to - from <= MAX_BODY_EDGE_ROW_RATIO * height))
+        within_columns(from, to)
+            && (to - from <= MAX_OPEN_END_ROWS * row
+                || (to - from <= MAX_CONTINUED_END_ROWS * row && inside_paper(from, to))
+                || (inside_paper(from, to)
+                    && at_body_edge(from, to)
+                    && paper_height
+                        .is_some_and(|height| to - from <= MAX_BODY_EDGE_ROW_RATIO * height)))
     };
     if reach_high > last + OPEN_END_ROW_PT
         && one_row(last, reach_high)
@@ -10342,6 +10345,68 @@ fn columns_past_open_sides(
 
 /// 同じ行の字とみなす、字の中央の高さの差（pt）。
 const SAME_LINE_PT: f32 = 3.0;
+
+#[cfg(test)]
+mod open_end_rows_tests {
+    use super::*;
+
+    /// 列の縦罫線が表の下へ 73pt（約 5 行分）伸び、その先に字がある原本。
+    fn source_with(texts: &[(&str, f32, f32, f32)]) -> ParsedDocument {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 842.;
+        parsed.pages[0].height = 595.;
+        parsed.graphics.clear();
+        let template = parsed.text_elements[0].clone();
+        parsed.text_elements = texts
+            .iter()
+            .map(|&(text, x0, x1, y0)| ParsedTextElement {
+                text: text.into(),
+                baseline_y: Some(y0),
+                bounds: ParsedBounds {
+                    x0,
+                    x1,
+                    y0,
+                    y1: y0 + 8.,
+                },
+                ..template.clone()
+            })
+            .collect();
+        parsed
+    }
+
+    fn rows(parsed: &ParsedDocument) -> Vec<i32> {
+        let vertical = [70., 118., 166.]
+            .map(|x| ParsedBounds {
+                x0: x,
+                x1: x,
+                y0: 380.,
+                y1: 498.,
+            })
+            .to_vec();
+        let table_text = native_table_text::TableTextSource::new(parsed);
+        rows_past_open_ends(
+            &[70, 118, 166],
+            &[453, 468, 483, 498],
+            &vertical,
+            &table_text,
+            0,
+        )
+    }
+
+    /// 官報 1242：clip で隠れた縦罫線の先にある見出しは列の罫線をまたぐので、表の行にしない。
+    #[test]
+    fn a_heading_across_the_column_rules_below_the_table_is_not_a_row() {
+        let parsed = source_with(&[("令和７事業年度財務諸表の概要", 61., 173., 385.)]);
+        assert_eq!(rows(&parsed), vec![453, 468, 483, 498]);
+    }
+
+    /// 列の中に収まる字は、切れた表の続きの行として残す。
+    #[test]
+    fn text_inside_the_columns_below_the_table_is_a_continued_row() {
+        let parsed = source_with(&[("略", 80., 88., 420.), ("同", 128., 136., 420.)]);
+        assert_eq!(rows(&parsed), vec![380, 453, 468, 483, 498]);
+    }
+}
 
 /// 切り取った縦罫線の先を行とみなす、表の行の高さの中央値に対する長さの上限。
 const MAX_OPEN_END_ROWS: f32 = 1.5;
