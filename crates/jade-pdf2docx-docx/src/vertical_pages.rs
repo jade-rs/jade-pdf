@@ -1482,37 +1482,38 @@ fn full_height_region(
                     && (other.y0 - rule.y0).abs() <= CROSSING_PT
                     && (other.y1 - rule.y1).abs() <= CROSSING_PT
             });
-            let inside_crossing = texts
-                .iter()
-                .any(|text| !region.is_full_height(text) && crosses(text));
-            let before = texts
-                .iter()
-                .filter(|text| (text.y0 + text.y1) / 2.0 < rule.y0 - REGION_SLACK_PT)
-                .count();
-            let after = texts
-                .iter()
-                .filter(|text| (text.y0 + text.y1) / 2.0 > rule.y1 + REGION_SLACK_PT)
-                .count();
-            // 範囲の外の字が、罫線の位置の両側にある（段にまたがって組まれている）。
-            let side = |left: bool| {
-                texts
-                    .iter()
-                    .filter(|text| region.is_full_height(text))
-                    .filter(|text| ((text.x0 + text.x1) / 2.0 < x) == left)
-                    .count()
+            let (mut before, mut after) = (false, false);
+            let (mut bottom, mut top) = (f32::INFINITY, f32::NEG_INFINITY);
+            let mut sides = [0; 2];
+            for text in &texts {
+                if region.is_full_height(text) {
+                    let center = (text.y0 + text.y1) / 2.0;
+                    before |= center < rule.y0 - REGION_SLACK_PT;
+                    after |= center > rule.y1 + REGION_SLACK_PT;
+                    bottom = bottom.min(text.y0);
+                    top = top.max(text.y1);
+                    sides[usize::from((text.x0 + text.x1) / 2.0 < x)] += 1;
+                } else if crosses(text) {
+                    return None;
+                }
+            }
+            // 表の見出しのような細い帯を全高の範囲にしない。
+            let outside_width = if after {
+                top - rule.y1
+            } else {
+                rule.y0 - bottom
             };
-            let outside_crossing = side(true).min(side(false));
             (!crossed
-                && !inside_crossing
                 // 全高の範囲は片側だけ。先に読む側は、表の行の罫線でないこと（多くの表は右から
                 // 始まり、罫線の行の上に表の続きの行がある）。
-                && (before == 0) != (after == 0)
-                && !(after > 0 && parallel)
-                && outside_crossing >= MIN_REGION_CROSSINGS)
-                .then(|| {
-                    region.first = after > 0;
-                    region
-                })
+                && before != after
+                && !(after && parallel)
+                && outside_width >= MIN_REGION_WIDTH_PT
+                && sides.into_iter().all(|count| count >= MIN_REGION_CROSSINGS))
+            .then(|| {
+                region.first = after;
+                region
+            })
         })
 }
 
@@ -1554,6 +1555,8 @@ fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeigh
 const REGION_RULE_SPAN: f32 = 0.45;
 /// 全高の範囲とみる、罫線の位置の両側それぞれにある字の最小の数。
 const MIN_REGION_CROSSINGS: usize = 3;
+/// 表の見出しの列と区別するために必要な、罫線の外の本文の最小幅（pt）。
+const MIN_REGION_WIDTH_PT: f32 = 50.0;
 /// 行の範囲の外とみる余裕（pt）。
 const REGION_SLACK_PT: f32 = 4.0;
 /// 全高の範囲を、段の処理の間だけ寄せておく距離（pt）。
@@ -3217,6 +3220,12 @@ mod tests {
         parsed.graphics = vec![rule(425.0, 167.0, 549.0)];
         let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
         assert_eq!((region.rule_x, region.rows), (425.0, (167.0, 549.0)));
+        let mut narrow = parsed.clone();
+        for text in &mut narrow.text_elements[..8] {
+            text.bounds.y0 = 128.0;
+            text.bounds.y1 = 136.0;
+        }
+        assert!(full_height_region(&narrow, 0, 842.0, 595.0).is_none());
         parsed
             .text_elements
             .push(text("罫線をまたぐ", 300.0, 300.0, 500.0, 308.0));
