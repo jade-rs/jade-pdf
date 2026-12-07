@@ -153,11 +153,9 @@ pub(super) fn extract(
                 continue;
             }
             // 公告の字に横書きの字片（見出しや社名の行など）が混ざるものは除く。
-            let only_vertical = members.iter().all(|&index| {
-                let text = &parsed.text_elements[index];
-                let b = normalized_bounds(text.bounds);
-                text.text.trim().chars().count() < 2 || b.y1 - b.y0 >= b.x1 - b.x0
-            });
+            let only_vertical = members
+                .iter()
+                .all(|&index| vertical_fragment(&parsed.text_elements[index]));
             let fits_band = !edges
                 .iter()
                 .any(|&edge| edge > bounds.x0 + 1.0 && edge < bounds.x1 - 1.0)
@@ -311,13 +309,36 @@ fn band_of_notices(
         })
 }
 
-/// 公告の範囲（字一つ分の余裕を含む）に、公告の字でない字が無いか。
+/// 公告の字片が縦書きの字か（一字か、縦に長い字片）。半角の括弧と数字の二字（「（１」）は、
+/// 縦書きでもほぼ正方形の字片になる（官報 0695）。
+fn vertical_fragment(text: &ParsedTextElement) -> bool {
+    let b = normalized_bounds(text.bounds);
+    let count = text.text.trim().chars().count();
+    count < 2
+        || b.y1 - b.y0 >= b.x1 - b.x0
+        || (count == 2 && b.x1 - b.x0 <= SHORT_FRAGMENT_ASPECT * (b.y1 - b.y0))
+}
+
+/// 二字の字片を縦書きの字とみる、横幅の高さに対する上限。
+const SHORT_FRAGMENT_ASPECT: f32 = 1.25;
+
+/// 柱とみる、用紙の高さに対する下端の割合（この高さより上の字）。
+const RUNNING_HEAD_RATIO: f32 = 0.93;
+
+/// 公告の範囲（字一つ分の余裕を含む）に、公告の字でない字が無いか。柱は除く。
 fn clear_of_other_text(
     parsed: &ParsedDocument,
     page: usize,
     bounds: ParsedBounds,
     notice_members: &BTreeSet<usize>,
 ) -> bool {
+    // 用紙の上端の柱（官報の日付と号数の行）は、すぐ下の公告の字ではない（官報 0197）。
+    let running_head = parsed
+        .pages
+        .iter()
+        .find(|candidate| candidate.page_number == page)
+        .map(|candidate| parsed_page_display_size_points(candidate).1 * RUNNING_HEAD_RATIO)
+        .unwrap_or(f32::INFINITY);
     !parsed
         .text_elements
         .iter()
@@ -325,6 +346,9 @@ fn clear_of_other_text(
         .any(|(index, text)| {
             let b = normalized_bounds(text.bounds);
             let margin = text.font_size;
+            if b.y0 >= running_head {
+                return false;
+            }
             text.page == page
                 && !text.text.trim().is_empty()
                 && !notice_members.contains(&index)
@@ -723,6 +747,8 @@ mod clear_area_tests {
     #[test]
     fn a_vertical_notice_needs_its_own_area_clear_of_other_text() {
         let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 595.;
+        parsed.pages[0].height = 842.;
         parsed.text_elements = vec![
             text("合併公告", 520., 300., 528., 400.),
             text("流動資産", 260., 350., 292., 358.),
@@ -738,6 +764,45 @@ mod clear_area_tests {
         parsed
             .text_elements
             .push(text("代表取締役", 380., 330., 420., 338.));
+        assert!(!clear_of_other_text(&parsed, 0, notice, &members));
+    }
+
+    /// 官報 0695：縦書きの「（１」はほぼ正方形の字片でも縦書きの字とみる。横に長い見出しは除く。
+    #[test]
+    fn a_nearly_square_two_character_fragment_counts_as_vertical() {
+        assert!(vertical_fragment(&text("（１", 282.7, 661., 291.0, 669.)));
+        assert!(!vertical_fragment(&text(
+            "決算公告",
+            200.,
+            661.,
+            232.,
+            669.
+        )));
+        assert!(!vertical_fragment(&text("（１", 280., 661., 296., 669.)));
+    }
+
+    /// 官報 0197：公告のすぐ上の柱（日付と号数の行）は、公告の範囲の字とみなさない。
+    #[test]
+    fn the_running_head_above_a_vertical_notice_does_not_block_it() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 595.;
+        parsed.pages[0].height = 842.;
+        parsed.text_elements = vec![
+            text("一覧", 500., 600., 508., 780.),
+            text("令和", 88., 789.5, 106., 798.7),
+        ];
+        let members = BTreeSet::from([0]);
+        let notice = ParsedBounds {
+            x0: 45.,
+            y0: 445.,
+            x1: 548.,
+            y1: 781.,
+        };
+        assert!(clear_of_other_text(&parsed, 0, notice, &members));
+        // 柱より下にある本文の字は、従来どおり公告の範囲の字とみる。
+        parsed
+            .text_elements
+            .push(text("本文", 100., 782., 116., 788.));
         assert!(!clear_of_other_text(&parsed, 0, notice, &members));
     }
 }
