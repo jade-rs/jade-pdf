@@ -1989,6 +1989,7 @@ fn build_structured_docx_with_image_payloads(
             &chart_drawings,
             &frame_drawings.mixed,
             &frame_drawings.gap_table_tiers,
+            &frame_drawings.full_height_regions,
         )
         .map(|docx| docx.with_chart_drawings(chart_drawings));
     }
@@ -2099,6 +2100,10 @@ fn build_structured_docx_with_image_payloads(
                         physical_page_margin: Some(&layout.page_margin),
                         physical_table: Some(&physical_table),
                         gap_table_tier: frame_drawings.gap_table_tiers.contains(&page.page),
+                        full_height_region: frame_drawings
+                            .full_height_regions
+                            .get(&page.page)
+                            .copied(),
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ..Default::default()
                     },
@@ -2138,6 +2143,10 @@ fn build_structured_docx_with_image_payloads(
                         physical_page_margin: Some(&base_section_property.page_margin),
                         physical_table: Some(&physical_table),
                         gap_table_tier: frame_drawings.gap_table_tiers.contains(&page.page),
+                        full_height_region: frame_drawings
+                            .full_height_regions
+                            .get(&page.page)
+                            .copied(),
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
@@ -3898,14 +3907,19 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && let Some(tiers) = vertical_tiers.as_deref()
         && let Some(margin) = section_refs.physical_page_margin
         && let Some(placed) = section_refs.physical_table
-        && let Some(plan) = vertical_comparison_table::page_plan(
-            &blocks,
-            vertical,
-            tiers,
-            margin,
-            page_rules,
-            section_refs.gap_table_tier,
-        )
+        && let Some(plan) = match section_refs.full_height_region {
+            Some(region) => vertical_comparison_table::region_plan(
+                &blocks, vertical, margin, page_rules, region,
+            ),
+            None => vertical_comparison_table::page_plan(
+                &blocks,
+                vertical,
+                tiers,
+                margin,
+                page_rules,
+                section_refs.gap_table_tier,
+            ),
+        }
     {
         for (gap, table) in plan {
             if gap > 0 {
@@ -4664,6 +4678,7 @@ fn build_docx_with_page_sections(
     chart_drawings: &source_chart_package::Drawings,
     mixed_dividers: &BTreeMap<usize, ParsedBounds>,
     gap_table_tiers: &BTreeSet<usize>,
+    full_height_regions: &BTreeMap<usize, vertical_pages::FullHeightRegion>,
 ) -> Result<PreparedDocx, ConvertError> {
     let last_page = pages
         .last()
@@ -4737,6 +4752,7 @@ fn build_docx_with_page_sections(
                 physical_page_margin: Some(&sections.final_section.page_margin),
                 physical_table: Some(&physical_table),
                 gap_table_tier: gap_table_tiers.contains(&page.page),
+                full_height_region: full_height_regions.get(&page.page).copied(),
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
@@ -6909,6 +6925,8 @@ struct StructuredPageSectionRefs<'a> {
     physical_table: Option<&'a std::cell::Cell<bool>>,
     /// 罫線の無い空きで原本の表の段を分けたか。
     gap_table_tier: bool,
+    /// ページの全高にまたがる本文・表と二段の領域を隔てる原本の境界。
+    full_height_region: Option<vertical_pages::FullHeightRegion>,
     /// 段の区切り線で分けたページの 1 つの段だけを、その段の左端を原点に組む（段ごとの
     /// セルの中身を組むとき）。
     band: Option<BandRange>,
