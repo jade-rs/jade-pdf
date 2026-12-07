@@ -108,3 +108,174 @@ fn full_width_table_stays_above_a_divider_that_starts_below_it() {
     parsed.graphics[0].bounds.y1 = 780.;
     assert!(band_columns(&parsed, &page, &tables, &[300.], None).is_none());
 }
+
+/// 横長の全幅段では左の空きを表の格子に含め、原本で測った本文幅を縮めない。
+#[test]
+fn full_width_landscape_bands_keep_the_source_leading_space() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 595.;
+    parsed.pages[0].rotation = 0;
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let page = StructuredTextPage {
+        page: 0,
+        lines: vec![
+            line("左の段の本文", 61., 421., 500.),
+            line("右の段の本文", 429., 789., 500.),
+        ],
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    let layout = BandLayout {
+        bands: vec![(0., 425., 61.), (425., 842., 429.)],
+        above: Vec::new(),
+        source_note: None,
+        raster_text: Vec::new(),
+        below: Vec::new(),
+        top: 510.,
+        bottom: 60.,
+        split: None,
+    };
+    let docx = add_band_columns(
+        Docx::new(),
+        &parsed,
+        &page,
+        &[],
+        &layout,
+        842.,
+        StructuredPageSectionRefs {
+            band: Some(BandRange {
+                x0: 0.,
+                x1: 842.,
+                y0: 0.,
+                y1: 595.,
+                left: 0.,
+                flat: false,
+            }),
+            ..Default::default()
+        },
+        &mut None,
+        &source_image_rows::Source::new(&parsed),
+        &table_rule_topology::PageRules::new(&parsed),
+    )
+    .unwrap();
+    let table = docx
+        .document
+        .children
+        .iter()
+        .find_map(|child| match child {
+            docx_rs::DocumentChild::Table(table) => Some(table),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(table.grid, [1220, 7360, 8260]);
+}
+
+/// 横長の段に表を並べたときは、右端の原本に何も無い空きを段幅へ含めない。
+#[test]
+fn landscape_table_bands_stop_at_the_measured_right_edge() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 595.;
+    parsed.pages[0].rotation = 0;
+    let sample = infer_positioned_tables_from_pdf_graphics(&parsed).remove(0);
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let tables = [(107., 411.), (462.5, 766.5)].map(|(x0, x1)| {
+        let mut table = sample.clone();
+        table.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: 300.,
+            y1: 470.,
+        };
+        table.source_rule_grid = None;
+        table
+    });
+    let page = StructuredTextPage {
+        page: 0,
+        lines: vec![
+            line("左の表題", 75.2, 140., 500.),
+            line("右の表題", 430.7, 498., 500.),
+        ],
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    let layout = BandLayout {
+        bands: vec![(0., 420., 75.2), (420., 842., 430.7)],
+        above: Vec::new(),
+        source_note: None,
+        raster_text: Vec::new(),
+        below: Vec::new(),
+        top: 510.,
+        bottom: 280.,
+        split: Some(280.),
+    };
+    let docx = add_band_columns(
+        Docx::new(),
+        &parsed,
+        &page,
+        &tables,
+        &layout,
+        842.,
+        StructuredPageSectionRefs {
+            band: Some(BandRange {
+                x0: 0.,
+                x1: 842.,
+                y0: 0.,
+                y1: 595.,
+                left: 0.,
+                flat: false,
+            }),
+            ..Default::default()
+        },
+        &mut None,
+        &source_image_rows::Source::new(&parsed),
+        &table_rule_topology::PageRules::new(&parsed),
+    )
+    .unwrap();
+    let table = docx
+        .document
+        .children
+        .iter()
+        .find_map(|child| match child {
+            docx_rs::DocumentChild::Table(table) => Some(table),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(table.grid, [7110, 6716]);
+}
+
+/// 境界へ少し掛かる見出しは右の段に所属し、左の段は罫線まで使える。
+#[test]
+fn a_heading_overhanging_the_divider_keeps_the_band_boundary() {
+    let parsed = source_grid_selection_tests::source();
+    let page = StructuredTextPage {
+        page: 0,
+        lines: vec![line("第 27 期 決 算 公 告", 370.43, 473.5, 408.8)],
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    let band = BandRange {
+        x0: 376.285,
+        x1: 595.,
+        y0: 0.,
+        y1: 842.,
+        left: 376.3,
+        flat: false,
+    };
+    assert_eq!(
+        band_content_left_edge(&parsed, &page, &[], &band, &[band.x0], &BTreeSet::new()),
+        Some(band.x0),
+    );
+}
