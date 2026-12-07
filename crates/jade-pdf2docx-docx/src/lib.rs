@@ -31,6 +31,7 @@ mod column_frame;
 #[cfg(test)]
 mod conversion_cancellation_tests;
 mod conversion_control;
+mod half_em_digits;
 mod illustrated_forms;
 mod prepared_docx;
 mod rotated_body_digit;
@@ -6666,6 +6667,9 @@ fn structured_text_runs_with_guides(
         let source_spacing = character_spacing
             .get(text)
             .filter(|_| synthetic_separator || value == text.text);
+        let half_em_digit_spacing = (value == text.text)
+            .then(|| half_em_digits::spacing(text))
+            .flatten();
         runs.push(StructuredTextRun {
             text: value,
             style: StructuredTextStyle {
@@ -6677,6 +6681,7 @@ fn structured_text_runs_with_guides(
                 embedded_face: None,
                 fill_color: text.fill_color.clone(),
                 underlined: parsed_text_has_underline(text, page_graphics),
+                half_em_digit_spacing,
                 source_bounds: text
                     .baseline_y
                     .filter(|y| {
@@ -6828,6 +6833,12 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     }
     // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで字間を詰める。
     else if let Some(spacing) = native_table_text::noto_accounting_spacing(structured_run) {
+        run = run.character_spacing(spacing);
+    }
+    // 明朝の原本の半em数字をヒラギノ明朝（数字 0.588em）で出すときは、run の長さを原本にそろえる。
+    else if !structured_run.style.font_embedded
+        && let Some(spacing) = structured_run.style.half_em_digit_spacing
+    {
         run = run.character_spacing(spacing);
     }
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
@@ -7614,6 +7625,8 @@ struct StructuredTextStyle {
     fill_color: Option<String>,
     /// PDF の短い水平線から推定した下線。
     underlined: bool,
+    /// 半em送りの原本の数字をヒラギノ明朝で組むときに、run全体の長さを原本にそろえる字間（twips）。
+    half_em_digit_spacing: Option<i32>,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
     /// 表セルで同じ数字または区切りと対応した原本断片の横幅。
@@ -7645,6 +7658,7 @@ impl Default for StructuredTextStyle {
             embedded_face: None,
             fill_color: None,
             underlined: false,
+            half_em_digit_spacing: None,
             source_bounds: None,
             source_accounting_width: None,
             placement: None,
