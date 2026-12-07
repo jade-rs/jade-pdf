@@ -130,17 +130,33 @@ pub(super) fn extract(
         };
         // 二つに分かれて検出された公告があるページは、緩めた条件を使わない（分かれた公告は横書きに
         // 組み直され、縦書きのセルにした公告と合わせると段の高さが原本を越える）。
-        let page_has_split_notice = notices.iter().any(|(a, _)| {
-            notices.iter().any(|(b, _)| {
-                a != b
-                    && b.y0 < a.y1 - 1.0
-                    && a.y0 < b.y1 - 1.0
-                    && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
-            })
-        });
+        let beside = |a: &ParsedBounds, b: &ParsedBounds| {
+            a != b
+                && b.y0 < a.y1 - 1.0
+                && a.y0 < b.y1 - 1.0
+                && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
+        };
+        let page_has_split_notice = notices
+            .iter()
+            .any(|(a, _)| notices.iter().any(|(b, _)| beside(a, b)));
+        // 段の区切りの無いページ（官報 1271 の囲みを並べたページ）では、公告の高さで横に並ぶ
+        // 公告だけを見る（ほかの高さの公告は、この公告の段の高さに関わらない）。
+        let unbanded = edges.is_empty();
+        let split_beside = |bounds: &ParsedBounds| {
+            if unbanded {
+                notices.iter().any(|(other, _)| beside(bounds, other))
+            } else {
+                page_has_split_notice
+            }
+        };
+
         let band_index = |bounds: ParsedBounds| {
             let center = (bounds.x0 + bounds.x1) * 0.5;
             edges.partition_point(|&edge| edge <= center)
+        };
+        let ruled_in_band = |bounds: ParsedBounds, ruled: ParsedBounds| {
+            band_index(ruled) == band_index(bounds)
+                && (!unbanded || (ruled.y0 < bounds.y1 - 1.0 && bounds.y0 < ruled.y1 - 1.0))
         };
         let ruled_notices = notices
             .iter()
@@ -166,11 +182,11 @@ pub(super) fn extract(
                     // 高さで横に並ぶ字が無く、公告の範囲にほかの字が無ければ置ける（範囲の字は
                     // 表のものとして本文から外れるので、公告でない字があると落ちる）。
                     // 同じ段に罫線入りで横に組み直す公告があるときは、段の高さを保つため従来の条件を使う。
-                    || (!page_has_split_notice
+                    || (!split_beside(&bounds)
                         && only_vertical
                         && !ruled_notices
                             .iter()
-                            .any(|&ruled| band_index(ruled) == band_index(bounds))
+                            .any(|&ruled| ruled_in_band(bounds, ruled))
                         && band_of_notices(
                             parsed,
                             page,
@@ -183,11 +199,11 @@ pub(super) fn extract(
                         )));
             // 段の中で、公告の範囲そのものにほかの字が無い（囲みの中で表の横に置いた縦書きの公告。
             // 官報 0953 の決算公告の囲みの中の合併公告）。
-            let clear_area = !page_has_split_notice
+            let clear_area = !split_beside(&bounds)
                 && only_vertical
                 && !ruled_notices
                     .iter()
-                    .any(|&ruled| band_index(ruled) == band_index(bounds))
+                    .any(|&ruled| ruled_in_band(bounds, ruled))
                 && clear_of_other_text(parsed, page, bounds, &notice_members);
             let fits_band = fits_band || clear_area;
             if !fits_band && !framed {
@@ -696,6 +712,50 @@ mod tests {
         });
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
+    }
+
+    /// 段の区切りの無いページ（官報 1271 の囲みを並べたページ）では、罫線入りの公告と横に並ぶ
+    /// 公告だけを組み直しに任せ、ほかの高さの公告は縦書きのセルにする。
+    #[test]
+    fn an_unbanded_page_keeps_notices_away_from_a_ruled_pair_vertical() {
+        let mut parsed = page_with_notice(Vec::new());
+        parsed.graphics.clear();
+        let shifted = |dx: f32, dy: f32| {
+            parsed.text_elements[8..13]
+                .iter()
+                .cloned()
+                .map(move |mut text| {
+                    text.bounds.x0 += dx;
+                    text.bounds.x1 += dx;
+                    text.bounds.y0 += dy;
+                    text.bounds.y1 += dy;
+                    text
+                })
+                .collect::<Vec<_>>()
+        };
+        let lower = shifted(0.0, -300.0);
+        let ruled = shifted(-140.0, -300.0);
+        parsed.text_elements.extend(lower);
+        parsed.text_elements.extend(ruled);
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 334.0,
+                y0: 350.0,
+                x1: 386.0,
+                y1: 350.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        let [table] = tables.regular.as_slice() else {
+            panic!(
+                "expected only the upper notice, got {}",
+                tables.regular.len()
+            );
+        };
+        assert!(table.bounds.y0 > 500.0, "{:?}", table.bounds);
     }
 }
 
