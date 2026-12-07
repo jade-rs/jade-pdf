@@ -181,6 +181,15 @@ pub(super) fn extract(
                             bounds,
                             &notice_members,
                         )));
+            // 段の中で、公告の範囲そのものにほかの字が無い（囲みの中で表の横に置いた縦書きの公告。
+            // 官報 0953 の決算公告の囲みの中の合併公告）。
+            let clear_area = !page_has_split_notice
+                && only_vertical
+                && !ruled_notices
+                    .iter()
+                    .any(|&ruled| band_index(ruled) == band_index(bounds))
+                && clear_of_other_text(parsed, page, bounds, &notice_members);
+            let fits_band = fits_band || clear_area;
             if !fits_band && !framed {
                 continue;
             }
@@ -299,6 +308,30 @@ fn band_of_notices(
                 && y > bottom
                 && y < top
                 && !notice_members.contains(&index)
+        })
+}
+
+/// 公告の範囲（字一つ分の余裕を含む）に、公告の字でない字が無いか。
+fn clear_of_other_text(
+    parsed: &ParsedDocument,
+    page: usize,
+    bounds: ParsedBounds,
+    notice_members: &BTreeSet<usize>,
+) -> bool {
+    !parsed
+        .text_elements
+        .iter()
+        .enumerate()
+        .any(|(index, text)| {
+            let b = normalized_bounds(text.bounds);
+            let margin = text.font_size;
+            text.page == page
+                && !text.text.trim().is_empty()
+                && !notice_members.contains(&index)
+                && b.x1 > bounds.x0 - margin
+                && b.x0 < bounds.x1 + margin
+                && b.y1 > bounds.y0 - margin
+                && b.y0 < bounds.y1 + margin
         })
 }
 
@@ -663,5 +696,48 @@ mod tests {
         });
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod clear_area_tests {
+    use super::*;
+
+    fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            page: 0,
+            text: body.into(),
+            font_name: None,
+            font_size: 8.,
+            font_weight: None,
+            fill_color: None,
+            baseline_y: None,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+        }
+    }
+
+    /// 官報 0953：囲みの中で表の横に置いた縦書きの公告の範囲には、公告の字だけがある。
+    /// 範囲の左の表の字は範囲の外なので妨げない。範囲に食い込む字があれば置かない。
+    #[test]
+    fn a_vertical_notice_needs_its_own_area_clear_of_other_text() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.text_elements = vec![
+            text("合併公告", 520., 300., 528., 400.),
+            text("流動資産", 260., 350., 292., 358.),
+        ];
+        let members = BTreeSet::from([0]);
+        let notice = ParsedBounds {
+            x0: 387.,
+            y0: 260.,
+            x1: 540.,
+            y1: 420.,
+        };
+        assert!(clear_of_other_text(&parsed, 0, notice, &members));
+        parsed
+            .text_elements
+            .push(text("代表取締役", 380., 330., 420., 338.));
+        assert!(!clear_of_other_text(&parsed, 0, notice, &members));
     }
 }
