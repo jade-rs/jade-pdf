@@ -2062,7 +2062,7 @@ impl ImageStreamEntry {
             width_px: display_width,
             height_px: display_height,
             floating,
-            first_page_paint: placement.first_page_paint && self.decoded && !self.stencil,
+            first_page_paint: placement.first_page_paint,
             rotation_degrees: if has_shear || placement.clip.is_some() {
                 0
             } else {

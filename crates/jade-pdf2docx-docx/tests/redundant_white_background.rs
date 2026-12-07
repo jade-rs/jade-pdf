@@ -163,6 +163,22 @@ fn a_page_background_goes_behind_the_body() {
     assert!(actual.contains("Visible body"));
 }
 
+/// 復号できないページ全体の画像も、本文の前に描いたことは確かめられるので背面に置く
+/// （kanpo-parser の背景の試料。行の送りに入れると画像だけで一ページを使う）。
+#[test]
+fn an_undecodable_page_background_drawn_first_goes_behind_the_body() {
+    let bytes = fixture::source_image_pdf_with_content(
+        "/ColorSpace /DeviceRGB /Filter /FlateDecode",
+        b"not a zlib stream",
+        "",
+        8,
+        format!("{PAGE_IMAGE} {BODY}").as_bytes(),
+    );
+    let actual = convert(&bytes);
+    assert!(actual.contains("Visible body"));
+    assert!(!actual.contains("<wp:inline"), "{actual}");
+}
+
 /// 本文の後に描かれた画像は、紙面全体を覆っていても本文の背面へ移さない。
 #[test]
 fn a_page_sized_later_image_does_not_move_behind_the_body() {
