@@ -772,8 +772,77 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
     if first < last {
         result.extend([first, last]);
     }
+    // 前後のページへ続く表（新旧対照表）は、開いた辺の外側に破線を引く（官報 0759）。対になる
+    // 破線とその間の罫線は表の辺と列の罫線で、段を区切る罫線ではない。
+    // 欄の字が短い値（数や記号）の表は、行を欄ごとにそろえて組むので段に分けたまま残す
+    // （官報 0682）。どの欄にも長い本文が続く表だけを一つの段に組む。
+    let open_edges = continued_table_edges(parsed, page, height)
+        .into_iter()
+        .filter(|&(low, high)| {
+            let mut edges = result
+                .iter()
+                .copied()
+                .filter(|&x| x > low && x < high)
+                .collect::<Vec<_>>();
+            edges.sort_unstable_by(f32::total_cmp);
+            edges.len() >= 2
+                && edges.windows(2).all(|band| {
+                    let mut counts = parsed
+                        .text_elements
+                        .iter()
+                        .filter(|text| {
+                            let center = (text.bounds.x0 + text.bounds.x1) / 2.0;
+                            text.page == page && center > band[0] && center < band[1]
+                        })
+                        .map(char_count)
+                        .filter(|&count| count > 0)
+                        .collect::<Vec<_>>();
+                    counts.sort_unstable();
+                    counts
+                        .get(counts.len() / 2)
+                        .is_some_and(|&median| median >= MIN_CONTINUED_BAND_CHARS)
+                })
+        })
+        .collect::<Vec<_>>();
+    result.retain(|&x| {
+        !open_edges
+            .iter()
+            .any(|&(low, high)| x >= low - OPEN_EDGE_SLACK_PT && x <= high + OPEN_EDGE_SLACK_PT)
+    });
     result.sort_unstable_by(f32::total_cmp);
     result
+}
+
+/// 続く表の開いた辺の破線と同じ位置とみる差（pt）。
+const OPEN_EDGE_SLACK_PT: f32 = 0.5;
+/// 続く表の欄を一つの段に組むのに要る、欄の字の断片の字数の中央値。
+const MIN_CONTINUED_BAND_CHARS: usize = 3;
+
+/// 段の高さいっぱいの破線を、同じ範囲を持つ隣どうしの対にした表の開いた辺の範囲。
+fn continued_table_edges(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<(f32, f32)> {
+    let mut dashed = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page && graphic.dashed)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|bounds| {
+            bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
+                && bounds.y1 - bounds.y0 >= SEPARATOR_SPAN * height
+        })
+        .collect::<Vec<_>>();
+    dashed.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    if dashed.len() % 2 != 0 {
+        return Vec::new();
+    }
+    dashed
+        .chunks(2)
+        .map(|pair| {
+            let [low, high] = pair else { return None };
+            ((low.y0 - high.y0).abs() <= CROSSING_PT && (low.y1 - high.y1).abs() <= CROSSING_PT)
+                .then_some((low.x0, high.x1))
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 /// 同じ高さの罫線が三本以上並ぶとき、細かい表罫線を段として拾わない。
@@ -3935,6 +4004,51 @@ mod tests {
             line(69.5, 100.0, 412.5, 100.0),
         ];
         assert_eq!(separators(&parsed, 0, 595.0), vec![69.5, 425.0]);
+    }
+
+    /// 続く表（官報 0759）の開いた辺の破線の対の間の罫線は、表の列の罫線で段を区切らない。
+    /// 欄の字が短い値の表（官報 0682）は、行を欄ごとにそろえるため段に分けたまま残す。
+    #[test]
+    fn rules_between_dashed_open_edges_of_a_continued_table_do_not_separate_tiers() {
+        let line = |x: f32, dashed: bool| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0: 46.0,
+                x1: x,
+                y1: 549.0,
+            },
+            stroke_width: 0.36,
+            dashed,
+        };
+        let rules = || {
+            vec![
+                line(69.5, false),
+                line(81.25, true),
+                line(83.25, false),
+                line(307.25, false),
+                line(411.25, false),
+                line(413.25, true),
+                line(425.0, false),
+            ]
+        };
+        let mut parsed = document(vec![
+            piece("北海道増毛町、北海道", 100.0, 108.0, 60.0, 300.0),
+            piece("0040056の項、", 350.0, 358.0, 60.0, 200.0),
+        ]);
+        parsed.graphics = rules();
+        assert_eq!(separators(&parsed, 0, 595.0), vec![69.5, 425.0]);
+
+        let mut parsed = document(vec![
+            piece("酸素濃度測定器", 100.0, 108.0, 60.0, 300.0),
+            piece("一", 350.0, 358.0, 60.0, 68.0),
+            piece("五", 350.0, 358.0, 80.0, 88.0),
+        ]);
+        parsed.graphics = rules();
+        assert_eq!(
+            separators(&parsed, 0, 595.0),
+            vec![69.5, 81.25, 83.25, 307.25, 411.25, 413.25, 425.0]
+        );
     }
 
     /// 短い罫線が多くても、ほぼ全幅を横切る図形についてだけ交差を調べる。
