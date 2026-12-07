@@ -283,14 +283,34 @@ pub(crate) fn compress(xml: &str, next_tate_id: &mut u32) -> String {
         };
         let end = start + length + "</w:p>".len();
         out.push_str(&rest[..start]);
-        out.push_str(&solid_lines(&compressed_paragraph(&tate_chu_yoko_runs(
+        let paragraph = solid_lines(&compressed_paragraph(&tate_chu_yoko_runs(
             &rest[start..end],
             next_tate_id,
-        ))));
+        )));
+        out.push_str(&allow_hanging_period(paragraph));
         rest = &rest[end..];
     }
     out.push_str(rest);
     out.replace([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE], "")
+}
+
+/// 原本の下端にそろえた縦書き段落では、末尾の句点のぶら下げを明示する。
+fn allow_hanging_period(mut paragraph: String) -> String {
+    let Some((properties, runs)) = paragraph.split_once("</w:pPr>") else {
+        return paragraph;
+    };
+    if let Some(start) = properties.find("<w:pPr>")
+        && properties.contains("<w:spacing ")
+        && properties.contains("<w:jc w:val=\"right\"")
+        && properties.contains("<w:ind ")
+        && !properties.contains("<w:overflowPunct")
+        && runs
+            .rsplit_once("</w:t>")
+            .is_some_and(|(text, _)| text.trim_end().ends_with('。'))
+    {
+        paragraph.insert_str(start + "<w:pPr>".len(), "<w:overflowPunct w:val=\"true\"/>");
+    }
+    paragraph
 }
 
 /// 横書きの section の本文の段落の、約物の連なりを詰める（[`compress`] の字間と同じ）。縦書きの
@@ -611,6 +631,21 @@ mod tests {
     /// 新しい文書の最初の section として段落を組む。
     fn compress(xml: &str) -> String {
         super::compress(xml, &mut 1)
+    }
+
+    /// 下寄せの縦書き段落は、末尾の句点を版面ぎりぎりでも落とさない。
+    #[test]
+    fn right_aligned_vertical_period_can_hang_at_the_line_edge() {
+        let xml = r#"<w:p><w:pPr><w:rPr/><w:jc w:val="right"/><w:ind w:right="920"/><w:spacing w:line="160" w:lineRule="exact"/></w:pPr><w:r><w:t>公示する。</w:t></w:r></w:p>"#;
+        let mut result = compress(xml).into_bytes();
+        crate::word_property_order::rewrite(&mut result).unwrap();
+        let result = String::from_utf8(result).unwrap();
+        assert!(result.contains(r#"<w:pPr><w:overflowPunct w:val="true"/><w:spacing "#));
+        assert!(result.contains("公示する。"));
+        assert_eq!(
+            compress(&xml.replace("公示する。", "公示する")),
+            xml.replace("公示する。", "公示する")
+        );
     }
 
     fn run(text: &str) -> String {

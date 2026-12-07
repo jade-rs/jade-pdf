@@ -6554,7 +6554,8 @@ fn overlap_carried_gap_twips(
         *debt = 0;
         return None;
     };
-    let previous_bottom = previous.top_y - structured_line_max_font_size(previous);
+    let previous_size = structured_line_max_font_size(previous);
+    let previous_bottom = previous.top_y - previous_size;
     let Some(gap) = pdf_vertical_blank_gap_between_y(previous_bottom, current.top_y) else {
         let overlap = (current.top_y - previous_bottom).min(structured_line_max_font_size(current));
         *debt += pdf_points_to_floor_twips(overlap)
@@ -6562,6 +6563,11 @@ fn overlap_carried_gap_twips(
             .unwrap_or(0);
         return Some(0);
     };
+    // 2 行分以上の空白は本文ブロックの区切りなので、前のブロックの重なりを持ち越さない。
+    if f64::from(gap) / 20.0 >= 2.0 * f64::from(previous_size) {
+        *debt = 0;
+        return Some(gap);
+    }
     let repaid = gap.min(*debt);
     *debt -= repaid;
     Some(gap - repaid)
