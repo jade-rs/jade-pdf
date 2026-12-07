@@ -1499,6 +1499,128 @@ impl FullHeightRegion {
     }
 }
 
+/// 区切りの罫線の無い全高の範囲（官報 0077）。ページの片側の行（原本の左半分）だけが字の無い
+/// 帯で上下の段に分かれ、残りの行（原本の右半分の対照表）はその帯をまたいで全高に組まれる。
+/// 段に分かれる行は段の高さの [`GAP_REGION_SPAN`] 以上を占め、帯の両側に
+/// [`GAP_REGION_MIN_TEXTS`] 以上ずつ字片があり、全高の行は帯を [`MIN_REGION_CROSSINGS`] 以上
+/// 横切る。
+fn gap_region(
+    parsed: &ParsedDocument,
+    page: usize,
+    width: f32,
+    height: f32,
+) -> Option<FullHeightRegion> {
+    let texts = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page && char_count(text) > 0)
+        .map(|text| normalized_bounds(text.bounds))
+        .collect::<Vec<_>>();
+    let rules = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|b| b.y1 - b.y0 <= MAX_SEPARATOR_THICKNESS)
+        .collect::<Vec<_>>();
+    let center = |b: &ParsedBounds| (b.y0 + b.y1) / 2.0;
+    let mut centers = texts.iter().map(center).collect::<Vec<_>>();
+    centers.sort_by(f32::total_cmp);
+    centers.dedup_by(|a, b| (*a - *b).abs() < 1.0);
+    let mut best: Option<(f32, usize, FullHeightRegion)> = None;
+    for pair in centers.windows(2) {
+        let split = (pair[0] + pair[1]) / 2.0;
+        // 全高の行は段より先に読む側（原本の右側）だけ。
+        for tiered_first in [true] {
+            let (tiered, full): (Vec<&ParsedBounds>, Vec<&ParsedBounds>) = texts
+                .iter()
+                .partition(|b| (center(b) < split) == tiered_first);
+            let (Some(rows0), Some(rows1)) = (
+                tiered.iter().map(|b| b.y0).reduce(f32::min),
+                tiered.iter().map(|b| b.y1).reduce(f32::max),
+            ) else {
+                continue;
+            };
+            if rows1 - rows0 < GAP_REGION_SPAN * height
+                || full.iter().any(|b| {
+                    let y = center(b);
+                    y >= rows0 - REGION_SLACK_PT && y <= rows1 + REGION_SLACK_PT
+                })
+            {
+                continue;
+            }
+            let (Some(full0), Some(full1)) = (
+                full.iter().map(|b| b.y0).reduce(f32::min),
+                full.iter().map(|b| b.y1).reduce(f32::max),
+            ) else {
+                continue;
+            };
+            if full1 - full0 < MIN_REGION_WIDTH_PT {
+                continue;
+            }
+            let mut spans = tiered.iter().map(|b| (b.x0, b.x1)).collect::<Vec<_>>();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let mut reach = f32::NEG_INFINITY;
+            for (x0, x1) in spans {
+                if reach.is_finite() && x0 - reach >= GAP_REGION_MIN_GAP_PT {
+                    let x = (reach + x0) / 2.0;
+                    let side = |left: bool| {
+                        tiered
+                            .iter()
+                            .filter(|b| ((b.x0 + b.x1) / 2.0 < x) == left)
+                            .count()
+                    };
+                    let crossings = full
+                        .iter()
+                        .filter(|b| b.x0 < x - CROSSING_PT && b.x1 > x + CROSSING_PT)
+                        .count();
+                    // 全高の行は、帯をまたぐ罫線を持つ表（原本の右半分の対照表）であること。
+                    let ruled = rules
+                        .iter()
+                        .filter(|b| {
+                            b.x0 < x - CROSSING_PT
+                                && b.x1 > x + CROSSING_PT
+                                && b.y0 >= full0 - REGION_SLACK_PT
+                                && b.y1 <= full1 + REGION_SLACK_PT
+                        })
+                        .count();
+                    if x > 0.1 * width
+                        && x < 0.9 * width
+                        && side(true) >= GAP_REGION_MIN_TEXTS
+                        && side(false) >= GAP_REGION_MIN_TEXTS
+                        && crossings >= MIN_REGION_CROSSINGS
+                        && ruled >= GAP_REGION_MIN_RULES
+                        && best.is_none_or(|(span, count, _)| {
+                            (rows1 - rows0, crossings) > (span, count)
+                        })
+                    {
+                        best = Some((
+                            rows1 - rows0,
+                            crossings,
+                            FullHeightRegion {
+                                rule_x: x,
+                                rows: (rows0, rows1),
+                                first: tiered_first,
+                            },
+                        ));
+                    }
+                }
+                reach = reach.max(x1);
+            }
+        }
+    }
+    best.map(|(_, _, region)| region)
+}
+
+/// 罫線の無い全高の範囲で、段に分かれる行が占める段の高さの割合の下限。
+const GAP_REGION_SPAN: f32 = 0.4;
+/// 罫線の無い全高の範囲で、段の間の字の無い帯の幅の下限（pt）。
+const GAP_REGION_MIN_GAP_PT: f32 = 10.0;
+/// 罫線の無い全高の範囲で、全高の行に要る、段の間の帯をまたぐ罫線の数。
+const GAP_REGION_MIN_RULES: usize = 2;
+/// 罫線の無い全高の範囲で、段の間の帯の両側に要る字片の数。
+const GAP_REGION_MIN_TEXTS: usize = 10;
+
 /// 全高の範囲を見つける。区切りの罫線は段の高さの [`REGION_RULE_SPAN`] 以上で、何にも横切られず、
 /// その行の範囲の中の字は罫線をまたがない。範囲の外は段の後に読む側だけで、罫線の位置の両側に字が
 /// [`MIN_REGION_CROSSINGS`] 以上ずつある。
@@ -1961,7 +2083,10 @@ pub(super) fn rotate(
         // 段の区切りの罫線がページの一部の行にだけ引かれ、その外の行が段にまたがって組まれた
         // ページ（官報 0410）は、区切りの罫線の行だけを段に分け、外の行は段の後の全高の範囲に組む。
         let region = (tiers.len() == 1)
-            .then(|| full_height_region(parsed, page, display_height, display_width))
+            .then(|| {
+                full_height_region(parsed, page, display_height, display_width)
+                    .or_else(|| gap_region(parsed, page, display_height, display_width))
+            })
             .flatten();
         let region_tiers = region.map(|region| {
             let side = |left: bool| {
@@ -3353,6 +3478,41 @@ mod tests {
             .text_elements
             .push(text("罫線をまたぐ", 300.0, 300.0, 500.0, 308.0));
         assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+    }
+
+    /// 区切りの罫線が無くても、片側の行だけが字の無い帯で上下の段に分かれ、残りの行が罫線を持つ表で
+    /// 帯をまたげば、全高の範囲とみる（官報 0077）。全高の行に表の罫線が無ければみない。
+    #[test]
+    fn a_gap_in_part_of_the_rows_marks_a_full_height_region() {
+        let line = |x0: f32, x1: f32, y: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: y,
+                x1,
+                y1: y,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..14 {
+            let y = 45.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 100.0, y, 500.0, y + 8.0));
+            texts.push(text("下の段", 545.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..4 {
+            let y = 320.0 + 50.0 * row as f32;
+            texts.push(text("全高の表の行", 100.0, y, 760.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        let without_rules = parsed.clone();
+        parsed.graphics = vec![line(69.0, 780.0, 330.0), line(69.0, 780.0, 470.0)];
+        let region = gap_region(&parsed, 0, 842.0, 595.0).unwrap();
+        assert!((region.rule_x - 522.5).abs() < 0.01, "{region:?}");
+        assert_eq!(region.rows, (45.0, 313.0));
+        assert!(region.first);
+        assert!(gap_region(&without_rules, 0, 842.0, 595.0).is_none());
     }
 
     /// 最後の段が前の段に重なるページは、全高の範囲に入る改段で section を分け、後の section を
