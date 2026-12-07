@@ -74,20 +74,37 @@ fn is_ruby_over(ruby: &ParsedTextElement, base: &ParsedTextElement) -> bool {
 fn char_centers(text: &ParsedTextElement) -> Vec<(char, f32)> {
     let bounds = normalized_bounds(text.bounds);
     // 字の枠は前後の空白（全角の空白を含む）の分も含むので、空白も数えて字送りを求める
-    // （官報 0632 の「中道改革連　　」）。
+    // （官報 0632 の「中道改革連　　」）。官報は括弧・読点を半角に詰めて組むので、それらと
+    // 半角の字は半分の字送りとする（官報 1188 の「「高額療養費按分率」を」）。
     let all = text.text.chars().collect::<Vec<_>>();
-    let advance = (bounds.x1 - bounds.x0) / all.len().max(1) as f32;
+    let weight = |ch: char| {
+        if ch.is_ascii()
+            || matches!(
+                ch,
+                '「' | '」' | '（' | '）' | '、' | '。' | '『' | '』' | '・'
+            )
+        {
+            0.5
+        } else {
+            1.0
+        }
+    };
+    let total = all.iter().map(|&ch| weight(ch)).sum::<f32>().max(0.5);
+    let unit = (bounds.x1 - bounds.x0) / total;
     let lead = all.iter().take_while(|ch| ch.is_whitespace()).count();
     let trail = all[lead..]
         .iter()
         .rev()
         .take_while(|ch| ch.is_whitespace())
         .count();
-    all[lead..all.len() - trail]
-        .iter()
-        .enumerate()
-        .map(|(index, &ch)| (ch, bounds.x0 + advance * ((lead + index) as f32 + 0.5)))
-        .collect()
+    let mut x = bounds.x0 + all[..lead].iter().map(|&ch| weight(ch)).sum::<f32>() * unit;
+    let mut centers = Vec::new();
+    for &ch in &all[lead..all.len() - trail] {
+        let advance = weight(ch) * unit;
+        centers.push((ch, x + advance / 2.0));
+        x += advance;
+    }
+    centers
 }
 
 /// 親文字の上のルビを見つけ、親文字の文字片にルビを埋め込む。
