@@ -4122,11 +4122,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     blocks.sort_by(compare_structured_blocks);
     // 段に分けたページや横向きのページの、左右に並ぶ二表を一行に並べる（正立の単純なページの
     // 同じ上端の表は adjacent_source_tables が原本の位置に浮かせる）。
-    let rotated = parsed
+    let source_page = parsed
         .pages
         .iter()
-        .find(|source| source.page_number == page.page)
-        .is_some_and(|source| source.rotation.rem_euclid(360) != 0);
+        .find(|source| source.page_number == page.page);
+    let rotated = source_page.is_some_and(|source| source.rotation.rem_euclid(360) != 0);
+    let landscape = vertical.is_none()
+        && source_page.is_some_and(|source| {
+            let (width, height) = parsed_page_display_size_points(source);
+            width > height
+        });
     if vertical.is_none() && (section_refs.band.is_some() || rotated) {
         side_by_side_tables::group(&mut blocks, section_refs.band.is_some());
     }
@@ -4945,7 +4950,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                         (origin, TablePlacement::Inline)
                     };
                     let mut output =
-                        docx_table_from_structured_table(&table, origin, table_placement);
+                        docx_table_with_nested_captions(&table, origin, table_placement, landscape);
                     if placement.is_none()
                         && block_count == 1
                         && table.nested_tables.is_empty()
@@ -8158,6 +8163,15 @@ fn docx_table_from_structured_table(
     origin_x: f32,
     placement: TablePlacement,
 ) -> Table {
+    docx_table_with_nested_captions(table, origin_x, placement, false)
+}
+
+fn docx_table_with_nested_captions(
+    table: &PositionedTable,
+    origin_x: f32,
+    placement: TablePlacement,
+    landscape: bool,
+) -> Table {
     if let Some(notice) = &table.vertical_notice {
         let indent = pdf_points_to_indent_twips((table.bounds.x0 - origin_x).max(0.0)).unwrap_or(0);
         return notice.as_ref().clone().indent(indent);
@@ -8184,6 +8198,7 @@ fn docx_table_from_structured_table(
         &model,
         row_height_twips,
         Some((table, placement)),
+        landscape,
     );
     apply_positioned_table_layout(docx_table, table, origin_x)
 }
@@ -8437,7 +8452,7 @@ fn docx_table_from_model_with_row_height(
     model: &DocxTableModel,
     row_height_twips: Option<f32>,
 ) -> Table {
-    docx_table_from_model_with_row_height_and_nested(model, row_height_twips, None)
+    docx_table_from_model_with_row_height_and_nested(model, row_height_twips, None, false)
 }
 
 /// 結合情報つき表モデルから子表を含めて `docx-rs` の表要素を生成する。
@@ -8445,6 +8460,7 @@ fn docx_table_from_model_with_row_height_and_nested(
     model: &DocxTableModel,
     row_height_twips: Option<f32>,
     positioned: Option<(&PositionedTable, TablePlacement)>,
+    landscape: bool,
 ) -> Table {
     let parent = positioned.map(|(table, _)| table);
     let nested_owners = parent.map(nested_table_ownership::Ownership::new);
@@ -8496,51 +8512,52 @@ fn docx_table_from_model_with_row_height_and_nested(
                     let source_cell = native_row
                         .and_then(|row| row.get(cell_index))
                         .and_then(Option::as_ref);
+                    // 横長の用紙では、行高を復元できない場合も子表の前後の本文をセル幅に収める。
+                    // 縦長の用紙では、行高が未確認の子表を右にずらすと右端の文字が切れる。
+                    let position_to_source = minimums.is_some() || landscape;
                     let positioned_nested = match (source_cell, nested_tables.as_slice()) {
-                        (Some(cell), [child]) => {
-                            let position_to_source = minimums.is_some();
-                            native_table_text::paragraphs_around_nested_table(
-                                cell,
-                                child,
-                                position_to_source,
+                        (Some(cell), [child]) => native_table_text::paragraphs_around_nested_table(
+                            cell,
+                            child,
+                            position_to_source,
+                        )
+                        .map(|(before, after)| {
+                            let origin = if position_to_source {
+                                native_table_text::left(cell)
+                            } else {
+                                child.bounds.x0
+                            };
+                            (
+                                before,
+                                docx_table_with_nested_captions(
+                                    child,
+                                    origin,
+                                    TablePlacement::Nested,
+                                    landscape,
+                                ),
+                                after,
                             )
-                            .map(|(before, after)| {
-                                let origin = if position_to_source {
-                                    native_table_text::left(cell)
-                                } else {
-                                    child.bounds.x0
-                                };
-                                (
-                                    before,
-                                    docx_table_from_structured_table(
-                                        child,
-                                        origin,
-                                        TablePlacement::Nested,
-                                    ),
-                                    after,
-                                )
-                            })
-                            .or_else(|| {
-                                minimums.as_ref()?;
-                                native_table_text::side_by_side::layout(cell, child)
-                            })
-                            .map(|(before, table, after)| {
-                                (
-                                    before
-                                        .into_iter()
-                                        .fold(TableCell::new(), TableCell::add_paragraph)
-                                        .add_table(table),
-                                    after,
-                                )
-                            })
-                        }
+                        })
+                        .or_else(|| {
+                            minimums.as_ref()?;
+                            native_table_text::side_by_side::layout(cell, child)
+                        })
+                        .map(|(before, table, after)| {
+                            (
+                                before
+                                    .into_iter()
+                                    .fold(TableCell::new(), TableCell::add_paragraph)
+                                    .add_table(table),
+                                after,
+                            )
+                        }),
                         (Some(cell), children @ [_, _, ..]) if minimums.is_some() => {
                             native_table_text::stacked::layout(cell, children)
                         }
                         _ => None,
                     };
                     let native_cell = source_cell.filter(|_| !has_nested_tables);
-                    let positioned_caption = minimums.is_some() && positioned_nested.is_some();
+                    let positioned_caption = position_to_source && positioned_nested.is_some();
                     let text = if positioned_nested.is_none() {
                         cell_text_without_nested_tables(
                             cell.text.as_str(),
