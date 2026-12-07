@@ -197,20 +197,33 @@ pub(super) fn text_outside_nested_tables(
     let mut inside = vec![String::new(); children.len()];
     let mut outside = String::new();
     for run in runs {
-        // 縦書きの字は正立baselineを持たないため、原本の字の矩形で所有を確かめる。
-        let text =
-            source_run_bounds(run).or_else(|| run.style.source_rect.map(normalized_bounds))?;
+        // 縦書きの字は正立baselineを持たないため、原本の字の矩形で所有を確かめる。縦書きの
+        // 字の矩形は罫線を数pt越えることがある（官報 0536）ので、中心を含む子表に割り当てる。
+        // 割り当ての誤りは、後で子表の全本文との照合で退ける。
+        let (text, by_center) = match source_run_bounds(run) {
+            Some(text) => (text, false),
+            None => (run.style.source_rect.map(normalized_bounds)?, true),
+        };
+        let center = ((text.x0 + text.x1) / 2., (text.y0 + text.y1) / 2.);
         let mut owner = None;
         for (index, child) in bounds.iter().enumerate() {
-            if text.x0 >= child.x0 - 1.
-                && text.x1 <= child.x1 + 1.
-                && text.y0 >= child.y0 - 1.
-                && text.y1 <= child.y1 + 1.
-            {
+            let contains = if by_center {
+                center.0 >= child.x0 - 1.
+                    && center.0 <= child.x1 + 1.
+                    && center.1 >= child.y0 - 1.
+                    && center.1 <= child.y1 + 1.
+            } else {
+                text.x0 >= child.x0 - 1.
+                    && text.x1 <= child.x1 + 1.
+                    && text.y0 >= child.y0 - 1.
+                    && text.y1 <= child.y1 + 1.
+            };
+            if contains {
                 if owner.replace(index).is_some() {
                     return None;
                 }
-            } else if text.x0 < child.x1
+            } else if !by_center
+                && text.x0 < child.x1
                 && text.x1 > child.x0
                 && text.y0 < child.y1
                 && text.y1 > child.y0
@@ -2588,7 +2601,8 @@ mod vertical_nested_text_tests {
             single_line_runs: vec![
                 run("別表", 220., 230.),
                 run("略", 120., 150.),
-                run("新設", 160., 150.),
+                // 字の矩形が子表の罫線を越えても、中心が子表の中にあれば子表の字とみる。
+                run("新設", 196., 150.),
             ],
             fallback_runs: Vec::new(),
             logical_row_right_anchor: None,
