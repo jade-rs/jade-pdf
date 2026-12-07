@@ -1228,6 +1228,141 @@ fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32,
 }
 
 /// 横の範囲 `(x0, x1)` の中央が属する段（範囲の外なら最も近い段）。
+/// 段の区切りの罫線が一部の行にだけ引かれたページの、区切りの罫線の位置と、それが通る行の範囲
+/// （回した座標）。その外の行は段にまたがる全高の範囲。
+#[derive(Clone, Copy, Debug)]
+struct FullHeightRegion {
+    /// 区切りの罫線の x。
+    rule_x: f32,
+    /// 区切りの罫線が通る行の範囲（y）。
+    rows: (f32, f32),
+}
+
+impl FullHeightRegion {
+    /// 全高の範囲（区切りの罫線の行の範囲の外）にあるか。
+    fn is_full_height(&self, bounds: &ParsedBounds) -> bool {
+        let y = (bounds.y0 + bounds.y1) / 2.0;
+        y < self.rows.0 - REGION_SLACK_PT || y > self.rows.1 + REGION_SLACK_PT
+    }
+}
+
+/// 全高の範囲を見つける。区切りの罫線は段の高さの [`REGION_RULE_SPAN`] 以上で、何にも横切られず、
+/// その行の範囲の中の字は罫線をまたがない。範囲の外は段の後に読む側だけで、罫線の位置の両側に字が
+/// [`MIN_REGION_CROSSINGS`] 以上ずつある。
+fn full_height_region(
+    parsed: &ParsedDocument,
+    page: usize,
+    width: f32,
+    height: f32,
+) -> Option<FullHeightRegion> {
+    let rules = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .collect::<Vec<_>>();
+    let texts = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page && char_count(text) > 0)
+        .map(|text| normalized_bounds(text.bounds))
+        .collect::<Vec<_>>();
+    rules
+        .iter()
+        .filter(|rule| {
+            rule.x1 - rule.x0 <= MAX_SEPARATOR_THICKNESS
+                && rule.y1 - rule.y0 >= REGION_RULE_SPAN * height
+                && rule.y1 - rule.y0 < SEPARATOR_SPAN * height
+                && rule.x0 > 0.1 * width
+                && rule.x0 < 0.9 * width
+        })
+        .find_map(|rule| {
+            let x = (rule.x0 + rule.x1) / 2.0;
+            let crosses =
+                |bounds: &ParsedBounds| bounds.x0 < x - CROSSING_PT && bounds.x1 > x + CROSSING_PT;
+            let crossed = rules.iter().any(|other| {
+                other.y1 - other.y0 <= MAX_SEPARATOR_THICKNESS
+                    && crosses(other)
+                    && other.y0 > rule.y0
+                    && other.y0 < rule.y1
+            });
+            let region = FullHeightRegion {
+                rule_x: x,
+                rows: (rule.y0, rule.y1),
+            };
+            let inside_crossing = texts
+                .iter()
+                .any(|text| !region.is_full_height(text) && crosses(text));
+            let before = texts
+                .iter()
+                .filter(|text| (text.y0 + text.y1) / 2.0 < rule.y0 - REGION_SLACK_PT)
+                .count();
+            let after = texts
+                .iter()
+                .filter(|text| (text.y0 + text.y1) / 2.0 > rule.y1 + REGION_SLACK_PT)
+                .count();
+            // 範囲の外の字が、罫線の位置の両側にある（段にまたがって組まれている）。
+            let side = |left: bool| {
+                texts
+                    .iter()
+                    .filter(|text| region.is_full_height(text))
+                    .filter(|text| ((text.x0 + text.x1) / 2.0 < x) == left)
+                    .count()
+            };
+            let outside_crossing = side(true).min(side(false));
+            (!crossed
+                && !inside_crossing
+                // 全高の範囲は段の後に読む側（区切りの罫線の行より下）だけ。
+                && before > 0
+                && after == 0
+                && outside_crossing >= MIN_REGION_CROSSINGS)
+                .then_some(region)
+        })
+}
+
+/// 全高の範囲の字・図形・塗り・画像を x 方向に `dx` だけ動かす。
+fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeightRegion, dx: f32) {
+    let moved = |bounds: &mut ParsedBounds| {
+        if region.is_full_height(&normalized_bounds(*bounds)) {
+            bounds.x0 += dx;
+            bounds.x1 += dx;
+        }
+    };
+    for text in parsed
+        .text_elements
+        .iter_mut()
+        .filter(|text| text.page == page)
+    {
+        moved(&mut text.bounds);
+    }
+    for graphic in parsed
+        .graphics
+        .iter_mut()
+        .filter(|graphic| graphic.page == page)
+    {
+        moved(&mut graphic.bounds);
+    }
+    for fill in parsed.fills.iter_mut().filter(|fill| fill.page == page) {
+        moved(&mut fill.bounds);
+    }
+    for image in parsed
+        .image_elements
+        .iter_mut()
+        .filter(|image| image.page == page)
+    {
+        moved(&mut image.bounds);
+    }
+}
+
+/// 全高の範囲を見つける区切りの罫線の、段の高さに対する最小の長さ。
+const REGION_RULE_SPAN: f32 = 0.45;
+/// 全高の範囲とみる、罫線の位置の両側それぞれにある字の最小の数。
+const MIN_REGION_CROSSINGS: usize = 3;
+/// 行の範囲の外とみる余裕（pt）。
+const REGION_SLACK_PT: f32 = 4.0;
+/// 全高の範囲を、段の処理の間だけ寄せておく距離（pt）。
+const REGION_OFFSET_PT: f32 = 10_000.0;
+
 fn nearest_tier(tiers: &[(f32, f32)], x0: f32, x1: f32) -> usize {
     let center = (x0 + x1) / 2.0;
     tiers
@@ -1548,7 +1683,42 @@ pub(super) fn rotate(
         }
         // 段は字形の外接矩形で分け（字の枠に戻すと段の間の空きを埋めてしまう）、
         // 行の文字片はその段の中だけでつなぐ。
-        let tiers = detect_tiers(parsed, page, display_height, display_width);
+        let mut tiers = detect_tiers(parsed, page, display_height, display_width);
+        // 段の区切りの罫線がページの一部の行にだけ引かれ、その外の行が段にまたがって組まれた
+        // ページ（官報 0410）は、区切りの罫線の行だけを段に分け、外の行は段の後の全高の範囲に組む。
+        let region = (tiers.len() == 1)
+            .then(|| full_height_region(parsed, page, display_height, display_width))
+            .flatten();
+        let region_tiers = region.map(|region| {
+            let side = |left: bool| {
+                parsed
+                    .text_elements
+                    .iter()
+                    .filter(|text| text.page == page && char_count(text) > 0)
+                    .map(|text| normalized_bounds(text.bounds))
+                    .filter(|bounds| !region.is_full_height(bounds))
+                    .filter(|bounds| ((bounds.x0 + bounds.x1) / 2.0 < region.rule_x) == left)
+                    .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), bounds| {
+                        (x0.min(bounds.x0), x1.max(bounds.x1))
+                    })
+            };
+            vec![side(true), side(false)]
+        });
+        // 区切りの罫線の行の両側に字がなければ（表や図だけの行）、段に分けない。
+        let (region, region_tiers) = match region_tiers {
+            Some(split) if split.iter().all(|(x0, x1)| x0.is_finite() && x1 > x0) => {
+                (region, Some(split))
+            }
+            _ => (None, None),
+        };
+        if let (Some(region), Some(split)) = (region, &region_tiers) {
+            // 全高の範囲の字・図形を段の外へ一時的に寄せ、行の文字片を段の中だけでつなぐ処理に、
+            // 別の段として渡す。
+            move_full_height(parsed, page, &region, REGION_OFFSET_PT);
+            let (x0, x1) = tiers.first().copied().unwrap_or((0.0, display_height));
+            tiers = split.clone();
+            tiers.push((x0 + REGION_OFFSET_PT, x1 + REGION_OFFSET_PT));
+        }
         let pitches = Pitches::measure(parsed, page);
         align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
@@ -1557,8 +1727,26 @@ pub(super) fn rotate(
         vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
             rotate_bounds(bounds, display_height)
         });
+        if let Some(region) = region {
+            move_full_height(parsed, page, &region, -REGION_OFFSET_PT);
+        }
         let count = tiers.len().max(1);
+        let split_tiers = region_tiers.clone();
         let shift = |bounds: &mut ParsedBounds| {
+            // 全高の範囲は、区切りの罫線の行の段の後に置く。
+            if let (Some(region), Some(split)) = (region, &split_tiers) {
+                // 回した座標は上が大きいので、大きく下げた段ほど先に読む。全高の範囲は最後。
+                // 全高の範囲は段の後に続けて組むので、その上端を帯の上端にそろえ、前に空きを残さない。
+                let dy = if region.is_full_height(&normalized_bounds(*bounds)) {
+                    display_width - region.rows.0
+                } else {
+                    let tier = nearest_tier(split, bounds.x0, bounds.x1);
+                    display_width * (split.len() - tier.min(split.len() - 1)) as f32
+                };
+                bounds.y0 += dy;
+                bounds.y1 += dy;
+                return;
+            }
             let tier = nearest_tier(&tiers, bounds.x0, bounds.x1);
             let dy = display_width * (count - 1 - tier.min(count - 1)) as f32;
             bounds.y0 += dy;
@@ -1586,6 +1774,12 @@ pub(super) fn rotate(
             .iter_mut()
             .filter(|image| image.page == page)
         {
+            // 浮かせた図は段の番号から原本の位置へ戻す（[`floating_picture`]）。全高の範囲の図は
+            // 最後の段（帯の下げ幅 0）とみなされるので、上端をそろえる下げ幅を足さない。
+            if region.is_some_and(|region| region.is_full_height(&normalized_bounds(image.bounds)))
+            {
+                continue;
+            }
             shift(&mut image.bounds);
         }
         let moved_closures = close_cut_tables(parsed, page, display_width, count);
@@ -2004,16 +2198,25 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
         let end = start + length + "</w:sectPr>".len();
         let section = &rest[start..end];
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
-            out.push_str(&vertical_punctuation::compress(
-                &rest[..start],
-                &mut next_tate_id,
-            ));
+            let body = vertical_punctuation::compress(&rest[..start], &mut next_tate_id);
             match tiers
                 .get(index)
-                .and_then(|tiers| section_with_columns(section, tiers))
+                .and_then(|tiers| region_sections(&body, section, tiers))
             {
-                Some(rewritten) => out.push_str(&rewritten),
-                None => out.push_str(section),
+                Some((body, last)) => {
+                    out.push_str(&body);
+                    out.push_str(&last);
+                }
+                None => {
+                    out.push_str(&body);
+                    match tiers
+                        .get(index)
+                        .and_then(|tiers| section_with_columns(section, tiers))
+                    {
+                        Some(rewritten) => out.push_str(&rewritten),
+                        None => out.push_str(section),
+                    }
+                }
             }
             index += 1;
         } else {
@@ -2024,6 +2227,36 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
     }
     out.push_str(rest);
     *document = out.into_bytes();
+}
+
+/// 最後の段が前の段と重なる全高の範囲（[`FullHeightRegion`]）のページを、段に分けた section と、
+/// 続けて組む 1 段の section に分ける。全高の範囲に入る改段を、段に分けた section の終わりにする。
+fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(String, String)> {
+    let [split @ .., last] = tiers else {
+        return None;
+    };
+    if split.len() < 2 || !split.iter().any(|tier| tier.0 < last.1 && tier.1 > last.0) {
+        return None;
+    }
+    let columns = section_with_columns(section, split)?;
+    let marker = body.rfind("<w:br w:type=\"column\" />")?;
+    let start = body[..marker]
+        .rfind("<w:p ")
+        .or_else(|| body[..marker].rfind("<w:p>"))?;
+    let end = marker + body[marker..].find("</w:p>")? + "</w:p>".len();
+    let body = format!(
+        "{}<w:p><w:pPr>{columns}</w:pPr></w:p>{}",
+        &body[..start],
+        &body[end..]
+    );
+    // 続けて組む section（全高の範囲）は、前の section と同じページに続ける。
+    let pg = section.find("<w:pgSz")?;
+    let last = format!(
+        "{}<w:type w:val=\"continuous\" />{}",
+        &section[..pg],
+        &section[pg..]
+    );
+    Some((body, last))
 }
 
 /// 要素 `tag` の属性 `name` の数値。
@@ -2527,6 +2760,63 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(closings, vec![(69.5, 617.0, 412.5, 617.0)]);
+    }
+
+    /// 段の区切りの罫線が一部の行にだけ引かれ、その外の行が罫線の両側に組まれていれば、全高の
+    /// 範囲とみる（官報 0410）。罫線の行の中の字が罫線をまたぐとき（表など）はみない。
+    #[test]
+    fn a_partial_separator_with_text_across_beyond_it_marks_a_full_height_region() {
+        let rule = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..4 {
+            let y = 60.0 + 20.0 * row as f32;
+            texts.push(text("全高の行", 100.0, y, 380.0, y + 8.0));
+            texts.push(text("全高の行", 440.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..8 {
+            let y = 200.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 440.0, y, 760.0, y + 8.0));
+            texts.push(text("下の段", 100.0, y, 380.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![rule(425.0, 167.0, 549.0)];
+        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        assert_eq!((region.rule_x, region.rows), (425.0, (167.0, 549.0)));
+        parsed
+            .text_elements
+            .push(text("罫線をまたぐ", 300.0, 300.0, 500.0, 308.0));
+        assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+    }
+
+    /// 最後の段が前の段に重なるページは、全高の範囲に入る改段で section を分け、後の section を
+    /// 同じページに続けて組む。
+    #[test]
+    fn a_full_height_tier_starts_a_continuous_section() {
+        let section = r#"<w:sectPr><w:pgSz w:w="11900" w:h="16840" /><w:pgMar w:top="1140" w:right="900" w:bottom="0" w:left="0" w:header="826" w:footer="0" w:gutter="0" /><w:cols w:space="425" w:num="1" /><w:textDirection w:val="tbRl" /></w:sectPr>"#;
+        let body = r#"<w:p><w:r><w:t>上</w:t></w:r></w:p><w:p ><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:r><w:t>下</w:t></w:r></w:p><w:p ><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:r><w:t>全高</w:t></w:r></w:p>"#;
+        let (body, last) = region_sections(
+            body,
+            section,
+            &[(57.0, 420.0), (425.0, 793.0), (61.0, 765.0)],
+        )
+        .unwrap();
+        assert_eq!(body.matches("<w:sectPr>").count(), 1);
+        assert_eq!(body.matches(r#"<w:br w:type="column" />"#).count(), 1);
+        assert!(body.contains(r#"w:num="2""#));
+        assert!(last.contains(r#"<w:type w:val="continuous" />"#));
+        assert!(
+            region_sections(body.as_str(), section, &[(57.0, 420.0), (425.0, 793.0)]).is_none()
+        );
     }
 
     /// 上下の段は、上の段を先に読むよう上から下へ積み、段ごとの範囲を返す。
