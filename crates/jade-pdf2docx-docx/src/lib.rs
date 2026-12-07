@@ -6690,6 +6690,15 @@ fn structured_text_runs_with_guides(
                             && (text.bounds.y1 - text.bounds.y0 - text.font_size).abs() < 0.001
                     })
                     .map(|_| text.bounds),
+                source_rect: [
+                    text.bounds.x0,
+                    text.bounds.x1,
+                    text.bounds.y0,
+                    text.bounds.y1,
+                ]
+                .iter()
+                .all(|v| v.is_finite())
+                .then_some(text.bounds),
                 source_accounting_width: None,
                 placement: None,
                 source_spacing,
@@ -7621,6 +7630,8 @@ struct StructuredTextStyle {
     underlined: bool,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
+    /// 原本断片の表示座標での矩形。正立baselineの確認を求めない。
+    source_rect: Option<ParsedBounds>,
     /// 表セルで同じ数字または区切りと対応した原本断片の横幅。
     source_accounting_width: Option<f32>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
@@ -7651,6 +7662,7 @@ impl Default for StructuredTextStyle {
             fill_color: None,
             underlined: false,
             source_bounds: None,
+            source_rect: None,
             source_accounting_width: None,
             placement: None,
             source_spacing: None,
@@ -8563,6 +8575,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                             cell.text.as_str(),
                             source_cell,
                             &nested_tables,
+                            landscape,
                         )
                     } else {
                         String::new()
@@ -8835,13 +8848,14 @@ fn cell_text_without_nested_tables(
     text: &str,
     source: Option<&native_table_text::Cell>,
     nested_tables: &[&PositionedTable],
+    landscape: bool,
 ) -> String {
     if nested_tables.is_empty() {
         return text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
-    if let Some(outside) =
-        source.and_then(|cell| native_table_text::text_outside_nested_tables(cell, nested_tables))
-    {
+    if let Some(outside) = source.and_then(|cell| {
+        native_table_text::text_outside_nested_tables(cell, nested_tables, landscape)
+    }) {
         return outside.split_whitespace().collect::<Vec<_>>().join(" ");
     }
     let mut out = text.split_whitespace().collect::<Vec<_>>().join(" ");
