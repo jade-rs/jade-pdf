@@ -9,6 +9,7 @@
 //! `w:ruby` に書き換える。
 
 use super::*;
+use std::collections::HashMap;
 
 /// 親文字の開始。
 pub(crate) const ANCHOR: char = '\u{FFF9}';
@@ -119,6 +120,9 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
     });
     let mut remove = BTreeSet::new();
     let mut merged_targets: Vec<usize> = Vec::new();
+    // まとめる前の文字片ごとの字の位置（まとめた範囲に字を等分すると、文字片の間の空きで位置が
+    // ずれ、読みが隣の字に付く。官報 0632 の「二十」と「中道改革連合」）。
+    let mut centers = HashMap::<usize, Vec<(char, f32)>>::new();
     for index in targets {
         let next = &parsed.text_elements[index];
         let b = normalized_bounds(next.bounds);
@@ -133,6 +137,11 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
                 && b.x0 - a.x1 <= 0.8 * size
         });
         if let Some(last) = previous {
+            let next_centers = char_centers(next);
+            centers
+                .entry(last)
+                .or_insert_with(|| char_centers(&parsed.text_elements[last]))
+                .extend(next_centers);
             let text = next.text.trim().to_string();
             let a = normalized_bounds(parsed.text_elements[last].bounds);
             let element = &mut parsed.text_elements[last];
@@ -203,7 +212,10 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
                     if !is_ruby_over(ruby_element, element) {
                         return None;
                     }
-                    let centers = char_centers(element);
+                    let centers = centers
+                        .get(&base)
+                        .cloned()
+                        .unwrap_or_else(|| char_centers(element));
                     let advance = centers
                         .get(1)
                         .map_or(size_of(element), |next| next.1 - centers[0].1);
@@ -671,6 +683,37 @@ mod tests {
                 format!("{ANCHOR}大分林研{SEPARATOR}おおいたりんけん{TERMINATOR}").as_str(),
                 "号"
             ]
+        );
+    }
+
+    /// 字送りの違う文字片をまとめた親文字（官報 0632 の日付の「二十」と政党名）でも、ルビは
+    /// 文字片ごとの字の位置で親文字に付け、隣の文字片の字に付けない。
+    #[test]
+    fn ruby_follows_the_character_positions_of_each_merged_fragment() {
+        let mut parsed = ParsedDocument {
+            quality: QualityReport::default(),
+            path: std::path::PathBuf::new(),
+            byte_len: 0,
+            header: "%PDF-1.4".into(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 4 },
+            page_count: 1,
+            pages: Vec::new(),
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            text_elements: vec![
+                text("二十", 400.0, 160.0, 408.0, 8.0),
+                text("中道", 412.0, 160.0, 428.0, 8.0),
+                text("ちゆうどう", 412.0, 168.0, 428.0, 4.0),
+            ],
+            source_diagonals: Vec::new(),
+        };
+        attach(&mut parsed);
+        assert_eq!(
+            parsed.text_elements[0].text,
+            format!("二十{ANCHOR}中道{SEPARATOR}ちゆうどう{TERMINATOR}")
         );
     }
 
