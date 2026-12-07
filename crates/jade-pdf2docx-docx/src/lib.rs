@@ -7682,10 +7682,19 @@ fn docx_table_model_from_ocr_table(table: &OcrTable) -> DocxTableModel {
 enum TablePlacement {
     /// 段落と同じ本文flowに置く。
     Inline,
+    /// 回転座標の結合を出力せず、物理用紙の向きへ直してから本文に置く。
+    Transposed,
     /// ページ上の固定位置に置く。
     Floating,
     /// 別の表のセル内に置く。
     Nested,
+}
+
+impl TablePlacement {
+    /// 本文flowと同じ字下げや行の空きを使う配置かを返す。
+    fn is_inline(self) -> bool {
+        matches!(self, Self::Inline | Self::Transposed)
+    }
 }
 
 /// 位置付き表モデルから `docx-rs` の表要素を生成する。
@@ -7988,8 +7997,7 @@ fn docx_table_from_model_with_row_height_and_nested(
             )
         });
     let allow_row_growth = positioned.is_some_and(|(table, placement)| {
-        matches!(placement, TablePlacement::Inline)
-            && native_table_text::has_room_for_editable_rows(table, model)
+        placement.is_inline() && native_table_text::has_room_for_editable_rows(table, model)
     });
     let (measured_row_heights, height_rule) = match parent {
         Some(table) if !table.nested_tables.is_empty() => {
@@ -8265,7 +8273,9 @@ fn docx_table_from_model_with_row_height_and_nested(
                     {
                         table_cell = table_cell.width(width_twips, WidthType::Dxa);
                     }
-                    if let Some(vertical_merge) = cell.vertical_merge {
+                    if let Some(vertical_merge) = cell.vertical_merge
+                        && !matches!(positioned, Some((_, TablePlacement::Transposed)))
+                    {
                         table_cell = table_cell.vertical_merge(match vertical_merge {
                             DocxVerticalMerge::Restart => VMergeType::Restart,
                             DocxVerticalMerge::Continue => VMergeType::Continue,
@@ -8314,7 +8324,7 @@ fn docx_table_from_model_with_row_height_and_nested(
             {
                 // 段の端で補った罫線は実際の行高を確定しない。分割できる長い行は、
                 // 読み手の字送りで末尾が収まらない場合に伸ばせるようにする。
-                let continued_row = matches!(positioned, Some((_, TablePlacement::Inline)))
+                let continued_row = positioned.is_some_and(|(_, placement)| placement.is_inline())
                     && row_height_twips >= MAX_UNSPLIT_ROW_TWIPS
                     && native_row.is_some_and(|cells| {
                         cells.iter().flatten().any(|cell| cell.closes_at_tier_edge)

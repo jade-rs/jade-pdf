@@ -116,7 +116,7 @@ fn table_cell(
     let start = bounds.y0 - offset;
     let left = pdf_points_to_twips(start)?;
     let (widths, width) = physical_grid(table, start, offset, page_width)?;
-    let output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Inline);
+    let output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Transposed);
     let output = transpose_rectangular(&output, table.docx_table.as_ref(), widths, 0)?;
     let mut cell = TableCell::new().width(width, WidthType::Dxa);
     if before > 0 {

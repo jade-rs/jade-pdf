@@ -571,11 +571,10 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
         }
     }
     spans.retain(|(x0, x1, _)| x0.is_finite() && x1.is_finite());
-    let mut separators = separators(parsed, page, height);
+    let separators = separators(parsed, page, height);
     if !separators.is_empty() {
         // 段を区切る罫線があるページでは、罫線で区切られた帯ごとに 1 つの段にする
         // （目次の段の下端のページ番号も同じ段。余白の印が罫線をまたいでも段はつながない）。
-        separators.sort_by(f32::total_cmp);
         let mut cells: Vec<Option<(f32, f32)>> = vec![None; separators.len() + 1];
         for (x0, x1, has_text) in spans {
             let center = (x0 + x1) / 2.0;
@@ -656,6 +655,7 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
         })
         .collect::<Vec<_>>();
     let mut result = Vec::new();
+    let mut joined_candidates = Vec::new();
     let (mut first, mut last) = (f32::INFINITY, f32::NEG_INFINITY);
     for (bounds, longest) in join_separator_pieces(pieces) {
         let x = (bounds.x0 + bounds.x1) / 2.0;
@@ -667,13 +667,16 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
             }
             continue;
         }
-        let ratio = if bounds.y1 - bounds.y0 > longest {
-            JOINED_SEPARATOR_SPAN
-        } else {
-            SEPARATOR_SPAN
-        };
-        if spans_tier(bounds, ratio) && !crossed(bounds) {
-            result.push(x);
+        if longest >= SEPARATOR_SPAN * height {
+            if spans_tier(bounds, SEPARATOR_SPAN) && !crossed(bounds) {
+                result.push(x);
+            }
+        } else if bounds.y0 > PAGE_EDGE_PT
+            && bounds.y1 - bounds.y0 > longest
+            && spans_tier(bounds, JOINED_SEPARATOR_SPAN)
+            && !crossed(bounds)
+        {
+            joined_candidates.push((x, bounds));
         }
     }
     result.extend(
@@ -685,10 +688,42 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
             .filter(|bounds| spans_tier(*bounds, SEPARATOR_SPAN) && !reaches_line_head(*bounds))
             .map(|bounds| (bounds.x0 + bounds.x1) / 2.0),
     );
+    let frame = result.iter().copied().fold(None, |ends, x| {
+        let (left, right): (f32, f32) = ends.unwrap_or((x, x));
+        Some((left.min(x), right.max(x)))
+    });
+    result.extend(joined_candidates.iter().filter_map(|&(x, bounds)| {
+        separates_parallel_rules(x, bounds, &joined_candidates, frame).then_some(x)
+    }));
     if first < last {
         result.extend([first, last]);
     }
+    result.sort_unstable_by(f32::total_cmp);
     result
+}
+
+/// 同じ高さの罫線が三本以上並ぶとき、細かい表罫線を段として拾わない。
+/// ページ枠の半分以上を占める範囲で、左右に等間隔の罫線がある位置を使う。
+fn separates_parallel_rules(
+    x: f32,
+    bounds: ParsedBounds,
+    candidates: &[(f32, ParsedBounds)],
+    frame: Option<(f32, f32)>,
+) -> bool {
+    let Some((left, right)) = frame.filter(|(left, right)| left < right) else {
+        return true;
+    };
+    let peers = || {
+        candidates.iter().filter_map(|&(peer, other)| {
+            ((other.y0 - bounds.y0).abs() <= CROSSING_PT
+                && (other.y1 - bounds.y1).abs() <= CROSSING_PT)
+                .then_some(peer)
+        })
+    };
+    peers().take(3).count() < 3
+        || peers()
+            .filter(|&peer| x - peer >= (right - left) / 4.0)
+            .any(|peer| peers().any(|other| (other - x - (x - peer)).abs() <= CROSSING_PT))
 }
 
 /// ほぼ同じ位置の切れ端を上下順につなぎ、結合前の最長の罫線も記録する。
@@ -3192,6 +3227,40 @@ mod tests {
         // ほぼ同じ位置で描かれた切れ端は、回転座標での上下順につなぐ。
         parsed.graphics = vec![line(425.0, 323.4, 549.0), line(425.2, 101.0, 323.4)];
         assert_eq!(separators(&parsed, 0, 595.0), vec![425.1]);
+
+        // つないで初めて候補になる罫線が行末側で裁ち落とされているときは、表の行罫線を疑う。
+        parsed.graphics = vec![
+            line(241.0, 0.0, 322.571),
+            line(241.0, 322.571, 549.0),
+            line(425.0, 46.0, 549.0),
+        ];
+        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0]);
+    }
+
+    /// 同じ高さに並ぶ細かい表罫線の中では、用紙の枠を広く等分する罫線だけを段の境にする。
+    #[test]
+    fn a_joined_rule_can_divide_a_parallel_group_into_page_bands() {
+        let line = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(Vec::new());
+        parsed.graphics = vec![line(57.0, 37.5, 557.5), line(793.0, 37.5, 557.5)];
+        for x in [
+            69.5, 83.25, 155.25, 411.25, 425.0, 438.75, 510.75, 766.75, 780.5,
+        ] {
+            parsed
+                .graphics
+                .extend([line(x, 46.0, 283.46), line(x, 283.46, 549.0)]);
+        }
+        assert_eq!(separators(&parsed, 0, 595.0), vec![57.0, 425.0, 793.0]);
     }
 
     /// 段の高さいっぱいの表の行の罫線は、表の列の罫線が横切るので段を区切る罫線にしない
@@ -3233,7 +3302,7 @@ mod tests {
             .graphics
             .extend((0..1200).map(|_| line(500.0, 1.0, 500.0, 2.0)));
         SEPARATOR_CROSSING_CHECKS.with(|count| count.set(0));
-        assert_eq!(separators(&parsed, 0, 595.0), vec![425.0, 30.0]);
+        assert_eq!(separators(&parsed, 0, 595.0), vec![30.0, 425.0]);
         assert_eq!(SEPARATOR_CROSSING_CHECKS.with(|count| count.get()), 2);
     }
 
