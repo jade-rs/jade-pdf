@@ -5,7 +5,7 @@ use docx_rs::TabValueType;
 /// 欄の間とみなす、字の大きさに対する空隙の倍率。
 const CELL_GAP_EMS: f32 = 1.5;
 /// 数表の行とみなす、数値の欄の最小の数。
-const MIN_NUMERIC_CELLS: usize = 3;
+const MIN_NUMERIC_CELLS: usize = 2;
 
 /// 行の中の一つの欄。runの範囲と原本の左右端を持つ。
 struct Cell {
@@ -17,7 +17,7 @@ struct Cell {
     width: f32,
 }
 
-/// 数値の欄が三つ以上並ぶ行だけを、数値は右タブ、ほかは左タブで組む。
+/// 数値の欄が二つ以上並ぶ行だけを、数値は右タブ、ほかは左タブで組む。
 pub(super) fn paragraph(
     line: &StructuredTextLine,
     origin_twips: f64,
