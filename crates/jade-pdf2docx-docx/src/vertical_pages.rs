@@ -572,6 +572,16 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
     }
     spans.retain(|(x0, x1, _)| x0.is_finite() && x1.is_finite());
     let separators = separators(parsed, page, height);
+    let table_spans = spans
+        .iter()
+        .filter(|(_, _, has_text)| !has_text)
+        .map(|&(x0, x1, _)| (x0, x1))
+        .collect::<Vec<_>>();
+    let text_spans = spans
+        .iter()
+        .filter(|(_, _, has_text)| *has_text)
+        .map(|&(x0, x1, _)| (x0, x1))
+        .collect::<Vec<_>>();
     if !separators.is_empty() {
         // 段を区切る罫線があるページでは、罫線で区切られた帯ごとに 1 つの段にする
         // （目次の段の下端のページ番号も同じ段。余白の印が罫線をまたいでも段はつながない）。
@@ -593,7 +603,13 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
                 (None, false) => None,
             };
         }
-        return cells.into_iter().flatten().collect();
+        // 区切りの罫線が無くても、罫線の表どうしが字の無い広い空きで分かれるときは、そこで段を
+        // 分ける（官報 0498。上下の段に表だけを組み、段の間の罫線を引かないページ）。
+        return cells
+            .into_iter()
+            .flatten()
+            .flat_map(|cell| split_between_tables(cell, &table_spans, &text_spans))
+            .collect();
     }
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut merged: Vec<(f32, f32, bool)> = Vec::new();
@@ -612,6 +628,51 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
         .map(|(x0, x1, _)| (x0, x1))
         .collect()
 }
+
+/// 段の中で、罫線の表（図形）だけが両側にある、字の無い [`TABLE_TIER_GAP_PT`] 以上の空きで
+/// 段を分ける。
+fn split_between_tables(
+    cell: (f32, f32),
+    tables: &[(f32, f32)],
+    texts: &[(f32, f32)],
+) -> Vec<(f32, f32)> {
+    let inside = |(x0, x1): (f32, f32)| x0 >= cell.0 - 0.5 && x1 <= cell.1 + 0.5;
+    let mut covered = tables
+        .iter()
+        .copied()
+        .chain(texts.iter().copied())
+        .filter(|&span| inside(span))
+        .collect::<Vec<_>>();
+    covered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut groups: Vec<(f32, f32)> = Vec::new();
+    for (x0, x1) in covered {
+        match groups.last_mut() {
+            Some(last) if x0 <= last.1 + TABLE_TIER_GAP_PT => last.1 = last.1.max(x1),
+            _ => groups.push((x0, x1)),
+        }
+    }
+    let has_table = |group: &(f32, f32)| {
+        tables
+            .iter()
+            .any(|&(x0, x1)| inside((x0, x1)) && x0 >= group.0 - 0.5 && x1 <= group.1 + 0.5)
+    };
+    if groups.len() < 2 || !groups.iter().all(has_table) {
+        return vec![cell];
+    }
+    let last = groups.len() - 1;
+    groups
+        .iter()
+        .enumerate()
+        .map(|(index, group)| {
+            let x0 = if index == 0 { cell.0 } else { group.0 };
+            let x1 = if index == last { cell.1 } else { group.1 };
+            (x0, x1)
+        })
+        .collect()
+}
+
+/// 罫線の表どうしの間で段を分ける、字の無い空きの最小の幅（pt）。
+const TABLE_TIER_GAP_PT: f32 = 10.0;
 
 /// 段を区切る罫線（ページの幅いっぱいの細い横線。罫線用フォントの字で引いた線も含む）の、
 /// 回した座標での位置。
@@ -2741,6 +2802,29 @@ mod tests {
             })
             .collect::<Vec<_>>();
         assert_eq!(closings, vec![(69.5, 617.0, 412.5, 617.0)]);
+    }
+
+    /// 区切りの罫線の無い上下の段に表だけを組んだページ（官報 0498）は、表どうしの間の字の無い
+    /// 広い空きで段を分ける。表の無い側がある空きや、狭い空きでは分けない。
+    #[test]
+    fn tables_separated_by_a_wide_blank_gap_split_the_tier() {
+        let tables = [(70.0, 420.0), (440.0, 769.0)];
+        let texts = [(80.0, 400.0), (450.0, 760.0)];
+        assert_eq!(
+            split_between_tables((61.0, 790.0), &tables, &texts),
+            vec![(61.0, 420.0), (440.0, 790.0)]
+        );
+        // 下の段が字だけ（表が無い）なら分けない。
+        assert_eq!(
+            split_between_tables((61.0, 790.0), &tables[..1], &texts),
+            vec![(61.0, 790.0)]
+        );
+        // 空きが狭ければ分けない。
+        let close = [(70.0, 420.0), (426.0, 769.0)];
+        assert_eq!(
+            split_between_tables((61.0, 790.0), &close, &[]),
+            vec![(61.0, 790.0)]
+        );
     }
 
     /// 上下の段は、上の段を先に読むよう上から下へ積み、段ごとの範囲を返す。
