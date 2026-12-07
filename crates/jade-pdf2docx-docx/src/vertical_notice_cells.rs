@@ -167,6 +167,8 @@ pub(super) fn extract(
             .map(|(bounds, _)| *bounds)
             .filter(|&bounds| has_rules_inside(parsed, page, bounds, unbanded))
             .collect::<Vec<_>>();
+        let mut chosen = Vec::new();
+        let mut reflowed = Vec::new();
         for (bounds, members) in &notices {
             let (bounds, members) = (*bounds, members.as_slice());
             if overlapped(&bounds) || ruled_notices.contains(&bounds) {
@@ -211,6 +213,22 @@ pub(super) fn extract(
                 && clear_of_other_text(parsed, page, bounds, &notice_members);
             let fits_band = fits_band || clear_area;
             if !fits_band && !framed {
+                // 段の区切りの無いページで横書きに組み直す公告は、その下の同じ欄の公告も組み直させる
+                // （欄の上で横書きに組み直すと、下の縦書きのセルが押し下げられ、欄の高さが原本を越える。
+                // 官報 1270）。
+                if unbanded {
+                    reflowed.push(bounds);
+                }
+                continue;
+            }
+            chosen.push((bounds, members, fits_band));
+        }
+        for (bounds, members, fits_band) in chosen {
+            // 上に横書きに組み直す公告がある欄（官報 1270）だけ。下にあるとき（官報 0753）は、縦書きの
+            // セルの後に組み直した行が続くだけで、欄の高さは原本を越えない。
+            if reflowed.iter().any(|other| {
+                other.x0 < bounds.x1 - 1.0 && bounds.x0 < other.x1 - 1.0 && other.y0 >= bounds.y1
+            }) {
                 continue;
             }
             let Some(table) = notice_table(parsed, spacing, page, bounds, members) else {
@@ -779,6 +797,36 @@ mod tests {
 
     /// 段の区切りの無いページ（官報 1271 の囲みを並べたページ）では、罫線入りの公告と横に並ぶ
     /// 公告だけを組み直しに任せ、ほかの高さの公告は縦書きのセルにする。
+    /// 段の区切りの無いページで、欄の上の公告を横書きに組み直すときは、その下の同じ欄の公告も
+    /// 組み直す（官報 1270。縦書きのセルが押し下げられて欄の高さが原本を越える）。
+    #[test]
+    fn a_reflowed_notice_above_holds_back_the_notice_below() {
+        let mut parsed = page_with_notice(Vec::new());
+        parsed.graphics.clear();
+        let lower = parsed.text_elements[8..13]
+            .iter()
+            .cloned()
+            .map(|mut text| {
+                text.bounds.y0 -= 300.0;
+                text.bounds.y1 -= 300.0;
+                text
+            })
+            .collect::<Vec<_>>();
+        parsed.text_elements.extend(lower);
+        let tables = extract(
+            &mut parsed.clone(),
+            &SourceCharacterSpacing::default(),
+            None,
+        );
+        assert_eq!(tables.regular.len(), 2);
+        // 上の公告のすぐ脇に横書きの行があり、上の公告は組み直す。
+        parsed
+            .text_elements
+            .push(text("代表", 531.0, 650.0, 547.0, 658.0));
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        assert!(tables.regular.is_empty(), "{}", tables.regular.len());
+    }
+
     #[test]
     fn an_unbanded_page_keeps_notices_away_from_a_ruled_pair_vertical() {
         let mut parsed = page_with_notice(Vec::new());
