@@ -70,6 +70,8 @@ mod horizontal_rule_table;
 mod identifier_description_tables;
 mod layout_space;
 mod long_text_lists;
+#[cfg(test)]
+mod minus_sign_tests;
 mod normal_weight_package;
 mod notice_frames;
 mod notice_panel_rows;
@@ -511,6 +513,7 @@ fn convert_pdf_file_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
+    move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
 
     let version = format!("{}.{}", parsed.version.major, parsed.version.minor);
@@ -664,6 +667,7 @@ fn convert_pdf_bytes_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
+    move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
     let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
@@ -1549,6 +1553,68 @@ fn collect_angle_mark_votes(chain: &str, votes: &mut BTreeMap<char, BTreeMap<cha
 /// （横に並んだ 2 つの表の行など）。表ごとの割り当てより前にページ全体で分けておく。
 /// 描画ごとの始まりが分かる文字片を、罫線ごとにその後ろで始まる最初の描画の前で分ける。
 /// 罫線ごとに別の描画の境が無ければ `None`（字数から推定する従来の分け方を使う）。
+/// 欄の始まりの減の印が罫線より手前から描かれる幅の上限（pt）。
+const SIGN_OVERHANG_PT: f32 = 3.0;
+
+/// 金額の前に付ける減の印（DynaFont の私用領域の △ を含む）。
+fn is_minus_sign(ch: char) -> bool {
+    matches!(ch, '△' | '▲' | '\u{E888}')
+}
+
+/// 数字（DynaFont の私用領域の数字を含む）。
+fn is_amount_digit(ch: char) -> bool {
+    ch.is_ascii_digit() || ('\u{E88A}'..='\u{E893}').contains(&ch)
+}
+
+/// 字片の末尾の減の印を、同じ基線ですぐ右に続く金額の字片の前へ移す。官報の金額は印を前に
+/// 付け、次の欄の印は罫線の手前から描かれて前の字片の描画に含まれることがある（官報 0324 の
+/// 「2,228,367,390△｜839,236,580」）。
+fn move_trailing_minus_signs(parsed: &mut ParsedDocument) {
+    let count = parsed.text_elements.len();
+    for index in 0..count {
+        let text = &parsed.text_elements[index];
+        let trimmed = text.text.trim_end();
+        let Some(mark) = trimmed.chars().next_back().filter(|&ch| is_minus_sign(ch)) else {
+            continue;
+        };
+        let body = trimmed[..trimmed.len() - mark.len_utf8()].trim_end();
+        if !body.chars().next_back().is_some_and(is_amount_digit) {
+            continue;
+        }
+        let bounds = normalized_bounds(text.bounds);
+        let (page, size) = (text.page, text.font_size);
+        let Some(next) = (0..count)
+            .filter(|&other| other != index)
+            .filter(|&other| {
+                let other_text = &parsed.text_elements[other];
+                let b = normalized_bounds(other_text.bounds);
+                other_text.page == page
+                    && (b.y0 - bounds.y0).abs() <= 1.0
+                    && b.x0 >= bounds.x1 - size
+                    && b.x0 <= bounds.x1 + 2.0 * size
+                    && other_text
+                        .text
+                        .trim_start()
+                        .chars()
+                        .next()
+                        .is_some_and(is_amount_digit)
+            })
+            .min_by(|&a, &b| {
+                normalized_bounds(parsed.text_elements[a].bounds)
+                    .x0
+                    .total_cmp(&normalized_bounds(parsed.text_elements[b].bounds).x0)
+            })
+        else {
+            continue;
+        };
+        let body = body.to_owned();
+        parsed.text_elements[index].text = body;
+        // 範囲は変えない（広げると前の金額の字片に重なり、一つの欄にまとめられる）。
+        let next_text = &mut parsed.text_elements[next];
+        next_text.text = format!("{mark}{}", next_text.text.trim_start());
+    }
+}
+
 fn split_at_draw_starts(
     text: &ParsedTextElement,
     starts: &[(u32, f32)],
@@ -1558,7 +1624,21 @@ fn split_at_draw_starts(
     let mut cuts: Vec<usize> = Vec::with_capacity(crossing.len());
     let mut rules: Vec<f32> = Vec::with_capacity(crossing.len());
     for &rule in crossing {
-        let next = (1..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        let mut next = (1..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        // 欄の始まりの減の印（△）は、罫線の少し手前から描くことがある（官報 0324。罫線の
+        // 1.5pt 手前）。印は罫線の後の金額に付けるので、印の手前で分ける。印が字片の最初の
+        // 描画なら、この罫線では分けない。
+        let sign_before = starts[next - 1].1 >= rule - SIGN_OVERHANG_PT
+            && usize::try_from(starts[next - 1].0)
+                .ok()
+                .and_then(|at| chars.get(at))
+                .is_some_and(|&ch| is_minus_sign(ch));
+        if sign_before {
+            if next == 1 {
+                continue;
+            }
+            next -= 1;
+        }
         // 前の罫線と同じ描画が続く罫線（間の欄に字の無い、字下げの欄の罫線など）は分けない。
         if cuts.last() == Some(&next) {
             continue;
@@ -1776,7 +1856,7 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCha
 fn single_amount(text: &str) -> bool {
     let body = text
         .trim()
-        .trim_start_matches(['△', '▲', '－', '-', '(', '（'])
+        .trim_start_matches(['△', '▲', '\u{E888}', '－', '-', '(', '（'])
         .trim_end_matches([')', '）']);
     let mut groups = body.split([',', '\u{EA75}']);
     let first = groups.next().unwrap_or("");
@@ -1831,10 +1911,22 @@ fn split_at_rules(
             continue;
         };
         let bounds = normalized_bounds(text.bounds);
+        // 先頭の減の印は罫線の少し手前から描かれる。その罫線では分けない（官報 0324）。
+        let start_slack = if text
+            .text
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(is_minus_sign)
+        {
+            SIGN_OVERHANG_PT
+        } else {
+            1.0
+        };
         let mut crossing = rules
             .iter()
             .map(|rule| rule.at)
-            .filter(|x| *x > bounds.x0 + 1.0 && *x < bounds.x1 - 1.0)
+            .filter(|x| *x > bounds.x0 + start_slack && *x < bounds.x1 - 1.0)
             .filter(|x| table_grid::is_ruled(rules, *x, bounds.y0, bounds.y1))
             .collect::<Vec<_>>();
         if crossing.is_empty() {
