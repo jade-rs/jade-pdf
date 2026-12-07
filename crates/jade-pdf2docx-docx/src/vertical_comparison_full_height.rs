@@ -38,36 +38,6 @@ pub(crate) fn region_plan(
         .ok()?
         .checked_sub(u32::try_from(margin.bottom).ok()?)?
         .checked_sub(1)?;
-    let horizontal = pdf_points_to_twips(if region.first {
-        region.rows.1
-    } else {
-        region.rows.0
-    })?;
-    let vertical = u32::try_from(pdf_points_to_twips(region.rule_x)?).ok()?;
-    let widths = [
-        horizontal.checked_sub(left)?,
-        right.checked_sub(horizontal)?,
-    ];
-    if widths.contains(&0) || vertical <= top || vertical >= bottom.checked_sub(1)? {
-        return None;
-    }
-
-    let side = |index: usize| {
-        let (left, right) = if index == 0 {
-            (left, horizontal)
-        } else {
-            (horizontal, right)
-        };
-        Some((
-            PageMargin::new().left(i32::try_from(left).ok()?),
-            right as f32 / 20.0,
-        ))
-    };
-    let rules = rules.rules(page.page_number);
-    let assemble = |blocks, band, offset, index| {
-        let (margin, right) = side(index)?;
-        mixed_tier::assemble(blocks, band, offset, right, &margin, rules, false)
-    };
     let (full, upper, lower, full_offset, upper_offset, lower_offset, full_side, split_side) =
         if region.first {
             let gap = region.leading_gap(page_width);
@@ -93,6 +63,50 @@ pub(crate) fn region_plan(
                 1,
             )
         };
+    let candidate = pdf_points_to_twips(if region.first {
+        region.rows.1
+    } else {
+        region.rows.0
+    })?;
+    let bands = [
+        (full, full_offset, full_side),
+        (upper, upper_offset, split_side),
+        (lower, lower_offset, split_side),
+    ];
+    let horizontal = region_divider(candidate, &bands)?;
+    let vertical = u32::try_from(pdf_points_to_twips(region.rule_x)?).ok()?;
+    let widths = [
+        horizontal.checked_sub(left)?,
+        right.checked_sub(horizontal)?,
+    ];
+    if widths.contains(&0) || vertical <= top || vertical >= bottom.checked_sub(1)? {
+        return None;
+    }
+
+    let side = |index: usize| {
+        let (left, right) = if index == 0 {
+            (left, horizontal)
+        } else {
+            (horizontal, right)
+        };
+        Some((
+            PageMargin::new().left(i32::try_from(left).ok()?),
+            right as f32 / 20.0,
+        ))
+    };
+    let rules = rules.rules(page.page_number);
+    let assemble = |blocks, band, offset, index| {
+        let (margin, right) = side(index)?;
+        mixed_tier::assemble(
+            blocks,
+            band,
+            offset,
+            right,
+            &margin,
+            rules,
+            mixed_tier::Mode::Region,
+        )
+    };
     let full_bottom = content_bottom(full)?;
     let lower_bottom = content_bottom(lower)?;
     let end = full_bottom.max(lower_bottom).checked_add(1)?;
@@ -136,6 +150,29 @@ pub(crate) fn region_plan(
         .width(widths.iter().sum(), WidthType::Dxa)
         .set_grid(widths.to_vec());
     Some(vec![(0, table)])
+}
+
+/// 罫線の端が丸めで字に触れる場合は、左右の本文を切らない原本位置へ寄せる。
+fn region_divider(candidate: usize, bands: &[(&[StructuredBlock], f32, usize)]) -> Option<usize> {
+    let (mut left_end, mut right_start) = (0, usize::MAX);
+    for &(blocks, offset, side) in bands {
+        for block in blocks {
+            if let StructuredBlock::Paragraph { line, .. } = block {
+                if side == 0 {
+                    left_end = left_end.max(pdf_points_to_twips(line.top_y - offset)?);
+                } else {
+                    right_start = right_start.min(pdf_points_to_twips(
+                        line.top_y - structured_line_max_font_size(line) - offset,
+                    )?);
+                }
+            }
+        }
+    }
+    if left_end > right_start {
+        return None;
+    }
+    let edge = candidate.clamp(left_end, right_start);
+    (edge.abs_diff(candidate) <= 20).then_some(edge)
 }
 
 /// 原本の末端と、縦書きセルで最後の字が折り返さないための一字分の送りを含む下端。

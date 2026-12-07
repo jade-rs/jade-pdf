@@ -7,6 +7,8 @@ use std::ops::Range;
 mod full_height;
 #[path = "vertical_comparison_mixed_tier.rs"]
 mod mixed_tier;
+#[path = "vertical_comparison_nested.rs"]
+mod nested;
 pub(super) use full_height::region_plan;
 
 /// [Word の実装仕様](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/232ad787-a044-4a52-851d-b4544c285aab)
@@ -115,7 +117,11 @@ pub(super) fn page_plan(
                         page_width,
                         margin,
                         rules.rules(page.page_number),
-                        !has_continuation,
+                        if has_continuation {
+                            mixed_tier::Mode::Continued
+                        } else {
+                            mixed_tier::Mode::Complete
+                        },
                     )?;
                     (height, table)
                 } else {
@@ -212,7 +218,9 @@ fn continued_table(
     rules: &[&ParsedGraphicElement],
     allow_open_tail: bool,
 ) -> Option<Table> {
-    if !has_physical_bounds(table, bounds, offset, page_width, rules, allow_open_tail) {
+    if !table.nested_tables.is_empty()
+        || !has_physical_bounds(table, bounds, offset, page_width, rules, allow_open_tail)
+    {
         return None;
     }
     let physical = ParsedBounds {
@@ -265,7 +273,7 @@ fn physical_grid(
     Some((grid, width))
 }
 
-/// 枠の出典と既存セル構造を確認し、段の外や子表がある表は通常の組み方へ戻す。
+/// 枠の出典と既存セル構造を確認し、段の外にある表は通常の組み方へ戻す。
 fn has_physical_bounds(
     table: &PositionedTable,
     bounds: ParsedBounds,
@@ -276,7 +284,6 @@ fn has_physical_bounds(
 ) -> bool {
     bounds.y0 >= offset
         && bounds.y1 <= offset + page_width
-        && table.nested_tables.is_empty()
         && table.vertical_notice.is_none()
         && (vertical_table_pairs::has_source_ends(rules, bounds)
             || (allow_open_tail && has_ruled_open_tail(table, bounds, rules)))
@@ -356,6 +363,23 @@ fn transpose_rectangular(
     grid: Vec<usize>,
     indent: i32,
 ) -> Option<Table> {
+    transpose_with_cell(output, model, grid, indent, |cell, _| {
+        Some(
+            cell.content
+                .clone()
+                .text_direction(TextDirectionType::TbRlV),
+        )
+    })
+}
+
+/// 表の位置と結合を保ち、物理座標に合わせてセル本文を組み替える。
+fn transpose_with_cell(
+    output: &Table,
+    model: Option<&DocxTableModel>,
+    grid: Vec<usize>,
+    indent: i32,
+    mut physical_cell: impl FnMut(&LogicalCell<'_>, usize) -> Option<TableCell>,
+) -> Option<Table> {
     let column_count = output.grid.len();
     if column_count == 0
         || output.grid.contains(&0)
@@ -377,14 +401,19 @@ fn transpose_rectangular(
         let width = grid[columns.clone()].iter().sum();
         let row_span = cell.columns.len();
         let borders = cell.borders.map(physical_borders);
-        for (part, row) in physical_rows[cell.columns].iter_mut().enumerate() {
-            let mut physical = if part == 0 {
-                cell.content.clone()
-            } else {
-                TableCell::new().add_paragraph(page_end::empty_page(None))
-            }
-            .width(width, WidthType::Dxa)
-            .text_direction(TextDirectionType::TbRlV);
+        let first = physical_cell(&cell, width)?;
+        let continuations = (1..row_span).map(|_| {
+            TableCell::new()
+                .add_paragraph(page_end::empty_page(None))
+                .text_direction(TextDirectionType::TbRlV)
+        });
+        let parts = std::iter::once(first).chain(continuations);
+        for (part, (row, physical)) in physical_rows[cell.columns]
+            .iter_mut()
+            .zip(parts)
+            .enumerate()
+        {
+            let mut physical = physical.width(width, WidthType::Dxa);
             if columns.len() > 1 || part == 0 && row_span > 1 {
                 physical = physical.grid_span(columns.len());
             }
@@ -826,6 +855,126 @@ mod tests {
         assert_eq!(xml.matches("対象").count(), 2);
         assert_eq!(xml.matches("両段にまたがる本文").count(), 1);
         assert!(xml.contains(r#"w:val="tbRlV""#));
+    }
+
+    /// 子表は縦書きセルの中で横倒しにせず、原本の左端から正しい向きに置く。
+    #[test]
+    fn a_region_preserves_the_position_and_direction_of_a_nested_table() {
+        let (mut parsed, mut blocks) = comparison_fixture();
+        let StructuredBlock::Table { table, .. } = &mut blocks[0] else {
+            unreachable!();
+        };
+        table.bounds.y0 = 30.0;
+        table.bounds.y1 = 170.0;
+        table.tier_cut_edges = [None; 2];
+        table.row_heights_twips = vec![2800.0];
+        table.table = OcrTable::new(vec![vec![String::new(), "本文".into()]]);
+        table.docx_table = Some(docx_table_model_from_ocr_table(&table.table));
+        let mut child = table.clone();
+        child.bounds = ParsedBounds {
+            x0: table.bounds.x0 + 12.0,
+            x1: table.bounds.x0 + 82.0,
+            y0: table.bounds.y0,
+            y1: table.bounds.y0 + 30.0,
+        };
+        child.table = OcrTable::new(vec![vec!["内側".into()], vec!["外側".into()]]);
+        child.docx_table = Some(docx_table_model_from_ocr_table(&child.table));
+        child.column_widths_twips = vec![1400];
+        child.row_heights_twips = vec![300.0, 300.0];
+        child.source_row_heights_twips = Some(vec![300.0, 300.0]);
+        child.source_rule_grid = Some(fractional_table_rules::Grid {
+            xs: vec![child.bounds.x0, child.bounds.x1],
+            ys: vec![child.bounds.y0, child.bounds.y0 + 15.0, child.bounds.y1],
+        });
+        parsed.graphics = [table.bounds, child.bounds]
+            .into_iter()
+            .flat_map(|bounds| {
+                [bounds.x0, bounds.x1].map(|x| ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        x1: x,
+                        ..bounds
+                    },
+                    stroke_width: 0.36,
+                    dashed: false,
+                })
+            })
+            .collect();
+        table.nested_tables.push(child);
+        let layout = mixed_tier::assemble(
+            &blocks[..1],
+            1140..8499,
+            0.0,
+            595.0,
+            &PageMargin::new().left(0),
+            &parsed.graphics.iter().collect::<Vec<_>>(),
+            mixed_tier::Mode::Region,
+        )
+        .expect("the ruled child fits inside its physical parent cell");
+        let xml = String::from_utf8(layout.build()).unwrap();
+        assert!(xml.contains(
+            r#"<w:gridCol w:w="300" w:type="dxa" /><w:gridCol w:w="300" w:type="dxa" />"#
+        ));
+        assert!(xml.contains(r#"w:line="240" w:lineRule="exact""#));
+        assert!(!xml.contains(r#"<w:textDirection w:val="lr""#));
+        assert_eq!(xml.matches("本文").count(), 1);
+        assert!(xml.find("外側").unwrap() < xml.find("内側").unwrap());
+    }
+
+    /// 段の外側の空行は、内側を閉じる原本罫線までに限って除く。
+    #[test]
+    fn the_fixed_region_can_trim_an_empty_row_outside_its_ruled_edge() {
+        let (mut parsed, mut blocks) = comparison_fixture();
+        blocks.truncate(1);
+        let StructuredBlock::Table { table, .. } = &mut blocks[0] else {
+            unreachable!();
+        };
+        table.bounds.y0 = 10.0;
+        table.bounds.y1 = 180.0;
+        table.tier_cut_edges = [None; 2];
+        table.row_heights_twips = vec![3000.0, 400.0];
+        table.table = OcrTable::new(vec![
+            vec!["項目".into(), "一".into()],
+            vec![String::new(), String::new()],
+        ]);
+        parsed.graphics = [table.bounds.x0, table.bounds.x1]
+            .map(|x| ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    x1: x,
+                    ..table.bounds
+                },
+                stroke_width: 0.36,
+                dashed: false,
+            })
+            .to_vec();
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                y0: 30.0,
+                y1: 30.0,
+                ..table.bounds
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        });
+        let margin = PageMargin::new().left(600);
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let ranges = 1140..8500;
+        let output = mixed_tier::assemble(
+            &blocks,
+            ranges,
+            0.0,
+            595.0,
+            &margin,
+            rules.rules(0),
+            mixed_tier::Mode::Region,
+        )
+        .expect("the confirmed inner rule leaves one populated physical column");
+        assert_eq!(output.grid, [3000]);
+        assert!(String::from_utf8(output.build()).unwrap().contains("項目"));
     }
 
     /// 上下に並ぶ二つの完結した表も、原本の左右端がそろっていれば用紙座標に戻す。
