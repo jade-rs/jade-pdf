@@ -30,6 +30,7 @@ mod column_frame;
 #[cfg(test)]
 mod conversion_cancellation_tests;
 mod conversion_control;
+mod half_em_digits;
 mod illustrated_forms;
 mod prepared_docx;
 mod rotated_body_digit;
@@ -6246,6 +6247,9 @@ fn structured_text_runs_with_guides(
         let source_spacing = character_spacing
             .get(text)
             .filter(|_| synthetic_separator || value == text.text);
+        let half_em_digit_spacing = (value == text.text)
+            .then(|| half_em_digits::spacing(text))
+            .flatten();
         runs.push(StructuredTextRun {
             text: value,
             style: StructuredTextStyle {
@@ -6265,6 +6269,7 @@ fn structured_text_runs_with_guides(
                             && (text.bounds.y1 - text.bounds.y0 - text.font_size).abs() < 0.001
                     })
                     .map(|_| text.bounds),
+                half_em_digit_spacing,
                 source_accounting_width: None,
                 placement: None,
                 source_spacing,
@@ -6408,6 +6413,12 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     }
     // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで字間を詰める。
     else if let Some(spacing) = native_table_text::noto_accounting_spacing(structured_run) {
+        run = run.character_spacing(spacing);
+    }
+    // 明朝の原本の半em数字をヒラギノ明朝（数字 0.588em）で出すときは、run の長さを原本にそろえる。
+    else if !structured_run.style.font_embedded
+        && let Some(spacing) = structured_run.style.half_em_digit_spacing
+    {
         run = run.character_spacing(spacing);
     }
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
@@ -7194,6 +7205,8 @@ struct StructuredTextStyle {
     underlined: bool,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
+    /// 半em送りの原本の数字をヒラギノ明朝で組むときに、run全体の長さを原本にそろえる字間（twips）。
+    half_em_digit_spacing: Option<i32>,
     /// 表セルで同じ数字または区切りと対応した原本断片の横幅。
     source_accounting_width: Option<f32>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
@@ -7224,6 +7237,7 @@ impl Default for StructuredTextStyle {
             fill_color: None,
             underlined: false,
             source_bounds: None,
+            half_em_digit_spacing: None,
             source_accounting_width: None,
             placement: None,
             source_spacing: None,
