@@ -8612,7 +8612,10 @@ fn docx_table_from_model_with_row_height_and_nested(
                                 after,
                             )
                         }),
-                        (Some(cell), children @ [_, _, ..]) if minimums.is_some() => {
+                        // 一つのセルに上下に並ぶ子表は、行高を復元できない場合も、子表の間の本文と
+                        // 原本の上から順に組む（官報 0555・0772。子表をセルの本文の後ろに出すと
+                        // 本文が一つの段落にまとまり、子表の間の見出しの位置が失われる）。
+                        (Some(cell), children @ [_, _, ..]) => {
                             native_table_text::stacked::layout(cell, children)
                         }
                         _ => None,
