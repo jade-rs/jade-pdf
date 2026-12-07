@@ -176,6 +176,110 @@ fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> V
 /// （ページの高さに対する割合）。
 const MIN_PARTIAL_RULE_HEIGHT_RATIO: f32 = 0.3;
 
+/// 横長に回したページで、全幅の表の上の本文が罫線の無い溝で左右に分かれるとき（官報 1168 の
+/// 表の上の二つの計算書）、その溝を表の上の本文の高さの区切りとして返す。
+fn gutter_above_table(
+    parsed: &ParsedDocument,
+    page: &ParsedPage,
+    tables: &[PositionedTable],
+    width: f32,
+) -> Option<ParsedBounds> {
+    if !matches!(page.rotation.rem_euclid(360), 90 | 270) {
+        return None;
+    }
+    let height = parsed_page_display_size_points(page).1;
+    let top = tables
+        .iter()
+        .filter(|table| table.page == page.page_number)
+        .map(|table| normalized_bounds(table.bounds))
+        .filter(|table| table.x1 - table.x0 >= GUTTER_TABLE_WIDTH_RATIO * width)
+        .map(|table| table.y1)
+        .reduce(f32::max)?;
+    // 表の上の本文には、ほかの表が無いこと（対照表の左右の欄などは段の帯で組まない）。
+    if tables.iter().any(|table| {
+        table.page == page.page_number && normalized_bounds(table.bounds).y0 >= top - 1.0
+    }) {
+        return None;
+    }
+    // 柱（ページの上端の行）は除く。
+    let above_texts = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page.page_number && !text.text.trim().is_empty())
+        .filter(|text| {
+            let b = normalized_bounds(text.bounds);
+            b.y0 >= top && b.y1 <= RUNNING_HEAD_RATIO * height
+        })
+        .collect::<Vec<_>>();
+    let above = above_texts
+        .iter()
+        .map(|text| normalized_bounds(text.bounds))
+        .collect::<Vec<_>>();
+    let y1 = above.iter().map(|b| b.y1).reduce(f32::max)?;
+    // 溝の両側に、和文の本文（科目名など）があること。金額だけの列の手前の空きは段間ではない。
+    let wording = |x: f32, left: bool| {
+        above_texts
+            .iter()
+            .filter(|text| {
+                let b = normalized_bounds(text.bounds);
+                // 右の段は、溝のすぐ右から始まる行（右の計算書の科目名）であること。
+                (if left {
+                    b.x1 <= x
+                } else {
+                    b.x0 >= x && b.x0 <= x + GUTTER_RIGHT_START_PT
+                }) && text.text.chars().any(|ch| u32::from(ch) >= 0x3040)
+            })
+            .count()
+            >= GUTTER_MIN_WORDING
+    };
+    // 溝をまたぐ字片（表の題名など）が最も少ない横位置の続く範囲の中央を溝とする。
+    let crossing = |x: f32| above.iter().filter(move |b| b.x0 < x && b.x1 > x);
+    let mut best: Option<(usize, f32, f32)> = None;
+    let mut x = GUTTER_CENTER_RANGE.0 * width;
+    while x < GUTTER_CENTER_RANGE.1 * width {
+        let count = crossing(x).count();
+        if wording(x, true) && wording(x, false) {
+            match best {
+                Some((least, start, end)) if count == least && x - end <= 1.5 => {
+                    best = Some((least, start, x));
+                }
+                Some((least, ..)) if count >= least => {}
+                _ => best = Some((count, x, x)),
+            }
+        }
+        x += 1.0;
+    }
+    let (_, start, end) = best?;
+    let x = (start + end) / 2.0;
+    // またぐ字片は溝の下端より下にあること。溝は本文の高さの大半にわたること。
+    let y0 = crossing(x).map(|b| b.y1).fold(top, f32::max);
+    if y1 - y0 < GUTTER_MIN_SPAN_RATIO * (y1 - top) || end - start + 1.0 < GUTTER_MIN_WIDTH_PT {
+        return None;
+    }
+    Some(ParsedBounds {
+        x0: x,
+        y0,
+        x1: x,
+        y1,
+    })
+}
+
+/// 罫線の無い溝で分ける本文の下にある表の幅の下限（ページの幅に対する割合）。
+const GUTTER_TABLE_WIDTH_RATIO: f32 = 0.8;
+/// 罫線の無い溝の幅の下限（pt）。
+const GUTTER_MIN_WIDTH_PT: f32 = 10.0;
+/// 罫線の無い溝を段の区切りとみる横位置の範囲（ページの幅に対する割合）。左右の計算書はページの
+/// 中央で分かれる。
+const GUTTER_CENTER_RANGE: (f32, f32) = (0.45, 0.55);
+/// 罫線の無い溝が、表の上の本文の高さに占める割合の下限。
+const GUTTER_MIN_SPAN_RATIO: f32 = 0.6;
+/// 罫線の無い溝の右の段の行が始まる位置の、溝からの距離の上限（pt）。
+const GUTTER_RIGHT_START_PT: f32 = 40.0;
+/// 罫線の無い溝の両側に要る、和文を含む字片の数。
+const GUTTER_MIN_WORDING: usize = 5;
+/// 柱を除く本文の上端（ページの高さに対する割合）。
+const RUNNING_HEAD_RATIO: f32 = 0.93;
+
 /// ページの一部の高さだけで段を区切る縦罫線（x と、区切る y の範囲）を返す。
 ///
 /// [`column_band_edges`] はページのほぼ全高にわたる区切りだけを扱う。下半分に全幅の表を置き、
@@ -194,6 +298,10 @@ pub(super) fn partial_band_rules(
         return Vec::new();
     };
     let (width, height) = parsed_page_display_size_points(parsed_page);
+    // 罫線の無い溝で分けた表の上の本文では、溝のほかの区切り（本文の中の点線など）を使わない。
+    if let Some(gutter) = gutter_above_table(parsed, parsed_page, tables, width) {
+        return vec![gutter];
+    }
     parsed
         .graphics
         .iter()
@@ -947,5 +1055,73 @@ mod gutter_order_tests {
             texts(&ordered),
             ["left 1", "right 1", "across", "left 2", "right 2"]
         );
+    }
+}
+
+#[cfg(test)]
+mod gutter_above_table_tests {
+    use super::*;
+
+    fn text(body: &str, x0: f32, y0: f32, x1: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            source_background: None,
+            fill_stroke_width: None,
+            page: 0,
+            text: body.into(),
+            font_name: None,
+            font_size: 8.,
+            font_weight: None,
+            fill_color: None,
+            baseline_y: None,
+            bounds: ParsedBounds {
+                x0,
+                y0,
+                x1,
+                y1: y0 + 8.,
+            },
+        }
+    }
+
+    /// 官報 1168：横長に回したページで、全幅の表の上の二つの計算書は罫線の無い溝で左右に分かれる。
+    /// 溝をまたぐ表の題名より上を、溝の位置で区切る。表の上にほかの表があれば区切らない。
+    #[test]
+    fn statements_above_a_full_width_table_split_at_their_gutter() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 595.;
+        parsed.pages[0].height = 842.;
+        parsed.pages[0].rotation = 270;
+        let mut texts = Vec::new();
+        for row in 0..8 {
+            let y = 400. + 18. * row as f32;
+            texts.push(text("業務費用", 70., y, 300.));
+            texts.push(text("4,285,990,668", 350., y, 413.));
+            texts.push(text("運営費交付金収益", 437., y, 560.));
+            texts.push(text("2,337,831,494", 700., y, 780.));
+        }
+        texts.push(text("純資産変動計算書", 341., 355., 509.));
+        parsed.text_elements = texts;
+        let mut table =
+            infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source())
+                .remove(0);
+        table.page = 0;
+        table.bounds = ParsedBounds {
+            x0: 70.,
+            y0: 46.,
+            x1: 781.,
+            y1: 330.,
+        };
+        let page = parsed.pages[0].clone();
+        let rule = gutter_above_table(&parsed, &page, std::slice::from_ref(&table), 842.).unwrap();
+        assert!((rule.x0 - 425.).abs() < 2., "{rule:?}");
+        assert!((rule.y0 - 363.).abs() < 0.01, "{rule:?}");
+
+        let mut upper = table.clone();
+        upper.bounds = ParsedBounds {
+            x0: 437.,
+            y0: 400.,
+            x1: 560.,
+            y1: 500.,
+        };
+        assert!(gutter_above_table(&parsed, &page, &[table, upper], 842.).is_none());
     }
 }
