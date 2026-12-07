@@ -534,7 +534,13 @@ fn rotate_bounds(bounds: ParsedBounds, display_height: f32) -> ParsedBounds {
 /// 文字・罫線・塗り・画像が覆う横の範囲を合わせ、[`MIN_TIER_GAP`] 以上空いた所で分ける。
 /// 文字の無い範囲（罫線だけなど）は段にしない。ページの幅の大半にわたる罫線・塗り（囲み）と、
 /// 段の間の罫線のような細い線は段をつなげてしまうので数えない。
-fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -> Vec<(f32, f32)> {
+/// 段間の空きで表を分けた場合は、用紙の向きに戻すための目印も返す。
+fn detect_tiers(
+    parsed: &ParsedDocument,
+    page: usize,
+    width: f32,
+    height: f32,
+) -> (Vec<(f32, f32)>, bool) {
     let mut spans = Vec::new();
     for text in parsed
         .text_elements
@@ -572,17 +578,17 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
     }
     spans.retain(|(x0, x1, _)| x0.is_finite() && x1.is_finite());
     let separators = separators(parsed, page, height);
-    let table_spans = spans
-        .iter()
-        .filter(|(_, _, has_text)| !has_text)
-        .map(|&(x0, x1, _)| (x0, x1))
-        .collect::<Vec<_>>();
-    let text_spans = spans
-        .iter()
-        .filter(|(_, _, has_text)| *has_text)
-        .map(|&(x0, x1, _)| (x0, x1))
-        .collect::<Vec<_>>();
     if !separators.is_empty() {
+        let table_spans = spans
+            .iter()
+            .filter(|(_, _, has_text)| !has_text)
+            .map(|&(x0, x1, _)| (x0, x1))
+            .collect::<Vec<_>>();
+        let text_spans = spans
+            .iter()
+            .filter(|(_, _, has_text)| *has_text)
+            .map(|&(x0, x1, _)| (x0, x1))
+            .collect::<Vec<_>>();
         // 段を区切る罫線があるページでは、罫線で区切られた帯ごとに 1 つの段にする
         // （目次の段の下端のページ番号も同じ段。余白の印が罫線をまたいでも段はつながない）。
         let mut cells: Vec<Option<(f32, f32)>> = vec![None; separators.len() + 1];
@@ -605,11 +611,17 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
         }
         // 区切りの罫線が無くても、罫線の表どうしが字の無い広い空きで分かれるときは、そこで段を
         // 分ける（官報 0498。上下の段に表だけを組み、段の間の罫線を引かないページ）。
-        return cells
+        let mut split_tables = false;
+        let tiers = cells
             .into_iter()
             .flatten()
-            .flat_map(|cell| split_between_tables(cell, &table_spans, &text_spans))
+            .flat_map(|cell| {
+                let tiers = split_between_tables(cell, &table_spans, &text_spans);
+                split_tables |= tiers.len() > 1;
+                tiers
+            })
             .collect();
+        return (tiers, split_tables);
     }
     spans.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut merged: Vec<(f32, f32, bool)> = Vec::new();
@@ -622,11 +634,12 @@ fn detect_tiers(parsed: &ParsedDocument, page: usize, width: f32, height: f32) -
             _ => merged.push((x0, x1, has_text)),
         }
     }
-    merged
+    let tiers = merged
         .into_iter()
         .filter(|(_, _, has_text)| *has_text)
         .map(|(x0, x1, _)| (x0, x1))
-        .collect()
+        .collect();
+    (tiers, false)
 }
 
 /// 段の中で、罫線の表（図形）だけが両側にある、字の無い [`TABLE_TIER_GAP_PT`] 以上の空きで
@@ -1651,6 +1664,7 @@ pub(super) fn rotate(
 ) -> Restored {
     let mut mixed = BTreeMap::new();
     let mut tier_closures = BTreeMap::new();
+    let mut gap_table_tiers = BTreeSet::new();
     let pages = parsed
         .pages
         .iter()
@@ -1709,7 +1723,10 @@ pub(super) fn rotate(
         }
         // 段は字形の外接矩形で分け（字の枠に戻すと段の間の空きを埋めてしまう）、
         // 行の文字片はその段の中だけでつなぐ。
-        let tiers = detect_tiers(parsed, page, display_height, display_width);
+        let (tiers, split_tables) = detect_tiers(parsed, page, display_height, display_width);
+        if split_tables {
+            gap_table_tiers.insert(page);
+        }
         let pitches = Pitches::measure(parsed, page);
         align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
@@ -1767,6 +1784,7 @@ pub(super) fn rotate(
         drawings,
         mixed,
         tier_closures,
+        gap_table_tiers,
     }
 }
 
@@ -1779,6 +1797,8 @@ pub(super) struct Restored {
     pub(super) mixed: BTreeMap<usize, ParsedBounds>,
     /// 縦書きの段の端から内側へ移した閉じ罫線。推定表の原本境界と照合する。
     tier_closures: BTreeMap<usize, Vec<TierClosure>>,
+    /// 罫線の無い段間の空きで、表の段を分けたページ。
+    pub(super) gap_table_tiers: BTreeSet<usize>,
 }
 
 /// 段の端で切れた原本罫線と、表を閉じるために移動した罫線。
@@ -3120,7 +3140,7 @@ mod tests {
             piece("本文の行", 206.0, 400.0, 100.0, 108.0),
         ]);
         assert_eq!(
-            detect_tiers(&parsed, 0, 842.0, 500.0),
+            detect_tiers(&parsed, 0, 842.0, 500.0).0,
             vec![(0.0, 180.0), (190.0, 198.0), (206.0, 400.0)]
         );
         parsed.graphics.push(ParsedGraphicElement {
@@ -3135,7 +3155,7 @@ mod tests {
             dashed: true,
         });
         assert_eq!(
-            detect_tiers(&parsed, 0, 842.0, 500.0),
+            detect_tiers(&parsed, 0, 842.0, 500.0).0,
             vec![(0.0, 198.0), (206.0, 400.0)]
         );
     }

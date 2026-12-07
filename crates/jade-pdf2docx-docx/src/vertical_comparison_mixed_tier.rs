@@ -49,6 +49,7 @@ pub(super) fn assemble(
     page_width: f32,
     margin: &PageMargin,
     rules: &[&ParsedGraphicElement],
+    complete: bool,
 ) -> Option<Table> {
     let leading = usize::try_from(margin.left).ok()?;
     let mut end = leading;
@@ -61,7 +62,7 @@ pub(super) fn assemble(
     for group in blocks.chunk_by(adjacent_prose).rev() {
         let (start, width, cell) = match group {
             [StructuredBlock::Table { table, .. }] => {
-                table_cell(table, &band, offset, page_width, rules)?
+                table_cell(table, &band, offset, page_width, rules, complete)?
             }
             _ => prose_cell(group, &band, offset)?,
         };
@@ -102,22 +103,39 @@ fn table_cell(
     offset: f32,
     page_width: f32,
     rules: &[&ParsedGraphicElement],
+    complete: bool,
 ) -> Option<(usize, usize, TableCell)> {
     let bounds = normalized_bounds(positioned_table_layout_bounds(table));
-    if !has_physical_bounds(table, bounds, offset, page_width, rules) {
+    if !has_physical_bounds(table, bounds, offset, page_width, rules, complete) {
         return None;
     }
     if pdf_points_to_twips(bounds.x1)? > band.end as usize {
         return None;
     }
-    vertical_table_pairs::source_width(table, bounds)?;
+    let source_height = vertical_table_pairs::source_width(table, bounds)?;
     let top = u32::try_from(pdf_points_to_twips(bounds.x0)?).ok()?;
     let before = top.checked_sub(band.start)?;
     let start = bounds.y0 - offset;
     let left = pdf_points_to_twips(start)?;
     let (widths, width) = physical_grid(table, start, offset, page_width)?;
     let output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Transposed);
-    let output = transpose_rectangular(&output, table.docx_table.as_ref(), widths, 0)?;
+    let mut output = transpose_rectangular(&output, table.docx_table.as_ref(), widths, 0)?;
+    if complete {
+        let height = u32::try_from(source_height).ok()?;
+        let available = band.end.checked_sub(top)?.checked_sub(1)?;
+        let rows = u32::try_from(output.rows.len()).ok()?;
+        let clearance = available
+            .checked_sub(height)?
+            .checked_div(rows)?
+            .min(COMPLETE_TABLE_ROW_CLEARANCE_TWIPS);
+        complete_table_row_clearance(
+            &mut output,
+            &table.column_widths_twips,
+            height,
+            available,
+            clearance,
+        )?;
+    }
     let mut cell = TableCell::new().width(width, WidthType::Dxa);
     if before > 0 {
         cell = cell.add_paragraph(vertical_table_lanes::gap(before));
