@@ -32,6 +32,7 @@ mod column_frame;
 mod conversion_cancellation_tests;
 mod conversion_control;
 mod illustrated_forms;
+mod numeric_row_tabs;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
@@ -4686,6 +4687,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                                 f64::from(pdf_points_to_indent_twips(origin_x)?),
                                 pdf_points_to_twips(page_width?)? as f64,
                                 &parsed.embedded_fonts,
+                            )
+                        })
+                        .or_else(|| {
+                            if column_layout.is_some() {
+                                return None;
+                            }
+                            numeric_row_tabs::paragraph(
+                                &line,
+                                f64::from(pdf_points_to_indent_twips(origin_x)?),
+                                pdf_points_to_twips(page_width?)? as f64,
                             )
                         })
                 });
