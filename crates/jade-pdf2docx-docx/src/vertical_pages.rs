@@ -1236,9 +1236,20 @@ struct FullHeightRegion {
     rule_x: f32,
     /// 区切りの罫線が通る行の範囲（y）。
     rows: (f32, f32),
+    /// 全高の範囲を段より先に読むか（罫線の行より上、原本では右側にある）。
+    first: bool,
 }
 
 impl FullHeightRegion {
+    /// 全高の範囲を先に読むときに、段を帯の上端へ寄せる量（罫線の行の上の空き）。
+    fn leading_gap(&self, band: f32) -> f32 {
+        if self.first {
+            (band - self.rows.1 - REGION_SLACK_PT).max(0.0)
+        } else {
+            0.0
+        }
+    }
+
     /// 全高の範囲（区切りの罫線の行の範囲の外）にあるか。
     fn is_full_height(&self, bounds: &ParsedBounds) -> bool {
         let y = (bounds.y0 + bounds.y1) / 2.0;
@@ -1286,10 +1297,18 @@ fn full_height_region(
                     && other.y0 > rule.y0
                     && other.y0 < rule.y1
             });
-            let region = FullHeightRegion {
+            let mut region = FullHeightRegion {
                 rule_x: x,
                 rows: (rule.y0, rule.y1),
+                first: false,
             };
+            // 表の行の罫線は、同じ範囲に並ぶほかの罫線がある（段の区切りの罫線は 1 本だけ）。
+            let parallel = rules.iter().any(|other| {
+                other.x1 - other.x0 <= MAX_SEPARATOR_THICKNESS
+                    && (other.x0 - rule.x0).abs() > CROSSING_PT
+                    && (other.y0 - rule.y0).abs() <= CROSSING_PT
+                    && (other.y1 - rule.y1).abs() <= CROSSING_PT
+            });
             let inside_crossing = texts
                 .iter()
                 .any(|text| !region.is_full_height(text) && crosses(text));
@@ -1312,11 +1331,15 @@ fn full_height_region(
             let outside_crossing = side(true).min(side(false));
             (!crossed
                 && !inside_crossing
-                // 全高の範囲は段の後に読む側（区切りの罫線の行より下）だけ。
-                && before > 0
-                && after == 0
+                // 全高の範囲は片側だけ。先に読む側は、表の行の罫線でないこと（多くの表は右から
+                // 始まり、罫線の行の上に表の続きの行がある）。
+                && (before == 0) != (after == 0)
+                && !(after > 0 && parallel)
                 && outside_crossing >= MIN_REGION_CROSSINGS)
-                .then_some(region)
+                .then(|| {
+                    region.first = after > 0;
+                    region
+                })
         })
 }
 
@@ -1736,8 +1759,18 @@ pub(super) fn rotate(
             // 全高の範囲は、区切りの罫線の行の段の後に置く。
             if let (Some(region), Some(split)) = (region, &split_tiers) {
                 // 回した座標は上が大きいので、大きく下げた段ほど先に読む。全高の範囲は最後。
-                // 全高の範囲は段の後に続けて組むので、その上端を帯の上端にそろえ、前に空きを残さない。
-                let dy = if region.is_full_height(&normalized_bounds(*bounds)) {
+                let full = region.is_full_height(&normalized_bounds(*bounds));
+                let dy = if region.first {
+                    // 全高の範囲を先に読む。続く段は、その上端を帯の上端にそろえる。
+                    if full {
+                        display_width * split.len() as f32
+                    } else {
+                        let tier = nearest_tier(split, bounds.x0, bounds.x1);
+                        display_width * (split.len() - 1 - tier.min(split.len() - 1)) as f32
+                            + region.leading_gap(display_width)
+                    }
+                } else if full {
+                    // 全高の範囲は段の後に続けて組むので、その上端を帯の上端にそろえ、前に空きを残さない。
                     display_width - region.rows.0
                 } else {
                     let tier = nearest_tier(split, bounds.x0, bounds.x1);
@@ -1776,8 +1809,17 @@ pub(super) fn rotate(
         {
             // 浮かせた図は段の番号から原本の位置へ戻す（[`floating_picture`]）。全高の範囲の図は
             // 最後の段（帯の下げ幅 0）とみなされるので、上端をそろえる下げ幅を足さない。
-            if region.is_some_and(|region| region.is_full_height(&normalized_bounds(image.bounds)))
-            {
+            if let Some(region) = region {
+                let full = region.is_full_height(&normalized_bounds(image.bounds));
+                if !region.first && full {
+                    continue;
+                }
+                shift(&mut image.bounds);
+                // 段の番号の下げ幅だけにする（帯の上端へ寄せた分を戻す）。
+                if region.first && !full {
+                    image.bounds.y0 -= region.leading_gap(display_width);
+                    image.bounds.y1 -= region.leading_gap(display_width);
+                }
                 continue;
             }
             shift(&mut image.bounds);
@@ -2232,10 +2274,40 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
 /// 最後の段が前の段と重なる全高の範囲（[`FullHeightRegion`]）のページを、段に分けた section と、
 /// 続けて組む 1 段の section に分ける。全高の範囲に入る改段を、段に分けた section の終わりにする。
 fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(String, String)> {
+    // 全高の範囲の段は、ほかのすべての段に重なる。
+    let overlaps = |tier: &(f32, f32), others: &[(f32, f32)]| {
+        others
+            .iter()
+            .all(|other| other.0 < tier.1 && other.1 > tier.0)
+    };
+    if let [first, split @ ..] = tiers
+        && split.len() >= 2
+        && overlaps(first, split)
+    {
+        // 全高の範囲を先に読むページ: 最初の改段で 1 段の section を終え、段に分けた section を続ける。
+        let marker = body.find("<w:br w:type=\"column\" />")?;
+        let start = body[..marker]
+            .rfind("<w:p ")
+            .or_else(|| body[..marker].rfind("<w:p>"))?;
+        let end = marker + body[marker..].find("</w:p>")? + "</w:p>".len();
+        let body = format!(
+            "{}<w:p><w:pPr>{section}</w:pPr></w:p>{}",
+            &body[..start],
+            &body[end..]
+        );
+        let columns = section_with_columns(section, split)?;
+        let pg = columns.find("<w:pgSz")?;
+        let last = format!(
+            "{}<w:type w:val=\"continuous\" />{}",
+            &columns[..pg],
+            &columns[pg..]
+        );
+        return Some((body, last));
+    }
     let [split @ .., last] = tiers else {
         return None;
     };
-    if split.len() < 2 || !split.iter().any(|tier| tier.0 < last.1 && tier.1 > last.0) {
+    if split.len() < 2 || !overlaps(last, split) {
         return None;
     }
     let columns = section_with_columns(section, split)?;
@@ -2817,6 +2889,19 @@ mod tests {
         assert!(
             region_sections(body.as_str(), section, &[(57.0, 420.0), (425.0, 793.0)]).is_none()
         );
+        // 全高の範囲を先に読むページは、最初の改段で 1 段の section を終え、段に分けた section を続ける。
+        let first = r#"<w:p><w:r><w:t>全高</w:t></w:r></w:p><w:p ><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:r><w:t>上</w:t></w:r></w:p><w:p ><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:r><w:t>下</w:t></w:r></w:p>"#;
+        let (body, last) = region_sections(
+            first,
+            section,
+            &[(61.0, 765.0), (57.0, 420.0), (425.0, 793.0)],
+        )
+        .unwrap();
+        assert!(body.contains(r#"<w:pPr><w:sectPr>"#));
+        assert!(!body.contains(r#"w:num="2""#));
+        assert_eq!(body.matches(r#"<w:br w:type="column" />"#).count(), 1);
+        assert!(last.contains(r#"w:num="2""#));
+        assert!(last.contains(r#"<w:type w:val="continuous" />"#));
     }
 
     /// 上下の段は、上の段を先に読むよう上から下へ積み、段ごとの範囲を返す。
