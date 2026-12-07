@@ -8498,41 +8498,34 @@ fn docx_table_from_model_with_row_height_and_nested(
                         .and_then(Option::as_ref);
                     let positioned_nested = match (source_cell, nested_tables.as_slice()) {
                         (Some(cell), [child]) => {
-                            let position_to_source = minimums.is_some();
-                            native_table_text::paragraphs_around_nested_table(
-                                cell,
-                                child,
-                                position_to_source,
-                            )
-                            .map(|(before, after)| {
-                                let origin = if position_to_source {
-                                    native_table_text::left(cell)
-                                } else {
-                                    child.bounds.x0
-                                };
-                                (
-                                    before,
-                                    docx_table_from_structured_table(
-                                        child,
-                                        origin,
-                                        TablePlacement::Nested,
-                                    ),
-                                    after,
-                                )
-                            })
-                            .or_else(|| {
-                                minimums.as_ref()?;
-                                native_table_text::side_by_side::layout(cell, child)
-                            })
-                            .map(|(before, table, after)| {
-                                (
-                                    before
-                                        .into_iter()
-                                        .fold(TableCell::new(), TableCell::add_paragraph)
-                                        .add_table(table),
-                                    after,
-                                )
-                            })
+                            // 子表の上下の本文は、セルの左端から原本の位置に置き、セルの左右の
+                            // 余白を 0 にする（既定の余白が残ると、原本でセルの幅いっぱいの行が
+                            // 折り返す。官報 0704）。
+                            native_table_text::paragraphs_around_nested_table(cell, child, true)
+                                .map(|(before, after)| {
+                                    (
+                                        before,
+                                        docx_table_from_structured_table(
+                                            child,
+                                            native_table_text::left(cell),
+                                            TablePlacement::Nested,
+                                        ),
+                                        after,
+                                    )
+                                })
+                                .or_else(|| {
+                                    minimums.as_ref()?;
+                                    native_table_text::side_by_side::layout(cell, child)
+                                })
+                                .map(|(before, table, after)| {
+                                    (
+                                        before
+                                            .into_iter()
+                                            .fold(TableCell::new(), TableCell::add_paragraph)
+                                            .add_table(table),
+                                        after,
+                                    )
+                                })
                         }
                         (Some(cell), children @ [_, _, ..]) if minimums.is_some() => {
                             native_table_text::stacked::layout(cell, children)
@@ -8540,7 +8533,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                         _ => None,
                     };
                     let native_cell = source_cell.filter(|_| !has_nested_tables);
-                    let positioned_caption = minimums.is_some() && positioned_nested.is_some();
+                    let positioned_caption = positioned_nested.is_some();
                     let text = if positioned_nested.is_none() {
                         cell_text_without_nested_tables(
                             cell.text.as_str(),
