@@ -10610,11 +10610,13 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .and_then(|size| page_cut_table_top(&xs, &ys, &vertical, &horizontal, size));
     // 備考の行を持つ広い表のうち、本文が列の幅いっぱいに流れる対照表（官報 0305）は、行を
     // 文の行ごとに切ると読めなくなるため表にしない。図を入れた子表を持つ対照表（官報 1112）は、
-    // 左右の表と図を並べる別の組み方に任せる。
+    // 左右の表と図を並べる別の組み方に任せる。一つの欄に子表が上下に二つ重なる対照表（官報
+    // 1059）は、子表の間の見出しの位置を保てないため表にしない。
     let cut_top = cut_top.filter(|&top| {
         ys.len() == 1
             || !(prose_columns(parsed, page, &xs, ys[0] as f32, top as f32)
-                || holds_figures(parsed, page, &xs, ys[0] as f32, top as f32))
+                || holds_figures(parsed, page, &xs, ys[0] as f32, top as f32)
+                || stacks_inner_tables(parsed, page, &xs, ys[0] as f32, top as f32))
     });
     if let Some(top) = cut_top {
         ys.push(top);
@@ -11395,6 +11397,52 @@ fn display_page_size(page: &ParsedPage) -> (f32, f32) {
     } else {
         (page.width, page.height)
     }
+}
+
+/// 表の列の中の縦罫線（子表の罫線）が、同じ横位置で途切れて上下に二つ以上並ぶか。
+fn stacks_inner_tables(
+    parsed: &ParsedDocument,
+    page: usize,
+    xs: &[i32],
+    bottom: f32,
+    top: f32,
+) -> bool {
+    let (Some(&left), Some(&right)) = (xs.first(), xs.last()) else {
+        return false;
+    };
+    let mut segments = BTreeMap::<i32, Vec<(f32, f32)>>::new();
+    for graphic in parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+    {
+        let b = normalized_bounds(graphic.bounds);
+        if (b.x1 - b.x0).abs() > 0.5
+            || b.x0 <= left as f32 + 1.
+            || b.x0 >= right as f32 - 1.
+            || xs.iter().any(|&x| (b.x0 - x as f32).abs() <= 1.)
+            || b.y0 < bottom - 1.
+            || b.y1 > top + 1.
+        {
+            continue;
+        }
+        segments
+            .entry(b.x0.round() as i32)
+            .or_default()
+            .push((b.y0, b.y1));
+    }
+    segments.values_mut().any(|spans| {
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut reach = f32::NEG_INFINITY;
+        let mut runs = 0;
+        for &(y0, y1) in spans.iter() {
+            if y0 > reach + 5. {
+                runs += 1;
+            }
+            reach = reach.max(y1);
+        }
+        runs >= 2
+    })
 }
 
 /// 表の範囲の中に、範囲より小さい画像があるか。
@@ -12433,6 +12481,29 @@ mod tests {
             page_cut_table_top(&frame_xs, &ys, &frame_v, &frame_h, page),
             None
         );
+    }
+
+    /// 一つの欄に子表が上下に二つ重なる対照表（官報 1059）は、子表の縦罫線が同じ横位置で途切れる。
+    #[test]
+    fn stacked_inner_tables_break_their_column_rules() {
+        let mut parsed = source_grid_selection_tests::source();
+        let rule = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        };
+        let xs = [70, 425, 781];
+        parsed.graphics = vec![rule(83.0, 78.0, 241.0), rule(83.0, 280.0, 549.0)];
+        assert!(stacks_inner_tables(&parsed, 0, &xs, 46.0, 549.0));
+        // 一つの子表の罫線（継ぎ目で少し途切れるものを含む）は重ならない。
+        parsed.graphics = vec![rule(83.0, 141.0, 200.0), rule(83.0, 202.0, 221.0)];
+        assert!(!stacks_inner_tables(&parsed, 0, &xs, 46.0, 549.0));
     }
 
     /// 前のページから続く新旧対照表（官報 0558）は、下の備考の行を分ける幅いっぱいの行罫線を
