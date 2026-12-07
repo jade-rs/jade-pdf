@@ -197,18 +197,33 @@ pub(super) fn text_outside_nested_tables(
     let mut inside = vec![String::new(); children.len()];
     let mut outside = String::new();
     for run in runs {
-        let text = source_run_bounds(run)?;
+        // 縦書きの字は正立baselineを持たないため、原本の字の矩形で所有を確かめる。縦書きの
+        // 字の矩形は罫線を数pt越えることがある（官報 0536）ので、中心を含む子表に割り当てる。
+        // 割り当ての誤りは、後で子表の全本文との照合で退ける。
+        let (text, by_center) = match source_run_bounds(run) {
+            Some(text) => (text, false),
+            None => (run.style.source_rect.map(normalized_bounds)?, true),
+        };
+        let center = ((text.x0 + text.x1) / 2., (text.y0 + text.y1) / 2.);
         let mut owner = None;
         for (index, child) in bounds.iter().enumerate() {
-            if text.x0 >= child.x0 - 1.
-                && text.x1 <= child.x1 + 1.
-                && text.y0 >= child.y0 - 1.
-                && text.y1 <= child.y1 + 1.
-            {
+            let contains = if by_center {
+                center.0 >= child.x0 - 1.
+                    && center.0 <= child.x1 + 1.
+                    && center.1 >= child.y0 - 1.
+                    && center.1 <= child.y1 + 1.
+            } else {
+                text.x0 >= child.x0 - 1.
+                    && text.x1 <= child.x1 + 1.
+                    && text.y0 >= child.y0 - 1.
+                    && text.y1 <= child.y1 + 1.
+            };
+            if contains {
                 if owner.replace(index).is_some() {
                     return None;
                 }
-            } else if text.x0 < child.x1
+            } else if !by_center
+                && text.x0 < child.x1
                 && text.x1 > child.x0
                 && text.y0 < child.y1
                 && text.y1 > child.y0
@@ -2516,5 +2531,90 @@ mod condensed_line_tests {
         assert!(condensed_to_source(&measured, 222.0).is_none());
         assert!(condensed_to_source(&measured, 219.0).is_none());
         assert!(condensed_to_source(&measured, 215.0).is_some());
+    }
+}
+
+#[cfg(test)]
+mod vertical_nested_text_tests {
+    use super::*;
+
+    fn run(text: &str, x0: f32, y0: f32) -> StructuredTextRun {
+        StructuredTextRun {
+            text: text.into(),
+            style: StructuredTextStyle {
+                font_size: 8.0,
+                source_rect: Some(ParsedBounds {
+                    x0,
+                    y0,
+                    x1: x0 + 8.0,
+                    y1: y0 + 8.0,
+                }),
+                ..StructuredTextStyle::default()
+            },
+        }
+    }
+
+    fn child() -> PositionedTable {
+        PositionedTable {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 100.,
+                y0: 100.,
+                x1: 200.,
+                y1: 200.,
+            },
+            stroke_width: 0.5,
+            font_name: None,
+            font_embedded: false,
+            embedded_face: None,
+            font_size: Some(8.),
+            column_widths_twips: vec![1000; 2],
+            source_rule_grid: None,
+            row_heights_twips: vec![2000.],
+            legacy_source_grid_row_heights: None,
+            source_row_heights_twips: None,
+            table: OcrTable::new(vec![vec!["略".into(), "新設".into()]]),
+            cell_underlines: vec![vec![false; 2]],
+            cell_alignments: vec![vec![ParagraphAlignment::Left; 2]],
+            plain_source_grid: false,
+            row_heights_are_minimums: false,
+            docx_table: None,
+            native_cells: vec![vec![None; 2]],
+            source_cell_runs: Vec::new(),
+            nested_tables: Vec::new(),
+            tier_cut_edges: [None; 2],
+            vertical_notice: None,
+        }
+    }
+
+    /// 縦書きのページの字は正立baselineを持たない（官報 1096 の対照表）。原本の字の矩形で
+    /// 子表の字を除き、親セルに子表の本文を重ねて出さない。
+    #[test]
+    fn vertical_text_inside_a_nested_table_is_left_to_the_child() {
+        let cell = Cell {
+            background: None,
+            left: 50.,
+            right: 250.,
+            top: 260.,
+            bottom: 50.,
+            lines: Vec::new(),
+            single_line_runs: vec![
+                run("別表", 220., 230.),
+                run("略", 120., 150.),
+                // 字の矩形が子表の罫線を越えても、中心が子表の中にあれば子表の字とみる。
+                run("新設", 196., 150.),
+            ],
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+            closes_at_tier_edge: false,
+            on_vertical_page: true,
+        };
+        let child = child();
+        assert_eq!(
+            text_outside_nested_tables(&cell, &[&child]).as_deref(),
+            Some("別表")
+        );
     }
 }
