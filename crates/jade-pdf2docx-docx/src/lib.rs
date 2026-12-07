@@ -79,6 +79,7 @@ mod right_aligned_slack_tests;
 mod roman_fallback;
 #[cfg(test)]
 mod roman_fallback_tests;
+mod side_by_side_tables;
 mod source_font_weight;
 mod source_grid_selection;
 #[cfg(test)]
@@ -2294,6 +2295,10 @@ impl StructuredPageContainer for SectionWithHeaderPictures {
 struct BandCell(TableCell);
 
 impl StructuredPageContainer for BandCell {
+    fn is_table_cell(&self) -> bool {
+        true
+    }
+
     fn add_structured_paragraph(self, paragraph: Paragraph) -> Self {
         Self(self.0.add_paragraph(paragraph))
     }
@@ -3710,7 +3715,18 @@ fn add_band_columns<C: StructuredPageContainer>(
         );
         leading = 0;
     }
-    let table = Table::without_borders(vec![TableRow::new(cells)])
+    let keep_together = container.is_table_cell()
+        && pdf_points_to_twips_f32(layout.top - layout.bottom)
+            .is_some_and(|height| height > 0.0 && height < MAX_UNSPLIT_ROW_TWIPS)
+        && cells.iter().all(|cell| {
+            cell.children
+                .iter()
+                .any(|child| matches!(child, docx_rs::TableCellContent::Table(_)))
+        });
+    let row = TableRow::new(cells);
+    // 短い並列表の途中でセル内の段が改ページされ、子表の結合セルが欠けるのを防ぐ。
+    let row = if keep_together { row.cant_split() } else { row };
+    let table = Table::without_borders(vec![row])
         .set_grid(grid)
         .layout(TableLayoutType::Fixed)
         .indent(i32::try_from(leading).unwrap_or(0))
@@ -3739,6 +3755,11 @@ fn add_band_columns<C: StructuredPageContainer>(
 
 /// structured page block を追加できる DOCX container を表す。
 trait StructuredPageContainer: Sized {
+    /// 段の内容が親表のセル内に置かれるか。
+    fn is_table_cell(&self) -> bool {
+        false
+    }
+
     /// container へ段落を追加する。
     fn add_structured_paragraph(self, paragraph: Paragraph) -> Self;
     /// container へ表を追加する。
@@ -4098,6 +4119,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         });
     }
     blocks.sort_by(compare_structured_blocks);
+    // 段に分けたページや横向きのページの、左右に並ぶ二表を一行に並べる（正立の単純なページの
+    // 同じ上端の表は adjacent_source_tables が原本の位置に浮かせる）。
+    let rotated = parsed
+        .pages
+        .iter()
+        .find(|source| source.page_number == page.page)
+        .is_some_and(|source| source.rotation.rem_euclid(360) != 0);
+    if vertical.is_none() && (section_refs.band.is_some() || rotated) {
+        side_by_side_tables::group(&mut blocks, section_refs.band.is_some());
+    }
     let has_vertical_images = !vertical_images.is_empty();
     if let Some(vertical) = vertical
         && has_vertical_images
@@ -8333,6 +8364,12 @@ fn apply_positioned_table_layout(
         0
     } else {
         horizontal_cell_margin
+    };
+    let (top_cell_margin, horizontal_cell_margin) = if side_by_side_tables::is_layout_wrapper(table)
+    {
+        (0, 0)
+    } else {
+        (top_cell_margin, horizontal_cell_margin)
     };
     let mut docx_table = docx_table
         .align(TableAlignmentType::Left)

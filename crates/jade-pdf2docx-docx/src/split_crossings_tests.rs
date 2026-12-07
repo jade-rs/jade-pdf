@@ -279,3 +279,89 @@ fn a_heading_overhanging_the_divider_keeps_the_band_boundary() {
         Some(band.x0),
     );
 }
+
+/// セル内の短い並列表は、結合セルの途中で改ページしない。
+#[test]
+fn short_parallel_tables_inside_a_cell_stay_together() {
+    use docx_rs::BuildXML;
+
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 600.;
+    parsed.pages[0].height = 800.;
+    let sample = infer_positioned_tables_from_pdf_graphics(&parsed).remove(0);
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let page = StructuredTextPage {
+        page: 0,
+        lines: vec![
+            line("左の表題", 60., 120., 550.),
+            line("右の表題", 320., 380., 550.),
+        ],
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    for (bottom, keep_together) in [(400., true), (300., false)] {
+        let tables = [(60., 250.), (320., 510.)].map(|(x0, x1)| {
+            let mut table = sample.clone();
+            table.bounds = ParsedBounds {
+                x0,
+                x1,
+                y0: bottom + 2.,
+                y1: 530.,
+            };
+            table.source_rule_grid = None;
+            table
+        });
+        let layout = BandLayout {
+            bands: vec![(0., 300., 60.), (300., 600., 320.)],
+            above: Vec::new(),
+            source_note: None,
+            raster_text: Vec::new(),
+            below: Vec::new(),
+            top: 551.,
+            bottom,
+            split: None,
+        };
+        let BandCell(cell) = add_band_columns(
+            BandCell(TableCell::new()),
+            &parsed,
+            &page,
+            &tables,
+            &layout,
+            600.,
+            StructuredPageSectionRefs {
+                band: Some(BandRange {
+                    x0: 0.,
+                    x1: 600.,
+                    y0: 0.,
+                    y1: 800.,
+                    left: 0.,
+                    flat: false,
+                }),
+                ..Default::default()
+            },
+            &mut None,
+            &source_image_rows::Source::new(&parsed),
+            &table_rule_topology::PageRules::new(&parsed),
+        )
+        .unwrap();
+        let wrapper = cell
+            .children
+            .iter()
+            .find_map(|child| match child {
+                docx_rs::TableCellContent::Table(table) => Some(table),
+                _ => None,
+            })
+            .unwrap();
+        let docx_rs::TableChild::TableRow(row) = &wrapper.rows[0];
+        let properties = String::from_utf8(row.property.build()).unwrap();
+        assert_eq!(
+            properties.contains("w:cantSplit"),
+            keep_together,
+            "{properties}"
+        );
+    }
+}
