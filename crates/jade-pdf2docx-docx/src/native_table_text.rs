@@ -1308,7 +1308,7 @@ fn positioned_cell(
         });
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let (mut before, height) = spacing?;
-        if index > 0 && matches!(placement, TablePlacement::Inline) {
+        if index > 0 && placement.is_inline() {
             before = ruby::reuse_source_space_before(before, &line.runs);
         }
         let spacing = native_line_pitch::spacing_twips(height, before, 0)?;
@@ -1648,6 +1648,20 @@ mod unplaced_amount_tests {
         assert!(ordinary.contains(r#"w:left="100""#), "{ordinary}");
         let unmodified = render("法令の本文、", false);
         assert!(unmodified.contains(r#"w:left="100""#), "{unmodified}");
+    }
+
+    /// 回転して閉じた表では、実測した最後の列送りを原本の組版幅に残す。
+    #[test]
+    fn a_closed_vertical_cell_reserves_its_final_source_pitch() {
+        let mut source = cell(100.0, 200.0, 150.0, "本文");
+        source.bottom = 270.0;
+        let mut second = source.lines[0].clone();
+        second.top_y -= 11.0;
+        source.lines.push(second);
+        assert_eq!(continued_cell_min_width(&source), None);
+        source.closes_at_tier_edge = true;
+        // 先頭から2列のemの末端までが20pt、最後の列送りが11pt。
+        assert_eq!(continued_cell_min_width(&source), Some(31.0));
     }
 
     /// セルに収まる金額は細くせず、原本の右の空きを右の字下げに残す。
@@ -2028,6 +2042,17 @@ pub(super) fn fits_height_twips(cell: &Cell, height: f32) -> bool {
         && height > 0.
         && height <= i32::MAX as f32
         && line_spacings_with_capacity(cell, height as u64).all(|spacing| spacing.is_some())
+}
+
+/// 縦書きへ戻す続き表の、最後の表示列を収めるための物理幅（pt）。
+pub(super) fn continued_cell_min_width(cell: &Cell) -> Option<f32> {
+    if !cell.closes_at_tier_edge || cell.lines.len() < 2 {
+        return None;
+    }
+    let (before, height, occupied) =
+        line_boxes(cell).try_fold(None, |_, spacing| spacing.map(Some))??;
+    // 回転後は読込側の縦書き用行高で再配置されるため、最後の列送りを使って末尾の余裕を取る。
+    Some((occupied as f32 + before as f32 + height as f32) / 20.0)
 }
 
 /// セルの原点を保ち、呼出元が確認した容量で行間iteratorを作る。

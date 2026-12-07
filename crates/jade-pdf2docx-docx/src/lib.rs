@@ -188,6 +188,7 @@ mod stepped_table_grid;
 mod table_cell_text;
 mod table_grid;
 mod vertical_blocks;
+mod vertical_comparison_table;
 mod vertical_forms;
 mod vertical_labels;
 mod vertical_mixed_layout;
@@ -1984,6 +1985,7 @@ fn build_structured_docx_with_image_payloads(
             image_payloads,
             &chart_drawings,
             &frame_drawings.mixed,
+            &frame_drawings.gap_table_tiers,
         )
         .map(|docx| docx.with_chart_drawings(chart_drawings));
     }
@@ -2049,7 +2051,9 @@ fn build_structured_docx_with_image_payloads(
 
     let mut header_media = Vec::new();
     let image_rows = source_image_rows::Source::new(parsed);
+    let mut physical_table_pages = BTreeSet::new();
     for (page_index, page) in pages.iter().enumerate() {
+        let physical_table = std::cell::Cell::new(false);
         if page_index > 0 && !has_mixed_page_sizes {
             docx = docx.add_paragraph(
                 page_end::empty_page(None).add_run(Run::new().add_break(BreakType::Page)),
@@ -2063,6 +2067,15 @@ fn build_structured_docx_with_image_payloads(
                 page_chrome.page(page.page),
                 &page_rules,
             );
+            let layout = structured_docx_with_page_layout(
+                parsed,
+                positioned_tables,
+                page,
+                page_chrome.page(page.page),
+                &page_rules,
+            )
+            .document
+            .section_property;
             let (section, pictures) = if let Some(lines) = recognized.get(&page.page) {
                 (
                     page_ocr::add_lines(section, lines),
@@ -2080,6 +2093,9 @@ fn build_structured_docx_with_image_payloads(
                     None,
                     StructuredPageSectionRefs {
                         header_pictures: true,
+                        physical_page_margin: Some(&layout.page_margin),
+                        physical_table: Some(&physical_table),
+                        gap_table_tier: frame_drawings.gap_table_tiers.contains(&page.page),
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ..Default::default()
                     },
@@ -2091,15 +2107,6 @@ fn build_structured_docx_with_image_payloads(
                 )?;
                 (held.section, held.pictures)
             };
-            let layout = structured_docx_with_page_layout(
-                parsed,
-                positioned_tables,
-                page,
-                page_chrome.page(page.page),
-                &page_rules,
-            )
-            .document
-            .section_property;
             docx = append_section_with_repeated_chrome(
                 docx,
                 section,
@@ -2125,6 +2132,9 @@ fn build_structured_docx_with_image_payloads(
                         leading_single_column: leading_single_column_section.as_ref(),
                         column_before_trailing: column_section_before_trailing.as_ref(),
                         page_end: None,
+                        physical_page_margin: Some(&base_section_property.page_margin),
+                        physical_table: Some(&physical_table),
+                        gap_table_tier: frame_drawings.gap_table_tiers.contains(&page.page),
                         band: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
@@ -2146,6 +2156,9 @@ fn build_structured_docx_with_image_payloads(
                 )?
             };
         }
+        if physical_table.get() {
+            physical_table_pages.insert(page.page);
+        }
     }
     if positioned_tables.is_empty()
         && let Some(table) = ocr_table
@@ -2163,7 +2176,10 @@ fn build_structured_docx_with_image_payloads(
             .map(|layout| layout.frame)
             .collect(),
     )
-    .with_vertical_tiers(vertical_section_tiers(parsed, &pages))
+    .with_vertical_tiers(
+        vertical_section_tiers(parsed, &pages),
+        physical_table_sections(parsed, &pages, &physical_table_pages),
+    )
     .with_punctuation_compression(vertical_punctuation::source_compresses(parsed))
     .with_header_media(header_media))
 }
@@ -3693,8 +3709,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         });
     }
     blocks.sort_by(compare_structured_blocks);
+    let has_vertical_images = !vertical_images.is_empty();
     if let Some(vertical) = vertical
-        && !vertical_images.is_empty()
+        && has_vertical_images
     {
         let mut runs = Vec::new();
         for (image_index, mut image) in vertical_images {
@@ -3858,6 +3875,37 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     if block_count == 0 {
         return Ok(container.add_structured_paragraph(page_end::empty_page(section_refs.page_end)));
     }
+    if section_refs.band.is_none()
+        && section_refs.mixed_divider.is_none()
+        && section_refs.raster_text.is_empty()
+        && (!has_vertical_images || section_refs.header_pictures)
+        && !page.has_charts
+        && !anchor_chart
+        && let Some(vertical) = vertical
+        && let Some(tiers) = vertical_tiers.as_deref()
+        && let Some(margin) = section_refs.physical_page_margin
+        && let Some(placed) = section_refs.physical_table
+        && let Some(plan) = vertical_comparison_table::page_plan(
+            &blocks,
+            vertical,
+            tiers,
+            margin,
+            page_rules,
+            section_refs.gap_table_tier,
+        )
+    {
+        for (gap, table) in plan {
+            if gap > 0 {
+                container = container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+            }
+            container = container.add_structured_table(table);
+        }
+        if let Some(boundary) = page_end::after_table(section_refs.page_end, true) {
+            container = container.add_structured_paragraph(boundary);
+        }
+        placed.set(true);
+        return Ok(container);
+    }
     let terminal_gap = uniform_body_margin
         .filter(|_| {
             plain_page
@@ -3889,10 +3937,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .into_iter()
         .peekable();
     let mut pending_field: Option<(repeated_body_fields::Row, StructuredTextLine, u32)> = None;
+    // 縦書きの段の次の段で始まる表の前は改段の段落で区切られるので、空きの段落を足さない
+    // （段の末尾を埋めた表の後の空きの段落が次の段へあふれ、次の表を次のページへ送る）。
     let gap_after_block = blocks
         .iter()
         .enumerate()
-        .map(|(index, _)| matches!(blocks.get(index + 1), Some(StructuredBlock::Table { .. })))
+        .map(|(index, block)| match blocks.get(index + 1) {
+            Some(next @ StructuredBlock::Table { .. }) => vertical.is_none_or(|vertical| {
+                vertical_pages::tier_of(vertical, next.top_y())
+                    <= vertical_pages::tier_of(vertical, block.top_y())
+            }),
+            _ => false,
+        })
         .collect::<Vec<_>>();
     // 表・画像の前の段落の後の空きは、それまでに組んだブロックの一番下から測る（前の図の横に
     // ある行の後に、図の高さを重ねて空けない）。
@@ -4455,6 +4511,33 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     };
                     let mut output =
                         docx_table_from_structured_table(&table, origin, table_placement);
+                    if placement.is_none()
+                        && block_count == 1
+                        && table.nested_tables.is_empty()
+                        && section_refs.raster_text.is_empty()
+                        && let Some(vertical) = vertical
+                        && vertical_tiers
+                            .as_ref()
+                            .is_some_and(|tiers| tiers.len() == 1)
+                        && let Some(margin) = section_refs.physical_page_margin
+                        && let Some(placed) = section_refs.physical_table
+                        && table_bounds.x1 - table_bounds.x0 > vertical.height
+                        && vertical_table_pairs::has_source_ends(
+                            page_rules.rules(page.page),
+                            table_bounds,
+                        )
+                        && let Some(physical) = vertical_comparison_table::restore(
+                            &output,
+                            table_bounds,
+                            vertical.height,
+                            margin.left as f32 / 20.0,
+                            table.docx_table.as_ref(),
+                            table.native_cells.first().map_or(&[], Vec::as_slice),
+                        )
+                    {
+                        output = physical;
+                        placed.set(true);
+                    }
                     for attachment in section_refs.raster_text {
                         attachment.add_to_table(&table, &mut output, parsed, image_payloads)?;
                     }
@@ -4567,6 +4650,7 @@ fn build_docx_with_page_sections(
     image_payloads: &mut Option<Vec<Vec<u8>>>,
     chart_drawings: &source_chart_package::Drawings,
     mixed_dividers: &BTreeMap<usize, ParsedBounds>,
+    gap_table_tiers: &BTreeSet<usize>,
 ) -> Result<PreparedDocx, ConvertError> {
     let last_page = pages
         .last()
@@ -4580,7 +4664,9 @@ fn build_docx_with_page_sections(
         &page_rules,
     );
     let image_rows = source_image_rows::Source::new(parsed);
+    let mut physical_table_pages = BTreeSet::new();
     for (page_index, page) in pages.iter().enumerate() {
+        let physical_table = std::cell::Cell::new(false);
         let chrome = page_chrome.page(page.page);
         // 各ページの見出しを登録し、その参照を同ページ内の全段組区間へ渡す。
         let clear_header =
@@ -4635,6 +4721,9 @@ fn build_docx_with_page_sections(
                 leading_single_column: sections.leading_single_column.as_ref(),
                 column_before_trailing: sections.column_before_trailing.as_ref(),
                 page_end: (!is_last_page).then_some(&sections.final_section),
+                physical_page_margin: Some(&sections.final_section.page_margin),
+                physical_table: Some(&physical_table),
+                gap_table_tier: gap_table_tiers.contains(&page.page),
                 band: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
@@ -4648,6 +4737,9 @@ fn build_docx_with_page_sections(
             &image_rows,
             &page_rules,
         )?;
+        if physical_table.get() {
+            physical_table_pages.insert(page.page);
+        }
     }
     Ok(PreparedDocx::new(
         docx,
@@ -4657,7 +4749,10 @@ fn build_docx_with_page_sections(
             .map(|layout| layout.frame.clone())
             .collect(),
     )
-    .with_vertical_tiers(vertical_section_tiers(parsed, pages))
+    .with_vertical_tiers(
+        vertical_section_tiers(parsed, pages),
+        physical_table_sections(parsed, pages, &physical_table_pages),
+    )
     .with_punctuation_compression(vertical_punctuation::source_compresses(parsed)))
 }
 
@@ -4936,6 +5031,27 @@ fn vertical_section_tiers(
         .iter()
         .filter_map(|page| vertical_page(parsed, page.page))
         .map(|page| vertical_pages::tiers(parsed, page))
+        .collect()
+}
+
+/// 物理用紙の向きで表を置いた縦書き section を、本文 XML に現れる順で求める。
+fn physical_table_sections(
+    parsed: &ParsedDocument,
+    pages: &[StructuredTextPage],
+    physical_table_pages: &BTreeSet<usize>,
+) -> BTreeSet<usize> {
+    if physical_table_pages.is_empty() {
+        return BTreeSet::new();
+    }
+    pages
+        .iter()
+        .filter_map(|page| vertical_page(parsed, page.page))
+        .enumerate()
+        .filter_map(|(index, page)| {
+            physical_table_pages
+                .contains(&page.page_number)
+                .then_some(index)
+        })
         .collect()
 }
 
@@ -6774,6 +6890,12 @@ struct StructuredPageSectionRefs<'a> {
     column_before_trailing: Option<&'a SectionProperty>,
     /// 非最終 PDF ページの末尾へ付与する section property。
     page_end: Option<&'a SectionProperty>,
+    /// 回転前の用紙の原点に表を置くときに使う物理余白。
+    physical_page_margin: Option<&'a PageMargin>,
+    /// この section に物理用紙の向きで表を出力したことを記録する。
+    physical_table: Option<&'a std::cell::Cell<bool>>,
+    /// 罫線の無い空きで原本の表の段を分けたか。
+    gap_table_tier: bool,
     /// 段の区切り線で分けたページの 1 つの段だけを、その段の左端を原点に組む（段ごとの
     /// セルの中身を組むとき）。
     band: Option<BandRange>,
@@ -7258,6 +7380,8 @@ struct PositionedTable {
     source_cell_runs: Vec<Vec<text_grid_cell_styles::Cell>>,
     /// 外側セル内に含まれる子表。
     nested_tables: Vec<PositionedTable>,
+    /// 補った罫線を移動する前に原本の表が途切れた位置。回転座標の下端・上端の順。
+    tier_cut_edges: [Option<f32>; 2],
     /// 横書きのページの縦書きの公告を組んだ、縦書きのセルの表（[`vertical_notice_cells`]）。
     vertical_notice: Option<Box<Table>>,
 }
@@ -7571,10 +7695,19 @@ fn docx_table_model_from_ocr_table(table: &OcrTable) -> DocxTableModel {
 enum TablePlacement {
     /// 段落と同じ本文flowに置く。
     Inline,
+    /// 回転座標の結合を出力せず、物理用紙の向きへ直してから本文に置く。
+    Transposed,
     /// ページ上の固定位置に置く。
     Floating,
     /// 別の表のセル内に置く。
     Nested,
+}
+
+impl TablePlacement {
+    /// 本文flowと同じ字下げや行の空きを使う配置かを返す。
+    fn is_inline(self) -> bool {
+        matches!(self, Self::Inline | Self::Transposed)
+    }
 }
 
 /// 位置付き表モデルから `docx-rs` の表要素を生成する。
@@ -7877,8 +8010,7 @@ fn docx_table_from_model_with_row_height_and_nested(
             )
         });
     let allow_row_growth = positioned.is_some_and(|(table, placement)| {
-        matches!(placement, TablePlacement::Inline)
-            && native_table_text::has_room_for_editable_rows(table, model)
+        placement.is_inline() && native_table_text::has_room_for_editable_rows(table, model)
     });
     let (measured_row_heights, height_rule) = match parent {
         Some(table) if !table.nested_tables.is_empty() => {
@@ -8154,7 +8286,9 @@ fn docx_table_from_model_with_row_height_and_nested(
                     {
                         table_cell = table_cell.width(width_twips, WidthType::Dxa);
                     }
-                    if let Some(vertical_merge) = cell.vertical_merge {
+                    if let Some(vertical_merge) = cell.vertical_merge
+                        && !matches!(positioned, Some((_, TablePlacement::Transposed)))
+                    {
                         table_cell = table_cell.vertical_merge(match vertical_merge {
                             DocxVerticalMerge::Restart => VMergeType::Restart,
                             DocxVerticalMerge::Continue => VMergeType::Continue,
@@ -8201,7 +8335,15 @@ fn docx_table_from_model_with_row_height_and_nested(
             if let Some(row_height_twips) = row_height_twips
                 && row_height_twips > 0.0
             {
+                // 段の端で補った罫線は実際の行高を確定しない。分割できる長い行は、
+                // 読み手の字送りで末尾が収まらない場合に伸ばせるようにする。
+                let continued_row = positioned.is_some_and(|(_, placement)| placement.is_inline())
+                    && row_height_twips >= MAX_UNSPLIT_ROW_TWIPS
+                    && native_row.is_some_and(|cells| {
+                        cells.iter().flatten().any(|cell| cell.closes_at_tier_edge)
+                    });
                 let rule = match (native_row, row_anchor) {
+                    _ if continued_row => HeightRule::AtLeast,
                     (Some(native), Some(anchor))
                         if allow_row_growth
                             && native_table_text::can_grow_multiline_row(
@@ -9229,6 +9371,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     }
 }
@@ -10189,6 +10332,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
         native_cells,
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     verified_source_grid_heights::apply(&mut positioned, page_graphics, &xs, &ys);
@@ -11124,6 +11268,7 @@ fn positioned_table_from_text_grid(
         native_cells: Vec::new(),
         source_cell_runs,
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: None,
     };
     text_grid_ownership::preserves(parsed, &table).then_some(table)

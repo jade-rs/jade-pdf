@@ -53,6 +53,38 @@ fn single_row_table_does_not_keep_unrelated_following_body() {
     assert!(!table_xml(1, true).contains("<w:keepNext"));
 }
 
+/// 切れた段の端を閉じた長い行は、文字を隠さずに分割・伸長できる最小高にする。
+#[test]
+fn long_rows_closed_at_a_tier_edge_can_grow() {
+    let mut table =
+        infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source())
+            .into_iter()
+            .next()
+            .unwrap();
+    assert_eq!(table.table.row_count(), 2);
+    table.plain_source_grid = false;
+    table.row_heights_are_minimums = false;
+    table.row_heights_twips = vec![10_000.0, 10_000.0];
+    table.native_cells[0][0]
+        .as_mut()
+        .unwrap()
+        .closes_at_tier_edge = true;
+    let xml = String::from_utf8(
+        docx_table_from_structured_table(&table, table.bounds.x0, TablePlacement::Inline).build(),
+    )
+    .unwrap();
+    assert_eq!(
+        xml.matches(r#"w:val="10000" w:hRule="atLeast""#).count(),
+        1,
+        "{xml}"
+    );
+    assert_eq!(
+        xml.matches(r#"w:val="10000" w:hRule="exact""#).count(),
+        1,
+        "{xml}"
+    );
+}
+
 /// 行高を測れない高い親行が分割されるときだけ、子表の測定高を最小高にする。
 #[test]
 fn child_grid_preserves_heights_as_minimums_in_a_splittable_container() {

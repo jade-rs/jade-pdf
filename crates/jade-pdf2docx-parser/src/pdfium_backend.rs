@@ -212,17 +212,23 @@ pub(crate) fn parse_pdf_with_source_spacing(
                 )?;
                 append_text_preview(decode_budget, &mut text_preview, &preview);
                 decode_budget.check()?;
+                let centers = crate::pdfium_text::centers::PageCenters::new(&characters);
                 let mut elements = crate::pdfium_text::extract_tagged(
                     decode_budget,
                     path,
                     page_number,
                     &page_text,
                     &characters,
+                    &centers,
                     &tags,
                 )?;
                 // 回転したページなどで segment の本文と矩形の対応が崩れたものを、矩形の中の字から
                 // 組み直す。
-                elements = crate::pdfium_text::split_recovered_at_wide_gaps(elements, &characters);
+                elements = crate::pdfium_text::split_recovered_at_wide_gaps(
+                    elements,
+                    &characters,
+                    &centers,
+                );
                 if !crate::pdfium_text::matches_preview(decode_budget, &elements, &preview)?
                     && crate::pdfium_text::index_preserves_controls(
                         decode_budget,
@@ -240,7 +246,11 @@ pub(crate) fn parse_pdf_with_source_spacing(
                     )?;
                     if crate::pdfium_text::matches_preview(decode_budget, &indexed, &preview)? {
                         elements = crate::pdfium_text::join_vertical_characters(
-                            crate::pdfium_text::split_recovered_at_wide_gaps(indexed, &characters),
+                            crate::pdfium_text::split_recovered_at_wide_gaps(
+                                indexed,
+                                &characters,
+                                &centers,
+                            ),
                         );
                     }
                 }
