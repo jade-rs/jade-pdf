@@ -11,10 +11,19 @@ const MIN_GAP_PT: f32 = 2.0;
 pub(super) fn group(blocks: &mut Vec<StructuredBlock>, in_band_cell: bool) {
     let mut index = 0;
     while index < blocks.len() {
-        let Some(partner) = partner(blocks, index, in_band_cell) else {
+        let Some((partner, labels)) = partner(blocks, index, in_band_cell) else {
             index += 1;
             continue;
         };
+        // 表の左外の縦の見出しは、外側の表の見出しの列へ移す（読む順の文字片を取り除く）。
+        let mut texts = Vec::new();
+        for &label in labels.iter().rev() {
+            if let StructuredBlock::Paragraph { line, .. } = blocks.remove(label) {
+                texts.push(line);
+            }
+        }
+        texts.reverse();
+        let partner = partner - labels.iter().filter(|&&label| label < partner).count();
         // 外側の表は後に読む表の位置に置く（二表の見出しの行が先に来る）。
         let StructuredBlock::Table { table: first, .. } = blocks.remove(index) else {
             unreachable!("candidate is a table");
@@ -27,14 +36,71 @@ pub(super) fn group(blocks: &mut Vec<StructuredBlock>, in_band_cell: bool) {
             } else {
                 (second, first)
             };
-            table.column_widths_twips = widths(&left, &right);
+            if texts.is_empty() {
+                table.column_widths_twips = widths(&left, &right);
+            } else {
+                labelled(table, &left, &right, &texts);
+            }
             table.nested_tables = vec![left, right];
         }
     }
 }
 
+/// 二表それぞれの左外に縦に組んだ見出しの列を加える（新旧対照表の「三教育費」。官報 1114）。
+fn labelled(
+    table: &mut PositionedTable,
+    left: &PositionedTable,
+    right: &PositionedTable,
+    labels: &[StructuredTextLine],
+) {
+    let (l, r) = (
+        normalized_bounds(left.bounds),
+        normalized_bounds(right.bounds),
+    );
+    let side = |t: ParsedBounds| {
+        let lines = labels
+            .iter()
+            .filter(|line| side_label(line, t))
+            .collect::<Vec<_>>();
+        let x0 = lines.iter().map(|line| line.left_x).fold(t.x0, f32::min);
+        let text = lines
+            .iter()
+            .map(|line| line.text.trim())
+            .collect::<String>();
+        (x0, text)
+    };
+    let ((lx, lt), (rx, rt)) = (side(l), side(r));
+    let rx = rx.max(l.x1);
+    table.bounds.x0 = table.bounds.x0.min(lx);
+    table.table = OcrTable::new(vec![vec![lt, String::new(), rt, String::new()]]);
+    table.cell_underlines = vec![vec![false; 4]];
+    table.cell_alignments = vec![vec![ParagraphAlignment::Left; 4]];
+    table.column_widths_twips = [l.x0 - lx, rx - l.x0, r.x0 - rx, r.x1 - r.x0]
+        .into_iter()
+        .filter_map(pdf_points_to_twips)
+        .collect();
+}
+
+/// 表 `t` の左外に、表の高さの中で 1 字ずつ縦に組んだ見出しの文字片か。
+fn side_label(line: &StructuredTextLine, t: ParsedBounds) -> bool {
+    let text = line.text.trim();
+    let size = structured_line_max_font_size(line).max(1.0);
+    (1..=2).contains(&text.chars().count())
+        && text
+            .chars()
+            .all(|ch| matches!(ch as u32, 0x3041..=0x30FA | 0x4E00..=0x9FFF))
+        && line.right_x <= t.x0 + 1.0
+        && line.left_x >= t.x0 - 2.5 * size
+        && line.top_y <= t.y1 + 1.0
+        && line.top_y - size >= t.y0 - 1.0
+}
+
 /// `index` の表と並べられる、後に続く表の位置。
-fn partner(blocks: &[StructuredBlock], index: usize, in_band_cell: bool) -> Option<usize> {
+fn partner(
+    blocks: &[StructuredBlock],
+    index: usize,
+    in_band_cell: bool,
+) -> Option<(usize, Vec<usize>)> {
     let first = candidate(&blocks[index])?;
     let (partner, second) = blocks
         .iter()
@@ -56,31 +122,49 @@ fn partner(blocks: &[StructuredBlock], index: usize, in_band_cell: bool) -> Opti
         || shorter < MIN_OVERLAP_RATIO * taller
         || gap < MIN_GAP_PT
         // 段の区切りの両側の表は、段ごとに組む（段のセルの中では、すべて同じセルの表）。
-        || (!in_band_cell && blocks[index].band_rank() != blocks[partner].band_rank())
+        || (!in_band_cell
+            && blocks[index].band_rank() != blocks[partner].band_rank()
+            && !twins(first, second))
     {
         return None;
     }
     // 二表の間の本文や、二表の重なる高さで並ぶほかの表・画像があれば並べない。
     let area = union(a, b);
-    let between = blocks[index + 1..partner]
-        .iter()
-        .chain(&blocks[partner + 1..]);
-    let obstructed = between.into_iter().any(|block| match block {
-        StructuredBlock::Paragraph { line, .. } => {
-            let y = line.top_y - structured_line_max_font_size(line) / 2.0;
-            let x = (line.left_x + line.right_x) / 2.0;
-            y > a.y0.max(b.y0) && y < a.y1.min(b.y1) && x > area.x0 && x < area.x1
+    let mut labels = Vec::new();
+    let mut obstructed = false;
+    for (i, block) in blocks.iter().enumerate().skip(index + 1) {
+        if i == partner {
+            continue;
         }
-        StructuredBlock::Table { table, .. } => {
-            let t = normalized_bounds(table.bounds);
-            t.y0 < area.y1 && t.y1 > area.y0 && t.x0 < area.x1 && t.x1 > area.x0
-        }
-        StructuredBlock::Image { image, .. } => {
-            let t = normalized_bounds(image.bounds);
-            t.y0 < area.y1 && t.y1 > area.y0 && t.x0 < area.x1 && t.x1 > area.x0
-        }
-    });
-    (!obstructed).then_some(partner)
+        obstructed |= match block {
+            StructuredBlock::Paragraph { line, .. } => {
+                if side_label(line, a) || side_label(line, b) {
+                    labels.push(i);
+                    continue;
+                }
+                let y = line.top_y - structured_line_max_font_size(line) / 2.0;
+                let x = (line.left_x + line.right_x) / 2.0;
+                y > a.y0.max(b.y0) && y < a.y1.min(b.y1) && x > area.x0 && x < area.x1
+            }
+            StructuredBlock::Table { table, .. } => {
+                let t = normalized_bounds(table.bounds);
+                t.y0 < area.y1 && t.y1 > area.y0 && t.x0 < area.x1 && t.x1 > area.x0
+            }
+            StructuredBlock::Image { image, .. } => {
+                let t = normalized_bounds(image.bounds);
+                t.y0 < area.y1 && t.y1 > area.y0 && t.x0 < area.x1 && t.x1 > area.x0
+            }
+        };
+    }
+    (!obstructed).then_some((partner, labels))
+}
+
+/// 同じ列幅・同じ行数の二表（新旧対照表の左右の欄。官報 1114）。段の区切りと読まれる中央の
+/// 罫線の両側でも、一行に並べる。
+fn twins(a: &PositionedTable, b: &PositionedTable) -> bool {
+    a.column_widths_twips.len() >= 2
+        && a.column_widths_twips == b.column_widths_twips
+        && a.table.row_count() == b.table.row_count()
 }
 
 /// 外側の表にまとめられる、子表を持たない複数行の表と、縦書きの公告のセルの表（囲みの中で
@@ -118,8 +202,15 @@ fn container(first: &PositionedTable, second: &PositionedTable) -> PositionedTab
 pub(super) fn is_layout_wrapper(table: &PositionedTable) -> bool {
     table.stroke_width == 0.0
         && table.source_rule_grid.is_none()
-        && matches!(table.table.rows.as_slice(), [cells] if cells.len() == 2 && cells.iter().all(String::is_empty))
-        && matches!(table.nested_tables.as_slice(), [left, right] if table.column_widths_twips == widths(left, right))
+        && match (table.table.rows.as_slice(), table.nested_tables.as_slice()) {
+            ([cells], [left, right]) if cells.len() == 2 => {
+                cells.iter().all(String::is_empty)
+                    && table.column_widths_twips == widths(left, right)
+            }
+            // 見出しの列を持つ外側の表（見出し・左の表・見出し・右の表）。
+            ([cells], [_, _]) => cells.len() == 4 && cells[1].is_empty() && cells[3].is_empty(),
+            _ => false,
+        }
 }
 
 /// 左の表の左端から右の表の左端までと、右の表の幅（twips）。
@@ -199,5 +290,57 @@ mod tests {
         let mut inner = vec![table(630., 46., 742., 549.), table(142., 219., 526., 360.)];
         group(&mut inner, false);
         assert_eq!(inner.len(), 2);
+    }
+
+    /// 新旧対照表の左右の欄（同じ列幅の二表）は、中央の罫線で段が分かれて読まれても一行に
+    /// 並べ、各表の左外に 1 字ずつ縦に組んだ見出し（官報 1114 の「三教育費」）は見出しの列に
+    /// 移す。
+    #[test]
+    fn comparison_halves_keep_their_side_labels() {
+        let label = |text: &str, x: f32, top_y: f32| StructuredBlock::Paragraph {
+            top_y,
+            flow_index: 0,
+            line: StructuredTextLine {
+                top_y,
+                left_x: x,
+                right_x: x + 8.,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![StructuredTextRun {
+                    text: text.into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.,
+                        ..StructuredTextStyle::default()
+                    },
+                }],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            },
+            tabs: None,
+        };
+        let with_rank = |mut block: StructuredBlock, rank: usize| {
+            if let StructuredBlock::Table { band_rank, .. } = &mut block {
+                *band_rank = (false, rank);
+            }
+            block
+        };
+        let mut blocks = vec![
+            with_rank(table(87., 46., 419., 549.), 0),
+            label("三", 76., 544.),
+            label("教", 76., 529.),
+            with_rank(table(443., 46., 775., 549.), 1),
+            label("三", 432., 544.),
+            label("教", 432., 529.),
+        ];
+        group(&mut blocks, false);
+        assert_eq!(blocks.len(), 1);
+        let StructuredBlock::Table { table, .. } = &blocks[0] else {
+            unreachable!()
+        };
+        assert_eq!(table.nested_tables.len(), 2);
+        assert_eq!(table.table.rows[0], ["三教", "", "三教", ""]);
+        assert_eq!(table.column_widths_twips, vec![220, 6900, 220, 6640]);
+        assert!(is_layout_wrapper(table));
     }
 }
