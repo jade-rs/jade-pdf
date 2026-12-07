@@ -7,7 +7,7 @@
 //! `FPDFText_HasUnicodeMapError` で見分け、その字を U+F0000 + CID へ移す。DOCX 側で
 //! 確かめられた字だけを戻す。
 use crate::{ParseError, RAW_CID_BASE, decode::DecodeBudget, model::ParsedTextElement};
-use pdfium_render::prelude::PdfiumLibraryBindings;
+use pdfium_render::prelude::PdfPage;
 use std::os::raw::c_double;
 
 /// Unicode の対応が無いと Pdfium が判定した 1 字。
@@ -21,67 +21,51 @@ pub(crate) struct RawChar {
     center: (f32, f32),
 }
 
-/// 文書を別に開き、各ページの Unicode の対応が無い字を集める。開けないときは何も集めない。
+/// 抽出に使うページを借り、非表示文字を書き換える前の文字コードを集める。
 pub(crate) fn collect(
     budget: &DecodeBudget,
-    bindings: &dyn PdfiumLibraryBindings,
-    bytes: &[u8],
+    page: &PdfPage<'_>,
+    page_number: usize,
 ) -> Result<Vec<RawChar>, ParseError> {
-    let document = bindings.FPDF_LoadMemDocument64(bytes, None);
-    if document.is_null() {
-        return Ok(Vec::new());
-    }
+    budget.check()?;
+    let bindings = page.bindings();
+    let text_page = bindings.FPDFText_LoadPage(bindings.get_handle_from_page(page));
     let mut raw = Vec::new();
-    let pages = bindings.FPDF_GetPageCount(document).max(0);
-    let mut result = Ok(());
-    for page_index in 0..pages {
-        if let Err(error) = budget.check() {
-            result = Err(error);
-            break;
-        }
-        let page = bindings.FPDF_LoadPage(document, page_index);
-        if page.is_null() {
+    if text_page.is_null() {
+        return Ok(raw);
+    }
+    let count = bindings.FPDFText_CountChars(text_page).max(0);
+    for index in 0..count {
+        if bindings.FPDFText_HasUnicodeMapError(text_page, index) != 1 {
             continue;
         }
-        let text_page = bindings.FPDFText_LoadPage(page);
-        if !text_page.is_null() {
-            let count = bindings.FPDFText_CountChars(text_page).max(0);
-            for index in 0..count {
-                if bindings.FPDFText_HasUnicodeMapError(text_page, index) != 1 {
-                    continue;
-                }
-                let Some(ch) = char::from_u32(bindings.FPDFText_GetUnicode(text_page, index))
-                else {
-                    continue;
-                };
-                let (mut left, mut right, mut bottom, mut top) = (
-                    0.0 as c_double,
-                    0.0 as c_double,
-                    0.0 as c_double,
-                    0.0 as c_double,
-                );
-                let found = bindings.FPDFText_GetCharBox(
-                    text_page,
-                    index,
-                    &mut left,
-                    &mut right,
-                    &mut bottom,
-                    &mut top,
-                );
-                if bindings.is_true(found) {
-                    raw.push(RawChar {
-                        page: page_index as usize,
-                        ch,
-                        center: (((left + right) / 2.0) as f32, ((bottom + top) / 2.0) as f32),
-                    });
-                }
-            }
-            bindings.FPDFText_ClosePage(text_page);
+        let Some(ch) = char::from_u32(bindings.FPDFText_GetUnicode(text_page, index)) else {
+            continue;
+        };
+        let (mut left, mut right, mut bottom, mut top) = (
+            0.0 as c_double,
+            0.0 as c_double,
+            0.0 as c_double,
+            0.0 as c_double,
+        );
+        let found = bindings.FPDFText_GetCharBox(
+            text_page,
+            index,
+            &mut left,
+            &mut right,
+            &mut bottom,
+            &mut top,
+        );
+        if bindings.is_true(found) {
+            raw.push(RawChar {
+                page: page_number,
+                ch,
+                center: (((left + right) / 2.0) as f32, ((bottom + top) / 2.0) as f32),
+            });
         }
-        bindings.FPDF_ClosePage(page);
     }
-    bindings.FPDF_CloseDocument(document);
-    result.map(|()| raw)
+    bindings.FPDFText_ClosePage(text_page);
+    Ok(raw)
 }
 
 /// 私用面へ移す字か。
