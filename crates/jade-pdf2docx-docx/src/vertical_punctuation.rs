@@ -294,6 +294,120 @@ pub(crate) fn compress(xml: &str, next_tate_id: &mut u32) -> String {
     out.replace([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE], "")
 }
 
+/// Fit a measured vertical source line when rounding its existing character
+/// spacing would otherwise wrap the last character into another column.
+pub(super) fn fit_column_widths(body: String, widths: &[i64]) -> String {
+    const COLUMN_BREAK: &str = r#"<w:br w:type="column" />"#;
+    if body.contains("<w:tbl")
+        || body.matches(COLUMN_BREAK).count() + 1 != widths.len()
+        || widths.is_empty()
+    {
+        return body;
+    }
+    let mut out = String::with_capacity(body.len());
+    let mut rest = body.as_str();
+    let mut width_index = 0;
+    while let Some(start) = find_element(rest, "w:p") {
+        let Some(length) = rest[start..].find("</w:p>") else {
+            break;
+        };
+        let end = start + length + "</w:p>".len();
+        let paragraph = &rest[start..end];
+        out.push_str(&rest[..start]);
+        if paragraph.contains(COLUMN_BREAK) {
+            width_index += 1;
+            out.push_str(paragraph);
+        } else if let Some(fitted) = fit_spaced_line(paragraph, widths[width_index]) {
+            out.push_str(&fitted);
+        } else {
+            out.push_str(paragraph);
+        }
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
+fn fit_spaced_line(paragraph: &str, width: i64) -> Option<String> {
+    if [
+        "w:tab",
+        "w:br",
+        "w:ruby",
+        "w:drawing",
+        "w:pict",
+        "w:fldChar",
+        "w:eastAsianLayout",
+        "w:vertAlign",
+        "w:fitText",
+        "w:w",
+    ]
+    .iter()
+    .any(|tag| find_element(paragraph, tag).is_some())
+    {
+        return None;
+    }
+    let (properties, mut runs) = paragraph.split_once("</w:pPr>")?;
+    let indent_start = find_element(properties, "w:ind")?;
+    let indent = &properties[indent_start..];
+    let indent = &indent[..indent.find('>')?];
+    let value = |tag: &str, attr: &str| {
+        let tail = tag.split_once(attr)?.1;
+        tail.split_once('"')?.0.parse::<i64>().ok()
+    };
+    let available = width
+        - value(indent, r#" w:left=""#).unwrap_or_default()
+        - value(indent, r#" w:right=""#).unwrap_or_default();
+    if available <= 0 {
+        return None;
+    }
+    let mut measured = 0;
+    let mut count = 0;
+    let mut font_em = None;
+    let mut adjustments = Vec::new();
+    while let Some(start) = find_element(runs, "w:r") {
+        let end = start + runs[start..].find("</w:r>")? + "</w:r>".len();
+        let run = &runs[start..end];
+        let text = run_text(run);
+        if !text.is_empty() {
+            if !text
+                .chars()
+                .all(|ch| matches!(ch, '\u{3000}'..='\u{9fff}' | '\u{ff00}'..='\u{ffef}'))
+            {
+                return None;
+            }
+            let em = i64::try_from(half_points(run)?).ok()? * 10;
+            if em <= 0 || font_em.is_some_and(|current| current != em) {
+                return None;
+            }
+            font_em = Some(em);
+            let spacing = find_element(run, "w:spacing")?;
+            let tag = &run[spacing..spacing + run[spacing..].find('>')?];
+            let value_start = tag.find(r#" w:val=""#)? + r#" w:val=""#.len();
+            let end_value = value_start + tag[value_start..].find('"')?;
+            let previous = tag[value_start..end_value].parse::<i64>().ok()?;
+            if previous >= 0 || previous <= -em {
+                return None;
+            }
+            let chars = text.chars().count() as i64;
+            count += chars;
+            measured += chars * (em + previous);
+            let offset = paragraph.len() - runs.len() + start + spacing;
+            adjustments.push((offset + value_start..offset + end_value, previous));
+        }
+        runs = &runs[end..];
+    }
+    let excess = measured - available;
+    if excess <= 0 || excess > font_em? {
+        return None;
+    }
+    let per_char = (excess + count - 1) / count;
+    let mut fitted = paragraph.to_owned();
+    for (position, previous) in adjustments.into_iter().rev() {
+        fitted.replace_range(position, &(previous - per_char).to_string());
+    }
+    Some(fitted)
+}
+
 /// 原本の下端にそろえた縦書き段落では、末尾の句点のぶら下げを明示する。
 fn allow_hanging_period(mut paragraph: String) -> String {
     let Some((properties, runs)) = paragraph.split_once("</w:pPr>") else {
