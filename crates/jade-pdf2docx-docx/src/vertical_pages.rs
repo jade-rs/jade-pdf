@@ -1503,12 +1503,25 @@ fn full_height_region(
                     .count()
             };
             let outside_crossing = side(true).min(side(false));
+            // 範囲の外の幅（表の見出しの列のような細い帯は全高の範囲にしない）。
+            let extent = texts
+                .iter()
+                .filter(|text| region.is_full_height(text))
+                .fold((f32::INFINITY, f32::NEG_INFINITY), |(y0, y1), text| {
+                    (y0.min(text.y0), y1.max(text.y1))
+                });
+            let wide = if after > 0 {
+                extent.1 - rule.y1 >= MIN_REGION_WIDTH_PT
+            } else {
+                rule.y0 - extent.0 >= MIN_REGION_WIDTH_PT
+            };
             (!crossed
                 && !inside_crossing
                 // 全高の範囲は片側だけ。先に読む側は、表の行の罫線でないこと（多くの表は右から
                 // 始まり、罫線の行の上に表の続きの行がある）。
                 && (before == 0) != (after == 0)
                 && !(after > 0 && parallel)
+                && wide
                 && outside_crossing >= MIN_REGION_CROSSINGS)
                 .then(|| {
                     region.first = after > 0;
@@ -1555,6 +1568,8 @@ fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeigh
 const REGION_RULE_SPAN: f32 = 0.45;
 /// 全高の範囲とみる、罫線の位置の両側それぞれにある字の最小の数。
 const MIN_REGION_CROSSINGS: usize = 3;
+/// 全高の範囲の最小の幅（pt。罫線の行の範囲の外へ広がる長さ）。
+const MIN_REGION_WIDTH_PT: f32 = 50.0;
 /// 行の範囲の外とみる余裕（pt）。
 const REGION_SLACK_PT: f32 = 4.0;
 /// 全高の範囲を、段の処理の間だけ寄せておく距離（pt）。
@@ -1887,7 +1902,10 @@ pub(super) fn rotate(
         }
         // 段の区切りの罫線がページの一部の行にだけ引かれ、その外の行が段にまたがって組まれた
         // ページ（官報 0410）は、区切りの罫線の行だけを段に分け、外の行は段の後の全高の範囲に組む。
-        let region = (tiers.len() == 1)
+        let only: Option<usize> = std::env::var("JADE_ONLY_REGION")
+            .ok()
+            .and_then(|v| v.parse().ok());
+        let region = (tiers.len() == 1 && only.is_none_or(|only| only == page))
             .then(|| full_height_region(parsed, page, display_height, display_width))
             .flatten();
         let region_tiers = region.map(|region| {
