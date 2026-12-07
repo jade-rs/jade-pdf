@@ -103,6 +103,8 @@ pub(super) struct Cell {
     fitted_source_width: Option<usize>,
     /// 段の端から内側へ閉じた表に属するセル。
     pub(super) closes_at_tier_edge: bool,
+    /// 縦書きのページ（回して組むページ）の表のセル。
+    pub(super) on_vertical_page: bool,
 }
 
 /// 子表の上下で位置を確認した親セル本文を分ける。
@@ -507,6 +509,7 @@ fn cells_impl(
                             source_tabs: None,
                             fitted_source_width: None,
                             closes_at_tier_edge: false,
+                            on_vertical_page: false,
                         });
                     }
                     if elements.is_empty() {
@@ -614,6 +617,7 @@ fn cells_impl(
                         }))
                     .then(|| Cell {
                         closes_at_tier_edge: false,
+                        on_vertical_page: false,
                         background,
                         logical_row_right_anchor: None,
                         fitted_source_width: if single_physical_line && source_tabs.is_none() {
@@ -1288,6 +1292,58 @@ pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[Struct
 }
 
 /// 確認済み行間を使って、セル内の各表示行を編集可能な段落にする。
+/// 原本で約物を半角に詰めて組んだ行（括弧・読点の多い行）は、全角で送ると原本の行の長さを超えて
+/// 欄の中で折り返し、後ろの行を隠す（官報 0498 の縦書きの表）。超える分を字間で詰め、原本の行の
+/// 長さに収める。字の位置を決めた run や字間を測った run の行は扱わない。
+fn condensed_to_source(line: &StructuredTextLine) -> Option<Vec<StructuredTextRun>> {
+    if line.runs.iter().any(|run| {
+        run.style.placement.is_some()
+            || run.style.source_spacing.is_some()
+            || run.style.synthetic_separator
+    }) {
+        return None;
+    }
+    let (count, advance) = line
+        .runs
+        .iter()
+        .flat_map(|run| run.text.chars().map(move |c| (c, run.style.font_size)))
+        .filter(|(c, _)| !c.is_whitespace())
+        .fold((0usize, 0.0f32), |(count, advance), (c, size)| {
+            (
+                count + 1,
+                advance + if c.is_ascii() { size / 2.0 } else { size },
+            )
+        });
+    let width = line.right_x - line.left_x;
+    let size = line
+        .runs
+        .iter()
+        .map(|run| run.style.font_size)
+        .fold(f32::INFINITY, f32::min);
+    if count < 2 || !(advance > width + CONDENSE_MIN_EXCESS_EM * size) {
+        return None;
+    }
+    let per_char = ((advance - width) / count as f32 * 20.0).ceil() as i32;
+    if per_char > (CONDENSE_MAX_EM * size * 20.0) as i32 {
+        return None;
+    }
+    Some(
+        line.runs
+            .iter()
+            .cloned()
+            .map(|mut run| {
+                run.style.source_spacing = Some(-per_char);
+                run
+            })
+            .collect(),
+    )
+}
+
+/// 詰める行とみる、全角で送った長さが原本の行の長さを超える量の下限（字の大きさに対する割合）。
+const CONDENSE_MIN_EXCESS_EM: f32 = 0.5;
+/// 一字あたりに詰める字間の上限（字の大きさに対する割合）。
+const CONDENSE_MAX_EM: f32 = 0.3;
+
 fn positioned_cell(
     cell: &Cell,
     spacings: impl Iterator<Item = Option<(u32, i32)>>,
@@ -1332,7 +1388,16 @@ fn positioned_cell(
                     cell_line_paragraph(&without_spaces(&line.runs), None)
                 } else {
                     fallback_accounting_paragraph(line, &line.runs, cell.right).unwrap_or_else(
-                        || cell_line_paragraph(&line.runs, cell.fitted_source_width),
+                        || {
+                            let condensed = (cell.on_vertical_page
+                                && cell.fitted_source_width.is_none())
+                            .then(|| condensed_to_source(line))
+                            .flatten();
+                            cell_line_paragraph(
+                                condensed.as_deref().unwrap_or(&line.runs),
+                                cell.fitted_source_width,
+                            )
+                        },
                     )
                 }
             });
@@ -1604,6 +1669,7 @@ mod unplaced_amount_tests {
             source_tabs: None,
             fitted_source_width: None,
             closes_at_tier_edge: false,
+            on_vertical_page: false,
         }
     }
 
@@ -2286,6 +2352,7 @@ mod cell_line_alignment_tests {
             source_tabs: None,
             fitted_source_width: None,
             closes_at_tier_edge: false,
+            on_vertical_page: false,
         };
         for (placement, ruby_before) in [
             (TablePlacement::Inline, 20),
@@ -2374,5 +2441,40 @@ mod cell_line_alignment_tests {
         );
         let runs = without_spaces(&label.runs);
         assert_eq!(runs[0].text, "流動資産");
+    }
+}
+
+#[cfg(test)]
+mod condensed_line_tests {
+    use super::*;
+
+    fn line(text: &str, width: f32) -> StructuredTextLine {
+        StructuredTextLine {
+            top_y: 200.0,
+            left_x: 100.0,
+            right_x: 100.0 + width,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_size: 8.0,
+                    ..StructuredTextStyle::default()
+                },
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.into(),
+        }
+    }
+
+    /// 約物を半角に詰めた原本の行（官報 0498 の縦書きの表）は、全角で送った長さとの差を字間で
+    /// 詰める。全角で送っても原本の長さに収まる行は詰めない。
+    #[test]
+    fn lines_set_with_half_width_punctuation_are_condensed_to_the_source_width() {
+        // 17 字を全角で送ると 136pt、原本は 120pt。
+        let runs = condensed_to_source(&line("「呉市Ａ」、「東広島市」、「福山交", 120.0)).unwrap();
+        assert_eq!(runs[0].style.source_spacing, Some(-19));
+        assert!(condensed_to_source(&line("法令の本文語", 48.0)).is_none());
     }
 }
