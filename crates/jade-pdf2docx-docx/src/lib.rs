@@ -2295,6 +2295,10 @@ impl StructuredPageContainer for SectionWithHeaderPictures {
 struct BandCell(TableCell);
 
 impl StructuredPageContainer for BandCell {
+    fn is_table_cell(&self) -> bool {
+        true
+    }
+
     fn add_structured_paragraph(self, paragraph: Paragraph) -> Self {
         Self(self.0.add_paragraph(paragraph))
     }
@@ -3711,7 +3715,18 @@ fn add_band_columns<C: StructuredPageContainer>(
         );
         leading = 0;
     }
-    let table = Table::without_borders(vec![TableRow::new(cells)])
+    let keep_together = container.is_table_cell()
+        && pdf_points_to_twips_f32(layout.top - layout.bottom)
+            .is_some_and(|height| height > 0.0 && height < MAX_UNSPLIT_ROW_TWIPS)
+        && cells.iter().all(|cell| {
+            cell.children
+                .iter()
+                .any(|child| matches!(child, docx_rs::TableCellContent::Table(_)))
+        });
+    let row = TableRow::new(cells);
+    // 短い並列表の途中でセル内の段が改ページされ、子表の結合セルが欠けるのを防ぐ。
+    let row = if keep_together { row.cant_split() } else { row };
+    let table = Table::without_borders(vec![row])
         .set_grid(grid)
         .layout(TableLayoutType::Fixed)
         .indent(i32::try_from(leading).unwrap_or(0))
@@ -3740,6 +3755,11 @@ fn add_band_columns<C: StructuredPageContainer>(
 
 /// structured page block を追加できる DOCX container を表す。
 trait StructuredPageContainer: Sized {
+    /// 段の内容が親表のセル内に置かれるか。
+    fn is_table_cell(&self) -> bool {
+        false
+    }
+
     /// container へ段落を追加する。
     fn add_structured_paragraph(self, paragraph: Paragraph) -> Self;
     /// container へ表を追加する。
