@@ -1308,7 +1308,7 @@ fn positioned_cell(
         });
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let (mut before, height) = spacing?;
-        if index > 0 && matches!(placement, TablePlacement::Inline) {
+        if index > 0 && placement.is_inline() {
             before = ruby::reuse_source_space_before(before, &line.runs);
         }
         let spacing = native_line_pitch::spacing_twips(height, before, 0)?;
