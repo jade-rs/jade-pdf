@@ -1401,22 +1401,21 @@ fn restore_em_extent(text: &mut ParsedTextElement, (tier_start, tier_end): (f32,
     }
 }
 
-/// 横の範囲 `(x0, x1)` の中央が属する段（範囲の外なら最も近い段）。
 /// 段の区切りの罫線が一部の行にだけ引かれたページの、区切りの罫線の位置と、それが通る行の範囲
 /// （回した座標）。その外の行は段にまたがる全高の範囲。
 #[derive(Clone, Copy, Debug)]
-struct FullHeightRegion {
+pub(super) struct FullHeightRegion {
     /// 区切りの罫線の x。
-    rule_x: f32,
+    pub(super) rule_x: f32,
     /// 区切りの罫線が通る行の範囲（y）。
-    rows: (f32, f32),
+    pub(super) rows: (f32, f32),
     /// 全高の範囲を段より先に読むか（罫線の行より上、原本では右側にある）。
-    first: bool,
+    pub(super) first: bool,
 }
 
 impl FullHeightRegion {
     /// 全高の範囲を先に読むときに、段を帯の上端へ寄せる量（罫線の行の上の空き）。
-    fn leading_gap(&self, band: f32) -> f32 {
+    pub(super) fn leading_gap(&self, band: f32) -> f32 {
         if self.first {
             (band - self.rows.1 - REGION_SLACK_PT).max(0.0)
         } else {
@@ -1560,6 +1559,7 @@ const REGION_SLACK_PT: f32 = 4.0;
 /// 全高の範囲を、段の処理の間だけ寄せておく距離（pt）。
 const REGION_OFFSET_PT: f32 = 10_000.0;
 
+/// 横の範囲 `(x0, x1)` の中央が属する段（範囲の外なら最も近い段）。
 fn nearest_tier(tiers: &[(f32, f32)], x0: f32, x1: f32) -> usize {
     let center = (x0 + x1) / 2.0;
     tiers
@@ -1823,6 +1823,7 @@ pub(super) fn rotate(
     let mut mixed = BTreeMap::new();
     let mut tier_closures = BTreeMap::new();
     let mut gap_table_tiers = BTreeSet::new();
+    let mut full_height_regions = BTreeMap::new();
     let pages = parsed
         .pages
         .iter()
@@ -1913,6 +1914,7 @@ pub(super) fn rotate(
             _ => (None, None),
         };
         if let (Some(region), Some(split)) = (region, &region_tiers) {
+            full_height_regions.insert(page, region);
             // 全高の範囲の字・図形を段の外へ一時的に寄せ、行の文字片を段の中だけでつなぐ処理に、
             // 別の段として渡す。
             move_full_height(parsed, page, &region, REGION_OFFSET_PT);
@@ -2021,6 +2023,7 @@ pub(super) fn rotate(
         mixed,
         tier_closures,
         gap_table_tiers,
+        full_height_regions,
     }
 }
 
@@ -2035,6 +2038,8 @@ pub(super) struct Restored {
     tier_closures: BTreeMap<usize, Vec<TierClosure>>,
     /// 罫線の無い段間の空きで、表の段を分けたページ。
     pub(super) gap_table_tiers: BTreeSet<usize>,
+    /// 段と全高の範囲が一枚の用紙に並ぶページと、その原本境界。
+    pub(super) full_height_regions: BTreeMap<usize, FullHeightRegion>,
 }
 
 /// 段の端で切れた原本罫線と、表を閉じるために移動した罫線。

@@ -3,8 +3,11 @@ use super::*;
 use docx_rs::{TableChild, TableRowChild, TextDirectionType, VMergeType};
 use std::ops::Range;
 
+#[path = "vertical_comparison_full_height.rs"]
+mod full_height;
 #[path = "vertical_comparison_mixed_tier.rs"]
 mod mixed_tier;
+pub(super) use full_height::region_plan;
 
 /// [Word の実装仕様](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/232ad787-a044-4a52-851d-b4544c285aab)
 /// で定められた一行のセル数上限。
@@ -750,6 +753,79 @@ mod tests {
             });
         }
         (parsed, blocks)
+    }
+
+    /// 上下の表と、両段にまたがる横の本文を同じ用紙座標に収める。
+    #[test]
+    fn paired_tables_keep_the_full_height_prose_on_the_same_page() {
+        let (mut parsed, mut blocks) = comparison_fixture();
+        parsed.pages[0].height = 1785.0;
+        parsed.pages[0].rotation = vertical_pages::MARK + 1080;
+        parsed.graphics.clear();
+        for (index, block) in blocks.iter_mut().enumerate() {
+            let StructuredBlock::Table { table, top_y, .. } = block else {
+                unreachable!();
+            };
+            let offset = 595.0 * (2 - index) as f32;
+            table.bounds.y0 = offset + 110.0;
+            table.bounds.y1 = offset + 540.0;
+            *top_y = table.bounds.y1;
+            table.tier_cut_edges = [None; 2];
+            table.row_heights_twips = vec![4300.0, 4300.0];
+            table.table = OcrTable::new(vec![
+                vec!["対象".into(), "件数".into()],
+                vec!["報告".into(), "一".into()],
+            ]);
+            for x in [table.bounds.x0, table.bounds.x1] {
+                parsed.graphics.push(ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        x1: x,
+                        ..table.bounds
+                    },
+                    stroke_width: 0.36,
+                    dashed: false,
+                });
+            }
+        }
+        blocks.push(StructuredBlock::Paragraph {
+            flow_index: 0,
+            top_y: 580.0,
+            line: StructuredTextLine {
+                top_y: 580.0,
+                left_x: 82.0,
+                right_x: 464.0,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![StructuredTextRun {
+                    text: "両段にまたがる本文".into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.0,
+                        ..StructuredTextStyle::default()
+                    },
+                }],
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+                split_from_row: false,
+                text: "両段にまたがる本文".into(),
+            },
+            tabs: None,
+        });
+        let margin = PageMargin::new().top(1140).right(108).bottom(0).left(0);
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let region = vertical_pages::FullHeightRegion {
+            rule_x: 425.0,
+            rows: (110.0, 549.0),
+            first: false,
+        };
+        let layout = region_plan(&blocks, &parsed.pages[0], &margin, &rules, region)
+            .expect("both tables and the full-height prose fit on one physical page");
+        assert_eq!(layout.len(), 1);
+        assert_eq!(layout[0].1.grid, [2200, 9592]);
+        let xml = String::from_utf8(layout[0].1.build()).unwrap();
+        assert_eq!(xml.matches("対象").count(), 2);
+        assert_eq!(xml.matches("両段にまたがる本文").count(), 1);
+        assert!(xml.contains(r#"w:val="tbRlV""#));
     }
 
     /// 上下に並ぶ二つの完結した表も、原本の左右端がそろっていれば用紙座標に戻す。

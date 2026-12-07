@@ -1,0 +1,155 @@
+//! 上下の段と、それらの横にある全高の領域を同じ物理用紙に置く。
+use super::*;
+
+/// 表を含む上下の段と全高の領域を、横に並ぶ二つのセルで固定する。
+pub(crate) fn region_plan(
+    blocks: &[StructuredBlock],
+    page: &ParsedPage,
+    margin: &PageMargin,
+    rules: &table_rule_topology::PageRules<'_>,
+    region: vertical_pages::FullHeightRegion,
+) -> Option<Vec<(u32, Table)>> {
+    if vertical_pages::tier_count(page) != 3
+        || !blocks
+            .iter()
+            .any(|block| matches!(block, StructuredBlock::Table { .. }))
+    {
+        return None;
+    }
+    let mut bands = blocks.chunk_by(|a, b| {
+        vertical_pages::tier_of(page, a.top_y()) == vertical_pages::tier_of(page, b.top_y())
+    });
+    let mut next_band = |index| {
+        bands
+            .next()
+            .filter(|band| vertical_pages::tier_of(page, band[0].top_y()) == index)
+    };
+    let [first, second, third] = [next_band(0)?, next_band(1)?, next_band(2)?];
+    if bands.next().is_some() {
+        return None;
+    }
+
+    let page_width = page.height / 3.0;
+    let left = usize::try_from(margin.left).ok()?;
+    let right =
+        pdf_points_to_twips(page_width)?.checked_sub(usize::try_from(margin.right).ok()?)?;
+    let top = u32::try_from(margin.top).ok()?;
+    let bottom = u32::try_from(pdf_points_to_twips(page.width)?)
+        .ok()?
+        .checked_sub(u32::try_from(margin.bottom).ok()?)?
+        .checked_sub(1)?;
+    let horizontal = pdf_points_to_twips(if region.first {
+        region.rows.1
+    } else {
+        region.rows.0
+    })?;
+    let vertical = u32::try_from(pdf_points_to_twips(region.rule_x)?).ok()?;
+    let widths = [
+        horizontal.checked_sub(left)?,
+        right.checked_sub(horizontal)?,
+    ];
+    if widths.contains(&0) || vertical <= top || vertical >= bottom.checked_sub(1)? {
+        return None;
+    }
+
+    let side = |index: usize| {
+        let (left, right) = if index == 0 {
+            (left, horizontal)
+        } else {
+            (horizontal, right)
+        };
+        Some((
+            PageMargin::new().left(i32::try_from(left).ok()?),
+            right as f32 / 20.0,
+        ))
+    };
+    let rules = rules.rules(page.page_number);
+    let assemble = |blocks, band, offset, index| {
+        let (margin, right) = side(index)?;
+        mixed_tier::assemble(blocks, band, offset, right, &margin, rules, false)
+    };
+    let (full, upper, lower, full_offset, upper_offset, lower_offset, full_side, split_side) =
+        if region.first {
+            let gap = region.leading_gap(page_width);
+            (
+                first,
+                second,
+                third,
+                2.0 * page_width,
+                page_width + gap,
+                gap,
+                1,
+                0,
+            )
+        } else {
+            (
+                third,
+                first,
+                second,
+                page_width - region.rows.0,
+                2.0 * page_width,
+                page_width,
+                0,
+                1,
+            )
+        };
+    let full_bottom = content_bottom(full)?;
+    let lower_bottom = content_bottom(lower)?;
+    let end = full_bottom.max(lower_bottom).checked_add(1)?;
+    let height = end.checked_sub(top)?;
+    if end > bottom {
+        return None;
+    }
+    let full = TableCell::new()
+        .width(widths[full_side], WidthType::Dxa)
+        .add_table(assemble(full, top..full_bottom, full_offset, full_side)?)
+        .add_paragraph(vertical_table_lanes::gap(1));
+    let split = TableCell::new()
+        .width(widths[split_side], WidthType::Dxa)
+        .add_table(assemble(
+            upper,
+            top..vertical - 1,
+            upper_offset,
+            split_side,
+        )?)
+        .add_paragraph(vertical_table_lanes::gap(1))
+        .add_table(assemble(
+            lower,
+            vertical..lower_bottom,
+            lower_offset,
+            split_side,
+        )?)
+        .add_paragraph(vertical_table_lanes::gap(1));
+    let cells = if region.first {
+        vec![split, full]
+    } else {
+        vec![full, split]
+    };
+    let row = TableRow::new(cells)
+        .row_height(height as f32)
+        .height_rule(HeightRule::Exact)
+        .cant_split();
+    let table = Table::without_borders(vec![row])
+        .set_borders(docx_rs::TableBorders::new().clear_all())
+        .layout(TableLayoutType::Fixed)
+        .margins(TableCellMargins::new().margin(0, 0, 0, 0))
+        .width(widths.iter().sum(), WidthType::Dxa)
+        .set_grid(widths.to_vec());
+    Some(vec![(0, table)])
+}
+
+/// 原本の末端と、縦書きセルで最後の字が折り返さないための一字分の送りを含む下端。
+fn content_bottom(blocks: &[StructuredBlock]) -> Option<u32> {
+    let mut bottom = 0.0_f32;
+    for block in blocks {
+        let right = match block {
+            StructuredBlock::Paragraph { line, .. } => {
+                line.right_x + structured_line_max_font_size(line)
+            }
+            StructuredBlock::Table { table, .. } => positioned_table_layout_bounds(table).x1,
+            StructuredBlock::Image { .. } => return None,
+        };
+        bottom = bottom.max(right);
+    }
+    u32::try_from(pdf_points_to_twips((bottom * 20.0).ceil() / 20.0)?).ok()
+}
