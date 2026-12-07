@@ -30,7 +30,8 @@ pub(super) fn paragraph(
     let mut texts: Vec<String> = Vec::new();
     for (index, run) in line.runs.iter().enumerate() {
         let style = &run.style;
-        let (x0, x1) = style.source_span?;
+        let rect = style.source_rect?;
+        let (x0, x1) = (rect.x0.min(rect.x1), rect.x0.max(rect.x1));
         if style.ruby.is_some()
             || style.baseline_offset.is_some()
             || style.placement.is_some()
@@ -167,7 +168,12 @@ mod tests {
             text: text.into(),
             style: StructuredTextStyle {
                 font_size: 8.,
-                source_span: Some((x0, x1)),
+                source_rect: Some(ParsedBounds {
+                    x0,
+                    y0: 100.,
+                    x1,
+                    y1: 108.,
+                }),
                 synthetic_separator: separator,
                 ..StructuredTextStyle::default()
             },
@@ -177,8 +183,8 @@ mod tests {
     fn line(runs: Vec<StructuredTextRun>) -> StructuredTextLine {
         StructuredTextLine {
             top_y: 100.,
-            left_x: runs[0].style.source_span.unwrap().0,
-            right_x: runs.last().unwrap().style.source_span.unwrap().1,
+            left_x: runs[0].style.source_rect.unwrap().x0,
+            right_x: runs.last().unwrap().style.source_rect.unwrap().x1,
             alignment: ParagraphAlignment::Left,
             text: runs.iter().map(|run| run.text.as_str()).collect(),
             runs,
