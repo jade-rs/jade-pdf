@@ -7937,6 +7937,12 @@ fn apply_positioned_table_layout(
     } else {
         horizontal_cell_margin
     };
+    let (top_cell_margin, horizontal_cell_margin) = if side_by_side_tables::is_layout_wrapper(table)
+    {
+        (0, 0)
+    } else {
+        (top_cell_margin, horizontal_cell_margin)
+    };
     let mut docx_table = docx_table
         .align(TableAlignmentType::Left)
         .layout(TableLayoutType::Fixed)

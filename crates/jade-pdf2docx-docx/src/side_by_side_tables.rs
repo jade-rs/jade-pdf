@@ -114,6 +114,14 @@ fn container(first: &PositionedTable, second: &PositionedTable) -> PositionedTab
     table
 }
 
+/// 罫線も本文も持たず、左右の子表に原本幅を割り当てるだけの外側の表か。
+pub(super) fn is_layout_wrapper(table: &PositionedTable) -> bool {
+    table.stroke_width == 0.0
+        && table.source_rule_grid.is_none()
+        && matches!(table.table.rows.as_slice(), [cells] if cells.len() == 2 && cells.iter().all(String::is_empty))
+        && matches!(table.nested_tables.as_slice(), [left, right] if table.column_widths_twips == widths(left, right))
+}
+
 /// 左の表の左端から右の表の左端までと、右の表の幅（twips）。
 fn widths(left: &PositionedTable, right: &PositionedTable) -> Vec<usize> {
     let (l, r) = (
@@ -139,6 +147,7 @@ fn union(a: ParsedBounds, b: ParsedBounds) -> ParsedBounds {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use docx_rs::BuildXML;
 
     fn table(x0: f32, y0: f32, x1: f32, y1: f32) -> StructuredBlock {
         let parsed = source_grid_selection_tests::source();
@@ -172,6 +181,16 @@ mod tests {
         };
         // 左の表は右の表の左端まで、右の表は自分の幅。
         assert_eq!(table.column_widths_twips, vec![4240, 2040]);
+        let output = docx_table_from_structured_table(table, 55.0, TablePlacement::Inline);
+        let properties = String::from_utf8(output.property.build()).unwrap();
+        assert!(
+            properties.contains(r#"<w:left w:w="0" w:type="dxa" />"#),
+            "{properties}"
+        );
+        assert!(
+            properties.contains(r#"<w:right w:w="0" w:type="dxa" />"#),
+            "{properties}"
+        );
     }
 
     /// 高さの大きく違う二表（大きな表の中の小さな部分表）や、間に本文のある二表は並べない。
