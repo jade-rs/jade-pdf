@@ -138,9 +138,18 @@ pub(super) fn extract(
                     && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
             })
         });
+        let band_index = |bounds: ParsedBounds| {
+            let center = (bounds.x0 + bounds.x1) * 0.5;
+            edges.partition_point(|&edge| edge <= center)
+        };
+        let ruled_notices = notices
+            .iter()
+            .map(|(bounds, _)| *bounds)
+            .filter(|&bounds| has_rules_inside(parsed, page, bounds))
+            .collect::<Vec<_>>();
         for (bounds, members) in &notices {
             let (bounds, members) = (*bounds, members.as_slice());
-            if overlapped(&bounds) || has_rules_inside(parsed, page, bounds) {
+            if overlapped(&bounds) || ruled_notices.contains(&bounds) {
                 continue;
             }
             // 公告の字に横書きの字片（見出しや社名の行など）が混ざるものは除く。
@@ -156,8 +165,12 @@ pub(super) fn extract(
                     // 段の中で公告の上下に決算公告の囲みが並ぶ列（官報 1245 など）でも、公告の
                     // 高さで横に並ぶ字が無く、公告の範囲にほかの字が無ければ置ける（範囲の字は
                     // 表のものとして本文から外れるので、公告でない字があると落ちる）。
+                    // 同じ段に罫線入りで横に組み直す公告があるときは、段の高さを保つため従来の条件を使う。
                     || (!page_has_split_notice
                         && only_vertical
+                        && !ruled_notices
+                            .iter()
+                            .any(|&ruled| band_index(ruled) == band_index(bounds))
                         && band_of_notices(
                             parsed,
                             page,
@@ -213,16 +226,20 @@ fn merge_split_notices(
                     .chain(&notices[j].1)
                     .copied()
                     .collect::<BTreeSet<_>>();
-                let gap_empty = !parsed.text_elements.iter().enumerate().any(|(index, text)| {
-                    let t = normalized_bounds(text.bounds);
-                    text.page == page
-                        && !text.text.trim().is_empty()
-                        && !members.contains(&index)
-                        && t.x1 > a.x1
-                        && t.x0 < b.x0
-                        && t.y1 > a.y0.max(b.y0)
-                        && t.y0 < a.y1.min(b.y1)
-                });
+                let gap_empty = !parsed
+                    .text_elements
+                    .iter()
+                    .enumerate()
+                    .any(|(index, text)| {
+                        let t = normalized_bounds(text.bounds);
+                        text.page == page
+                            && !text.text.trim().is_empty()
+                            && !members.contains(&index)
+                            && t.x1 > a.x1
+                            && t.x0 < b.x0
+                            && t.y1 > a.y0.max(b.y0)
+                            && t.y0 < a.y1.min(b.y1)
+                    });
                 gap_empty.then_some((i, j))
             })
         });
@@ -613,6 +630,37 @@ mod tests {
         assert!(first < last, "{xml}");
 
         let mut parsed = page_with_notice(vec![text("代表取締役", 400.0, 650.0, 480.0, 658.0)]);
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        assert!(tables.regular.is_empty() && tables.framed.is_empty());
+    }
+
+    #[test]
+    fn mixed_band_keeps_horizontal_flow_when_one_notice_contains_rules() {
+        let mut parsed = page_with_notice(vec![text("第八期決算公告", 400.0, 560.0, 500.0, 568.0)]);
+        let lower_notice = parsed.text_elements[8..13]
+            .iter()
+            .cloned()
+            .map(|mut text| {
+                text.bounds.y0 -= 170.0;
+                text.bounds.y1 -= 170.0;
+                text
+            })
+            .collect::<Vec<_>>();
+        parsed.text_elements.extend(lower_notice);
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        assert_eq!(tables.regular.len(), 2);
+
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 474.0,
+                y0: 460.0,
+                x1: 526.0,
+                y1: 460.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
     }
