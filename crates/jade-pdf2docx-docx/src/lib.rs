@@ -25,6 +25,7 @@ pub use jade_pdf2docx_ocr::{
 };
 pub use jade_pdf2docx_parser::{ParseCancellation, ParseError, ParseOptions};
 
+mod adjacent_tables;
 mod column_flow;
 mod column_frame;
 #[cfg(test)]
