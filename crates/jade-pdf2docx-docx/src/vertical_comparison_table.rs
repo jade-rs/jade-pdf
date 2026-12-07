@@ -553,6 +553,7 @@ pub(super) fn apply_section_directions(document: &mut Vec<u8>, sections: &BTreeS
     for chunk in xml.split_inclusive("</w:sectPr>") {
         if let Some(section) = chunk.rfind("<w:sectPr")
             && let Some(relative) = chunk[section..].find(direction)
+            && !chunk[section..].contains(crate::vertical_pages::REGION_SECTION_MARK)
         {
             if sections.contains(&vertical_index) {
                 rewritten.push_str(&chunk[..section]);

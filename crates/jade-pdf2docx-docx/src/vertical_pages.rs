@@ -2566,6 +2566,15 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
     *document = out.into_bytes();
 }
 
+/// 全高の範囲で分けて足した section の印（`w:rsidSect`）。section を本文の順に数える後の処理
+/// （[`crate::vertical_comparison_table::apply_section_directions`]）は、この section を数えない。
+pub(crate) const REGION_SECTION_MARK: &str = r#"w:rsidSect="4A414445""#;
+
+/// 足した section に [`REGION_SECTION_MARK`] を付ける。
+fn marked_region_section(section: &str) -> String {
+    section.replacen("<w:sectPr", &format!("<w:sectPr {REGION_SECTION_MARK}"), 1)
+}
+
 /// 最後の段が前の段と重なる全高の範囲（[`FullHeightRegion`]）のページを、段に分けた section と、
 /// 続けて組む 1 段の section に分ける。全高の範囲に入る改段を、段に分けた section の終わりにする。
 fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(String, String)> {
@@ -2586,8 +2595,9 @@ fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(S
             .or_else(|| body[..marker].rfind("<w:p>"))?;
         let end = marker + body[marker..].find("</w:p>")? + "</w:p>".len();
         let body = format!(
-            "{}<w:p><w:pPr>{section}</w:pPr></w:p>{}",
+            "{}<w:p><w:pPr>{}</w:pPr></w:p>{}",
             &body[..start],
+            marked_region_section(section),
             &body[end..]
         );
         let columns = section_with_columns(section, split)?;
@@ -2612,8 +2622,9 @@ fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(S
         .or_else(|| body[..marker].rfind("<w:p>"))?;
     let end = marker + body[marker..].find("</w:p>")? + "</w:p>".len();
     let body = format!(
-        "{}<w:p><w:pPr>{columns}</w:pPr></w:p>{}",
+        "{}<w:p><w:pPr>{}</w:pPr></w:p>{}",
         &body[..start],
+        marked_region_section(&columns),
         &body[end..]
     );
     // 続けて組む section（全高の範囲）は、前の section と同じページに続ける。
@@ -3177,7 +3188,7 @@ mod tests {
             &[(57.0, 420.0), (425.0, 793.0), (61.0, 765.0)],
         )
         .unwrap();
-        assert_eq!(body.matches("<w:sectPr>").count(), 1);
+        assert_eq!(body.matches(REGION_SECTION_MARK).count(), 1);
         assert_eq!(body.matches(r#"<w:br w:type="column" />"#).count(), 1);
         assert!(body.contains(r#"w:num="2""#));
         assert!(last.contains(r#"<w:type w:val="continuous" />"#));
@@ -3192,7 +3203,7 @@ mod tests {
             &[(61.0, 765.0), (57.0, 420.0), (425.0, 793.0)],
         )
         .unwrap();
-        assert!(body.contains(r#"<w:pPr><w:sectPr>"#));
+        assert!(body.contains(REGION_SECTION_MARK));
         assert!(!body.contains(r#"w:num="2""#));
         assert_eq!(body.matches(r#"<w:br w:type="column" />"#).count(), 1);
         assert!(last.contains(r#"w:num="2""#));
