@@ -112,7 +112,11 @@ pub(super) fn extract(
         }
         let (edges, extent) = column_bands::column_band_edges_and_extent(parsed, page, &[]);
         // 一つの公告が溝で二つに分かれて検出されたもの（段の区切りをまたがないもの）をまとめる。
-        let notices = merge_split_notices(parsed, page, notices, &edges);
+        let notices = absorb_inner_characters(
+            parsed,
+            page,
+            merge_split_notices(parsed, page, notices, &edges),
+        );
         parsed.graphics.truncate(graphics);
         let notice_members = notices
             .iter()
@@ -130,23 +134,41 @@ pub(super) fn extract(
         };
         // 二つに分かれて検出された公告があるページは、緩めた条件を使わない（分かれた公告は横書きに
         // 組み直され、縦書きのセルにした公告と合わせると段の高さが原本を越える）。
-        let page_has_split_notice = notices.iter().any(|(a, _)| {
-            notices.iter().any(|(b, _)| {
-                a != b
-                    && b.y0 < a.y1 - 1.0
-                    && a.y0 < b.y1 - 1.0
-                    && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
-            })
-        });
+        let beside = |a: &ParsedBounds, b: &ParsedBounds| {
+            a != b
+                && b.y0 < a.y1 - 1.0
+                && a.y0 < b.y1 - 1.0
+                && (b.x0 >= a.x1 - 1.0 || a.x0 >= b.x1 - 1.0)
+        };
+        let page_has_split_notice = notices
+            .iter()
+            .any(|(a, _)| notices.iter().any(|(b, _)| beside(a, b)));
+        // 段の区切りの無いページ（官報 1271 の囲みを並べたページ）では、公告の高さで横に並ぶ
+        // 公告だけを見る（ほかの高さの公告は、この公告の段の高さに関わらない）。
+        let unbanded = edges.is_empty();
+        let split_beside = |bounds: &ParsedBounds| {
+            if unbanded {
+                notices.iter().any(|(other, _)| beside(bounds, other))
+            } else {
+                page_has_split_notice
+            }
+        };
+
         let band_index = |bounds: ParsedBounds| {
             let center = (bounds.x0 + bounds.x1) * 0.5;
             edges.partition_point(|&edge| edge <= center)
         };
+        let ruled_in_band = |bounds: ParsedBounds, ruled: ParsedBounds| {
+            band_index(ruled) == band_index(bounds)
+                && (!unbanded || (ruled.y0 < bounds.y1 - 1.0 && bounds.y0 < ruled.y1 - 1.0))
+        };
         let ruled_notices = notices
             .iter()
             .map(|(bounds, _)| *bounds)
-            .filter(|&bounds| has_rules_inside(parsed, page, bounds))
+            .filter(|&bounds| has_rules_inside(parsed, page, bounds, unbanded))
             .collect::<Vec<_>>();
+        let mut chosen = Vec::new();
+        let mut reflowed = Vec::new();
         for (bounds, members) in &notices {
             let (bounds, members) = (*bounds, members.as_slice());
             if overlapped(&bounds) || ruled_notices.contains(&bounds) {
@@ -166,11 +188,11 @@ pub(super) fn extract(
                     // 高さで横に並ぶ字が無く、公告の範囲にほかの字が無ければ置ける（範囲の字は
                     // 表のものとして本文から外れるので、公告でない字があると落ちる）。
                     // 同じ段に罫線入りで横に組み直す公告があるときは、段の高さを保つため従来の条件を使う。
-                    || (!page_has_split_notice
+                    || (!split_beside(&bounds)
                         && only_vertical
                         && !ruled_notices
                             .iter()
-                            .any(|&ruled| band_index(ruled) == band_index(bounds))
+                            .any(|&ruled| ruled_in_band(bounds, ruled))
                         && band_of_notices(
                             parsed,
                             page,
@@ -183,14 +205,30 @@ pub(super) fn extract(
                         )));
             // 段の中で、公告の範囲そのものにほかの字が無い（囲みの中で表の横に置いた縦書きの公告。
             // 官報 0953 の決算公告の囲みの中の合併公告）。
-            let clear_area = !page_has_split_notice
+            let clear_area = !split_beside(&bounds)
                 && only_vertical
                 && !ruled_notices
                     .iter()
-                    .any(|&ruled| band_index(ruled) == band_index(bounds))
+                    .any(|&ruled| ruled_in_band(bounds, ruled))
                 && clear_of_other_text(parsed, page, bounds, &notice_members);
             let fits_band = fits_band || clear_area;
             if !fits_band && !framed {
+                // 段の区切りの無いページで横書きに組み直す公告は、その下の同じ欄の公告も組み直させる
+                // （欄の上で横書きに組み直すと、下の縦書きのセルが押し下げられ、欄の高さが原本を越える。
+                // 官報 1270）。
+                if unbanded {
+                    reflowed.push(bounds);
+                }
+                continue;
+            }
+            chosen.push((bounds, members, fits_band));
+        }
+        for (bounds, members, fits_band) in chosen {
+            // 上に横書きに組み直す公告がある欄（官報 1270）だけ。下にあるとき（官報 0753）は、縦書きの
+            // セルの後に組み直した行が続くだけで、欄の高さは原本を越えない。
+            if reflowed.iter().any(|other| {
+                other.x0 < bounds.x1 - 1.0 && bounds.x0 < other.x1 - 1.0 && other.y0 >= bounds.y1
+            }) {
                 continue;
             }
             let Some(table) = notice_table(parsed, spacing, page, bounds, members) else {
@@ -206,6 +244,37 @@ pub(super) fn extract(
     tables
 }
 
+/// 公告の範囲の中にある 1 字の字片（縦に組んだ「一」が横長の字片になったもの）と縦に長い字片
+/// （社名の「Ｓｔｅｐ」。官報 0455）を公告の字に含める。
+fn absorb_inner_characters(
+    parsed: &ParsedDocument,
+    page: usize,
+    mut notices: Vec<(ParsedBounds, Vec<usize>)>,
+) -> Vec<(ParsedBounds, Vec<usize>)> {
+    let taken = notices
+        .iter()
+        .flat_map(|(_, members)| members.iter().copied())
+        .collect::<BTreeSet<_>>();
+    for (bounds, members) in &mut notices {
+        for (index, text) in parsed.text_elements.iter().enumerate() {
+            let t = normalized_bounds(text.bounds);
+            if text.page == page
+                && !taken.contains(&index)
+                && !text.text.trim().is_empty()
+                && (text.text.trim().chars().count() == 1 || t.y1 - t.y0 >= t.x1 - t.x0)
+                && t.x0 >= bounds.x0
+                && t.x1 <= bounds.x1
+                && t.y0 >= bounds.y0
+                && t.y1 <= bounds.y1
+            {
+                members.push(index);
+            }
+        }
+        members.sort_unstable();
+    }
+    notices
+}
+
 /// 同じ高さで細い溝を挟んで並ぶ二つの公告（一つの公告が溝で二つに分かれて検出されたもの）を
 /// 一つにまとめる。上下の端がそろい、溝の中にほかの字が無く、段の区切りをまたがないときだけ。
 fn merge_split_notices(
@@ -216,15 +285,24 @@ fn merge_split_notices(
 ) -> Vec<(ParsedBounds, Vec<usize>)> {
     const SAME_EDGE_PT: f32 = 3.0;
     const MAX_GUTTER_PT: f32 = 20.0;
+    const MAX_SIGNATURE_GUTTER_PT: f32 = 30.0;
     loop {
         let pair = (0..notices.len()).find_map(|i| {
             (0..notices.len()).find_map(|j| {
                 let (a, b) = (notices[i].0, notices[j].0);
+                let same_edges =
+                    (a.y0 - b.y0).abs() <= SAME_EDGE_PT && (a.y1 - b.y1).abs() <= SAME_EDGE_PT;
+                // 公告の末尾の署名の列（住所・社名・代表者。官報 0455）は本文の列より短く、本文の
+                // 列の高さの中に収まり、少し広い溝を挟む。
+                let signature = |short: ParsedBounds, long: ParsedBounds| {
+                    short.y0 >= long.y0 - SAME_EDGE_PT && short.y1 <= long.y1 + SAME_EDGE_PT
+                };
+                let gutter = b.x0 - a.x1;
                 if i == j
-                    || (a.y0 - b.y0).abs() > SAME_EDGE_PT
-                    || (a.y1 - b.y1).abs() > SAME_EDGE_PT
                     || b.x0 < a.x1
-                    || b.x0 - a.x1 > MAX_GUTTER_PT
+                    || !((same_edges && gutter <= MAX_GUTTER_PT)
+                        || (gutter <= MAX_SIGNATURE_GUTTER_PT
+                            && (signature(a, b) || signature(b, a))))
                     || edges.iter().any(|&edge| edge > a.x0 && edge < b.x1)
                 {
                     return None;
@@ -235,24 +313,30 @@ fn merge_split_notices(
                     .chain(&notices[j].1)
                     .copied()
                     .collect::<BTreeSet<_>>();
-                let gap_empty = !parsed
-                    .text_elements
-                    .iter()
-                    .enumerate()
-                    .any(|(index, text)| {
-                        let t = normalized_bounds(text.bounds);
-                        text.page == page
-                            && !text.text.trim().is_empty()
-                            && !members.contains(&index)
-                            && t.x1 > a.x1
-                            && t.x0 < b.x0
-                            && t.y1 > a.y0.max(b.y0)
-                            && t.y0 < a.y1.min(b.y1)
-                    });
-                gap_empty.then_some((i, j))
+                // 溝の中の字。署名の列の末尾の 1 字（官報 0455 の住所の「一」）は公告に含める。
+                let mut strays = Vec::new();
+                for (index, text) in parsed.text_elements.iter().enumerate() {
+                    let t = normalized_bounds(text.bounds);
+                    if text.page != page
+                        || text.text.trim().is_empty()
+                        || members.contains(&index)
+                        || t.x1 <= a.x1
+                        || t.x0 >= b.x0
+                        || t.y1 <= a.y0.max(b.y0)
+                        || t.y0 >= a.y1.min(b.y1)
+                    {
+                        continue;
+                    }
+                    if !same_edges && text.text.trim().chars().count() == 1 {
+                        strays.push(index);
+                    } else {
+                        return None;
+                    }
+                }
+                Some((i, j, strays))
             })
         });
-        let Some((i, j)) = pair else {
+        let Some((i, j, strays)) = pair else {
             return notices;
         };
         let (right, members) = notices.remove(j);
@@ -265,6 +349,7 @@ fn merge_split_notices(
             y1: left.0.y1.max(right.y1),
         };
         left.1.extend(members);
+        left.1.extend(strays);
         left.1.sort_unstable();
         left.1.dedup();
     }
@@ -336,11 +421,23 @@ fn clear_of_other_text(
 }
 
 /// 範囲の中に収まる罫線（縦書きの表の欄の罫線など）があるか。回した字の表には合わない。
-fn has_rules_inside(parsed: &ParsedDocument, page: usize, bounds: ParsedBounds) -> bool {
+/// 公告の中の罫線とみなす線分の長さの下限（pt）。段の区切りの無いページだけで使う。
+const MIN_RULE_PT: f32 = 10.0;
+
+/// 公告の範囲に罫線があるか。段の区切りの無いページ（`unbanded`）では、字の形を線で描いた
+/// 細かな線分（官報 1271 の署名の脇の印）を罫線とみなさない。段のあるページでは従来どおり
+/// すべての線分を数える（段の中の公告を横書きにそろえる手掛かりになっている。官報 1270）。
+fn has_rules_inside(
+    parsed: &ParsedDocument,
+    page: usize,
+    bounds: ParsedBounds,
+    unbanded: bool,
+) -> bool {
     parsed.graphics.iter().any(|graphic| {
         let g = normalized_bounds(graphic.bounds);
         graphic.page == page
             && !graphic.dashed
+            && (!unbanded || (g.x1 - g.x0).max(g.y1 - g.y0) >= MIN_RULE_PT)
             && g.x0 >= bounds.x0 - 1.0
             && g.x1 <= bounds.x1 + 1.0
             && g.y0 >= bounds.y0 - 1.0
@@ -697,6 +794,80 @@ mod tests {
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
     }
+
+    /// 段の区切りの無いページ（官報 1271 の囲みを並べたページ）では、罫線入りの公告と横に並ぶ
+    /// 公告だけを組み直しに任せ、ほかの高さの公告は縦書きのセルにする。
+    /// 段の区切りの無いページで、欄の上の公告を横書きに組み直すときは、その下の同じ欄の公告も
+    /// 組み直す（官報 1270。縦書きのセルが押し下げられて欄の高さが原本を越える）。
+    #[test]
+    fn a_reflowed_notice_above_holds_back_the_notice_below() {
+        let mut parsed = page_with_notice(Vec::new());
+        parsed.graphics.clear();
+        let lower = parsed.text_elements[8..13]
+            .iter()
+            .cloned()
+            .map(|mut text| {
+                text.bounds.y0 -= 300.0;
+                text.bounds.y1 -= 300.0;
+                text
+            })
+            .collect::<Vec<_>>();
+        parsed.text_elements.extend(lower);
+        let tables = extract(
+            &mut parsed.clone(),
+            &SourceCharacterSpacing::default(),
+            None,
+        );
+        assert_eq!(tables.regular.len(), 2);
+        // 上の公告のすぐ脇に横書きの行があり、上の公告は組み直す。
+        parsed
+            .text_elements
+            .push(text("代表", 531.0, 650.0, 547.0, 658.0));
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        assert!(tables.regular.is_empty(), "{}", tables.regular.len());
+    }
+
+    #[test]
+    fn an_unbanded_page_keeps_notices_away_from_a_ruled_pair_vertical() {
+        let mut parsed = page_with_notice(Vec::new());
+        parsed.graphics.clear();
+        let shifted = |dx: f32, dy: f32| {
+            parsed.text_elements[8..13]
+                .iter()
+                .cloned()
+                .map(move |mut text| {
+                    text.bounds.x0 += dx;
+                    text.bounds.x1 += dx;
+                    text.bounds.y0 += dy;
+                    text.bounds.y1 += dy;
+                    text
+                })
+                .collect::<Vec<_>>()
+        };
+        let lower = shifted(0.0, -300.0);
+        let ruled = shifted(-140.0, -300.0);
+        parsed.text_elements.extend(lower);
+        parsed.text_elements.extend(ruled);
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 334.0,
+                y0: 350.0,
+                x1: 386.0,
+                y1: 350.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        let [table] = tables.regular.as_slice() else {
+            panic!(
+                "expected only the upper notice, got {}",
+                tables.regular.len()
+            );
+        };
+        assert!(table.bounds.y0 > 500.0, "{:?}", table.bounds);
+    }
 }
 
 #[cfg(test)]
@@ -739,5 +910,70 @@ mod clear_area_tests {
             .text_elements
             .push(text("代表取締役", 380., 330., 420., 338.));
         assert!(!clear_of_other_text(&parsed, 0, notice, &members));
+    }
+
+    /// 官報 1271：段の区切りの無いページでは、署名の脇の印を描いた細かな線分を罫線とみなさない。
+    /// 段のあるページでは、従来どおりすべての線分を数える。
+    #[test]
+    fn tiny_strokes_are_not_rules_on_an_unbanded_page() {
+        let mut parsed = source_grid_selection_tests::source();
+        let stroke = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.3,
+            dashed: false,
+        };
+        let notice = ParsedBounds {
+            x0: 257.,
+            y0: 429.,
+            x1: 497.,
+            y1: 589.,
+        };
+        parsed.graphics = vec![
+            stroke(290., 439., 291., 441.),
+            stroke(292., 440., 294., 440.),
+        ];
+        assert!(!has_rules_inside(&parsed, 0, notice, true));
+        assert!(has_rules_inside(&parsed, 0, notice, false));
+        parsed.graphics.push(stroke(300., 500., 352., 500.));
+        assert!(has_rules_inside(&parsed, 0, notice, true));
+    }
+
+    /// 官報 0455：公告の末尾の署名の列（住所・社名）は本文の列より短く、少し広い溝を挟む。溝の
+    /// 中の住所の末尾の 1 字と、範囲の中の社名の縦の字片も公告の字にする。
+    #[test]
+    fn signature_columns_join_their_notice() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.text_elements = vec![
+            text("左記会社は合併して", 185., 605., 193., 772.),
+            text("株式会社", 156., 650., 164., 750.),
+            text("一", 171., 742., 179., 750.),
+            text("代表取締役", 52., 661., 60., 746.),
+            text("Ｓｔｅｐ", 81., 628., 88., 660.),
+        ];
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let notices = vec![
+            (b(185., 605., 193., 772.), vec![0]),
+            (b(111., 650., 164., 750.), vec![1]),
+            (b(52., 661., 89., 746.), vec![3]),
+        ];
+        let merged = merge_split_notices(&parsed, 0, notices, &[]);
+        let [(bounds, members)] = merged.as_slice() else {
+            panic!("expected one notice, got {}", merged.len());
+        };
+        assert!((bounds.x0 - 52.).abs() < 0.01 && (bounds.x1 - 193.).abs() < 0.01);
+        assert_eq!(members, &[0, 1, 2, 3]);
+        let absorbed = absorb_inner_characters(&parsed, 0, merged);
+        assert_eq!(absorbed[0].1, [0, 1, 2, 3, 4]);
+
+        // 横書きの行が溝にあれば、署名の列でもまとめない。
+        parsed
+            .text_elements
+            .push(text("流動資産", 166., 700., 182., 708.));
+        let notices = vec![
+            (b(185., 605., 193., 772.), vec![0]),
+            (b(111., 650., 164., 750.), vec![1]),
+        ];
+        assert_eq!(merge_split_notices(&parsed, 0, notices, &[]).len(), 2);
     }
 }
