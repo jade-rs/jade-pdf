@@ -6261,6 +6261,7 @@ fn structured_text_runs_with_guides(
                 embedded_face: None,
                 fill_color: text.fill_color.clone(),
                 underlined: parsed_text_has_underline(text, page_graphics),
+                half_em_digit_spacing,
                 source_bounds: text
                     .baseline_y
                     .filter(|y| {
@@ -6269,7 +6270,6 @@ fn structured_text_runs_with_guides(
                             && (text.bounds.y1 - text.bounds.y0 - text.font_size).abs() < 0.001
                     })
                     .map(|_| text.bounds),
-                half_em_digit_spacing,
                 source_accounting_width: None,
                 placement: None,
                 source_spacing,
@@ -7203,10 +7203,10 @@ struct StructuredTextStyle {
     fill_color: Option<String>,
     /// PDF の短い水平線から推定した下線。
     underlined: bool,
-    /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
-    source_bounds: Option<ParsedBounds>,
     /// 半em送りの原本の数字をヒラギノ明朝で組むときに、run全体の長さを原本にそろえる字間（twips）。
     half_em_digit_spacing: Option<i32>,
+    /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
+    source_bounds: Option<ParsedBounds>,
     /// 表セルで同じ数字または区切りと対応した原本断片の横幅。
     source_accounting_width: Option<f32>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
@@ -7236,8 +7236,8 @@ impl Default for StructuredTextStyle {
             embedded_face: None,
             fill_color: None,
             underlined: false,
-            source_bounds: None,
             half_em_digit_spacing: None,
+            source_bounds: None,
             source_accounting_width: None,
             placement: None,
             source_spacing: None,
