@@ -8575,6 +8575,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                             cell.text.as_str(),
                             source_cell,
                             &nested_tables,
+                            landscape,
                         )
                     } else {
                         String::new()
@@ -8847,13 +8848,14 @@ fn cell_text_without_nested_tables(
     text: &str,
     source: Option<&native_table_text::Cell>,
     nested_tables: &[&PositionedTable],
+    landscape: bool,
 ) -> String {
     if nested_tables.is_empty() {
         return text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
-    if let Some(outside) =
-        source.and_then(|cell| native_table_text::text_outside_nested_tables(cell, nested_tables))
-    {
+    if let Some(outside) = source.and_then(|cell| {
+        native_table_text::text_outside_nested_tables(cell, nested_tables, landscape)
+    }) {
         return outside.split_whitespace().collect::<Vec<_>>().join(" ");
     }
     let mut out = text.split_whitespace().collect::<Vec<_>>().join(" ");

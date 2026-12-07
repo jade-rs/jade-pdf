@@ -185,6 +185,7 @@ fn source_run_bounds(run: &StructuredTextRun) -> Option<ParsedBounds> {
 pub(super) fn text_outside_nested_tables(
     cell: &Cell,
     children: &[&PositionedTable],
+    landscape: bool,
 ) -> Option<String> {
     let runs = cell.single_line_runs.iter().chain(&cell.fallback_runs);
     if runs.clone().next().is_none() {
@@ -200,9 +201,11 @@ pub(super) fn text_outside_nested_tables(
         // 縦書きの字は正立baselineを持たないため、原本の字の矩形で所有を確かめる。縦書きの
         // 字の矩形は罫線を数pt越えることがある（官報 0536）ので、中心を含む子表に割り当てる。
         // 割り当ての誤りは、後で子表の全本文との照合で退ける。
+        // 横長の用紙に限る。縦書きsectionでは子表の字が切れ、親の本文だけに表示される場合がある。
         let (text, by_center) = match source_run_bounds(run) {
             Some(text) => (text, false),
-            None => (run.style.source_rect.map(normalized_bounds)?, true),
+            None if landscape => (run.style.source_rect.map(normalized_bounds)?, true),
+            None => return None,
         };
         let center = ((text.x0 + text.x1) / 2., (text.y0 + text.y1) / 2.);
         let mut owner = None;
@@ -2590,7 +2593,7 @@ mod vertical_nested_text_tests {
     /// 縦書きのページの字は正立baselineを持たない（官報 1096 の対照表）。原本の字の矩形で
     /// 子表の字を除き、親セルに子表の本文を重ねて出さない。
     #[test]
-    fn vertical_text_inside_a_nested_table_is_left_to_the_child() {
+    fn landscape_nested_tables_claim_vertical_source_text() {
         let cell = Cell {
             background: None,
             left: 50.,
@@ -2613,8 +2616,9 @@ mod vertical_nested_text_tests {
         };
         let child = child();
         assert_eq!(
-            text_outside_nested_tables(&cell, &[&child]).as_deref(),
+            text_outside_nested_tables(&cell, &[&child], true).as_deref(),
             Some("別表")
         );
+        assert_eq!(text_outside_nested_tables(&cell, &[&child], false), None);
     }
 }
