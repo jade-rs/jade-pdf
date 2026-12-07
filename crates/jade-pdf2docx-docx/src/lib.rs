@@ -2412,6 +2412,9 @@ impl BandRange {
 /// 一部の高さだけを区切る縦罫線でも分けた行（[`StructuredTextPage::band_split_lines`]）で段を
 /// 並べられれば、その行を使う。並べられなければ分けない行で試す（分けた行を段に並べずに
 /// 組むと、つながっていた左右の行が上下に積まれて長くなる）。
+/// 段をまたぐ表のすぐ上で、表の注記とみる短い行の字数の上限。
+const TABLE_NOTE_MAX_CHARS: usize = 12;
+
 fn band_layout_with_split_lines<'a>(
     parsed: &ParsedDocument,
     page: &'a StructuredTextPage,
@@ -2670,6 +2673,18 @@ fn band_columns(
                 spanning.push(index);
                 continue;
             };
+            // 段をまたぐ表のすぐ上の単位の注記（表の右上の「（単位：円）」。官報 1168）は表のもので、
+            // 段の中身ではない。
+            let size = structured_line_max_font_size(line);
+            if tables.iter().any(|table| {
+                one_band(table.x0, table.x1).is_none()
+                    && (line.top_y - size - table.y1).abs() <= 1.5 * size
+            }) && line.text.trim().chars().count() <= TABLE_NOTE_MAX_CHARS
+                && line.text.contains("単位")
+            {
+                spanning.push(index);
+                continue;
+            }
             let left = lefts.entry(band).or_insert(line.left_x);
             *left = left.min(line.left_x);
             banded_top = banded_top.max(line.top_y);
