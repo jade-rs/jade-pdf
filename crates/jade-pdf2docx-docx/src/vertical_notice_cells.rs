@@ -311,13 +311,23 @@ fn band_of_notices(
         })
 }
 
-/// 公告の範囲（字一つ分の余裕を含む）に、公告の字でない字が無いか。
+/// 柱とみる、用紙の高さに対する下端の割合（この高さより上の字）。
+const RUNNING_HEAD_RATIO: f32 = 0.93;
+
+/// 公告の範囲（字一つ分の余裕を含む）に、公告の字でない字が無いか。柱は除く。
 fn clear_of_other_text(
     parsed: &ParsedDocument,
     page: usize,
     bounds: ParsedBounds,
     notice_members: &BTreeSet<usize>,
 ) -> bool {
+    // 用紙の上端の柱（官報の日付と号数の行）は、すぐ下の公告の字ではない（官報 0197）。
+    let running_head = parsed
+        .pages
+        .iter()
+        .find(|candidate| candidate.page_number == page)
+        .map(|candidate| parsed_page_display_size_points(candidate).1 * RUNNING_HEAD_RATIO)
+        .unwrap_or(f32::INFINITY);
     !parsed
         .text_elements
         .iter()
@@ -325,6 +335,9 @@ fn clear_of_other_text(
         .any(|(index, text)| {
             let b = normalized_bounds(text.bounds);
             let margin = text.font_size;
+            if b.y0 >= running_head {
+                return false;
+            }
             text.page == page
                 && !text.text.trim().is_empty()
                 && !notice_members.contains(&index)
@@ -723,6 +736,8 @@ mod clear_area_tests {
     #[test]
     fn a_vertical_notice_needs_its_own_area_clear_of_other_text() {
         let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 595.;
+        parsed.pages[0].height = 842.;
         parsed.text_elements = vec![
             text("合併公告", 520., 300., 528., 400.),
             text("流動資産", 260., 350., 292., 358.),
@@ -738,6 +753,31 @@ mod clear_area_tests {
         parsed
             .text_elements
             .push(text("代表取締役", 380., 330., 420., 338.));
+        assert!(!clear_of_other_text(&parsed, 0, notice, &members));
+    }
+
+    /// 官報 0197：公告のすぐ上の柱（日付と号数の行）は、公告の範囲の字とみなさない。
+    #[test]
+    fn the_running_head_above_a_vertical_notice_does_not_block_it() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 595.;
+        parsed.pages[0].height = 842.;
+        parsed.text_elements = vec![
+            text("一覧", 500., 600., 508., 780.),
+            text("令和", 88., 789.5, 106., 798.7),
+        ];
+        let members = BTreeSet::from([0]);
+        let notice = ParsedBounds {
+            x0: 45.,
+            y0: 445.,
+            x1: 548.,
+            y1: 781.,
+        };
+        assert!(clear_of_other_text(&parsed, 0, notice, &members));
+        // 柱より下にある本文の字は、従来どおり公告の範囲の字とみる。
+        parsed
+            .text_elements
+            .push(text("本文", 100., 782., 116., 788.));
         assert!(!clear_of_other_text(&parsed, 0, notice, &members));
     }
 }
