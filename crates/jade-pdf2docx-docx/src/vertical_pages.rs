@@ -2516,7 +2516,11 @@ fn place_marked_pictures_behind_text(part: &mut Vec<u8>, mark: u32) {
 ///
 /// `tiers` は本文 XML に現れる縦書きの section の順。段の幅は section の上余白（原本の向き）
 /// から測り、最後の段は下余白までの残りを使う。
-pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
+pub(crate) fn apply_columns(
+    document: &mut Vec<u8>,
+    tiers: &[Vec<(f32, f32)>],
+    physical_table_sections: &mut BTreeSet<usize>,
+) {
     place_marked_pictures_behind_text(document, FLOATING_PICTURE_MARK);
     if tiers.is_empty() {
         return;
@@ -2527,6 +2531,8 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     let mut index = 0usize;
+    let mut inserted_sections = 0;
+    let mut shifted_physical_sections = BTreeSet::new();
     let mut next_tate_id = 1;
     while let Some(start) = rest.find("<w:sectPr") {
         let Some(length) = rest[start..].find("</w:sectPr>") else {
@@ -2536,13 +2542,19 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
         let section = &rest[start..end];
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
             let body = vertical_punctuation::compress(&rest[..start], &mut next_tate_id);
+            let physical = physical_table_sections.contains(&index);
+            if physical {
+                shifted_physical_sections.insert(index + inserted_sections);
+            }
             match tiers
                 .get(index)
+                .filter(|_| !physical)
                 .and_then(|tiers| region_sections(&body, section, tiers))
             {
                 Some((body, last)) => {
                     out.push_str(&body);
                     out.push_str(&last);
+                    inserted_sections += 1;
                 }
                 None => {
                     out.push_str(&body);
@@ -2564,9 +2576,10 @@ pub(crate) fn apply_columns(document: &mut Vec<u8>, tiers: &[Vec<(f32, f32)>]) {
     }
     out.push_str(rest);
     *document = out.into_bytes();
+    *physical_table_sections = shifted_physical_sections;
 }
 
-/// 最後の段が前の段と重なる全高の範囲（[`FullHeightRegion`]）のページを、段に分けた section と、
+/// 最初か最後の段がほかの段と重なる全高の範囲（[`FullHeightRegion`]）のページを、段に分けた section と、
 /// 続けて組む 1 段の section に分ける。全高の範囲に入る改段を、段に分けた section の終わりにする。
 fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(String, String)> {
     // 全高の範囲の段は、ほかのすべての段に重なる。
@@ -2581,9 +2594,7 @@ fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(S
     {
         // 全高の範囲を先に読むページ: 最初の改段で 1 段の section を終え、段に分けた section を続ける。
         let marker = body.find("<w:br w:type=\"column\" />")?;
-        let start = body[..marker]
-            .rfind("<w:p ")
-            .or_else(|| body[..marker].rfind("<w:p>"))?;
+        let start = paragraph_start_before_break(&body[..marker])?;
         let end = marker + body[marker..].find("</w:p>")? + "</w:p>".len();
         let body = format!(
             "{}<w:p><w:pPr>{section}</w:pPr></w:p>{}",
@@ -2591,13 +2602,7 @@ fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(S
             &body[end..]
         );
         let columns = section_with_columns(section, split)?;
-        let pg = columns.find("<w:pgSz")?;
-        let last = format!(
-            "{}<w:type w:val=\"continuous\" />{}",
-            &columns[..pg],
-            &columns[pg..]
-        );
-        return Some((body, last));
+        return Some((body, continuous_section(&columns)?));
     }
     let [split @ .., last] = tiers else {
         return None;
@@ -2607,23 +2612,32 @@ fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(S
     }
     let columns = section_with_columns(section, split)?;
     let marker = body.rfind("<w:br w:type=\"column\" />")?;
-    let start = body[..marker]
-        .rfind("<w:p ")
-        .or_else(|| body[..marker].rfind("<w:p>"))?;
+    let start = paragraph_start_before_break(&body[..marker])?;
     let end = marker + body[marker..].find("</w:p>")? + "</w:p>".len();
     let body = format!(
         "{}<w:p><w:pPr>{columns}</w:pPr></w:p>{}",
         &body[..start],
         &body[end..]
     );
-    // 続けて組む section（全高の範囲）は、前の section と同じページに続ける。
-    let pg = section.find("<w:pgSz")?;
-    let last = format!(
-        "{}<w:type w:val=\"continuous\" />{}",
-        &section[..pg],
-        &section[pg..]
-    );
-    Some((body, last))
+    Some((body, continuous_section(section)?))
+}
+
+/// 改段の直前の段落開始位置を、属性の有無によらず返す。
+fn paragraph_start_before_break(body: &str) -> Option<usize> {
+    body.rfind("<w:p ").max(body.rfind("<w:p>"))
+}
+
+/// 同じ用紙に続ける section の改ページ種別を置き換える。
+fn continuous_section(section: &str) -> Option<String> {
+    let mut rewritten = section.to_owned();
+    let continuous = r#"<w:type w:val="continuous" />"#;
+    if let Some(start) = section.find("<w:type ") {
+        let end = start + section[start..].find("/>")? + 2;
+        rewritten.replace_range(start..end, continuous);
+    } else {
+        rewritten.insert_str(section.find("<w:pgSz")?, continuous);
+    }
+    Some(rewritten)
 }
 
 /// 要素 `tag` の属性 `name` の数値。
@@ -3222,6 +3236,41 @@ mod tests {
         assert!(last.contains(r#"<w:type w:val="continuous" />"#));
     }
 
+    /// 全高の段が増えても、次のページを物理用紙の向きにする section はずれない。
+    #[test]
+    fn full_height_region_preserves_physical_section_mapping() {
+        let body = r#"<w:p w14:paraId="00000001"><w:r><w:t>上</w:t></w:r></w:p><w:p><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:r><w:t>下</w:t></w:r></w:p><w:p><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:r><w:t>全高</w:t></w:r></w:p>"#;
+        let section = r#"<w:sectPr><w:type w:val="nextPage" /><w:pgSz w:w="11900" w:h="16840" /><w:pgMar w:top="1140" w:right="900" w:bottom="0" w:left="0" /><w:cols w:space="425" w:num="1" /><w:textDirection w:val="tbRl" /></w:sectPr>"#;
+        let tiers = vec![(57.0, 420.0), (425.0, 793.0), (61.0, 765.0)];
+        let mut output = format!("{body}{section}{section}").into_bytes();
+        let mut physical = BTreeSet::from([1]);
+        apply_columns(&mut output, &[tiers, vec![(57.0, 793.0)]], &mut physical);
+        crate::vertical_comparison_table::apply_section_directions(&mut output, &physical);
+        let xml = String::from_utf8(output).unwrap();
+        assert!(xml.contains(">上</w:t>"));
+        let sections = xml.split_inclusive("</w:sectPr>").collect::<Vec<_>>();
+        assert_eq!(sections.len(), 3);
+        assert!(sections[0].contains(r#"w:textDirection w:val="tbRl""#));
+        assert!(sections[1].contains(r#"w:textDirection w:val="tbRl""#));
+        assert!(sections[2].contains(r#"w:textDirection w:val="lrTb""#));
+    }
+
+    /// 元から改ページ種別のある section を分けるとき、後ろの section の種別は一つにする。
+    #[test]
+    fn full_height_region_replaces_existing_section_type() {
+        let body = r#"<w:p><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:r><w:br w:type="column" /></w:r></w:p>"#;
+        let section = r#"<w:sectPr><w:type w:val="nextPage" /><w:pgSz w:w="11900" w:h="16840" /><w:pgMar w:top="1140" w:bottom="0" /><w:cols w:num="1" /></w:sectPr>"#;
+        for tiers in [
+            vec![(57.0, 420.0), (425.0, 793.0), (61.0, 765.0)],
+            vec![(61.0, 765.0), (57.0, 420.0), (425.0, 793.0)],
+        ] {
+            let (body, last) = region_sections(body, section, &tiers).unwrap();
+            assert!(body.contains(r#"<w:type w:val="nextPage" />"#));
+            assert_eq!(last.matches("<w:type ").count(), 1);
+            assert!(last.contains(r#"<w:type w:val="continuous" />"#));
+        }
+    }
+
     /// 上下の段は、上の段を先に読むよう上から下へ積み、段ごとの範囲を返す。
     #[test]
     fn tiers_are_stacked_in_reading_order() {
@@ -3255,7 +3304,11 @@ mod tests {
     fn columns_follow_the_tiers() {
         let section = "<w:sectPr><w:pgSz w:w=\"11900\" w:h=\"16840\" /><w:pgMar w:top=\"1240\" w:right=\"0\" w:bottom=\"0\" w:left=\"0\" /><w:cols w:space=\"425\" w:num=\"2\" /><w:textDirection w:val=\"tbRl\" /></w:sectPr>";
         let mut document = section.as_bytes().to_vec();
-        apply_columns(&mut document, &[vec![(62.0, 402.0), (442.0, 782.0)]]);
+        apply_columns(
+            &mut document,
+            &[vec![(62.0, 402.0), (442.0, 782.0)]],
+            &mut BTreeSet::new(),
+        );
         let document = String::from_utf8(document).unwrap();
         assert!(document.contains("<w:cols w:num=\"2\" w:space=\"40\" w:equalWidth=\"0\"><w:col w:w=\"7560\" w:space=\"40\"/><w:col w:w=\"8000\" w:space=\"0\"/></w:cols>"), "{document}");
     }
@@ -3271,7 +3324,11 @@ mod tests {
         );
         let render = || {
             let mut output = source.as_bytes().to_vec();
-            apply_columns(&mut output, &[vec![(0.0, 500.0)], vec![(0.0, 500.0)]]);
+            apply_columns(
+                &mut output,
+                &[vec![(0.0, 500.0)], vec![(0.0, 500.0)]],
+                &mut BTreeSet::new(),
+            );
             String::from_utf8(output).unwrap()
         };
         let first = render();
