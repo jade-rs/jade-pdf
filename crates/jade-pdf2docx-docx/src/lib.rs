@@ -88,6 +88,8 @@ mod source_table_pagination_tests;
 #[cfg(test)]
 mod source_typography_tests;
 mod split_body_row_tabs;
+#[cfg(test)]
+mod split_crossings_tests;
 mod statement_tables;
 mod table_opening;
 mod text_grid_cell_styles;
@@ -2147,6 +2149,7 @@ fn build_structured_docx_with_image_payloads(
                             .get(&page.page)
                             .copied(),
                         band: None,
+                        preserve_band_overhang: false,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
                         vertical_notice_cell: false,
@@ -2541,6 +2544,10 @@ fn pictures_inside_bands(
 /// 段セルと上下の全幅部分の組版範囲を境目から広げる幅（pt）。
 const BAND_VERTICAL_OVERLAP_PT: f32 = 1.0;
 
+/// [Word の実装仕様](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/232ad787-a044-4a52-851d-b4544c285aab)
+/// で定められた一行のセル数上限。
+const WORD_MAX_CELLS_PER_ROW: usize = 63;
+
 /// 段を並べるページの、中身のある段（左右の範囲と左端、pt）と、段の上・下に全幅で組む行の番号。
 struct BandLayout {
     bands: Vec<(f32, f32, f32)>,
@@ -2714,12 +2721,12 @@ fn band_columns(
             group.sort_unstable();
         }
         // 段の中身の上・下にある全幅の表は段の外に組み、高さが重なる表だけ段をまとめる。
-        merge.extend(
-            crossing_tables
-                .iter()
-                .filter(|bounds| bounds.y0 < banded_top - 1.0 && bounds.y1 > banded_bottom + 1.0)
-                .map(|bounds| (bounds.x0, bounds.x1)),
-        );
+        let merged_tables = crossing_tables
+            .iter()
+            .filter(|bounds| bounds.y0 < banded_top - 1.0 && bounds.y1 > banded_bottom + 1.0)
+            .copied()
+            .collect::<Vec<_>>();
+        merge.extend(merged_tables.iter().map(|bounds| (bounds.x0, bounds.x1)));
         if !merge.is_empty() {
             // 段をまたぐ行より上の中身がそこで終わるなら（下の段に掛けた広い箱の見出しなど）、
             // 区切り線を外さずに、その行の上で上下に分けて、それぞれを段に分ける。
@@ -2739,6 +2746,34 @@ fn band_columns(
                     &merge_heads,
                 )
             {
+                return Some(layout);
+            }
+            // 区切りをまたぐ行や表がどれも下の部分だけにあるとき（上の段の囲みの列の下に、
+            // 別の位置で左右に分かれた囲みの段が続くページ）は、その上で上下に分け、上を段に、
+            // 下をその範囲の中でさらに段に分ける。
+            if let Some(layout) = split_above_crossings(
+                parsed,
+                page,
+                positioned_tables,
+                &edges,
+                range,
+                &merge_heads,
+                &merged_tables,
+            ) {
+                return Some(layout);
+            }
+            // またぐ行や表がどれも上の部分だけにあるとき（全幅の表の下に、一部の高さだけの
+            // 区切り線で左右に分かれた部分が続くページ）は、その下で分け、上を全幅に、下を段に
+            // する。
+            if let Some(layout) = split_below_crossings(
+                parsed,
+                page,
+                positioned_tables,
+                &edges,
+                range,
+                &merge_heads,
+                &merged_tables,
+            ) {
                 return Some(layout);
             }
             let before = edges.len();
@@ -2915,6 +2950,195 @@ fn split_band_columns(
     // 左右の範囲に収まる上の行を見出しとまとめる。
     heading_above_bands(parsed, page, positioned_tables, edges, range, heads, true)
 }
+
+/// 区切りをまたぐ行（`heads`）や表（`tables`）がページの下の部分にだけある区切りを残し、
+/// それらの一番上の上端の上で分けて、上を段に、下を `below` にする。上の部分をその区切りで
+/// 段に分けられるときだけ。上の部分でもまたがれる区切り（下の段だけの溝など）は外す。
+fn split_above_crossings(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    positioned_tables: &[PositionedTable],
+    edges: &[f32],
+    range: Option<BandRange>,
+    heads: &[(f32, f32, f32, f32)],
+    tables: &[ParsedBounds],
+) -> Option<BandLayout> {
+    let single = edges.len() < 2;
+    let crossers = heads
+        .iter()
+        .map(|&(x0, x1, top, _)| (x0, x1, top))
+        .chain(tables.iter().map(|b| (b.x0, b.x1, b.y1)))
+        .collect::<Vec<_>>();
+    // 区切りごとの、またぐものの一番上の上端。
+    let reach = |edge: f32| {
+        crossers
+            .iter()
+            .filter(|(x0, x1, _)| *x0 < edge - 1.0 && *x1 > edge + 1.0)
+            .map(|&(_, _, top)| top)
+            .fold(f32::NEG_INFINITY, f32::max)
+    };
+    let lowest = edges
+        .iter()
+        .map(|&edge| reach(edge))
+        .fold(f32::INFINITY, f32::min);
+    if !lowest.is_finite() {
+        return None;
+    }
+    let kept = edges
+        .iter()
+        .copied()
+        .filter(|&edge| reach(edge) <= lowest)
+        .collect::<Vec<_>>();
+    // またぐ行の上端から上へ、行も表も分けずに済む高さ（段の囲みの間の空き）を探す。
+    let (cut, upper, lower) = (0..=MAX_SPLIT_SEARCH_STEPS).find_map(|step| {
+        let cut = lowest + SPLIT_SLACK_PT + step as f32 * SPLIT_SEARCH_STEP_PT;
+        let (upper, lower) = parts_at(page, positioned_tables, range, cut)?;
+        (!upper.is_empty() && !lower.is_empty()).then_some((cut, upper, lower))
+    })?;
+    // 区切りが一本だけのページ（左右の段の間の線）は、ほかの分け方（見出しや枠で分けるもの）に
+    // 任せる。ただし、下の全幅の表のすぐ上で終わる区切り線（上の部分だけを左右に分ける線）は
+    // その表の上で分ける（官報 1168 の財務諸表）。
+    if single {
+        let divider_ends_above = |edge: f32| {
+            parsed.graphics.iter().any(|graphic| {
+                let g = normalized_bounds(graphic.bounds);
+                graphic.page == page.page
+                    && (g.x0 - edge).abs() <= 1.0
+                    && (g.x1 - g.x0) <= 1.0
+                    && g.y0 >= cut - SPLIT_SLACK_PT - SPLIT_SEARCH_STEP_PT
+                    && g.y0 <= cut + MAX_DIVIDER_START_GAP_PT
+                    && g.y1 - g.y0 > 0.0
+            })
+        };
+        // 下の部分に、区切りの位置をまたぐ全幅の表があること（またぐ行はその題名）。
+        let table_below = |edge: f32| {
+            positioned_tables.iter().any(|table| {
+                let b = normalized_bounds(table.bounds);
+                table.page == page.page
+                    && range.is_none_or(|range| range.holds_table(&b))
+                    && b.y1 <= cut + SPLIT_SLACK_PT
+                    && b.x0 < edge - 1.0
+                    && b.x1 > edge + 1.0
+            })
+        };
+        // 上の部分にも表があること（左右に並ぶ財務諸表。本文だけの段は従来どおり）。
+        let table_above = positioned_tables.iter().any(|table| {
+            let b = normalized_bounds(table.bounds);
+            table.page == page.page
+                && range.is_none_or(|range| range.holds_table(&b))
+                && b.y0 >= cut - SPLIT_SLACK_PT
+        });
+        if !table_above
+            || !kept
+                .iter()
+                .all(|&edge| divider_ends_above(edge) && table_below(edge))
+        {
+            return None;
+        }
+    }
+    let layout = band_columns(
+        parsed,
+        &sub_page(page, &upper),
+        positioned_tables,
+        &kept,
+        Some(BandRange {
+            y0: cut,
+            ..range.unwrap_or(UNBOUNDED_BAND)
+        }),
+    )
+    .filter(|layout| layout.below.is_empty() && layout.split.is_none())?;
+    Some(BandLayout {
+        above: layout.above.iter().map(|&index| upper[index]).collect(),
+        below: lower,
+        bottom: cut,
+        split: Some(cut),
+        ..layout
+    })
+}
+
+/// 区切りをまたぐ行（`heads`）や表（`tables`）がどれも上の部分にあるとき、それらの一番下の
+/// 下端の下で分け、上を全幅の `above` に、下を段にする。
+fn split_below_crossings(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    positioned_tables: &[PositionedTable],
+    edges: &[f32],
+    range: Option<BandRange>,
+    heads: &[(f32, f32, f32, f32)],
+    tables: &[ParsedBounds],
+) -> Option<BandLayout> {
+    // 全幅の表が区切りの上にあるときだけ（題名の行だけがまたぐページは、従来どおり区切りを外す）。
+    if tables.is_empty() {
+        return None;
+    }
+    let lowest = heads
+        .iter()
+        .map(|&(_, _, _, bottom)| bottom)
+        .chain(tables.iter().map(|bounds| bounds.y0))
+        .fold(f32::INFINITY, f32::min);
+    if !lowest.is_finite() {
+        return None;
+    }
+    // またぐものの下端から下へ、行も表も分けずに済む高さを探す。
+    let (cut, upper, lower) = (0..=MAX_SPLIT_SEARCH_STEPS).find_map(|step| {
+        let cut = lowest - SPLIT_SLACK_PT - step as f32 * SPLIT_SEARCH_STEP_PT;
+        let (upper, lower) = parts_at(page, positioned_tables, range, cut)?;
+        (!upper.is_empty() && !lower.is_empty()).then_some((cut, upper, lower))
+    })?;
+    // 上の部分は、またぐ表とその題名だけ（上の部分にほかの表があれば、それも段に組むべき部分）。
+    let other_table_above = positioned_tables.iter().any(|table| {
+        let bounds = normalized_bounds(table.bounds);
+        table.page == page.page
+            && range.is_none_or(|range| range.holds_table(&bounds))
+            && bounds.y0 >= cut - SPLIT_SLACK_PT
+            && !tables.iter().any(|crossing| {
+                (crossing.x0 - bounds.x0).abs() <= 1.0 && (crossing.y1 - bounds.y1).abs() <= 1.0
+            })
+    });
+    if other_table_above {
+        return None;
+    }
+    // 区切りは、分ける高さの下から始まる縦罫線（全幅の表の下だけを左右に分ける線）であること。
+    let divider_starts_below = |edge: f32| {
+        parsed.graphics.iter().any(|graphic| {
+            let g = normalized_bounds(graphic.bounds);
+            graphic.page == page.page
+                && (g.x0 - edge).abs() <= 1.0
+                && (g.x1 - g.x0) <= 1.0
+                && g.y1 <= cut + SPLIT_SLACK_PT + SPLIT_SEARCH_STEP_PT
+                && g.y1 >= cut - MAX_DIVIDER_START_GAP_PT
+                && g.y1 - g.y0 > 0.0
+        })
+    };
+    if !edges.iter().all(|&edge| divider_starts_below(edge)) {
+        return None;
+    }
+    let layout = band_columns(
+        parsed,
+        &sub_page(page, &lower),
+        positioned_tables,
+        edges,
+        Some(BandRange {
+            y1: cut,
+            ..range.unwrap_or(UNBOUNDED_BAND)
+        }),
+    )?;
+    let mut above = upper;
+    above.extend(layout.above.iter().map(|&index| lower[index]));
+    above.sort_unstable();
+    Some(BandLayout {
+        above,
+        below: layout.below.iter().map(|&index| lower[index]).collect(),
+        ..layout
+    })
+}
+
+/// 分ける高さから区切りの縦罫線の上端までの、空いてよい高さ（pt）。
+const MAX_DIVIDER_START_GAP_PT: f32 = 40.0;
+
+/// 下の部分との境を探す刻み（pt）と回数（合わせて二、三行分）。
+const SPLIT_SEARCH_STEP_PT: f32 = 2.0;
+const MAX_SPLIT_SEARCH_STEPS: usize = 40;
 
 /// 一番下のまたぐ行の下で分け、上（見出し）を全幅の `above` に、下を段にした分け方。
 /// `within` のときは、上の行がどれも見出しの左右の範囲に収まるときだけ。
@@ -3137,6 +3361,75 @@ fn sideways_margin_line(
 const MIN_SIDEWAYS_CHARS: usize = 4;
 const MAX_SIDEWAYS_WIDTH_RATIO: f32 = 0.3;
 
+/// 表・本文・画像が占める右端を原本座標で求め、表のない段には適用しない。
+fn band_content_right_edge(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    tables: &[PositionedTable],
+    band: &BandRange,
+) -> Option<f32> {
+    let table_edge = tables
+        .iter()
+        .filter(|table| table.page == page.page && band.holds_table(&table.bounds))
+        .map(|table| normalized_bounds(positioned_table_layout_bounds(table)).x1)
+        .reduce(f32::max)?;
+    let line_edges = page.lines.iter().map(|line| line.right_x);
+    let image_edges = parsed
+        .image_elements
+        .iter()
+        .filter(|image| image.page == page.page)
+        .map(|image| normalized_bounds(image.bounds))
+        .filter(|bounds| band.holds_table(bounds))
+        .map(|bounds| bounds.x1);
+    Some(line_edges.chain(image_edges).fold(table_edge, f32::max))
+}
+
+/// 次の段の文字・表・画像が最初に現れる原本座標を、既存の段の割り当て方で求める。
+fn band_content_left_edge(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    tables: &[PositionedTable],
+    band: &BandRange,
+    edges: &[f32],
+    taken: &BTreeSet<usize>,
+) -> Option<f32> {
+    let lines = page.lines.iter().enumerate().filter_map(|(index, line)| {
+        let left = band_span(line, &page.lines, edges).0;
+        let x = left + 1.0;
+        (!taken.contains(&index) && x > band.x0 && x < band.x1).then_some(left)
+    });
+    let table_bounds = tables
+        .iter()
+        .filter(|table| table.page == page.page && band.holds_table(&table.bounds))
+        .map(|table| normalized_bounds(positioned_table_layout_bounds(table)).x0);
+    let image_bounds = parsed
+        .image_elements
+        .iter()
+        .filter(|image| image.page == page.page)
+        .map(|image| normalized_bounds(image.bounds))
+        .filter(|bounds| band.holds_table(bounds))
+        .map(|bounds| bounds.x0);
+    lines
+        .chain(table_bounds)
+        .chain(image_bounds)
+        .reduce(f32::min)
+}
+
+/// 子の段組み表の格子を親セルに収めるために必要な幅を返す。
+fn nested_band_width(cell: &TableCell) -> Option<usize> {
+    cell.children
+        .iter()
+        .filter_map(|child| match child {
+            docx_rs::TableCellContent::Table(table)
+                if table.rows.len() == 1 && table.grid.len() > 1 =>
+            {
+                Some(table.grid.iter().copied().fold(0, usize::saturating_add))
+            }
+            _ => None,
+        })
+        .max()
+}
+
 /// 段ごとの中身をセルに組み、罫線の無い 1 行の表として横に並べる。
 #[allow(clippy::too_many_arguments)]
 fn add_band_columns<C: StructuredPageContainer>(
@@ -3171,6 +3464,15 @@ fn add_band_columns<C: StructuredPageContainer>(
     let right_edge = section_refs
         .band
         .map_or(page_width, |range| range.x1.min(page_width));
+    let full_width_landscape = right_edge == page_width
+        && parsed
+            .pages
+            .iter()
+            .find(|source| source.page_number == page.page)
+            .is_some_and(|source| {
+                let (width, height) = parsed_page_display_size_points(source);
+                width > height
+            });
     // 段の上・下の全幅の行は、この範囲の原点で組む（その中は段に分けない）。
     let mut container = container;
     let full_width = |indices: &[usize]| StructuredTextPage {
@@ -3255,11 +3557,22 @@ fn add_band_columns<C: StructuredPageContainer>(
         .collect::<Vec<_>>();
     let mut cells = Vec::new();
     let mut grid = Vec::new();
-    for (index, &(x0, x1, left)) in bands.iter().enumerate() {
-        let right = bands
-            .get(index + 1)
-            .map_or(right_edge, |&(_, _, next)| next);
-        let width = twips(right - left);
+    let mut next_origin = None;
+    for (index, &(x0, x1, source_left)) in bands.iter().enumerate() {
+        let preserve_band_overhang = next_origin.is_some();
+        let left = next_origin.take().unwrap_or(source_left);
+        let mut band = BandRange {
+            x0,
+            x1,
+            // 段の中身の上下の範囲の表だけ（上下の全幅の部分や、範囲の外の表は入れない）。
+            y0: layout
+                .split
+                .unwrap_or(layout.bottom - BAND_VERTICAL_OVERLAP_PT)
+                .max(outer_y0),
+            y1: (layout.top + BAND_VERTICAL_OVERLAP_PT).min(outer_y1),
+            left,
+            flat: false,
+        };
         let band_page = StructuredTextPage {
             band_split_lines: None,
             landscape_prose: None,
@@ -3278,6 +3591,22 @@ fn add_band_columns<C: StructuredPageContainer>(
                 .map(|(_, line)| line.clone())
                 .collect(),
         };
+        let mut right = bands
+            .get(index + 1)
+            .map_or(right_edge, |&(_, _, next)| next);
+        if full_width_landscape
+            && layout.split.is_some()
+            && index + 1 == bands.len()
+            && let Some(edge) =
+                band_content_right_edge(parsed, &band_page, positioned_tables, &band)
+            && edge > left
+            && edge < right
+        {
+            // 原本に無い右の余白が Word の表の段幅に食い込まないようにする。
+            right = edge;
+            band.x1 = edge;
+        }
+        let mut width = twips(right - left);
         // ページの端の狭い帯に縦に並んだ短い行は、横に倒して組んだ 1 行（横長のページの柱）。
         if let Some(paragraph) = sideways_margin_line(
             &band_page.lines,
@@ -3295,7 +3624,7 @@ fn add_band_columns<C: StructuredPageContainer>(
             grid.push(width);
             continue;
         }
-        let BandCell(cell) = add_structured_page_blocks(
+        let BandCell(mut cell) = add_structured_page_blocks(
             BandCell(
                 TableCell::new()
                     .width(width, WidthType::Dxa)
@@ -3307,18 +3636,8 @@ fn add_band_columns<C: StructuredPageContainer>(
             positioned_tables,
             None,
             StructuredPageSectionRefs {
-                band: Some(BandRange {
-                    x0,
-                    x1,
-                    // 段の中身の上下の範囲の表だけ（上下の全幅の部分や、範囲の外の表は入れない）。
-                    y0: layout
-                        .split
-                        .unwrap_or(layout.bottom - BAND_VERTICAL_OVERLAP_PT)
-                        .max(outer_y0),
-                    y1: (layout.top + BAND_VERTICAL_OVERLAP_PT).min(outer_y1),
-                    left,
-                    flat: false,
-                }),
+                band: Some(band),
+                preserve_band_overhang,
                 raster_text: &layout.raster_text,
                 ..Default::default()
             },
@@ -3328,14 +3647,73 @@ fn add_band_columns<C: StructuredPageContainer>(
             image_rows,
             page_rules,
         )?;
+        if let Some(&(next_x0, next_x1, next_left)) = bands.get(index + 1)
+            && let Some(required) = nested_band_width(&cell)
+            && required > width
+            && let Ok(extra) = i32::try_from(required - width)
+        {
+            let next_band = BandRange {
+                x0: next_x0,
+                x1: next_x1,
+                left: next_left,
+                ..band
+            };
+            let end = left + required as f32 / 20.0;
+            if end < next_x1
+                && band_content_left_edge(
+                    parsed,
+                    page,
+                    positioned_tables,
+                    &next_band,
+                    &band_edges,
+                    &taken,
+                )
+                .is_some_and(|content| twips(end) <= twips(content))
+            {
+                // 次の段の字が始まるまでの空きを子表へ渡し、段内の本文は元の幅で組む。
+                for child in &mut cell.children {
+                    if let docx_rs::TableCellContent::Paragraph(paragraph) = child {
+                        let indent = paragraph
+                            .property
+                            .indent
+                            .get_or_insert_with(|| docx_rs::Indent::new(None, None, None, None));
+                        indent.end = Some(indent.end.unwrap_or(0).saturating_add(extra));
+                    }
+                }
+                cell = cell.width(required, WidthType::Dxa);
+                width = required;
+                next_origin = Some(end);
+            }
+        }
         // セルは段落で終える（表だけのセルは Word が開けない）。
         cells.push(cell.add_paragraph(page_end::empty_page(None)));
         grid.push(width);
     }
+    let mut leading = twips(bands[0].2 - origin);
+    if leading > 0
+        && full_width_landscape
+        && grid.len() < WORD_MAX_CELLS_PER_ROW
+        && cells.iter().all(|cell| {
+            cell.children
+                .iter()
+                .all(|child| matches!(child, docx_rs::TableCellContent::Paragraph(_)))
+        })
+    {
+        // 横長の用紙全体に並ぶ本文は、左の空きも格子に含めて各段の幅を保つ。
+        grid.insert(0, leading);
+        cells.insert(
+            0,
+            TableCell::new()
+                .width(leading, WidthType::Dxa)
+                .clear_all_border()
+                .add_paragraph(vertical_table_lanes::gap(1)),
+        );
+        leading = 0;
+    }
     let table = Table::without_borders(vec![TableRow::new(cells)])
         .set_grid(grid)
         .layout(TableLayoutType::Fixed)
-        .indent(i32::try_from(twips((bands[0].2 - origin).max(0.0))).unwrap_or(0))
+        .indent(i32::try_from(leading).unwrap_or(0))
         .margins(TableCellMargins::new().margin(0, 0, 0, 0));
     container = container.add_structured_table(table);
     if !layout.below.is_empty() || has_table_in(&below_range) {
@@ -4334,6 +4712,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 {
                     paragraph = paragraph.indent(Some(indent), None, None, None);
                 }
+                if section_refs.preserve_band_overhang
+                    && line.alignment == ParagraphAlignment::Left
+                    && let Some(overhang) =
+                        pdf_points_to_indent_twips(paragraph_origin_x - line.left_x)
+                    && overhang > 0
+                {
+                    // 段の境界に掛かる見出しも、確認した原本と同じ左端に置く。
+                    paragraph = paragraph.indent(Some(-overhang), None, None, None);
+                }
                 for image_index in anchored_images.drain(..) {
                     paragraph = paragraph.add_run(source_image_rows::anchored_run(
                         parsed,
@@ -4743,6 +5130,7 @@ fn build_docx_with_page_sections(
                 gap_table_tier: gap_table_tiers.contains(&page.page),
                 full_height_region: full_height_regions.get(&page.page).copied(),
                 band: None,
+                preserve_band_overhang: false,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
                 vertical_notice_cell: false,
@@ -6919,6 +7307,8 @@ struct StructuredPageSectionRefs<'a> {
     /// 段の区切り線で分けたページの 1 つの段だけを、その段の左端を原点に組む（段ごとの
     /// セルの中身を組むとき）。
     band: Option<BandRange>,
+    /// 子表の幅を確保して原点を動かした段で、原本の境界に掛かる見出しを左へ戻す。
+    preserve_band_overhang: bool,
     /// 横書きの囲みを復元したページで、縦書き本文の段を分ける原本罫線。
     mixed_divider: Option<ParsedBounds>,
     /// 原本の横長枠の内側では、ページ全体の段で表の挿入順を決めない。
