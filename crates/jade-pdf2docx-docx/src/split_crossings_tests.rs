@@ -108,3 +108,69 @@ fn full_width_table_stays_above_a_divider_that_starts_below_it() {
     parsed.graphics[0].bounds.y1 = 780.;
     assert!(band_columns(&parsed, &page, &tables, &[300.], None).is_none());
 }
+
+/// 横長の全幅段では左の空きを表の格子に含め、原本で測った本文幅を縮めない。
+#[test]
+fn full_width_landscape_bands_keep_the_source_leading_space() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 595.;
+    parsed.pages[0].rotation = 0;
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let page = StructuredTextPage {
+        page: 0,
+        lines: vec![
+            line("左の段の本文", 61., 421., 500.),
+            line("右の段の本文", 429., 789., 500.),
+        ],
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    let layout = BandLayout {
+        bands: vec![(0., 425., 61.), (425., 842., 429.)],
+        above: Vec::new(),
+        source_note: None,
+        raster_text: Vec::new(),
+        below: Vec::new(),
+        top: 510.,
+        bottom: 60.,
+        split: None,
+    };
+    let docx = add_band_columns(
+        Docx::new(),
+        &parsed,
+        &page,
+        &[],
+        &layout,
+        842.,
+        StructuredPageSectionRefs {
+            band: Some(BandRange {
+                x0: 0.,
+                x1: 842.,
+                y0: 0.,
+                y1: 595.,
+                left: 0.,
+                flat: false,
+            }),
+            ..Default::default()
+        },
+        &mut None,
+        &source_image_rows::Source::new(&parsed),
+        &table_rule_topology::PageRules::new(&parsed),
+    )
+    .unwrap();
+    let table = docx
+        .document
+        .children
+        .iter()
+        .find_map(|child| match child {
+            docx_rs::DocumentChild::Table(table) => Some(table),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(table.grid, [1220, 7360, 8260]);
+}

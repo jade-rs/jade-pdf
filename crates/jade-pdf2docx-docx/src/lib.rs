@@ -2543,6 +2543,10 @@ fn pictures_inside_bands(
 /// 段セルと上下の全幅部分の組版範囲を境目から広げる幅（pt）。
 const BAND_VERTICAL_OVERLAP_PT: f32 = 1.0;
 
+/// [Word の実装仕様](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/232ad787-a044-4a52-851d-b4544c285aab)
+/// で定められた一行のセル数上限。
+const WORD_MAX_CELLS_PER_ROW: usize = 63;
+
 /// 段を並べるページの、中身のある段（左右の範囲と左端、pt）と、段の上・下に全幅で組む行の番号。
 struct BandLayout {
     bands: Vec<(f32, f32, f32)>,
@@ -3551,10 +3555,39 @@ fn add_band_columns<C: StructuredPageContainer>(
         cells.push(cell.add_paragraph(page_end::empty_page(None)));
         grid.push(width);
     }
+    let mut leading = twips(bands[0].2 - origin);
+    if leading > 0
+        && right_edge == page_width
+        && grid.len() < WORD_MAX_CELLS_PER_ROW
+        && cells.iter().all(|cell| {
+            cell.children
+                .iter()
+                .all(|child| matches!(child, docx_rs::TableCellContent::Paragraph(_)))
+        })
+        && parsed
+            .pages
+            .iter()
+            .find(|source| source.page_number == page.page)
+            .is_some_and(|source| {
+                let (width, height) = parsed_page_display_size_points(source);
+                width > height
+            })
+    {
+        // 横長の用紙全体に並ぶ本文は、左の空きも格子に含めて各段の幅を保つ。
+        grid.insert(0, leading);
+        cells.insert(
+            0,
+            TableCell::new()
+                .width(leading, WidthType::Dxa)
+                .clear_all_border()
+                .add_paragraph(vertical_table_lanes::gap(1)),
+        );
+        leading = 0;
+    }
     let table = Table::without_borders(vec![TableRow::new(cells)])
         .set_grid(grid)
         .layout(TableLayoutType::Fixed)
-        .indent(i32::try_from(twips((bands[0].2 - origin).max(0.0))).unwrap_or(0))
+        .indent(i32::try_from(leading).unwrap_or(0))
         .margins(TableCellMargins::new().margin(0, 0, 0, 0));
     container = container.add_structured_table(table);
     if !layout.below.is_empty() || has_table_in(&below_range) {
