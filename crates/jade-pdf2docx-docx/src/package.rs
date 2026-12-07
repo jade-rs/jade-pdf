@@ -15,6 +15,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
         docx,
         column_frames,
         vertical_tiers,
+        physical_table_sections,
         header_media,
         compress_punctuation,
     } = prepared;
@@ -22,6 +23,9 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     add_header_media(&mut package, header_media);
     crate::column_frame::apply(&mut package.document, &column_frames)?;
     crate::vertical_pages::apply_columns(&mut package.document, &vertical_tiers);
+    for header in &mut package.headers {
+        crate::vertical_pages::place_header_background_behind_text(header);
+    }
     crate::image_anchor::restore_rotated_form_offsets(&mut package.document);
     for part in std::iter::once(&mut package.document)
         .chain(package.headers.iter_mut())
@@ -41,6 +45,10 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     if compress_punctuation {
         crate::vertical_punctuation::compress_horizontal_sections(&mut package.document);
     }
+    crate::vertical_comparison_table::apply_section_directions(
+        &mut package.document,
+        &physical_table_sections,
+    );
     preserve_source_script_spacing(&mut package.styles)?;
     Ok(package)
 }
@@ -403,6 +411,37 @@ pub(super) fn pack_docx_to_file(
 mod tests {
     use super::*;
     use docx_rs::{Docx, Header, Paragraph, Pic, Run, Section};
+
+    /// ヘッダーに置いた背景画像だけを本文の背面へ回す。
+    #[test]
+    fn marked_header_picture_goes_behind_the_body() {
+        let background = Pic::new_with_dimensions(vec![1, 2, 3], 1, 1)
+            .floating()
+            .relative_height(crate::vertical_pages::HEADER_BACKGROUND_MARK)
+            .overlapping();
+        let foreground = Pic::new_with_dimensions(vec![4, 5, 6], 1, 1)
+            .floating()
+            .relative_height(crate::vertical_pages::FLOATING_PICTURE_MARK)
+            .overlapping();
+        let docx = Docx::new().header(
+            Header::new().add_paragraph(
+                Paragraph::new()
+                    .add_run(Run::new().add_image(background))
+                    .add_run(Run::new().add_image(foreground)),
+            ),
+        );
+        let package = prepare_package(docx.into()).unwrap();
+        let header = std::str::from_utf8(&package.headers[0]).unwrap();
+        let anchors: Vec<_> = header
+            .split("<wp:anchor ")
+            .skip(1)
+            .map(|anchor| anchor.split_once('>').unwrap().0)
+            .collect();
+        assert_eq!(anchors.len(), 2);
+        assert!(anchors[0].contains(r#"allowOverlap="1" behindDoc="1""#));
+        assert!(anchors[0].contains(r#"relativeHeight="190517""#));
+        assert!(anchors[1].contains(r#"allowOverlap="0" behindDoc="0""#));
+    }
 
     /// 途中の section の header の図は、その header の関係の部品と media に登録する。
     #[test]

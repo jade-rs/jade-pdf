@@ -321,6 +321,7 @@ fn split(
                 let source_index = *slots[index][position].first()?;
                 let mut cell = Cell {
                     background: original.background,
+                    closes_at_tier_edge: original.closes_at_tier_edge,
                     left: original.left,
                     right: original.right,
                     top: edges[index],
@@ -874,6 +875,7 @@ fn unmerge_group(
                     let line = &native.lines[source];
                     let mut cell = Cell {
                         background: native.background,
+                        closes_at_tier_edge: native.closes_at_tier_edge,
                         left: native.left,
                         right: native.right,
                         top: *top,
@@ -910,6 +912,7 @@ fn unmerge_group(
                         .join("\n");
                     let mut cell = Cell {
                         background: native.background,
+                        closes_at_tier_edge: native.closes_at_tier_edge,
                         left: native.left,
                         right: native.right,
                         top: *top,
