@@ -8749,6 +8749,8 @@ fn docx_table_from_model_with_row_height_and_nested(
                             if has_source_line_spacing
                                 || has_nested_tables
                                 || parent.is_some_and(|table| !table.source_cell_runs.is_empty())
+                                // 対照表の外側の表の見出しは、原本どおり表の上端から組む。
+                                || parent.is_some_and(side_by_side_tables::is_layout_wrapper)
                             {
                                 VAlignType::Top
                             } else {
