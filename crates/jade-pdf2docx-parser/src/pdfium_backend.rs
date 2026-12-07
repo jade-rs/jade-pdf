@@ -145,8 +145,6 @@ pub(crate) fn parse_pdf_with_source_spacing(
     )?;
     let mut pdfium_pages = pages::reserve(decode_budget, document.pages().len() as usize)?;
     let mut text_elements = crate::text_result_storage::PageChunks::default();
-    // Unicode の対応が無い字の文字コードは、文書全体で一度だけ集める。
-    let raw_cids = crate::pdfium_raw_cid::collect(decode_budget, pdfium.bindings(), native_bytes)?;
     let mut text_preview = String::new();
     for (page_number, page) in document.pages().iter().enumerate() {
         decode_budget.check()?;
@@ -163,6 +161,8 @@ pub(crate) fn parse_pdf_with_source_spacing(
             rotation,
         });
 
+        // 非表示文字を除く前に、同じページから Unicode の無い字のコードを確保する。
+        let raw_cids = crate::pdfium_raw_cid::collect(decode_budget, &page, page_number)?;
         crate::pdfium_clip_overlap::check(decode_budget, path, page.objects(), &tags)?;
         crate::pdfium_visible_text::suppress_hidden(decode_budget, path, page.objects(), &tags, 0)?;
         let page_text = page.text().map_err(|err| pdfium_error(path, err))?;
