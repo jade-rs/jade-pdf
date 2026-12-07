@@ -10608,6 +10608,14 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .filter(|page| !vertical_pages::is_vertical(page))
         .map(display_page_size)
         .and_then(|size| page_cut_table_top(&xs, &ys, &vertical, &horizontal, size));
+    // 備考の行を持つ広い表のうち、本文が列の幅いっぱいに流れる対照表（官報 0305）は、行を
+    // 文の行ごとに切ると読めなくなるため表にしない。図を入れた子表を持つ対照表（官報 1112）は、
+    // 左右の表と図を並べる別の組み方に任せる。
+    let cut_top = cut_top.filter(|&top| {
+        ys.len() == 1
+            || !(prose_columns(parsed, page, &xs, ys[0] as f32, top as f32)
+                || holds_figures(parsed, page, &xs, ys[0] as f32, top as f32))
+    });
     if let Some(top) = cut_top {
         ys.push(top);
     }
@@ -11389,6 +11397,47 @@ fn display_page_size(page: &ParsedPage) -> (f32, f32) {
     }
 }
 
+/// 表の範囲の中に、範囲より小さい画像があるか。
+fn holds_figures(parsed: &ParsedDocument, page: usize, xs: &[i32], bottom: f32, top: f32) -> bool {
+    let (Some(&left), Some(&right)) = (xs.first(), xs.last()) else {
+        return false;
+    };
+    parsed
+        .image_elements
+        .iter()
+        .filter(|image| image.page == page)
+        .map(|image| normalized_bounds(image.bounds))
+        .any(|b| b.x0 >= left as f32 && b.x1 <= right as f32 && b.y0 >= bottom && b.y1 <= top)
+}
+
+/// 列の中の文の行の 4 分の 1 以上が、いちばん狭い列の幅いっぱいまで続くか。
+fn prose_columns(parsed: &ParsedDocument, page: usize, xs: &[i32], bottom: f32, top: f32) -> bool {
+    let (Some(&left), Some(&right)) = (xs.first(), xs.last()) else {
+        return false;
+    };
+    let narrow = xs.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0) as f32;
+    let mut lines = BTreeMap::<(usize, i32), (f32, f32)>::new();
+    for b in parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page)
+        .map(|text| normalized_bounds(text.bounds))
+        .filter(|b| b.y0 >= bottom && b.y1 <= top && b.x0 >= left as f32 && b.x1 <= right as f32)
+    {
+        let column = xs.iter().filter(|&&x| x as f32 <= b.x0).count();
+        let line = lines
+            .entry((column, b.y0.round() as i32))
+            .or_insert((f32::MAX, f32::MIN));
+        line.0 = line.0.min(b.x0);
+        line.1 = line.1.max(b.x1);
+    }
+    let wide = lines
+        .values()
+        .filter(|(x0, x1)| x1 - x0 >= 0.85 * narrow)
+        .count();
+    !lines.is_empty() && wide * 4 >= lines.len()
+}
+
 /// 前のページから続く表の、ページの頭で切れた本体の上端を返す。行罫線は下端の 1 本だけで、
 /// どの列の縦罫線も（継ぎ目で途切れても）その罫線から同じ高さまで続き、上端に行罫線が無い表。
 fn page_cut_table_top(
@@ -11398,16 +11447,18 @@ fn page_cut_table_top(
     horizontal: &[ParsedBounds],
     (page_width, page_height): (f32, f32),
 ) -> Option<i32> {
-    let [bottom] = ys else {
-        return None;
+    // 下端の行罫線のほか、表の下の備考の行を分ける行罫線を 1 本まで許す（官報 0558）。
+    let (bottom, note) = match ys {
+        [bottom] => (*bottom as f32, None),
+        [bottom, note] => (*bottom as f32, Some(*note as f32)),
+        _ => return None,
     };
     if xs.len() < 3 {
         return None;
     }
-    let bottom = *bottom as f32;
     let (left, right) = (*xs.first()? as f32, *xs.last()? as f32);
     // 段を分ける本文の枠（左右の段にまたがる幅のもの）は表ではない。
-    if right - left > 0.6 * page_width {
+    if note.is_none() && right - left > 0.6 * page_width {
         return None;
     }
     let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
@@ -11418,7 +11469,7 @@ fn page_cut_table_top(
                 && (line.x1 - right).abs() <= tolerance
         })
     };
-    if !full_width(bottom) {
+    if !full_width(bottom) || note.is_some_and(|y| !full_width(y)) {
         return None;
     }
     // 各列の縦罫線を下端の罫線からつないで、届く高さを測る。
@@ -11434,7 +11485,11 @@ fn page_cut_table_top(
             let mut reach = None::<f32>;
             for (y0, y1) in segments {
                 match reach {
-                    None if (y0 - bottom).abs() <= tolerance => reach = Some(y1),
+                    None if (y0 - bottom).abs() <= tolerance
+                        || note.is_some_and(|note| (y0 - note).abs() <= tolerance) =>
+                    {
+                        reach = Some(y1)
+                    }
                     Some(top) if y0 <= top + tolerance => reach = Some(top.max(y1)),
                     _ => {}
                 }
@@ -12376,6 +12431,32 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             page_cut_table_top(&frame_xs, &ys, &frame_v, &frame_h, page),
+            None
+        );
+    }
+
+    /// 前のページから続く新旧対照表（官報 0558）は、下の備考の行を分ける幅いっぱいの行罫線を
+    /// 持ち、中央の縦罫線はその罫線から上へ続く。広い表でも、上端の開いた本体として扱う。
+    #[test]
+    fn page_cut_table_top_allows_a_note_row_below_the_body() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [70, 425, 781];
+        let ys = [159, 179];
+        let horizontal = [b(70.0, 159.0, 781.0, 159.0), b(70.0, 179.0, 781.0, 179.0)];
+        let vertical = [
+            b(70.0, 159.0, 70.0, 549.0),
+            b(425.0, 179.0, 425.0, 549.0),
+            b(781.0, 159.0, 781.0, 549.0),
+        ];
+        let page = (842.0, 595.0);
+        assert_eq!(
+            page_cut_table_top(&xs, &ys, &vertical, &horizontal, page),
+            Some(549)
+        );
+        // 備考を分ける罫線が幅いっぱいでなければ扱わない。
+        let partial = [horizontal[0], b(70.0, 179.0, 425.0, 179.0)];
+        assert_eq!(
+            page_cut_table_top(&xs, &ys, &vertical, &partial, page),
             None
         );
     }
