@@ -3,6 +3,17 @@ use super::*;
 use docx_rs::TableBorders;
 use std::ops::Range;
 
+/// 物理的な段の制約と、確保できる行送りの種類。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Mode {
+    /// 前後の段へ続く表。
+    Continued,
+    /// 原本の上下に空きがある、完結した表。
+    Complete,
+    /// 全高の領域と並べるため、境界を原本の罫線で確認する段。
+    Region,
+}
+
 /// 本文と表の段を組み直す対象は、隣の段を一表だけで占める対照表の続きに限る。
 pub(super) fn has_partner(
     blocks: &[StructuredBlock],
@@ -49,7 +60,7 @@ pub(super) fn assemble(
     page_width: f32,
     margin: &PageMargin,
     rules: &[&ParsedGraphicElement],
-    complete: bool,
+    mode: Mode,
 ) -> Option<Table> {
     let leading = usize::try_from(margin.left).ok()?;
     let mut end = leading;
@@ -62,7 +73,7 @@ pub(super) fn assemble(
     for group in blocks.chunk_by(adjacent_prose).rev() {
         let (start, width, cell) = match group {
             [StructuredBlock::Table { table, .. }] => {
-                table_cell(table, &band, offset, page_width, rules, complete)?
+                table_cell(table, &band, offset, page_width, leading, rules, mode)?
             }
             _ => prose_cell(group, &band, offset)?,
         };
@@ -102,11 +113,15 @@ fn table_cell(
     band: &Range<u32>,
     offset: f32,
     page_width: f32,
+    leading: usize,
     rules: &[&ParsedGraphicElement],
-    complete: bool,
+    mode: Mode,
 ) -> Option<(usize, usize, TableCell)> {
     let bounds = normalized_bounds(positioned_table_layout_bounds(table));
-    if !has_physical_bounds(table, bounds, offset, page_width, rules, complete) {
+    let complete = mode == Mode::Complete;
+    if (mode != Mode::Region && !table.nested_tables.is_empty())
+        || !has_physical_bounds(table, bounds, offset, page_width, rules, complete)
+    {
         return None;
     }
     if pdf_points_to_twips(bounds.x1)? > band.end as usize {
@@ -116,10 +131,32 @@ fn table_cell(
     let top = u32::try_from(pdf_points_to_twips(bounds.x0)?).ok()?;
     let before = top.checked_sub(band.start)?;
     let start = bounds.y0 - offset;
-    let left = pdf_points_to_twips(start)?;
-    let (widths, width) = physical_grid(table, start, offset, page_width)?;
-    let output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Transposed);
-    let mut output = transpose_rectangular(&output, table.docx_table.as_ref(), widths, 0)?;
+    let mut left = pdf_points_to_twips(start)?;
+    let (mut widths, mut width) = physical_grid(table, start, offset, page_width)?;
+    let mut output = docx_table_from_structured_table(table, bounds.x0, TablePlacement::Transposed);
+    let mut model = table.docx_table.as_ref().map(std::borrow::Cow::Borrowed);
+    if mode == Mode::Region && left < leading {
+        let removed = *widths.first()?;
+        left = ruled_empty_outside_row(
+            table,
+            bounds,
+            offset,
+            leading,
+            left.checked_add(removed)?,
+            rules,
+        )?;
+        widths.remove(0);
+        width = width.checked_sub(removed)?;
+        output.rows.pop()?;
+        if let Some(model) = model.as_mut() {
+            model.to_mut().rows.pop()?;
+        }
+    }
+    let mut output = if table.nested_tables.is_empty() {
+        transpose_rectangular(&output, model.as_deref(), widths, 0)?
+    } else {
+        nested::transpose(table, &output, widths, bounds, rules)?
+    };
     if complete {
         let height = u32::try_from(source_height).ok()?;
         let available = band.end.checked_sub(top)?.checked_sub(1)?;
@@ -144,6 +181,44 @@ fn table_cell(
         .add_table(output)
         .add_paragraph(vertical_table_lanes::gap(1));
     Some((left, width, cell))
+}
+
+/// 過剰に推定された空行だけを、領域の原本罫線で確認して除く。
+fn ruled_empty_outside_row(
+    table: &PositionedTable,
+    bounds: ParsedBounds,
+    offset: f32,
+    leading: usize,
+    inner: usize,
+    rules: &[&ParsedGraphicElement],
+) -> Option<usize> {
+    if inner.abs_diff(leading) > 20
+        || !table.nested_tables.is_empty()
+        || !table
+            .table
+            .rows
+            .last()?
+            .iter()
+            .all(|value| value.trim().is_empty())
+        || table.docx_table.as_ref().is_some_and(|model| {
+            model.rows.last().is_none_or(|row| {
+                row.iter()
+                    .any(|cell| cell.vertical_merge.is_some() || !cell.text.trim().is_empty())
+            })
+        })
+    {
+        return None;
+    }
+    rules.iter().filter(|rule| !rule.dashed).find_map(|rule| {
+        let line = normalized_bounds(rule.bounds);
+        let y = pdf_points_to_twips(line.y0 - offset)?;
+        (line.y1 - line.y0 <= 0.25
+            && line.x0 <= bounds.x0 + 1.0
+            && line.x1 >= bounds.x1 - 1.0
+            && y >= leading
+            && y.abs_diff(inner) <= 20)
+            .then_some(y)
+    })
 }
 
 /// 続く本文行は、段の先頭からの字下げと行間を保って一つの縦書きセルに入れる。

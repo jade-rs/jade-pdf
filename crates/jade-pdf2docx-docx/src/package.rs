@@ -15,14 +15,18 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
         docx,
         column_frames,
         vertical_tiers,
-        physical_table_sections,
+        mut physical_table_sections,
         header_media,
         compress_punctuation,
     } = prepared;
     let mut package = crate::section_chrome_package::build(docx)?;
     add_header_media(&mut package, header_media);
     crate::column_frame::apply(&mut package.document, &column_frames)?;
-    crate::vertical_pages::apply_columns(&mut package.document, &vertical_tiers);
+    crate::vertical_pages::apply_columns(
+        &mut package.document,
+        &vertical_tiers,
+        &mut physical_table_sections,
+    );
     for header in &mut package.headers {
         crate::vertical_pages::place_header_background_behind_text(header);
     }
