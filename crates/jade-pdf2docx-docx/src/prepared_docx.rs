@@ -1,5 +1,6 @@
 //! 本文と実段組の寸法を、梱包まで型付きで一緒に保持する。
 use docx_rs::Docx;
+use std::collections::BTreeSet;
 
 /// Word本文と、その中でanchorを予約した編集可能な図形。
 pub(super) struct PreparedBody {
@@ -29,6 +30,8 @@ pub(super) struct PreparedDocx {
     pub(super) column_frames: Vec<crate::column_frame::Frame>,
     /// 本文XMLに出現する縦書きsection順の段の範囲（回した座標、pt）。
     pub(super) vertical_tiers: Vec<Vec<(f32, f32)>>,
+    /// 物理用紙の向きで表を置いた縦書き section の番号。
+    pub(super) physical_table_sections: BTreeSet<usize>,
     /// 途中の section の header に置いた図の関係 ID と中身（docx-rs は最終 section の header の
     /// 図だけを部品に登録するので、梱包のときに足す）。
     pub(super) header_media: Vec<(String, Vec<u8>)>,
@@ -51,14 +54,20 @@ impl PreparedDocx {
             docx,
             column_frames,
             vertical_tiers: Vec::new(),
+            physical_table_sections: BTreeSet::new(),
             header_media: Vec::new(),
             compress_punctuation: false,
         }
     }
 
     /// 縦書きのsectionの段の範囲を添える。
-    pub(super) fn with_vertical_tiers(mut self, vertical_tiers: Vec<Vec<(f32, f32)>>) -> Self {
+    pub(super) fn with_vertical_tiers(
+        mut self,
+        vertical_tiers: Vec<Vec<(f32, f32)>>,
+        physical_table_sections: BTreeSet<usize>,
+    ) -> Self {
         self.vertical_tiers = vertical_tiers;
+        self.physical_table_sections = physical_table_sections;
         self
     }
 

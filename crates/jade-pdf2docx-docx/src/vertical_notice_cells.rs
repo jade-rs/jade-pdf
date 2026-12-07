@@ -396,6 +396,7 @@ pub(super) fn notice_table(
         native_cells: Vec::new(),
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
         vertical_notice: Some(Box::new(table)),
     })
 }
