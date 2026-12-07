@@ -31,6 +31,7 @@ mod column_frame;
 mod conversion_cancellation_tests;
 mod conversion_control;
 mod illustrated_forms;
+mod numeric_row_tabs;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
@@ -4273,6 +4274,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                                 &parsed.embedded_fonts,
                             )
                         })
+                        .or_else(|| {
+                            if column_layout.is_some() {
+                                return None;
+                            }
+                            numeric_row_tabs::paragraph(
+                                &line,
+                                f64::from(pdf_points_to_indent_twips(origin_x)?),
+                                pdf_points_to_twips(page_width?)? as f64,
+                            )
+                        })
                 });
                 let raster_paragraph = section_refs
                     .raster_text
@@ -6265,6 +6276,10 @@ fn structured_text_runs_with_guides(
                             && (text.bounds.y1 - text.bounds.y0 - text.font_size).abs() < 0.001
                     })
                     .map(|_| text.bounds),
+                source_span: (text.bounds.x0.is_finite()
+                    && text.bounds.x1.is_finite()
+                    && text.bounds.x0 <= text.bounds.x1)
+                    .then_some((text.bounds.x0, text.bounds.x1)),
                 source_accounting_width: None,
                 placement: None,
                 source_spacing,
@@ -7194,6 +7209,8 @@ struct StructuredTextStyle {
     underlined: bool,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
+    /// 原本断片の表示座標での左右端（pt）。正立baselineの確認を求めない。
+    source_span: Option<(f32, f32)>,
     /// 表セルで同じ数字または区切りと対応した原本断片の横幅。
     source_accounting_width: Option<f32>,
     /// 検証済みglyph advanceに基づくDOCXの字間と幅指定。
@@ -7224,6 +7241,7 @@ impl Default for StructuredTextStyle {
             fill_color: None,
             underlined: false,
             source_bounds: None,
+            source_span: None,
             source_accounting_width: None,
             placement: None,
             source_spacing: None,
