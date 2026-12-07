@@ -57,7 +57,7 @@ fn banded_source_with(
         page: 0,
         bounds: ParsedBounds {
             x0: 290.,
-            y0: 200.,
+            y0: 120.,
             x1: 290.,
             y1: 742.,
         },
@@ -844,4 +844,20 @@ fn quoted_landscape_table_text_can_share_the_table_height() {
     assert!(landscape_table_quotes::plans(&blocks, 40., 410.).is_empty());
     blocks[1] = label("」に改める。", bounds.x1 + 12.);
     assert!(landscape_table_quotes::plans(&blocks, 40., 410.).is_empty());
+}
+
+/// 用紙の高さの 7 割に満たない縦罫線（官報 0341・0477。下に段をまたぐ囲みがある段の区切り）は、
+/// ページ全体の段の区切りにせず、一部の高さの区切りとして扱う。
+#[test]
+fn a_separator_shorter_than_seven_tenths_of_the_page_is_not_a_full_band_edge() {
+    let (mut parsed, tables) = banded_source(false);
+    let full = column_bands::column_band_edges(&parsed, 0, &tables);
+    assert_eq!(full.len(), 1, "{full:?}");
+    for graphic in &mut parsed.graphics {
+        if graphic.bounds.x0 == 290. {
+            graphic.bounds.y0 = 230.;
+            graphic.bounds.y1 = 760.;
+        }
+    }
+    assert!(column_bands::column_band_edges(&parsed, 0, &tables).is_empty());
 }
