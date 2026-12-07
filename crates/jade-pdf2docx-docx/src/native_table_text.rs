@@ -1526,6 +1526,9 @@ fn cell_run_with_font_fallback(source: &StructuredTextRun) -> Run {
     run
 }
 
+/// 原本の金額の幅と、半em数字・四分em区切りの和との差の許容（字の大きさに対する比）。
+const AMOUNT_WIDTH_TOLERANCE_EMS: f32 = 0.075;
+
 /// 字形や基線を変更せず、半em数字と四分em区切りを含む明朝の金額を原本の幅に収める。
 fn mixed_mincho_amount_stretch(
     run: &StructuredTextRun,
@@ -1556,8 +1559,10 @@ fn mixed_mincho_amount_stretch(
     }
     if digits == 0
         || separators == 0
+        // 原本の金額の幅は、半emの数字・四分emの区切りの和から字の大きさの 0.075 倍（8pt で
+        // 0.6pt）までずれる（官報 0324 の「39,370,265,581」は 50.5pt）。
         || (measured - style.font_size * (0.5 * digits as f32 + 0.25 * separators as f32)).abs()
-            > 0.025
+            > AMOUNT_WIDTH_TOLERANCE_EMS * style.font_size
         || docx_font_name_from_pdf_font_name(style.font_name.as_deref()?) != "Hiragino Mincho ProN"
     {
         return None;
@@ -1889,6 +1894,8 @@ mod fallback_width_tests {
         );
         assert!(measured.contains(r#"<w:w w:val="84""#), "{measured}");
         assert!(!xml(40.0).contains("<w:w w:val="));
+        // 原本の幅が 0.5pt 広い金額（官報 0324 の 50.5pt の「39,370,265,581」）も詰める。
+        assert!(xml(36.5).contains(r#"<w:w w:val="86""#), "{}", xml(36.5));
         let mut bold = run(36.0);
         bold.style.font_weight = Some(700);
         let bold_xml = String::from_utf8(cell_run(&bold).build()).unwrap();
