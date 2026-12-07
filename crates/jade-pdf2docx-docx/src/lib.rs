@@ -521,6 +521,7 @@ fn convert_pdf_file_with_check(
             Some(&character_spacing),
         );
         frame_drawings.mark_tier_closed_cells(&mut tables);
+        vertical_pages::Restored::mark_vertical_cells(&parsed, &mut tables);
         notice_tables.extend_tables(&mut tables, &parsed, &character_spacing);
         tables
     } else {
@@ -660,6 +661,7 @@ fn convert_pdf_bytes_with_check(
     let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
     frame_drawings.mark_tier_closed_cells(&mut positioned_tables);
+    vertical_pages::Restored::mark_vertical_cells(&parsed, &mut positioned_tables);
     notice_tables.extend_tables(&mut positioned_tables, &parsed, &character_spacing);
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
     let mut request = MinimumPdfToDocxBytesRequest {

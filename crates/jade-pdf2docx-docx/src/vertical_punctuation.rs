@@ -516,8 +516,7 @@ fn compressed_paragraph(paragraph: &str) -> String {
     if chars == 0 || eligible.iter().any(|run| run.size != Some(size)) {
         return paragraph.to_string();
     }
-    // 半角は字の大きさ（半ポイント）の 5 倍の twips。行が長くならないよう切り上げる。
-    let spacing = (count * size * 5).div_ceil(chars);
+    let spacing = half_width_spacing(count, size, chars);
     let mut out = String::with_capacity(paragraph.len() + runs.len() * 32);
     let mut copied = 0;
     for run in runs
@@ -530,6 +529,11 @@ fn compressed_paragraph(paragraph: &str) -> String {
     }
     out.push_str(&paragraph[copied..]);
     out
+}
+
+/// 半角の約物による詰め量を一字あたりの twips に均し、行が長くならないよう切り上げる。
+pub(super) fn half_width_spacing(halves: usize, size_half_points: usize, chars: usize) -> usize {
+    (halves * size_half_points * 5).div_ceil(chars)
 }
 
 /// run の `w:t` の文字列（実体参照は 1 字に戻す）。
