@@ -83,14 +83,14 @@ fn partner(blocks: &[StructuredBlock], index: usize, in_band_cell: bool) -> Opti
     (!obstructed).then_some(partner)
 }
 
-/// 外側の表にまとめられる、子表を持たない複数行の表。
+/// 外側の表にまとめられる、子表を持たない複数行の表と、縦書きの公告のセルの表（囲みの中で
+/// 貸借対照表の横に置いた合併公告など。官報 0953）。
 fn candidate(block: &StructuredBlock) -> Option<&PositionedTable> {
     let StructuredBlock::Table { table, .. } = block else {
         return None;
     };
     (table.nested_tables.is_empty()
-        && table.vertical_notice.is_none()
-        && table.table.row_count() >= 2
+        && (table.vertical_notice.is_some() || table.table.row_count() >= 2)
         && [
             table.bounds.x0,
             table.bounds.x1,
