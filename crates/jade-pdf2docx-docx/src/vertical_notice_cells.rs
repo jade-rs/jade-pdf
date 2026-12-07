@@ -165,7 +165,7 @@ pub(super) fn extract(
         let ruled_notices = notices
             .iter()
             .map(|(bounds, _)| *bounds)
-            .filter(|&bounds| has_rules_inside(parsed, page, bounds))
+            .filter(|&bounds| has_rules_inside(parsed, page, bounds, unbanded))
             .collect::<Vec<_>>();
         for (bounds, members) in &notices {
             let (bounds, members) = (*bounds, members.as_slice());
@@ -403,11 +403,23 @@ fn clear_of_other_text(
 }
 
 /// 範囲の中に収まる罫線（縦書きの表の欄の罫線など）があるか。回した字の表には合わない。
-fn has_rules_inside(parsed: &ParsedDocument, page: usize, bounds: ParsedBounds) -> bool {
+/// 公告の中の罫線とみなす線分の長さの下限（pt）。段の区切りの無いページだけで使う。
+const MIN_RULE_PT: f32 = 10.0;
+
+/// 公告の範囲に罫線があるか。段の区切りの無いページ（`unbanded`）では、字の形を線で描いた
+/// 細かな線分（官報 1271 の署名の脇の印）を罫線とみなさない。段のあるページでは従来どおり
+/// すべての線分を数える（段の中の公告を横書きにそろえる手掛かりになっている。官報 1270）。
+fn has_rules_inside(
+    parsed: &ParsedDocument,
+    page: usize,
+    bounds: ParsedBounds,
+    unbanded: bool,
+) -> bool {
     parsed.graphics.iter().any(|graphic| {
         let g = normalized_bounds(graphic.bounds);
         graphic.page == page
             && !graphic.dashed
+            && (!unbanded || (g.x1 - g.x0).max(g.y1 - g.y0) >= MIN_RULE_PT)
             && g.x0 >= bounds.x0 - 1.0
             && g.x1 <= bounds.x1 + 1.0
             && g.y0 >= bounds.y0 - 1.0
@@ -850,6 +862,33 @@ mod clear_area_tests {
             .text_elements
             .push(text("代表取締役", 380., 330., 420., 338.));
         assert!(!clear_of_other_text(&parsed, 0, notice, &members));
+    }
+
+    /// 官報 1271：段の区切りの無いページでは、署名の脇の印を描いた細かな線分を罫線とみなさない。
+    /// 段のあるページでは、従来どおりすべての線分を数える。
+    #[test]
+    fn tiny_strokes_are_not_rules_on_an_unbanded_page() {
+        let mut parsed = source_grid_selection_tests::source();
+        let stroke = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.3,
+            dashed: false,
+        };
+        let notice = ParsedBounds {
+            x0: 257.,
+            y0: 429.,
+            x1: 497.,
+            y1: 589.,
+        };
+        parsed.graphics = vec![
+            stroke(290., 439., 291., 441.),
+            stroke(292., 440., 294., 440.),
+        ];
+        assert!(!has_rules_inside(&parsed, 0, notice, true));
+        assert!(has_rules_inside(&parsed, 0, notice, false));
+        parsed.graphics.push(stroke(300., 500., 352., 500.));
+        assert!(has_rules_inside(&parsed, 0, notice, true));
     }
 
     /// 官報 0455：公告の末尾の署名の列（住所・社名）は本文の列より短く、少し広い溝を挟む。溝の
