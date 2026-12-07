@@ -112,7 +112,11 @@ pub(super) fn extract(
         }
         let (edges, extent) = column_bands::column_band_edges_and_extent(parsed, page, &[]);
         // 一つの公告が溝で二つに分かれて検出されたもの（段の区切りをまたがないもの）をまとめる。
-        let notices = merge_split_notices(parsed, page, notices, &edges);
+        let notices = absorb_inner_characters(
+            parsed,
+            page,
+            merge_split_notices(parsed, page, notices, &edges),
+        );
         parsed.graphics.truncate(graphics);
         let notice_members = notices
             .iter()
@@ -222,6 +226,37 @@ pub(super) fn extract(
     tables
 }
 
+/// 公告の範囲の中にある 1 字の字片（縦に組んだ「一」が横長の字片になったもの）と縦に長い字片
+/// （社名の「Ｓｔｅｐ」。官報 0455）を公告の字に含める。
+fn absorb_inner_characters(
+    parsed: &ParsedDocument,
+    page: usize,
+    mut notices: Vec<(ParsedBounds, Vec<usize>)>,
+) -> Vec<(ParsedBounds, Vec<usize>)> {
+    let taken = notices
+        .iter()
+        .flat_map(|(_, members)| members.iter().copied())
+        .collect::<BTreeSet<_>>();
+    for (bounds, members) in &mut notices {
+        for (index, text) in parsed.text_elements.iter().enumerate() {
+            let t = normalized_bounds(text.bounds);
+            if text.page == page
+                && !taken.contains(&index)
+                && !text.text.trim().is_empty()
+                && (text.text.trim().chars().count() == 1 || t.y1 - t.y0 >= t.x1 - t.x0)
+                && t.x0 >= bounds.x0
+                && t.x1 <= bounds.x1
+                && t.y0 >= bounds.y0
+                && t.y1 <= bounds.y1
+            {
+                members.push(index);
+            }
+        }
+        members.sort_unstable();
+    }
+    notices
+}
+
 /// 同じ高さで細い溝を挟んで並ぶ二つの公告（一つの公告が溝で二つに分かれて検出されたもの）を
 /// 一つにまとめる。上下の端がそろい、溝の中にほかの字が無く、段の区切りをまたがないときだけ。
 fn merge_split_notices(
@@ -232,15 +267,24 @@ fn merge_split_notices(
 ) -> Vec<(ParsedBounds, Vec<usize>)> {
     const SAME_EDGE_PT: f32 = 3.0;
     const MAX_GUTTER_PT: f32 = 20.0;
+    const MAX_SIGNATURE_GUTTER_PT: f32 = 30.0;
     loop {
         let pair = (0..notices.len()).find_map(|i| {
             (0..notices.len()).find_map(|j| {
                 let (a, b) = (notices[i].0, notices[j].0);
+                let same_edges =
+                    (a.y0 - b.y0).abs() <= SAME_EDGE_PT && (a.y1 - b.y1).abs() <= SAME_EDGE_PT;
+                // 公告の末尾の署名の列（住所・社名・代表者。官報 0455）は本文の列より短く、本文の
+                // 列の高さの中に収まり、少し広い溝を挟む。
+                let signature = |short: ParsedBounds, long: ParsedBounds| {
+                    short.y0 >= long.y0 - SAME_EDGE_PT && short.y1 <= long.y1 + SAME_EDGE_PT
+                };
+                let gutter = b.x0 - a.x1;
                 if i == j
-                    || (a.y0 - b.y0).abs() > SAME_EDGE_PT
-                    || (a.y1 - b.y1).abs() > SAME_EDGE_PT
                     || b.x0 < a.x1
-                    || b.x0 - a.x1 > MAX_GUTTER_PT
+                    || !((same_edges && gutter <= MAX_GUTTER_PT)
+                        || (gutter <= MAX_SIGNATURE_GUTTER_PT
+                            && (signature(a, b) || signature(b, a))))
                     || edges.iter().any(|&edge| edge > a.x0 && edge < b.x1)
                 {
                     return None;
@@ -251,24 +295,30 @@ fn merge_split_notices(
                     .chain(&notices[j].1)
                     .copied()
                     .collect::<BTreeSet<_>>();
-                let gap_empty = !parsed
-                    .text_elements
-                    .iter()
-                    .enumerate()
-                    .any(|(index, text)| {
-                        let t = normalized_bounds(text.bounds);
-                        text.page == page
-                            && !text.text.trim().is_empty()
-                            && !members.contains(&index)
-                            && t.x1 > a.x1
-                            && t.x0 < b.x0
-                            && t.y1 > a.y0.max(b.y0)
-                            && t.y0 < a.y1.min(b.y1)
-                    });
-                gap_empty.then_some((i, j))
+                // 溝の中の字。署名の列の末尾の 1 字（官報 0455 の住所の「一」）は公告に含める。
+                let mut strays = Vec::new();
+                for (index, text) in parsed.text_elements.iter().enumerate() {
+                    let t = normalized_bounds(text.bounds);
+                    if text.page != page
+                        || text.text.trim().is_empty()
+                        || members.contains(&index)
+                        || t.x1 <= a.x1
+                        || t.x0 >= b.x0
+                        || t.y1 <= a.y0.max(b.y0)
+                        || t.y0 >= a.y1.min(b.y1)
+                    {
+                        continue;
+                    }
+                    if !same_edges && text.text.trim().chars().count() == 1 {
+                        strays.push(index);
+                    } else {
+                        return None;
+                    }
+                }
+                Some((i, j, strays))
             })
         });
-        let Some((i, j)) = pair else {
+        let Some((i, j, strays)) = pair else {
             return notices;
         };
         let (right, members) = notices.remove(j);
@@ -281,6 +331,7 @@ fn merge_split_notices(
             y1: left.0.y1.max(right.y1),
         };
         left.1.extend(members);
+        left.1.extend(strays);
         left.1.sort_unstable();
         left.1.dedup();
     }
@@ -799,5 +850,43 @@ mod clear_area_tests {
             .text_elements
             .push(text("代表取締役", 380., 330., 420., 338.));
         assert!(!clear_of_other_text(&parsed, 0, notice, &members));
+    }
+
+    /// 官報 0455：公告の末尾の署名の列（住所・社名）は本文の列より短く、少し広い溝を挟む。溝の
+    /// 中の住所の末尾の 1 字と、範囲の中の社名の縦の字片も公告の字にする。
+    #[test]
+    fn signature_columns_join_their_notice() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.text_elements = vec![
+            text("左記会社は合併して", 185., 605., 193., 772.),
+            text("株式会社", 156., 650., 164., 750.),
+            text("一", 171., 742., 179., 750.),
+            text("代表取締役", 52., 661., 60., 746.),
+            text("Ｓｔｅｐ", 81., 628., 88., 660.),
+        ];
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let notices = vec![
+            (b(185., 605., 193., 772.), vec![0]),
+            (b(111., 650., 164., 750.), vec![1]),
+            (b(52., 661., 89., 746.), vec![3]),
+        ];
+        let merged = merge_split_notices(&parsed, 0, notices, &[]);
+        let [(bounds, members)] = merged.as_slice() else {
+            panic!("expected one notice, got {}", merged.len());
+        };
+        assert!((bounds.x0 - 52.).abs() < 0.01 && (bounds.x1 - 193.).abs() < 0.01);
+        assert_eq!(members, &[0, 1, 2, 3]);
+        let absorbed = absorb_inner_characters(&parsed, 0, merged);
+        assert_eq!(absorbed[0].1, [0, 1, 2, 3, 4]);
+
+        // 横書きの行が溝にあれば、署名の列でもまとめない。
+        parsed
+            .text_elements
+            .push(text("流動資産", 166., 700., 182., 708.));
+        let notices = vec![
+            (b(185., 605., 193., 772.), vec![0]),
+            (b(111., 650., 164., 750.), vec![1]),
+        ];
+        assert_eq!(merge_split_notices(&parsed, 0, notices, &[]).len(), 2);
     }
 }
