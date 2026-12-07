@@ -11,11 +11,8 @@ const TABLE_END: usize = b"</w:tbl>".len();
 
 /// `</w:tbl><w:tbl>` の間に空の段落を挟む。
 pub(super) fn separate(document: &mut Vec<u8>) {
-    let positions = document
-        .windows(ADJACENT.len())
-        .enumerate()
-        .filter(|(_, bytes)| *bytes == ADJACENT)
-        .map(|(index, _)| index + TABLE_END)
+    let positions = memchr::memmem::find_iter(document, ADJACENT)
+        .map(|index| index + TABLE_END)
         .collect::<Vec<_>>();
     if positions.is_empty() {
         return;
