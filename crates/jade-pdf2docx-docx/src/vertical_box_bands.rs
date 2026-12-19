@@ -19,6 +19,8 @@ pub(super) fn plans(
 ) -> BTreeMap<usize, vertical_side_prose::Plan> {
     let mut plans = BTreeMap::new();
     let mut next = 0;
+    // 直前の一行の表の最後のブロックと下端。
+    let mut previous = None;
     for (index, block) in blocks.iter().enumerate() {
         let StructuredBlock::Table { table, .. } = block else {
             continue;
@@ -30,10 +32,12 @@ pub(super) fn plans(
         let Some(&(_, limit)) = tiers.get(tier) else {
             continue;
         };
-        if let Some((first, plan)) = assemble(blocks, index, table, tier_origin(tier), limit)
+        if let Some((first, plan)) =
+            assemble(blocks, index, table, tier_origin(tier), limit, previous)
             && first >= next
         {
             next = plan.last + 1;
+            previous = Some((plan.last, plan.bottom));
             plans.insert(first, plan);
         }
     }
@@ -130,12 +134,16 @@ fn fitted(line: &StructuredTextLine, end: f32) -> Option<StructuredTextLine> {
 }
 
 /// 表 `index` の前後に続く、表の送り幅に収まる行（前の本文・後の本文）を集めて一行の表にする。
+///
+/// `previous` は直前の一行の表の最後のブロックと下端。そのすぐ後に続く表の前の空きは、前の
+/// ブロック（前の表の行の後の本文）でなく前の表の下端から測る。
 fn assemble(
     blocks: &[StructuredBlock],
     index: usize,
     table: &PositionedTable,
     origin: f32,
     limit: f32,
+    previous: Option<(usize, f32)>,
 ) -> Option<(usize, vertical_side_prose::Plan)> {
     let bounds = normalized_bounds(positioned_table_layout_bounds(table));
     if !table.nested_tables.is_empty()
@@ -202,9 +210,12 @@ fn assemble(
         bounds.y1,
     )?;
     let cells = vec![lead, with_table(cell(width), table, bounds.x0), tail];
-    let previous = first.checked_sub(1).map(|i| &blocks[i]);
-    let gap = previous
-        .and_then(|block| pdf_vertical_blank_gap_between_y(block.bottom_y(), bounds.y1))
+    let previous_bottom = match previous {
+        Some((last, bottom)) if last + 1 == first => Some(bottom),
+        _ => first.checked_sub(1).map(|i| blocks[i].bottom_y()),
+    };
+    let gap = previous_bottom
+        .and_then(|bottom| pdf_vertical_blank_gap_between_y(bottom, bounds.y1))
         .unwrap_or(0);
     Some((
         first,
@@ -392,6 +403,32 @@ mod tests {
         ];
         let plans = plans(&blocks, &page(), &[(57.0, 425.0)], |_| 57.0);
         assert_eq!(plans[&0].last, 1);
+    }
+
+    /// 官報 1321 の 7 ページの続く二つの囲み（4 行分と 18 行分、回した座標）。後の囲みの前の空きは、
+    /// 前の囲みの行の後の本文「」に改め、同表第」（下端 802）からでなく、前の一行の表の下端（前の囲みの
+    /// 尻 790）から測る（4pt）。
+    #[test]
+    fn a_band_right_after_another_band_starts_from_its_bottom() {
+        let blocks = vec![
+            boxed(ParsedBounds {
+                x0: 110.0,
+                y0: 790.0,
+                x1: 365.0,
+                y1: 823.0,
+            }),
+            line("譲渡所」を「", 61.3, 113.1, 810.04),
+            line("」に改め、同表第", 365.06, 420.55, 809.97),
+            boxed(ParsedBounds {
+                x0: 162.0,
+                y0: 641.0,
+                x1: 417.0,
+                y1: 786.0,
+            }),
+            line("二百六十一条第一号の項中「", 62.3, 160.8, 717.4),
+        ];
+        let plans = plans(&blocks, &page(), &[(57.0, 425.0)], |_| 57.0);
+        assert_eq!(plans[&3].before, 80);
     }
 
     /// 何行分もの罫線の表の横に並ぶ本文の行は、表の中央を通っても表に接しないので、行の中の
