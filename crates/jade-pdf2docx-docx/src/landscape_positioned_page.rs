@@ -69,7 +69,8 @@ pub(super) fn paragraphs(
     for line in lines {
         let size = structured_line_max_font_size(line);
         let bounds = line_bounds(line);
-        let paragraph = if line.top_y > height && bounds.y0 >= height - 1. {
+        // 柱は上端だけをページの上端の上に出し、本文の上の余白に下ろすことがある（官報 1059）。
+        let paragraph = if line.top_y > height {
             // 柱は横長ページの先頭に置く既存の変換を保つ。
             paragraph_from_structured_line(line, 0., Some(width), Some(0.))
                 .line_spacing(native_line_pitch::spacing(size, 0, 0)?)

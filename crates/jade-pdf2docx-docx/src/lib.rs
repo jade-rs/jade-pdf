@@ -820,9 +820,9 @@ fn rendered_page_paragraph(run: Run) -> Paragraph {
         .add_run(run)
 }
 
-/// 連続する表の視覚的な詰まりを避けるための空き段落を返す。
-fn table_gap_paragraph() -> Paragraph {
-    Paragraph::new().line_spacing(LineSpacing::new().after(160))
+/// 連続する表を分ける、原本の表の間の空き `gap_twips` の高さの空き段落を返す。
+fn table_gap_paragraph(gap_twips: u32) -> Paragraph {
+    vertical_table_lanes::gap(gap_twips)
 }
 
 /// バイト列変換に必要な入力パラメータを表す。
@@ -4528,15 +4528,21 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     let mut pending_field: Option<(repeated_body_fields::Row, StructuredTextLine, u32)> = None;
     // 縦書きの段の次の段で始まる表の前は改段の段落で区切られるので、空きの段落を足さない
     // （段の末尾を埋めた表の後の空きの段落が次の段へあふれ、次の表を次のページへ送る）。
+    // 空きの高さは原本の前のブロックの下端から次の表の上端まで（1pt 以上）。
     let gap_after_block = blocks
         .iter()
         .enumerate()
         .map(|(index, block)| match blocks.get(index + 1) {
-            Some(next @ StructuredBlock::Table { .. }) => vertical.is_none_or(|vertical| {
-                vertical_pages::tier_of(vertical, next.top_y())
-                    <= vertical_pages::tier_of(vertical, block.top_y())
-            }),
-            _ => false,
+            Some(next @ StructuredBlock::Table { .. })
+                if vertical.is_none_or(|vertical| {
+                    vertical_pages::tier_of(vertical, next.top_y())
+                        <= vertical_pages::tier_of(vertical, block.top_y())
+                }) =>
+            {
+                let gap = (block.bottom_y() - next.top_y()).max(1.0);
+                Some(pdf_points_to_twips(gap).map_or(20, |twips| twips as u32))
+            }
+            _ => None,
         })
         .collect::<Vec<_>>();
     let paragraph_after_spacing = block_after_spacing::paragraph_after_spacing(&blocks, vertical);
@@ -5184,13 +5190,16 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 }) {
                     container = container.add_structured_paragraph(boundary);
                 }
-                if gap_after_block[block_index] && placement.is_none_or(|p| p.reserve.is_some()) {
+                if let Some(source_gap) = gap_after_block[block_index]
+                    && placement.is_none_or(|p| p.reserve.is_some())
+                {
                     let gap = terminal_table_lanes
                         .as_ref()
                         .filter(|plan| block_index + 1 == plan.first)
-                        .map_or_else(table_gap_paragraph, |plan| {
-                            vertical_table_lanes::gap(plan.before)
-                        });
+                        .map_or_else(
+                            || table_gap_paragraph(source_gap),
+                            |plan| vertical_table_lanes::gap(plan.before),
+                        );
                     container = container.add_structured_paragraph(gap);
                 }
             }
@@ -11032,6 +11041,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                     unruled_labels,
                     open_side_rows,
                     doubles: &table_rules.doubles,
+                    text_bounds: &cell_text_bounds,
                 },
             )
         })
@@ -11174,6 +11184,7 @@ fn docx_table_model_from_grid(
             unruled_labels: false,
             open_side_rows: false,
             doubles: &double_table_rules::DoubleRules::default(),
+            text_bounds: &[],
         },
     )
 }
