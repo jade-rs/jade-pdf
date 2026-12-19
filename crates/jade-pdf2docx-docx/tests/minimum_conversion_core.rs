@@ -2773,13 +2773,15 @@ fn byte_conversion_preserves_wide_single_column_rule_boxes_as_tables() {
         "wide one-column rule boxes must stay as bordered DOCX tables"
     );
     let doc_xml = read_document_xml(&output_docx);
+    // 表の間の空きの段落は、原本の表の間の空き（30pt）の高さにする。既定の行の高さと段落後の
+    // 空きで組むと、原本より空きが広がり、後の表がページからあふれる（官報 1059）。
+    let gap = r#"<w:spacing w:before="0" w:after="0" w:line="600" w:lineRule="exact" />"#;
     assert!(
-        doc_xml.contains(r#"</w:tbl><w:p w14:paraId=""#)
-            && doc_xml.contains(r#"<w:spacing w:after="160" />"#),
-        "consecutive tables must have a small paragraph gap between them: {doc_xml}"
+        doc_xml.contains(r#"</w:tbl><w:p w14:paraId=""#) && doc_xml.contains(gap),
+        "consecutive tables must keep the source gap between them: {doc_xml}"
     );
     assert_eq!(
-        doc_xml.matches(r#"<w:spacing w:after="160" />"#).count(),
+        doc_xml.matches(gap).count(),
         1,
         "only the gap between consecutive tables should add spacing: {doc_xml}"
     );
