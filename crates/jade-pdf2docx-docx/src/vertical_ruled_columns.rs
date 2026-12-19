@@ -166,7 +166,7 @@ fn tabbed_prose(
         let mut line = line.clone();
         line.alignment = ParagraphAlignment::Left;
         let mut paragraph =
-            position_structured_paragraph(structured_line_runs(&line), &line, origin, None, None);
+            position_structured_paragraph(vertical_line_runs(&line), &line, origin, None, None);
         let mut seen_right = line.right_x;
         while let Some(fragment) = lines.next_if(|next| (line.top_y - next.top_y).abs() <= 0.05) {
             if fragment.left_x < seen_right + size

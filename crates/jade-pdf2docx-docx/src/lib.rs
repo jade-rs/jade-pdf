@@ -49,13 +49,13 @@ mod vertical_prose;
 mod visible_source_content;
 use prepared_docx::PreparedDocx;
 mod accounting_text_grid;
-mod cell_line_fit;
 mod adjacent_source_tables;
 mod algorithm_comment_tabs;
 mod body_fragment_tabs;
 mod body_prose_alignment;
 mod body_tab_font_width;
 mod body_table_rules;
+mod cell_line_fit;
 mod double_table_rules;
 mod embedded_face;
 #[cfg(test)]
@@ -4865,7 +4865,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                                 })
                                 .or(source_tabs)
                         })
-                        .unwrap_or_else(|| structured_line_runs(&line)),
+                        .unwrap_or_else(|| line_runs(&line, vertical.is_some())),
                     &line,
                     paragraph_origin_x,
                     page_width,
@@ -6655,8 +6655,23 @@ fn paragraph_from_structured_line(
 
 /// 位置補正に渡す前に、本文行のrunを通常どおり直列化する。
 fn structured_line_runs(line: &StructuredTextLine) -> Paragraph {
+    line_runs(line, false)
+}
+
+/// 縦書きの本文行のrunを直列化する。横に倒して組む半em・四分em送りの会計用の数字は、表の
+/// セルと同じく送りの一致するTimesで組む（横組みの行では、Timesの読点が下の行に隠れる。官報 0250）。
+fn vertical_line_runs(line: &StructuredTextLine) -> Paragraph {
+    line_runs(line, true)
+}
+
+/// 本文行のrunを直列化する。`accounting_times` なら会計用の数字をTimesで組む。
+fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
     line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
-        let paragraph = paragraph.add_run(docx_run_from_structured_run(run));
+        let mut docx_run = docx_run_from_structured_run(run);
+        if accounting_times && native_table_text::has_times_compatible_amount_advance(run) {
+            docx_run = docx_run.fonts(run_fonts("Times New Roman"));
+        }
+        let paragraph = paragraph.add_run(docx_run);
         if let Some(guide) = &run.style.ruby {
             paragraph.add_run(guide.as_ref().clone())
         } else {
@@ -13323,6 +13338,44 @@ mod tests {
         };
 
         assert!(!table_bounds_contain_nested_candidate(parent, peer));
+    }
+
+    /// 官報 0879 の訂正公告の本文の金額（「2,360,160」）は、半 em の数字と四分 em の区切りの
+    /// 数字用フォント MFMingRailwayNum で組む。名前のまま残すと描画側が字幅の広い字で代用し、
+    /// 行が段より長くなって最後の字が折り返す。縦書きの行では表のセルと同じく、送りの同じ
+    /// Times で組む。
+    #[test]
+    fn vertical_body_amounts_in_the_half_em_digit_font_use_times() {
+        let line = StructuredTextLine {
+            text: "2,360,160".into(),
+            top_y: 100.0,
+            left_x: 625.0,
+            right_x: 657.0,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: "2,360,160".into(),
+                style: StructuredTextStyle {
+                    font_name: Some("ABCDEF+MFMingRailwayNum".into()),
+                    font_size: 8.0,
+                    source_bounds: Some(ParsedBounds {
+                        x0: 625.0,
+                        y0: 92.0,
+                        x1: 657.0,
+                        y1: 100.0,
+                    }),
+                    ..StructuredTextStyle::default()
+                },
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+        };
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&vertical_line_runs(&line))).unwrap();
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        // 横組みの行は読点が下の行に隠れるので、Timesにしない（官報 0250）。
+        let xml =
+            String::from_utf8(docx_rs::BuildXML::build(&structured_line_runs(&line))).unwrap();
+        assert!(!xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
     }
 
     #[test]

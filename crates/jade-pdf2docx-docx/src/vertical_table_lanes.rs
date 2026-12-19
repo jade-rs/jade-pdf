@@ -183,7 +183,7 @@ pub(super) fn prose(
         line.alignment = ParagraphAlignment::Left;
         let spacing = native_line_pitch::spacing(size, before, 0)?;
         let paragraph =
-            position_structured_paragraph(structured_line_runs(&line), &line, origin, None, None)
+            position_structured_paragraph(vertical_line_runs(&line), &line, origin, None, None)
                 .line_spacing(spacing);
         cell = cell.add_paragraph(paragraph);
         bottom = line.top_y - size;

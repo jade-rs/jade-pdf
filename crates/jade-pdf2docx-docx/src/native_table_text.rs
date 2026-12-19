@@ -1696,8 +1696,21 @@ fn has_times_compatible_accounting_advance(run: &StructuredTextRun) -> bool {
     times_compatible_accounting_advance(run).is_some()
 }
 
+/// 数字用フォントの、半emの数字と四分emの区切りを一つのrunに組んだ金額（「2,360,160」）も
+/// Timesと標準送りが一致するか照合する。縦書きの本文の行で使う（表のセルの行の高さでは、
+/// Timesの読点が下の行に隠れる。官報 0250）。
+pub(super) fn has_times_compatible_amount_advance(run: &StructuredTextRun) -> bool {
+    accounting_advance(run, true).is_some()
+}
+
 /// 確認済み会計runの標準前進幅をem単位で返す。
 fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
+    accounting_advance(run, false)
+}
+
+/// 確認済み会計runの標準前進幅をem単位で返す。`mixed` なら数字用フォントの数字と区切りの
+/// 混じったrunも照合する。
+fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
     let style = &run.style;
     let name = style.font_name.as_deref()?;
     let family = match name.split_once('+') {
@@ -1717,8 +1730,21 @@ fn times_compatible_accounting_advance(run: &StructuredTextRun) -> Option<f32> {
         .or_else(|| style.source_bounds.map(|bounds| bounds.x1 - bounds.x0));
     let mincho =
         measured.is_some() && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
+    // 数字用フォントの金額（「2,360,160」）は、半emの数字と四分emの区切りを一つのrunで組む。
+    let railway_amount = || {
+        run.text
+            .bytes()
+            .map(|byte| match byte {
+                b'0'..=b'9' => Some(0.5),
+                b',' | b'.' => Some(0.25),
+                _ => None,
+            })
+            .sum::<Option<f32>>()
+            .map(|width| width / run.text.len().max(1) as f32)
+    };
     let advance = match family {
         "MFMingRailwayNum" if digits => 0.5,
+        "MFMingRailwayNum" if mixed && railway_amount().is_some() => railway_amount()?,
         "MFRoman" if separators => 0.25,
         _ if mincho && digits => 0.5,
         _ if mincho && separators => 0.25,
