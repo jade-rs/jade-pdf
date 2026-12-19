@@ -5131,8 +5131,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     previous_nonparagraph_bottom_y = Some(bottom);
                     output
                 } else {
-                    previous_nonparagraph_bottom_y =
-                        Some(placement.map_or(table_bounds.y0, |p| p.bottom));
+                    previous_nonparagraph_bottom_y = Some(placement.map_or(
+                        vertical_notice_cells::rendered_bottom(&table, table_bounds.y0),
+                        |p| p.bottom,
+                    ));
                     let (origin, table_placement) = if placement.is_some() {
                         (table.bounds.x0, TablePlacement::Floating)
                     } else {
@@ -7983,7 +7985,9 @@ impl StructuredBlock {
             StructuredBlock::Paragraph { line, .. } => {
                 line.top_y - structured_line_max_font_size(line)
             }
-            StructuredBlock::Table { table, .. } => normalized_bounds(table.bounds).y0,
+            StructuredBlock::Table { table, .. } => {
+                vertical_notice_cells::rendered_bottom(table, normalized_bounds(table.bounds).y0)
+            }
             StructuredBlock::Image { image, .. } => normalized_bounds(image.bounds).y0,
         }
     }
@@ -8795,6 +8799,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                             minimums.as_ref()?;
                             native_table_text::side_by_side::layout(cell, child)
                         })
+                        .or_else(|| native_table_text::captions::layout(cell, child))
                         .map(|(before, table, after)| {
                             (
                                 before

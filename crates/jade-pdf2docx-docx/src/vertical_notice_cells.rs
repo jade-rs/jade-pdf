@@ -572,6 +572,26 @@ pub(super) fn notice_table(
     })
 }
 
+/// 縦書きの公告のセルを組んだ下端の PDF y 座標。セルの行は原本の字の範囲より字の余裕の分だけ
+/// 下へ延びる（[`notice_table`]）。外側の表（[`side_by_side_tables`]）は、子の公告のセルの
+/// うち最も低い下端。公告のセルを持たない表は `None`。
+pub(super) fn cell_bottom(table: &PositionedTable) -> Option<f32> {
+    if table.vertical_notice.is_some() {
+        let height: f32 = table.row_heights_twips.iter().sum();
+        return Some(normalized_bounds(table.bounds).y1 - height / 20.0);
+    }
+    table
+        .nested_tables
+        .iter()
+        .filter_map(cell_bottom)
+        .reduce(f32::min)
+}
+
+/// 表を組んだ下端の PDF y 座標（原本の下端 `bottom` と、公告のセルの下端の低い方）。
+pub(super) fn rendered_bottom(table: &PositionedTable, bottom: f32) -> f32 {
+    cell_bottom(table).map_or(bottom, |cell| cell.min(bottom))
+}
+
 /// 回した範囲の字を横書きの本文として組み、原本の字形の向きに合う縦書きセルに入れる。
 fn notice_cell(
     region: &ParsedDocument,
