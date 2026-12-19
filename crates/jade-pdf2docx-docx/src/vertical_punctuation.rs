@@ -381,6 +381,8 @@ fn table_end(xml: &str) -> Option<usize> {
 /// 一字あたりに詰める字間の上限（字の大きさに対する割合）。
 const FIT_MAX_EM: f32 = 0.3;
 
+/// 一つの段落（原本の 1 行）の字間を、段の長さ `width`（twips）に収まるまで詰める。丸めによる 1 字
+/// までの超過か、約物をすべて半角に詰めれば収まる超過でなければ None。
 fn fit_spaced_line(paragraph: &str, width: i64) -> Option<String> {
     if [
         "w:tab",
