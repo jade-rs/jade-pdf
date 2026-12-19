@@ -1,0 +1,108 @@
+//! 縦書きの段の下の小段の表と、その脇の上の小段の本文を同じ送り幅に置く回帰。
+use super::*;
+
+/// テスト用の、回した座標の本文の行（8pt）。
+fn line(text: &str, top_y: f32, alignment: ParagraphAlignment) -> StructuredBlock {
+    StructuredBlock::Paragraph {
+        top_y,
+        flow_index: 0,
+        line: StructuredTextLine {
+            text: text.into(),
+            top_y,
+            left_x: 10.,
+            right_x: 10. + 8. * text.chars().count() as f32,
+            alignment,
+            runs: vec![StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_size: 8.,
+                    ..Default::default()
+                },
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+        },
+        tabs: None,
+    }
+}
+
+/// 2 段の縦書きのページ（回した座標で高さ 800、1 段 400）に、下の段の x 300〜400・
+/// y 200〜300 の罫線の表を置いた原本。
+fn source() -> (ParsedDocument, PositionedTable) {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 600.;
+    parsed.pages[0].height = 800.;
+    parsed.pages[0].rotation = vertical_pages::MARK + 2 * 360;
+    parsed.text_elements.clear();
+    parsed.graphics = [300., 400.]
+        .into_iter()
+        .map(|x| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                x1: x,
+                y0: 200.,
+                y1: 300.,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        })
+        .collect();
+    let table = PositionedTable {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 300.,
+            y0: 200.,
+            x1: 400.,
+            y1: 300.,
+        },
+        stroke_width: 0.5,
+        font_name: None,
+        font_embedded: false,
+        embedded_face: None,
+        font_size: Some(8.),
+        column_widths_twips: vec![1000; 2],
+        source_rule_grid: None,
+        row_heights_twips: vec![1000.; 2],
+        legacy_source_grid_row_heights: None,
+        source_row_heights_twips: None,
+        table: OcrTable::new(vec![vec!["点".into(), "北緯".into()]; 2]),
+        cell_underlines: vec![vec![false; 2]; 2],
+        cell_alignments: vec![vec![ParagraphAlignment::Left; 2]; 2],
+        plain_source_grid: false,
+        row_heights_are_minimums: false,
+        docx_table: None,
+        native_cells: vec![vec![None; 2]; 2],
+        source_cell_runs: Vec::new(),
+        nested_tables: Vec::new(),
+        tier_cut_edges: [None; 2],
+        vertical_notice: None,
+    };
+    (parsed, table)
+}
+
+/// 官報 0062 の下の段の告示第九百九十号は、下の小段の座標の表の脇に組む。見出しの行は回した
+/// ページの中央に近いので中央寄せと推定され、末尾の署名の行は表の下端を数 pt 越える。どちらも
+/// 表の脇の行で、表の前に別の行として積むと段の行が 4 行あふれる。
+#[test]
+fn centred_heading_and_signature_past_the_table_bottom_sit_beside_the_table() {
+    let (parsed, table) = source();
+    let blocks = vec![
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table,
+        },
+        line("〇国土交通省告示", 298., ParagraphAlignment::Center),
+        line("建設業法施行規則", 286., ParagraphAlignment::Left),
+        line("令和八年七月", 274., ParagraphAlignment::Left),
+        // 下端 197 は表の下端 200 より 3pt 下。
+        line("国土交通大臣", 205., ParagraphAlignment::Left),
+        line("次の告示", 150., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(4));
+}

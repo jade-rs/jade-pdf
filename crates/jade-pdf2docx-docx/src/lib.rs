@@ -211,6 +211,8 @@ mod vertical_side_prose;
 mod vertical_table_lanes;
 mod vertical_table_pairs;
 mod vertical_table_prose;
+#[cfg(test)]
+mod vertical_table_prose_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
 
@@ -4760,10 +4762,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .map(|origin| (origin / 20.0) as f32)
                     .unwrap_or_else(|| tier_origin(column_index));
                 // 段のセルの中の中央の行は、原本の位置の左の字下げで組む（ページの原点で中央を
-                // 求めると、右の字下げがセルの幅を越える）。
+                // 求めると、右の字下げがセルの幅を越える）。表の脇の本文のセルも同じ。
                 if column_layout.is_some()
                     || (section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center)
                     || mixed_prose_tiers
+                    || pending_vertical_table.is_some()
                 {
                     line.alignment = ParagraphAlignment::Left;
                 }

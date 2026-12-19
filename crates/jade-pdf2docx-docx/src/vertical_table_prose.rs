@@ -55,12 +55,17 @@ pub(super) fn plans(
                 };
                 let font_size = structured_line_max_font_size(line);
                 let line_bottom = block.bottom_y();
-                if !(line.alignment == ParagraphAlignment::Left
-                    && line.left_x >= origin
+                // 中央寄せと推定した行も、回したページ全体の中央との比較なので、段の中では
+                // 原本の位置の字下げで組める。表の下端を 1 行に満たない分だけ越える行（署名）も、
+                // 表の脇の行。
+                if !(matches!(
+                    line.alignment,
+                    ParagraphAlignment::Left | ParagraphAlignment::Center
+                ) && line.left_x >= origin
                     && line.right_x > line.left_x
                     && line.right_x + font_size <= bounds.x0
                     && line.top_y <= bottom_y
-                    && line_bottom >= bounds.y0 - 1.0
+                    && line_bottom > bounds.y0 - font_size
                     && vertical_pages::tier_of(page, line.top_y) == tier
                     && vertical_pages::tier_of(page, line_bottom) == tier)
                 {
