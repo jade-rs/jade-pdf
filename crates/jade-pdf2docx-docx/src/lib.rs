@@ -3182,17 +3182,10 @@ fn split_above_crossings(
                     && b.x1 > edge + 1.0
             })
         };
-        // 上の部分にも表があること（左右に並ぶ財務諸表。本文だけの段は従来どおり）。
-        let table_above = positioned_tables.iter().any(|table| {
-            let b = normalized_bounds(table.bounds);
-            table.page == page.page
-                && range.is_none_or(|range| range.holds_table(&b))
-                && b.y0 >= cut - SPLIT_SLACK_PT
-        });
-        if !table_above
-            || !kept
-                .iter()
-                .all(|&edge| divider_ends_above(edge) && table_below(edge))
+        // 上の部分は、表（左右に並ぶ財務諸表）でも罫線の無い本文の段（官報 0569）でもよい。
+        if !kept
+            .iter()
+            .all(|&edge| divider_ends_above(edge) && table_below(edge))
         {
             return None;
         }
