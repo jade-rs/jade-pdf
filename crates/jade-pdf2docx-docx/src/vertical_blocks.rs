@@ -144,16 +144,7 @@ fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
         clusters.entry(r).or_default().push(*column);
     }
     let mut out = Vec::new();
-    for members in clusters.into_values() {
-        if members.len() < MIN_COLUMNS
-            || members
-                .iter()
-                .map(|&index| chars(&parsed.text_elements[index]))
-                .sum::<usize>()
-                < MIN_CHARS
-        {
-            continue;
-        }
+    for members in with_signature_columns(parsed, clusters.into_values().collect()) {
         let bounds = members
             .iter()
             .map(|&index| normalized_bounds(parsed.text_elements[index].bounds))
@@ -192,6 +183,72 @@ fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
         }
     }
     out
+}
+
+/// 範囲とみなす数の列と字のある集まりを返す。足りない集まり（公告の最後の地付きの署名の列。
+/// 右の列が天付きの短い行で、どの列とも高さが重ならないもの。官報 1278）は、すぐ右か左にあり、
+/// 高さがその範囲に収まる集まりに入れる。
+fn with_signature_columns(parsed: &ParsedDocument, clusters: Vec<Vec<usize>>) -> Vec<Vec<usize>> {
+    let extent = |members: &[usize]| {
+        members
+            .iter()
+            .map(|&index| normalized_bounds(parsed.text_elements[index].bounds))
+            .reduce(|a, b| ParsedBounds {
+                x0: a.x0.min(b.x0),
+                y0: a.y0.min(b.y0),
+                x1: a.x1.max(b.x1),
+                y1: a.y1.max(b.y1),
+            })
+    };
+    let size = |members: &[usize]| {
+        members
+            .iter()
+            .map(|&index| parsed.text_elements[index].font_size)
+            .fold(1.0_f32, f32::max)
+    };
+    let (mut kept, short): (Vec<_>, Vec<_>) = clusters.into_iter().partition(|members| {
+        members.len() >= MIN_COLUMNS
+            && members
+                .iter()
+                .map(|&index| chars(&parsed.text_elements[index]))
+                .sum::<usize>()
+                >= MIN_CHARS
+    });
+    let bounds = kept
+        .iter()
+        .map(|members| extent(members))
+        .collect::<Vec<_>>();
+    for members in short {
+        let Some(b) = extent(&members) else { continue };
+        // 署名は社名の列と代表者の列の 2 列以上。1 列の字片（隣の公告の列の下に離れた署名の
+        // 名前。官報 0457・0259）は、横の公告の字ではない。
+        if !spans_two_columns(parsed, &members) {
+            continue;
+        }
+        let reach = COLUMN_GAP_RATIO * size(&members);
+        let beside = bounds.iter().position(|other| {
+            other.is_some_and(|o| {
+                (o.x0 - b.x1).max(b.x0 - o.x1) <= reach
+                    && b.y0 >= o.y0 - BLOCK_MARGIN_PT
+                    && b.y1 <= o.y1 + BLOCK_MARGIN_PT
+            })
+        });
+        if let Some(target) = beside {
+            kept[target].extend(members);
+        }
+    }
+    kept
+}
+
+/// 集まりの字片が横に重ならない 2 つ以上の列にあるか。
+fn spans_two_columns(parsed: &ParsedDocument, members: &[usize]) -> bool {
+    let bounds = members
+        .iter()
+        .map(|&index| normalized_bounds(parsed.text_elements[index].bounds))
+        .collect::<Vec<_>>();
+    bounds
+        .iter()
+        .any(|a| bounds.iter().any(|b| b.x0 >= a.x1 || a.x0 >= b.x1))
 }
 
 /// 縦書きの表（項目ごとの列の欄に縦の字を組んだもの）は、欄ごとの字の集まりが細切れに見つかる。
@@ -848,6 +905,80 @@ mod tests {
         assert!((left(0) - left(1)).abs() < 0.01 && (left(0) - 476.0).abs() < 0.01);
         // 範囲の外の横書きの行は動かない。
         assert_eq!(parsed.text_elements[3].bounds.x0, 60.0);
+    }
+
+    /// 公告の最後の列が地付きの署名の列（官報 1278 の合併公告の「（乙）株式会社ＧＤＳ」と
+    /// 「代表取締役 鈴木 涼太」）で、その右の列が天付きの短い住所の続き（「山丸竹ビル六Ｆ」）の
+    /// とき、署名の列はどの列とも高さが重ならない。署名の列だけでは範囲の字数に届かないが、
+    /// 公告の高さの中で公告のすぐ左にあるので、公告の範囲に入れる。
+    #[test]
+    fn bottom_aligned_signature_columns_join_the_notice_beside_them() {
+        let mut texts = vec![
+            text(
+                "東京都渋谷区代々木三丁目四六番一六",
+                295.1,
+                69.8,
+                302.8,
+                204.7,
+            ),
+            text("号小野木ビル六〇七", 283.5, 133.9, 291.2, 204.6),
+            text("（甲）株式会社ＧＯＯＤＬ", 271.9, 94.0, 279.7, 183.3),
+            text("代表取締役", 260.3, 117.4, 267.9, 156.7),
+            text(
+                "東京都港区南青山三丁目一番三六号青",
+                248.7,
+                69.4,
+                256.4,
+                204.7,
+            ),
+            text("山丸竹ビル六Ｆ", 237.1, 150.0, 244.8, 204.6),
+        ];
+        let signature = texts.len();
+        texts.extend([
+            text("（乙）株式会社ＧＤＳ", 225.6, 70.0, 233.4, 143.3),
+            text("代表取締役", 214.0, 117.4, 221.7, 156.7),
+            text("鈴木", 214.0, 93.5, 221.6, 108.7),
+            text("涼太", 214.0, 69.5, 221.7, 84.7),
+        ]);
+        let parsed = document(texts);
+        let blocks = blocks(&parsed, 0);
+        assert_eq!(blocks.len(), 1);
+        assert!((blocks[0].bounds.x0 - 214.0).abs() < 0.01);
+        assert!((signature..signature + 4).all(|index| blocks[0].members.contains(&index)));
+    }
+
+    /// 左の公告の列のすぐ下にある署名の名前（官報 0457 の「山崎」「陽子」。「代表取締役」だけが
+    /// 左の公告の列と高さが重なる）は、右の公告の範囲には入れない。
+    #[test]
+    fn a_name_under_the_left_notice_stays_out_of_the_right_notice() {
+        let parsed = document(vec![
+            text(
+                "（甲）株式会社オハヨホールディン",
+                325.7,
+                245.8,
+                333.6,
+                375.3,
+            ),
+            text("グス", 312.1, 341.8, 319.9, 356.8),
+            text(
+                "東京都千代田区丸の内一丁目一番一号",
+                339.4,
+                245.8,
+                347.2,
+                388.5,
+            ),
+            text("令和八年九月二十九日", 353.0, 300.0, 360.7, 388.5),
+            text("代表取締役", 298.5, 293.4, 306.1, 332.7),
+            text("山崎", 298.5, 269.4, 306.1, 284.6),
+            text("陽子", 298.5, 245.4, 306.1, 260.5),
+            text("岡山市中区神下五六五番地", 284.8, 293.7, 292.5, 388.5),
+            text("（乙）リンク＆リンケ", 271.2, 293.5, 278.8, 367.3),
+            text("代表取締役", 257.5, 293.4, 265.2, 332.7),
+        ]);
+        let blocks = blocks(&parsed, 0);
+        assert_eq!(blocks.len(), 2);
+        let right = blocks.iter().find(|block| block.bounds.x1 > 350.0).unwrap();
+        assert!(right.bounds.x0 > 310.0, "{:?}", right.bounds);
     }
 
     /// 縦書きのページの横書きの字の囲みを見つけ、縦の字の多い囲みは見つけない。
