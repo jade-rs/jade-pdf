@@ -31,6 +31,7 @@ mod column_frame;
 #[cfg(test)]
 mod conversion_cancellation_tests;
 mod conversion_control;
+mod divider_reach;
 mod half_em_digits;
 mod illustrated_forms;
 mod numeric_row_tabs;
@@ -3259,15 +3260,26 @@ fn split_below_crossings(
         return None;
     }
     // 区切りは、分ける高さの下から始まる縦罫線（全幅の表の下だけを左右に分ける線）であること。
+    // 上へ伸びていても、伸びた部分が上の部分の中身を分けていなければよい。
     let divider_starts_below = |edge: f32| {
         parsed.graphics.iter().any(|graphic| {
             let g = normalized_bounds(graphic.bounds);
             graphic.page == page.page
                 && (g.x0 - edge).abs() <= 1.0
                 && (g.x1 - g.x0) <= 1.0
-                && g.y1 <= cut + SPLIT_SLACK_PT + SPLIT_SEARCH_STEP_PT
                 && g.y1 >= cut - MAX_DIVIDER_START_GAP_PT
                 && g.y1 - g.y0 > 0.0
+                && (g.y1 <= cut + SPLIT_SLACK_PT + SPLIT_SEARCH_STEP_PT
+                    || (g.y0 < cut
+                        && divider_reach::clear_above(
+                            page,
+                            &upper,
+                            positioned_tables,
+                            range,
+                            edge,
+                            cut,
+                            g.y1,
+                        )))
         })
     };
     if !edges.iter().all(|&edge| divider_starts_below(edge)) {
