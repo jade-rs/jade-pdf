@@ -1650,6 +1650,12 @@ fn gap_region(
             if full1 - full0 < MIN_REGION_WIDTH_PT {
                 continue;
             }
+            let (Some(left0), Some(right1)) = (
+                tiered.iter().map(|b| b.x0).reduce(f32::min),
+                tiered.iter().map(|b| b.x1).reduce(f32::max),
+            ) else {
+                continue;
+            };
             let mut spans = tiered.iter().map(|b| (b.x0, b.x1)).collect::<Vec<_>>();
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut reach = f32::NEG_INFINITY;
@@ -1667,7 +1673,7 @@ fn gap_region(
                         .filter(|b| b.x0 < x - CROSSING_PT && b.x1 > x + CROSSING_PT)
                         .count();
                     // 全高の行は、帯をまたぐ罫線を持つ表（原本の右半分の対照表）であること。
-                    let ruled = rules
+                    let crossing_rules = rules
                         .iter()
                         .filter(|b| {
                             b.x0 < x - CROSSING_PT
@@ -1675,8 +1681,15 @@ fn gap_region(
                                 && b.y0 >= full0 - REGION_SLACK_PT
                                 && b.y1 <= full1 + REGION_SLACK_PT
                         })
-                        .count();
-                    if x > 0.1 * width
+                        .collect::<Vec<_>>();
+                    let ruled = crossing_rules.len();
+                    // 全高の表の罫線は両側の段の中ほどまで届く。帯の片側の段の中で終わる罫線は、
+                    // 帯が欄の間の空きになっている表（新旧対照表の改正前の別表など）の見出しの罫線。
+                    let one_table = crossing_rules
+                        .iter()
+                        .any(|b| b.x0 > (left0 + x) / 2.0 || b.x1 < (x + right1) / 2.0);
+                    if !one_table
+                        && x > 0.1 * width
                         && x < 0.9 * width
                         && side(true) >= GAP_REGION_MIN_TEXTS
                         && side(false) >= GAP_REGION_MIN_TEXTS
@@ -3672,6 +3685,40 @@ mod tests {
         assert_eq!(region.rows, (45.0, 313.0));
         assert!(region.first);
         assert!(gap_region(&without_rules, 0, 842.0, 595.0).is_none());
+    }
+
+    /// 帯をまたぐ全高の行の罫線が帯の片側の段の中で終わるなら（官報 0681 の改正前の別表の見出しの
+    /// 罫線。帯は表の区分の欄と品名の欄の間の空き）、帯は一つの表の欄の間なので、全高の範囲とみない。
+    #[test]
+    fn a_rule_ending_inside_one_tier_blocks_a_gap_region() {
+        let line = |x0: f32, x1: f32, y: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: y,
+                x1,
+                y1: y,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..14 {
+            let y = 45.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 100.0, y, 500.0, y + 8.0));
+            texts.push(text("下の段", 545.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..4 {
+            let y = 320.0 + 50.0 * row as f32;
+            texts.push(text("全高の表の行", 100.0, y, 760.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![
+            line(69.0, 780.0, 330.0),
+            line(69.0, 780.0, 470.0),
+            line(480.0, 780.0, 400.0),
+        ];
+        assert!(gap_region(&parsed, 0, 842.0, 595.0).is_none());
     }
 
     /// 最後の段が前の段に重なるページは、全高の範囲に入る改段で section を分け、後の section を
