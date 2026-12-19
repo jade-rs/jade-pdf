@@ -4973,7 +4973,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     paragraph = source_chart_package::mark(paragraph, page.page);
                 }
                 if let Some(pending) = pending_vertical_table.as_mut() {
-                    pending.paragraphs.push(paragraph);
+                    pending.push_paragraph(paragraph);
                     if block_index == pending.plan.last_line {
                         let pending = pending_vertical_table
                             .take()
@@ -5032,6 +5032,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .table
                     .validate()
                     .map_err(ConvertError::InvalidOcrTable)?;
+                if let Some(pending) =
+                    pending_vertical_table.take_if(|pending| block_index == pending.plan.last_line)
+                {
+                    let mut pending = pending;
+                    pending.push_table(&table);
+                    previous_nonparagraph_bottom_y = Some(pending.plan.bottom_y);
+                    container = container.add_structured_table(pending.finish());
+                    continue;
+                }
                 if let Some(plan) = prose_tables.remove(&block_index) {
                     pending_vertical_table = Some(plan.start(&table));
                     previous_nonparagraph_bottom_y = Some(table_bounds.y1);
