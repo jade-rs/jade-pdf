@@ -50,6 +50,24 @@ fn enclosing_rules(rules: &[ParsedBounds], bounds: &ParsedBounds) -> Option<(f32
 
 /// 横書きのページの表の細いセルに縦に組んだ見出しを、1 つの文字片にまとめる。
 pub(super) fn merge(parsed: &mut ParsedDocument) {
+    merge_where(parsed, |_| true);
+}
+
+/// ページ `page` の範囲 `area` の中にある、縦に組んだ見出しだけをまとめる（縦書きのページの中の
+/// 横書きの囲み。範囲の外の縦書きの本文の字は見出しの字として扱わない）。
+pub(super) fn merge_within(parsed: &mut ParsedDocument, page: usize, area: ParsedBounds) {
+    merge_where(parsed, |text| {
+        let bounds = normalized_bounds(text.bounds);
+        text.page == page
+            && bounds.x0 >= area.x0
+            && bounds.x1 <= area.x1
+            && bounds.y0 >= area.y0
+            && bounds.y1 <= area.y1
+    });
+}
+
+/// `eligible` を満たす文字片のうち、細いセルに縦に組んだ見出しを 1 つの文字片にまとめる。
+fn merge_where(parsed: &mut ParsedDocument, eligible: impl Fn(&ParsedTextElement) -> bool) {
     let mut rules = BTreeMap::<usize, Vec<ParsedBounds>>::new();
     let mut floors = BTreeMap::<usize, Vec<ParsedBounds>>::new();
     for graphic in &parsed.graphics {
@@ -63,7 +81,7 @@ pub(super) fn merge(parsed: &mut ParsedDocument) {
     // (ページ, 左の罫線, 右の罫線) ごとの、縦に組んだ文字片の添字。
     let mut cells = BTreeMap::<(usize, i32, i32), Vec<usize>>::new();
     for (index, text) in parsed.text_elements.iter().enumerate() {
-        if !is_vertical_piece(text) {
+        if !is_vertical_piece(text) || !eligible(text) {
             continue;
         }
         let Some(page_rules) = rules.get(&text.page) else {
@@ -357,6 +375,36 @@ mod tests {
         ]);
         merge(&mut parsed);
         assert_eq!(texts(&parsed), ["資産の部"]);
+    }
+
+    /// 官報 0012：縦書きのページの中の横書きの囲み（決算公告）の表の見出し「負債及び純資産の部」は、
+    /// 囲みの範囲の中だけでつなぐ。範囲の外の縦の字（縦書きの本文）はそのままにする。
+    #[test]
+    fn a_label_inside_the_area_is_joined_and_letters_outside_are_kept() {
+        let mut parsed = document(vec![
+            glyph("負", 235.0, 667.3, 7.5),
+            glyph("債", 235.0, 651.4, 7.5),
+            glyph("及", 235.0, 635.4, 7.5),
+            glyph("び", 235.0, 619.9, 7.5),
+            glyph("純資産", 243.0, 643.5, 31.3),
+            glyph("の", 243.0, 631.8, 7.5),
+            glyph("部", 243.0, 619.5, 7.5),
+            glyph("資", 235.0, 710.0, 7.5),
+            glyph("産", 235.0, 700.0, 7.5),
+            glyph("の", 235.0, 690.0, 7.5),
+            glyph("部", 235.0, 680.0, 7.5),
+        ]);
+        let area = ParsedBounds {
+            x0: 225.0,
+            y0: 600.0,
+            x1: 330.0,
+            y1: 676.0,
+        };
+        merge_within(&mut parsed, 0, area);
+        assert_eq!(
+            texts(&parsed),
+            ["資", "産", "の", "部", "負債及び純資産の部"]
+        );
     }
 
     /// 縦罫線で閉じた細いセルにない字や、1 列だけの字はそのままにする。
