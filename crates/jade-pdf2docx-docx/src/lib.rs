@@ -206,6 +206,8 @@ mod table_cell_text;
 mod table_grid;
 mod tate_chu_yoko_slack;
 mod vertical_blocks;
+mod vertical_box_bands;
+mod vertical_box_quotes;
 mod vertical_comparison_table;
 mod vertical_forms;
 mod vertical_labels;
@@ -4641,6 +4643,21 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             vertical_side_prose::plans(&blocks, page, page_rules, tiers, tier_origin)
         })
         .unwrap_or_default();
+    // 行の中の囲みは、囲みの前後の本文と同じ送り幅の一行の表にする（官報 0005・1321）。
+    if let (Some(page), Some(tiers)) = (vertical, vertical_tiers.as_deref())
+        && section_refs.band.is_none()
+        && text_column_layout.is_none()
+        && !anchor_chart
+    {
+        for (first, plan) in vertical_box_bands::plans(&blocks, page, tiers, tier_origin) {
+            let taken = tier_table_lanes
+                .range(..=plan.last)
+                .any(|(_, other)| other.last >= first);
+            if !taken {
+                tier_table_lanes.insert(first, plan);
+            }
+        }
+    }
     if let Some(band) = section_refs.band.filter(|band| !band.flat)
         && row_amounts.is_empty()
         && section_refs.raster_text.is_empty()
