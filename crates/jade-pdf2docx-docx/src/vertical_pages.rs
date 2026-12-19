@@ -1747,12 +1747,31 @@ fn full_height_region(
         .filter(|text| text.page == page && char_count(text) > 0)
         .map(|text| normalized_bounds(text.bounds))
         .collect::<Vec<_>>();
+    // 段の区切りの罫線の端が、段をまたいで延びる表の枠の罫線（回した座標の横の線）の手前で
+    // 止まるか。枠に接する罫線は、その表の中の行の罫線。
+    let stopped_by_border = |rule: &ParsedBounds| {
+        let x = (rule.x0 + rule.x1) / 2.0;
+        let borders = rules.iter().filter(|border| {
+            border.y1 - border.y0 <= MAX_SEPARATOR_THICKNESS
+                && border.x0 < x - CROSSING_PT
+                && border.x1 > x + CROSSING_PT
+        });
+        let gaps = borders
+            .clone()
+            .flat_map(|border| [rule.y0, rule.y1].map(|end| (border, (border.y0 - end).abs())));
+        gaps.clone().all(|(_, gap)| gap > TOUCH_PT)
+            && gaps.into_iter().any(|(border, gap)| {
+                border.x1 - border.x0 >= SEPARATOR_SPAN * width && gap <= REGION_SLACK_PT
+            })
+    };
     rules
         .iter()
         .filter(|rule| {
+            let span = rule.y1 - rule.y0;
             rule.x1 - rule.x0 <= MAX_SEPARATOR_THICKNESS
-                && rule.y1 - rule.y0 >= REGION_RULE_SPAN * height
-                && rule.y1 - rule.y0 < SEPARATOR_SPAN * height
+                && (span >= REGION_RULE_SPAN * height
+                    || (span >= BORDERED_REGION_RULE_SPAN * height && stopped_by_border(rule)))
+                && span < SEPARATOR_SPAN * height
                 && rule.x0 > 0.1 * width
                 && rule.x0 < 0.9 * width
         })
@@ -1872,6 +1891,10 @@ fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeigh
 const SUB_TIER_SEPARATOR_SPAN: f32 = 0.35;
 /// 全高の範囲を見つける区切りの罫線の、段の高さに対する最小の長さ。
 const REGION_RULE_SPAN: f32 = 0.45;
+/// 段をまたぐ表の枠の罫線で止まる区切りの罫線の、段の高さに対する最小の長さ。
+const BORDERED_REGION_RULE_SPAN: f32 = 0.35;
+/// 罫線の端が、直交する罫線に接するとみる距離（pt）。
+const TOUCH_PT: f32 = 1.0;
 /// 全高の範囲とみる、罫線の位置の両側それぞれにある字の最小の数。
 const MIN_REGION_CROSSINGS: usize = 3;
 /// 表の見出しの列と区別するために必要な、罫線の外の本文の最小幅（pt）。
@@ -3650,6 +3673,40 @@ mod tests {
             .text_elements
             .push(text("罫線をまたぐ", 300.0, 300.0, 500.0, 308.0));
         assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+    }
+
+    /// 段の区切りの罫線が、全高の表の枠の罫線の手前で止まるなら、段の高さの [`REGION_RULE_SPAN`]
+    /// に届かなくても全高の範囲の区切りとみる（官報 0052 の右の新旧対照表の枠の 3pt 手前で止まる、
+    /// ページの 44% の区切りの罫線）。枠の罫線が無いときや、罫線が枠に接するときはみない。
+    #[test]
+    fn a_short_separator_stopped_by_a_full_height_table_border_marks_a_region() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..4 {
+            let y = 330.0 + 20.0 * row as f32;
+            texts.push(text("全高の行", 100.0, y, 380.0, y + 8.0));
+            texts.push(text("全高の行", 440.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..8 {
+            let y = 60.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 440.0, y, 760.0, y + 8.0));
+            texts.push(text("下の段", 100.0, y, 380.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![rule(425.0, 46.0, 425.0, 307.0)];
+        assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+        // 枠に接する罫線は表の中の行の罫線（官報 1307 の新旧対照表の改正後と改正前の境）。
+        let mut joined = parsed.clone();
+        joined.graphics.push(rule(69.5, 307.0, 780.5, 307.0));
+        assert!(full_height_region(&joined, 0, 842.0, 595.0).is_none());
+        parsed.graphics.push(rule(69.5, 310.0, 780.5, 310.0));
+        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        assert_eq!((region.rule_x, region.rows), (425.0, (46.0, 307.0)));
     }
 
     /// 区切りの罫線が無くても、片側の行だけが字の無い帯で上下の段に分かれ、残りの行が罫線を持つ表で

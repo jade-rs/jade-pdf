@@ -4801,8 +4801,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 let column_origin_twips = column_layout
                     .zip(page_width)
                     .and_then(|(layout, page_width)| layout.frame.origin(page_width, column_index));
-                let paragraph_origin_x = column_origin_twips
-                    .map(|origin| (origin / 20.0) as f32)
+                // 上段の表の脇の下段の本文は、表の下端からの字下げで組む。
+                let paragraph_origin_x = pending_vertical_table
+                    .as_ref()
+                    .and_then(|pending| pending.plan.prose_origin())
+                    .or_else(|| column_origin_twips.map(|origin| (origin / 20.0) as f32))
                     .unwrap_or_else(|| tier_origin(column_index));
                 // 段のセルの中の中央の行は、原本の位置の左の字下げで組む（ページの原点で中央を
                 // 求めると、右の字下げがセルの幅を越える）。表の脇の本文のセルも同じ。

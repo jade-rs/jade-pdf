@@ -930,6 +930,23 @@ fn normalize_bounds_for_page(
         .is_none_or(|viewport| normalize_bounds_for_viewport(bounds, viewport))
 }
 
+/// clip で隠れた罫線の先を切り詰める規則を選ぶ、ページの向きと content 座標での矩形。
+fn page_frame(viewports: &[ParsedPageViewport], page: usize) -> graphics_draws::PageFrame {
+    match viewport_for_page(viewports, page) {
+        Some(viewport) if matches!(viewport.page.rotation.rem_euclid(360), 90 | 270) => {
+            graphics_draws::PageFrame::Rotated
+        }
+        viewport => graphics_draws::PageFrame::Upright(viewport.map(|viewport| {
+            [
+                viewport.origin_x,
+                viewport.origin_y,
+                viewport.origin_x + viewport.page.width,
+                viewport.origin_y + viewport.page.height,
+            ]
+        })),
+    }
+}
+
 /// ページ順で作られた表示矩形から、欠損を許容して該当ページを探す。
 fn viewport_for_page(viewports: &[ParsedPageViewport], page: usize) -> Option<&ParsedPageViewport> {
     let index = viewports
@@ -1226,11 +1243,7 @@ fn extract_graphics_and_diagonals_with_resources(
                     name,
                 )
             },
-            // 横に倒して刷った横長のページだけ、clip で隠れた罫線の先を切り詰める。
-            viewports.iter().any(|viewport| {
-                viewport.page.page_number == *page
-                    && matches!(viewport.page.rotation.rem_euclid(360), 90 | 270)
-            }),
+            page_frame(viewports, *page),
         )
         .is_none()
         {

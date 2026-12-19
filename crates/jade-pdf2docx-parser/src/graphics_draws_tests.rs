@@ -59,7 +59,7 @@ fn filled_rectangles_keep_their_color() {
         |_| false,
         || false,
         |_, _| None,
-        false,
+        PageFrame::Upright(None),
     )
     .expect("append");
     assert_eq!(fills.len(), 1);
@@ -107,7 +107,11 @@ fn hidden_rule_ends_are_trimmed_only_where_they_cross_other_rules() {
             |_| false,
             || false,
             |_, _| None,
-            trim,
+            if trim {
+                PageFrame::Rotated
+            } else {
+                PageFrame::Upright(None)
+            },
         )
         .expect("append");
         output
@@ -155,7 +159,7 @@ fn horizontal_extents(content: &[u8]) -> Vec<(f32, f32)> {
         |_| false,
         || false,
         |_, _| None,
-        false,
+        PageFrame::Upright(None),
     )
     .expect("append");
     output
@@ -240,4 +244,42 @@ fn hidden_rule_ends_beyond_a_closing_border_are_trimmed() {
                  296 69.5 m 458.6 69.5 l S 296 92.5 m 458.6 92.5 l S \
                  296 160.5 m 458.6 160.5 l S 296 228.5 m 458.6 228.5 l S Q";
     assert_eq!(horizontal_extents(open), [(296., 458.6); 4]);
+}
+
+/// 原本のページ（幅 595pt）より外まで伸ばした横罫線を、clip で表の欄（x≦460.75）だけ見せる表は、
+/// 外枠が無くても見える範囲に切り詰める（官報 0201 の右上の小段の座標の表の 11〜13 の行。
+/// 隠れた先は x=700.9 まで伸び、隣の告示の行に重なる。残すと表がその行の後半を取り込み、
+/// 告示の冒頭が表の前後に 2 回出る）。ページの中で止まる隠れた先は元の長さのまま。
+#[test]
+fn hidden_rule_ends_running_off_the_page_are_trimmed() {
+    let run = |content: &[u8]| {
+        let budget = DecodeBudget::new(&ParseLimits::default());
+        let mut output = Vec::new();
+        append_filtered(
+            &budget,
+            0,
+            content,
+            &mut output,
+            &mut Vec::new(),
+            |_| false,
+            || false,
+            |_, _| None,
+            PageFrame::Upright(Some([0., 0., 595., 842.])),
+        )
+        .expect("append");
+        output
+            .iter()
+            .filter(|rule| rule.bounds.y0 == rule.bounds.y1)
+            .map(|rule| (rule.bounds.x0, rule.bounds.x1))
+            .collect::<Vec<_>>()
+    };
+    let off_page = b"q 392.8 245 67.95 176 re W n 0.36 w \
+                     403.8 253.5 m 700.9 253.5 l S 403.8 276.5 m 700.9 276.5 l S \
+                     403.8 344.5 m 700.9 344.5 l S 403.8 412.5 m 700.9 412.5 l S Q \
+                     403.8 253.5 m 403.8 412.5 l S";
+    assert_eq!(run(off_page), [(403.8, 461.25); 4]);
+    let on_page = b"q 392.8 245 67.95 176 re W n 0.36 w \
+                    403.8 253.5 m 560 253.5 l S 403.8 276.5 m 560 276.5 l S \
+                    403.8 344.5 m 560 344.5 l S 403.8 412.5 m 560 412.5 l S Q";
+    assert_eq!(run(on_page), [(403.8, 560.); 4]);
 }

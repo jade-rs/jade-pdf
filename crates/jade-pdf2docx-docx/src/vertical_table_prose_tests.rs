@@ -175,3 +175,108 @@ fn a_shorter_table_before_the_side_prose_stays_beside_the_longer_table() {
     let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
     assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(3));
 }
+
+/// テスト用の、回した座標の x `left_x` から始まる本文の行（8pt）。
+fn line_at(text: &str, top_y: f32, left_x: f32) -> StructuredBlock {
+    let mut block = line(text, top_y, ParagraphAlignment::Left);
+    if let StructuredBlock::Paragraph { line, .. } = &mut block {
+        line.right_x += left_x - line.left_x;
+        line.left_x = left_x;
+    }
+    block
+}
+
+/// 官報 0201 の上の段の左は、上の小段の座標の表（1〜10）の脇の下の小段に、告示第千三十号の
+/// 末尾の行と下の小段の座標の表（1〜8）が並ぶ。下の小段の行と表を上の小段の表の脇に置く
+/// （表の後に積むと、行が表の幅だけ先へ送られて段からあふれ、下の段が次のページへ出る）。
+#[test]
+fn side_prose_and_table_below_an_upper_table_stay_beside_it() {
+    let mut parsed = page();
+    parsed.graphics = rules(20., 200., 100., 300.);
+    parsed.graphics.extend(rules(250., 380., 100., 270.));
+    let blocks = vec![
+        line_at("二　砂防法第二条の土地の表示", 310., 250.),
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(20., 200., 100., 300.),
+        },
+        line_at("静岡県伊豆の国市", 292., 260.),
+        line_at("次の一点から八点までを順次結んだ", 280., 250.),
+        StructuredBlock::Table {
+            order_index: 1,
+            band_rank: (false, 0),
+            top_y: 270.,
+            table: table(250., 380., 100., 270.),
+        },
+        line("次の告示", 90., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&1).map(|plan| plan.last_line), Some(4));
+    assert_eq!(
+        plans.get(&1).and_then(|plan| plan.prose_origin()),
+        Some(200.)
+    );
+    // 上段のセルは表の下端（x 200）まで。下段のセルは、最も長い行（x 250〜378）の終わりから
+    // 1 字（8pt）先の x 386 まで。
+    let mut plans = plans;
+    let plan = plans.remove(&1).expect("plan");
+    let container = plan.start(&table(20., 200., 100., 300.)).finish();
+    assert_eq!(container.grid, vec![4000, 3720]);
+}
+
+/// 官報 0015 の上の段の右は、下の小段の座標の表（13〜18）の脇に上の小段の告示の行が並び、
+/// その後に続く上の小段の座標の表（1〜10）は下の表の端より先まで延びる。脇に入らない表の
+/// 手前で上段を終え、行は表の脇に置く（計画を捨てると、行が下の表の幅だけ先へ送られる）。
+#[test]
+fn side_prose_ends_before_an_upper_table_that_runs_past_the_lower_table() {
+    let mut parsed = page();
+    parsed.graphics = rules(300., 400., 200., 300.);
+    parsed.graphics.extend(rules(20., 200., 50., 210.));
+    let blocks = vec![
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(300., 400., 200., 300.),
+        },
+        line("砂防法第二条", 298., ParagraphAlignment::Left),
+        line("荒神沢", 286., ParagraphAlignment::Left),
+        StructuredBlock::Table {
+            order_index: 1,
+            band_rank: (false, 0),
+            top_y: 210.,
+            table: table(20., 200., 50., 210.),
+        },
+        line("次の告示", 40., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(2));
+}
+
+/// 官報 0371 の上の段の左は、上の小段の座標の表（1〜12）の脇の下の小段に告示第千百十二号が
+/// 並び、最後の行（一五番一八号）の下端は表の端を 0.3pt 越える。1 行に満たない越えは表の脇の
+/// 行とみる（上段に本文を置く配置の署名の行と同じ）。
+#[test]
+fn a_lower_line_just_past_the_upper_table_end_stays_beside_it() {
+    let mut parsed = page();
+    parsed.graphics = rules(20., 200., 100., 300.);
+    let blocks = vec![
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(20., 200., 100., 300.),
+        },
+        line_at("〇国土交通省告示", 290., 250.),
+        // 下端 99.7 は表の端 100 より 0.3pt 先。
+        line_at("一五番一八号", 107.7, 260.),
+        line("次の告示", 90., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(2));
+}
