@@ -474,15 +474,14 @@ fn compose_panels(
             .as_ref()
             .is_none_or(|stacked| !contains(stacked.outer, *frame, 0.))
         {
-            xml.push_str(&outline(source, page, size.1, *frame, id)?);
-            id += 1;
+            xml.push_str(&outline(source, page, size.1, *frame, &mut id)?);
         }
     }
     if let Some(stacked) = &plan.stacked {
-        xml.push_str(&outline(source, page, size.1, stacked.outer, id)?);
+        xml.push_str(&outline(source, page, size.1, stacked.outer, &mut id)?);
         for (separator, stroke) in stacked.separators {
-            id += 1;
             xml.push_str(&separator_drawing(size.1, separator, stroke, id)?);
+            id += 1;
         }
     }
     Some(xml)
@@ -612,26 +611,38 @@ fn separator_drawing(page_height: f32, rule: ParsedBounds, stroke: f32, id: u32)
     ))
 }
 
-/// 背景のある枠にも、横書きと縦書きを囲む元の外罫を描く。
+/// 背景のある枠にも、横書きと縦書きを囲む元の外罫を描き、二重罫なら内線も描く。
+/// `id` は描いた図形の数だけ進める。
 fn outline(
     source: &ParsedDocument,
     page: usize,
     page_height: f32,
     frame: ParsedBounds,
-    id: u32,
+    id: &mut u32,
 ) -> Option<String> {
-    let width = pdf_points_to_emu(frame.x1 - frame.x0)?;
-    let height = pdf_points_to_emu(frame.y1 - frame.y0)?;
-    let offset = [
-        pdf_points_to_emu(frame.x0)?,
-        pdf_points_to_emu(page_height - frame.y1)?,
-    ];
     let stroke = source
         .graphics
         .iter()
         .filter(|g| g.page == page && owns(frame, g.bounds) && on_frame_edge(g, frame))
         .map(|g| g.stroke_width)
         .reduce(f32::max)?;
+    let mut xml = rectangle(page_height, frame, stroke, *id)?;
+    *id += 1;
+    if let Some((ring, stroke)) = frame_rings::inner_ring(&source.graphics, page, frame) {
+        xml.push_str(&rectangle(page_height, ring, stroke, *id)?);
+        *id += 1;
+    }
+    Some(xml)
+}
+
+/// 罫線の中心を通る長方形を、元の線幅で描く。
+fn rectangle(page_height: f32, frame: ParsedBounds, stroke: f32, id: u32) -> Option<String> {
+    let width = pdf_points_to_emu(frame.x1 - frame.x0)?;
+    let height = pdf_points_to_emu(frame.y1 - frame.y0)?;
+    let offset = [
+        pdf_points_to_emu(frame.x0)?,
+        pdf_points_to_emu(page_height - frame.y1)?,
+    ];
     let stroke = pdf_points_to_emu(stroke)?.max(1);
     let shape = format!(
         r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="{stroke}"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#
@@ -646,6 +657,9 @@ fn outline(
         std::str::from_utf8(&end).ok()?,
     ))
 }
+
+#[path = "notice_frame_rings.rs"]
+mod frame_rings;
 
 #[cfg(test)]
 #[path = "mixed_notice_panel_plan_tests.rs"]

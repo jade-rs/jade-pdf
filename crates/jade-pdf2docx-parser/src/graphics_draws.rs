@@ -698,13 +698,15 @@ pub(super) fn append_filtered(
         PageFrame::Rotated => {
             // 一つの表を二つの clip で同じ位置から並べて見せたのでなければ、またぐ先だけ切り詰める。
             if !apply_parallel_trims(output, &mut trims) {
-                apply_crossing_trims(output, first_output, &trims);
+                apply_crossing_trims(output, first_output, &trims, false);
             }
         }
         PageFrame::Upright(page_box) => {
             if !apply_parallel_trims(output, &mut trims) {
-                // 二つの欄に流した表の clip（隠れた先が次の欄に続く）でなければ、外枠で切り詰める。
+                // 二つの欄に流した表の clip（隠れた先が次の欄に続く）でなければ、外枠と、隠れた先が
+                // 届く隣の罫線で切り詰める。
                 apply_closing_border_trims(output, first_output, &mut trims);
+                apply_crossing_trims(output, first_output, &trims, true);
                 if let Some(page_box) = page_box {
                     apply_off_page_trims(output, &trims, page_box);
                 }
@@ -738,7 +740,39 @@ fn apply_off_page_trims(output: &mut [ParsedGraphicElement], trims: &[Trim], pag
 /// clip で見えない部分が、このstreamの他の罫線をまたぐ（別の表の中まで伸びて隠された）罫線だけを
 /// 見える範囲に切り詰める。何もまたがない見えない部分（ページの余白へ伸びた表の縦罫線など）は
 /// 元の長さのまま残す。
-fn apply_crossing_trims(output: &mut Vec<ParsedGraphicElement>, first: usize, trims: &[Trim]) {
+///
+/// 正立のページ（`upright`）では、隠れた先に端を置く罫線（T 字の交点）もまたぐ罫線とみなし、
+/// 見える部分が 2 本以上の直交する罫線と交わる（それだけで格子をなす）罫線に限る。見える部分に
+/// 格子の無い罫線は、二つの欄に流した表の続きを隠れた先に持つことがある（官報 0200）。
+fn apply_crossing_trims(
+    output: &mut Vec<ParsedGraphicElement>,
+    first: usize,
+    trims: &[Trim],
+    upright: bool,
+) {
+    let touches =
+        |from: f32, to: f32, at: f32| from <= at + CROSS_SLACK_PT && to >= at - CROSS_SLACK_PT;
+    let reaches = |from: f32, to: f32, at: f32| {
+        if upright {
+            touches(from, to, at)
+        } else {
+            from < at - CROSS_SLACK_PT && to > at + CROSS_SLACK_PT
+        }
+    };
+    let gridded = |index: usize, visible: Option<ParsedBounds>| {
+        let Some(v) = visible else { return false };
+        let rule = normalized_bounds(output[index].bounds);
+        let vertical = rule.x0 == rule.x1;
+        let crossings = output[first..].iter().filter(|other| {
+            let o = normalized_bounds(other.bounds);
+            if vertical {
+                o.y0 == o.y1 && (v.y0..=v.y1).contains(&o.y0) && touches(o.x0, o.x1, rule.x0)
+            } else {
+                o.x0 == o.x1 && (v.x0..=v.x1).contains(&o.x0) && touches(o.y0, o.y1, rule.y0)
+            }
+        });
+        crossings.count() >= 2
+    };
     let crosses_hidden_part = |index: usize, visible: Option<ParsedBounds>| {
         let rule = normalized_bounds(output[index].bounds);
         let vertical = (rule.x0 - rule.x1).abs() < f32::EPSILON;
@@ -765,21 +799,23 @@ fn apply_crossing_trims(output: &mut Vec<ParsedGraphicElement>, first: usize, tr
                     && o.y0 > start
                     && o.y0 < end
                     && hidden(o.y0)
-                    && o.x0 < rule.x0 - CROSS_SLACK_PT
-                    && o.x1 > rule.x0 + CROSS_SLACK_PT
+                    && reaches(o.x0, o.x1, rule.x0)
             } else {
                 (o.x0 - o.x1).abs() < f32::EPSILON
                     && o.x0 > start
                     && o.x0 < end
                     && hidden(o.x0)
-                    && o.y0 < rule.y0 - CROSS_SLACK_PT
-                    && o.y1 > rule.y0 + CROSS_SLACK_PT
+                    && reaches(o.y0, o.y1, rule.y0)
             }
         })
     };
     let decisions = trims
         .iter()
-        .filter(|trim| trim.index < output.len() && crosses_hidden_part(trim.index, trim.visible))
+        .filter(|trim| {
+            trim.index < output.len()
+                && (!upright || gridded(trim.index, trim.visible))
+                && crosses_hidden_part(trim.index, trim.visible)
+        })
         .copied()
         .collect::<Vec<_>>();
     let mut removed = Vec::new();
