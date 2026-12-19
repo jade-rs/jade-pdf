@@ -1268,10 +1268,12 @@ fn rule_between(
 /// 文字片の間 `(x0, x1)` の行の高さ `(y0, y1)` の範囲に、罫線・塗り・地紋があるか。
 ///
 /// 表のマスの境目の罫線や、見出しの囲みの地紋の切れ目は、表のマスを分ける根拠になる。
-/// その間を空白で埋めると文字がマスをまたぐので、何か描かれている間は埋めない。
+/// その間を空白で埋めると文字がマスをまたぐので、何か描かれている間は埋めない。小段の区切りの
+/// 罫線 `separators`（[`sub_tier_separators`]）は除く。
 fn graphics_between(
     parsed: &ParsedDocument,
     page: usize,
+    separators: &[ParsedBounds],
     (x0, x1): (f32, f32),
     (y0, y1): (f32, f32),
 ) -> bool {
@@ -1280,6 +1282,8 @@ fn graphics_between(
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| normalized_bounds(graphic.bounds))
+        // 小段の区切りの罫線は表のマスの境目ではない。
+        .filter(|bounds| !separators.contains(bounds))
         .chain(
             parsed
                 .fills
@@ -1288,6 +1292,58 @@ fn graphics_between(
                 .map(|fill| normalized_bounds(fill.bounds)),
         )
         .any(|bounds| bounds.x1 > x0 && bounds.x0 < x1 && bounds.y1 >= y0 && bounds.y0 <= y1)
+}
+
+/// 段の一部の行だけに引いた、段の中を上下の小段に分ける区切りの罫線（官報 0074 の上の段の
+/// y=241、x 123〜549）。
+///
+/// 回した座標で縦の細い線で、原本の行の長さ（1 段の高さ）の [`SUB_TIER_SEPARATOR_SPAN`] 以上にわたり、
+/// 同じ範囲に並ぶほかの縦の罫線（表の行の罫線）も、横切る罫線（表の列の罫線）も無い。回す前と
+/// 回した後のどちらの座標でも求められる。
+pub(crate) fn sub_tier_separators(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
+    let Some(line_length) = parsed
+        .pages
+        .iter()
+        .find(|parsed_page| parsed_page.page_number == page)
+        .map(|parsed_page| {
+            if is_vertical(parsed_page) {
+                band_height(parsed_page)
+            } else {
+                parsed_page.width
+            }
+        })
+    else {
+        return Vec::new();
+    };
+    let rules = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .collect::<Vec<_>>();
+    rules
+        .iter()
+        .filter(|rule| {
+            rule.x1 - rule.x0 <= MAX_SEPARATOR_THICKNESS
+                && rule.y1 - rule.y0 >= SUB_TIER_SEPARATOR_SPAN * line_length
+        })
+        .filter(|rule| {
+            let x = (rule.x0 + rule.x1) / 2.0;
+            !rules.iter().any(|other| {
+                let parallel = other.x1 - other.x0 <= MAX_SEPARATOR_THICKNESS
+                    && (other.x0 - rule.x0).abs() > CROSSING_PT
+                    && (other.y0 - rule.y0).abs() <= CROSSING_PT
+                    && (other.y1 - rule.y1).abs() <= CROSSING_PT;
+                let crossing = other.y1 - other.y0 <= MAX_SEPARATOR_THICKNESS
+                    && other.x0 < x - CROSSING_PT
+                    && other.x1 > x + CROSSING_PT
+                    && other.y0 > rule.y0
+                    && other.y0 < rule.y1;
+                parallel || crossing
+            })
+        })
+        .copied()
+        .collect()
 }
 
 /// 同じ行の離れた文字片（日付と署名、目次の項目とページ番号など）の間を、前の文字片に
@@ -1311,6 +1367,7 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
             .total_cmp(&parsed.text_elements[b].bounds.x0)
     });
     let mut pads = Vec::new();
+    let separators = sub_tier_separators(parsed, page);
     // 組んだときの文字片の始まり。原本の半角の括弧・中黒も全角で組まれるので、行の前の
     // 文字片からの送りで追い、空白の数はそこから次の文字片の位置までで決める。
     let mut set_start = vec![None::<f32>; parsed.text_elements.len()];
@@ -1387,6 +1444,7 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
             || graphics_between(
                 parsed,
                 page,
+                &separators,
                 (base.bounds.x1, candidate.bounds.x0),
                 (base.bounds.y0, base.bounds.y1),
             )
@@ -1742,6 +1800,8 @@ fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeigh
     }
 }
 
+/// 小段の区切りの罫線の、原本の行の長さに対する最小の長さ。
+const SUB_TIER_SEPARATOR_SPAN: f32 = 0.35;
 /// 全高の範囲を見つける区切りの罫線の、段の高さに対する最小の長さ。
 const REGION_RULE_SPAN: f32 = 0.45;
 /// 全高の範囲とみる、罫線の位置の両側それぞれにある字の最小の数。
@@ -1860,6 +1920,7 @@ fn sub_tier_rows(
         let bounds = parsed.text_elements[index].bounds;
         bounds.x0 < gap - 1.0 && bounds.x1 > gap + 1.0
     };
+    let separators = sub_tier_separators(parsed, page);
     let mut best: Option<(Vec<(f32, Vec<usize>)>, Vec<(f32, Vec<usize>)>)> = None;
     for run in ordered.split(|&index| crossing(index)) {
         let rows = |left: bool| {
@@ -1894,7 +1955,7 @@ fn sub_tier_rows(
         if aligned * 2 >= right.len().min(left.len()) {
             continue;
         }
-        // 罫線の通る範囲（罫線の無い表、囲み）は小段にしない。
+        // 罫線の通る範囲（罫線の無い表、囲み）は小段にしない。小段の区切りの罫線は除く。
         let (top, bottom) = run
             .iter()
             .fold((f32::MIN, f32::MAX), |(top, bottom), &index| {
@@ -1905,10 +1966,9 @@ fn sub_tier_rows(
             .graphics
             .iter()
             .filter(|graphic| graphic.page == page)
-            .any(|graphic| {
-                let b = normalized_bounds(graphic.bounds);
-                b.x1 > start + 1.0 && b.x0 < end - 1.0 && b.y1 > bottom && b.y0 < top
-            })
+            .map(|graphic| normalized_bounds(graphic.bounds))
+            .filter(|b| !separators.contains(b))
+            .any(|b| b.x1 > start + 1.0 && b.x0 < end - 1.0 && b.y1 > bottom && b.y0 < top)
         {
             continue;
         }
@@ -4332,6 +4392,80 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
         assert_eq!(SUB_TIER_SORTS.with(|sorts| sorts.get()), 1);
+    }
+
+    /// テスト用の、回した座標で縦の細い罫線。
+    fn vertical_rule(x: f32, y0: f32, y1: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        }
+    }
+
+    /// 段の一部の行だけに引いた区切りの罫線（官報 0074 の上の段の y=241、x 123〜549）で上下に
+    /// 分けた小段も、行の多い方の行にそろえる。
+    #[test]
+    fn sub_tiers_split_by_a_partial_separator_rule_are_aligned() {
+        let mut texts = Vec::new();
+        for row in 0..5 {
+            let y = 500.0 - 14.0 * row as f32;
+            texts.push(piece("上の小段の行", 0.0, 170.0, y - 4.0, y + 4.0));
+        }
+        for row in 0..6 {
+            let y = 507.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics.push(vertical_rule(175.0, 123.0, 549.0));
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let upper = parsed.text_elements[..5]
+            .iter()
+            .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
+    }
+
+    /// 小段の区切りの罫線をまたぐ同じ行の文字片の間は、全角の空白で埋めて 1 行にする（官報
+    /// 0074）。同じ長さの罫線が並ぶ表の行の罫線の間は埋めない。
+    #[test]
+    fn gaps_across_a_partial_separator_rule_are_padded() {
+        let pieces = || {
+            vec![
+                piece("北緯二八度", 0.0, 40.0, 500.0, 508.0),
+                piece("在しないこと", 120.0, 168.0, 500.0, 508.0),
+            ]
+        };
+        let tiers = vec![(0.0, 360.0)];
+        let mut parsed = document(pieces());
+        parsed.graphics.push(vertical_rule(80.0, 123.0, 549.0));
+        let pitches = Pitches::measure(&parsed, 0);
+        pad_row_gaps(&mut parsed, 0, &tiers, &pitches);
+        assert_eq!(
+            parsed.text_elements[0].text,
+            format!("北緯二八度{}", "\u{3000}".repeat(10))
+        );
+        let mut table = document(pieces());
+        table.graphics.push(vertical_rule(80.0, 123.0, 549.0));
+        table.graphics.push(vertical_rule(100.0, 123.0, 549.0));
+        let pitches = Pitches::measure(&table, 0);
+        pad_row_gaps(&mut table, 0, &tiers, &pitches);
+        assert_eq!(table.text_elements[0].text, "北緯二八度");
+    }
+
+    /// 段の半分に満たない行だけを分ける区切りの罫線（官報 0062 の上の段の y=241、x 299〜549）も
+    /// 小段の区切り。
+    #[test]
+    fn a_separator_over_less_than_half_the_lines_is_a_sub_tier_separator() {
+        let mut parsed = document(Vec::new());
+        parsed.graphics.push(vertical_rule(241.0, 299.0, 549.0));
+        assert_eq!(sub_tier_separators(&parsed, 0).len(), 1);
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。
