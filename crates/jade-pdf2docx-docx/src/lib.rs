@@ -125,6 +125,7 @@ mod native_line_pitch;
 mod native_numeric_alignment;
 mod native_spacing;
 mod native_table_rows;
+mod joined_source_lines;
 mod native_table_text;
 mod nested_table_ownership;
 mod nested_table_row_heights;

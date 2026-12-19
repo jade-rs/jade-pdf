@@ -796,13 +796,20 @@ fn fitted_mixed_run_width(line: &StructuredTextLine, left: f32, right: f32) -> O
     pdf_points_to_twips(bounds.x1 - bounds.x0).filter(|width| *width > 0)
 }
 
-/// 前進幅を確認した一行だけを整形し、その他のrunには既存の書式を使う。
+/// 前進幅を確認した一行だけを整形し、その他のrunには既存の書式を使う。原本の次の行から始まる
+/// run の前では改行する（[`crate::joined_source_lines`]）。
 fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) -> Paragraph {
     if let (Some(width), [source]) = (fitted_width, runs) {
         return Paragraph::new().add_run(fitted_cell_run(source, width));
     }
-    runs.iter()
-        .fold(Paragraph::new(), |p, run| p.add_run(cell_run(run)))
+    let mut paragraph = Paragraph::new();
+    for (index, run) in runs.iter().enumerate() {
+        if index > 0 && crate::joined_source_lines::starts_source_line(&runs[index - 1], run) {
+            paragraph = paragraph.add_run(Run::new().add_break(BreakType::TextWrapping));
+        }
+        paragraph = paragraph.add_run(cell_run(run));
+    }
+    paragraph
 }
 
 /// 原本で幅を確認したrunを、編集可能な文字とWordの幅指定で表す。
@@ -1724,8 +1731,16 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
         Some(_) => return None,
         None => name,
     };
-    let digits = run.text.bytes().all(|byte| byte.is_ascii_digit());
-    let separators = run.text.bytes().all(|byte| matches!(byte, b',' | b'.'));
+    // Type0 font の BaseFont は CIDFont 名と CMap 名をつなぐ（官報 0243 の「MFRoman-Identity-H」）。
+    let family = ["-Identity-H", "-Identity-V"]
+        .iter()
+        .find_map(|cmap| family.strip_suffix(cmap))
+        .unwrap_or(family);
+    // 隣のセルの字との空きを末尾に持つ run（官報 0215 の「167 」）は、空白を除いて照合する。
+    // 右揃えの行の末尾の空白は行の長さに数えない。
+    let text = run.text.trim_end_matches(' ');
+    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+    let separators = text.bytes().all(|byte| matches!(byte, b',' | b'.'));
     // 明朝の原本の数字は半em・区切りは四分em送りが多いが、代わりのヒラギノ明朝の数字は半emより広い。
     let measured = style
         .source_accounting_width
@@ -1734,15 +1749,14 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
         measured.is_some() && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
     // 数字用フォントの金額（「2,360,160」）は、半emの数字と四分emの区切りを一つのrunで組む。
     let railway_amount = || {
-        run.text
-            .bytes()
+        text.bytes()
             .map(|byte| match byte {
                 b'0'..=b'9' => Some(0.5),
                 b',' | b'.' => Some(0.25),
                 _ => None,
             })
             .sum::<Option<f32>>()
-            .map(|width| width / run.text.len().max(1) as f32)
+            .map(|width| width / text.len().max(1) as f32)
     };
     let advance = match family {
         "MFMingRailwayNum" if digits => 0.5,
@@ -1752,7 +1766,7 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
         _ if mincho && separators => 0.25,
         _ => return None,
     };
-    if run.text.is_empty()
+    if text.is_empty()
         || style.font_embedded
         || style.placement.is_some()
         || style.source_stretch.is_some()
@@ -1762,7 +1776,7 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
     {
         return None;
     }
-    let width = run.text.len() as f32 * advance;
+    let width = text.len() as f32 * advance;
     let expected = style.font_size * width;
     // native解析のboundsは字面なので、前進幅として確認できた場合だけ標準送りと比較する。
     measured
@@ -1809,6 +1823,20 @@ mod unplaced_amount_tests {
             closes_at_tier_edge: false,
             on_vertical_page: false,
         }
+    }
+
+    /// 官報 0624：8 字で 64pt 送る「その他の資産合計」は、65pt のセルの左の空き 21 twips を
+    /// 行末に 1pt の残る 0 まで詰める。右に十分空いた行と欧文の行の左の空きは変えない。
+    #[test]
+    fn single_lines_near_the_cell_edge_give_up_their_left_gap() {
+        let mut label = cell(55.0, 120.0, 119.028, "その他の資産合計");
+        label.lines[0].left_x = 56.068;
+        assert_eq!(indent_leaving_end_room(21, 1300, &label.lines[0]), 0);
+        let mut short = cell(55.0, 120.0, 111.004, "その他の資産");
+        short.lines[0].left_x = 56.068;
+        assert_eq!(indent_leaving_end_room(21, 1300, &short.lines[0]), 21);
+        let latin = cell(0.0, 30.0, 29.7, "Detail A");
+        assert_eq!(indent_leaving_end_room(100, 600, &latin.lines[0]), 100);
     }
 
     /// 原本で列の罫線を越える金額（官報 1216 の「△138,768,176」）は、符号を分けて数字を
@@ -2145,6 +2173,52 @@ mod fallback_width_tests {
         }
     }
 
+    /// 官報 0243 の貸借対照表の金額は、Type0 font の BaseFont（CIDFont 名と CMap 名を
+    /// つないだ「MFMingRailwayNum-Identity-H」「MFRoman-Identity-H」）で組まれている。CMap 名を
+    /// 除いた字体名で照合し、送りの同じ Times で出す。名前のまま残すと描画側が 0.65em の数字で
+    /// 代用し、金額がセルの幅を超えて最後の桁が隠れる。
+    #[test]
+    fn accounting_fonts_named_with_their_cmap_use_times() {
+        for (text, name) in [
+            ("543", "MFMingRailwayNum-Identity-H"),
+            (",", "MFRoman-Identity-H"),
+            ("543", "ABCDEF+MFMingRailwayNum-Identity-V"),
+        ] {
+            let source = StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_name: Some(name.into()),
+                    font_size: 8.0,
+                    ..StructuredTextStyle::default()
+                },
+            };
+            let xml = String::from_utf8(cell_run(&source).build()).unwrap();
+            assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{name}: {xml}");
+        }
+    }
+
+    /// 官報 0215 の「72,496,167」の最後の「167」は、隣のセルの「固定負債」との空きを末尾の空白に
+    /// 持つ。空白は金額の字ではないので、数字の run として照合して Times で出す。
+    #[test]
+    fn accounting_digits_followed_by_a_separator_space_use_times() {
+        let source = StructuredTextRun {
+            text: "167 ".into(),
+            style: StructuredTextStyle {
+                font_name: Some("MFMingRailwayNum".into()),
+                font_size: 8.0,
+                source_bounds: Some(ParsedBounds {
+                    x0: 315.5,
+                    y0: 319.5,
+                    x1: 327.5,
+                    y1: 327.7,
+                }),
+                ..StructuredTextStyle::default()
+            },
+        };
+        let xml = String::from_utf8(cell_run(&source).build()).unwrap();
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+    }
+
     /// 代替字幅で折り返す金額は原本の幅へ詰め、十分な空きがある場合は既存幅で組む。
     #[test]
     fn fallback_accounting_stretch_only_for_an_amount_that_overflows() {
@@ -2357,9 +2431,29 @@ pub(super) fn single_line_horizontal_indent(cell: &Cell) -> Option<i32> {
 pub(super) fn single_line_fitted_indent(cell: &Cell, model: &DocxTableCellModel) -> Option<i32> {
     let indent = single_line_horizontal_indent(cell)?;
     let Some(fitted) = indent_inside_cell_rules(cell, model, indent as usize) else {
-        return Some(indent);
+        return Some(match (model.width_twips, cell.lines.first()) {
+            (Some(width), Some(line)) => indent_leaving_end_room(indent, width, line),
+            _ => indent,
+        });
     };
     i32::try_from(fitted).ok()
+}
+
+/// 和文の字は字面より広い 1 字分を送る。原本でセルの右端の近くまで組んだ和文の行（官報 0624 の
+/// 「その他の資産合計」：字面 62.96pt、8 字で 64pt を 65pt のセルの左から 1.05pt の所に組む）は、
+/// 原本の左の空きを保つと最後の字が折り返し、行の高さの外へ隠れる。和文の字の送りの和と行末の
+/// 1pt がセルに収まるよう、左の空き `indent`（twips）から引く。字面が送りより広い行は変えない。
+fn indent_leaving_end_room(indent: i32, width_twips: usize, line: &StructuredTextLine) -> i32 {
+    let (Some(run), Ok(width)) = (line.runs.first(), i32::try_from(width_twips)) else {
+        return indent;
+    };
+    let ink = line.right_x - line.left_x;
+    let wide = line.text.trim_end().chars().filter(|ch| *ch as u32 >= 0x2E80).count();
+    let advance = wide as f32 * run.style.font_size;
+    if advance <= ink {
+        return indent;
+    }
+    indent.min((width - (advance * 20.0).ceil() as i32 - 20).max(0))
 }
 
 /// 書式と幅が確認済みで、罫線の占める分だけ詰めれば収まる一行を補正する。
@@ -2683,6 +2777,34 @@ mod condensed_line_tests {
         assert_eq!(indent(with_line_end_slack(kept, &source)), Some(Some(40)));
         let right = Paragraph::new().align(AlignmentType::Right);
         assert_eq!(indent(with_line_end_slack(right, &source)), None);
+    }
+
+    /// 官報 0215：原本で「法人税、住民税及び」と「事業税」の 2 行に折り返したセルの段落は、
+    /// 原本の行の変わり目で改行する。描画側の折り返しに任せると、行の終わりの余裕で 1 行目に
+    /// 「業」まで入り、セルの端で切れる。
+    #[test]
+    fn cell_paragraphs_break_where_the_source_line_wraps() {
+        let rect = |x0, y0, x1, y1| Some(ParsedBounds { x0, y0, x1, y1 });
+        let runs = [
+            StructuredTextRun {
+                text: "法人税、住民税及び".into(),
+                style: StructuredTextStyle {
+                    source_rect: rect(442.83, 82.818, 498.4272, 88.518),
+                    ..StructuredTextStyle::default()
+                },
+            },
+            StructuredTextRun {
+                text: "事業税".into(),
+                style: StructuredTextStyle {
+                    source_rect: rect(442.734, 76.842, 460.7424, 82.344),
+                    ..StructuredTextStyle::default()
+                },
+            },
+        ];
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&cell_line_paragraph(&runs, None)))
+            .unwrap();
+        let wrap = xml.find("<w:br").expect("source line break");
+        assert!(xml.find("及び").unwrap() < wrap && wrap < xml.find("事業税").unwrap(), "{xml}");
     }
 
     /// 官報 0534：子表の上下に原本の位置で置くセルの行も、1 行を 1 段落にした行なので、
