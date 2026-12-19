@@ -7,8 +7,8 @@ use super::*;
 use vertical_table_lanes::{prose, with_table};
 
 /// 囲みの幅（行の幅の向き）の上限（字の大きさに対する比）。これより広い表は行の中の囲みではない。
-/// 官報 1321 の 19 ページの改正表の抜粋は 10 行分ある。
-const MAX_BOX_LINES: f32 = 12.0;
+/// 官報 1321 の 7 ページの改正表の抜粋は 18 行分ある。
+const MAX_BOX_LINES: f32 = 20.0;
 
 /// 囲みの表と、その送り幅に載る行の前後の本文をまとめる位置（最初のブロック）ごとの計画。
 pub(super) fn plans(
@@ -374,6 +374,24 @@ mod tests {
         ];
         let plans = plans(&blocks, &page(), &[(57.0, 425.0)], |_| 57.0);
         assert_eq!(plans[&0].last, 2);
+    }
+
+    /// 官報 1321 の 7 ページの 18 行分の囲み（幅 145pt、回した座標）。「二百六十一条第一号の項中「」が
+    /// 囲みの中央に入るので、囲みと同じ送り幅の一行の表にする。
+    #[test]
+    fn an_eighteen_line_box_and_its_lead_share_one_row() {
+        let bounds = ParsedBounds {
+            x0: 162.0,
+            y0: 641.0,
+            x1: 417.0,
+            y1: 786.0,
+        };
+        let blocks = vec![
+            line("二百六十一条第一号の項中「", 62.3, 160.8, 717.4),
+            boxed(bounds),
+        ];
+        let plans = plans(&blocks, &page(), &[(57.0, 425.0)], |_| 57.0);
+        assert_eq!(plans[&0].last, 1);
     }
 
     /// 何行分もの罫線の表の横に並ぶ本文の行は、表の中央を通っても表に接しないので、行の中の
