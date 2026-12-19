@@ -1064,8 +1064,16 @@ mod tests {
                 vec![Some(1), None]
             ])
         );
-        let apart = [cell(&[110.0]), cell(&[110.0]), cell(&[102.0]), cell(&[102.0])];
-        assert_eq!(height_rows(&apart, &[0, 1, 2, 3]).map(|rows| rows.len()), Some(2));
+        let apart = [
+            cell(&[110.0]),
+            cell(&[110.0]),
+            cell(&[102.0]),
+            cell(&[102.0]),
+        ];
+        assert_eq!(
+            height_rows(&apart, &[0, 1, 2, 3]).map(|rows| rows.len()),
+            Some(2)
+        );
     }
 
     /// 負の金額の三角は括弧の内外どちらでも、零の「－」も金額。
