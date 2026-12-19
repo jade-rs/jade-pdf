@@ -31,6 +31,7 @@ mod column_frame;
 #[cfg(test)]
 mod conversion_cancellation_tests;
 mod conversion_control;
+mod half_em_digits;
 mod illustrated_forms;
 mod numeric_row_tabs;
 mod prepared_docx;
@@ -70,6 +71,8 @@ mod horizontal_rule_table;
 mod identifier_description_tables;
 mod layout_space;
 mod long_text_lists;
+#[cfg(test)]
+mod minus_sign_tests;
 mod normal_weight_package;
 mod notice_frames;
 mod notice_panel_rows;
@@ -511,6 +514,7 @@ fn convert_pdf_file_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
+    move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
 
     let version = format!("{}.{}", parsed.version.major, parsed.version.minor);
@@ -664,6 +668,7 @@ fn convert_pdf_bytes_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
+    move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
     let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
@@ -1549,6 +1554,68 @@ fn collect_angle_mark_votes(chain: &str, votes: &mut BTreeMap<char, BTreeMap<cha
 /// （横に並んだ 2 つの表の行など）。表ごとの割り当てより前にページ全体で分けておく。
 /// 描画ごとの始まりが分かる文字片を、罫線ごとにその後ろで始まる最初の描画の前で分ける。
 /// 罫線ごとに別の描画の境が無ければ `None`（字数から推定する従来の分け方を使う）。
+/// 欄の始まりの減の印が罫線より手前から描かれる幅の上限（pt）。
+const SIGN_OVERHANG_PT: f32 = 3.0;
+
+/// 金額の前に付ける減の印（DynaFont の私用領域の △ を含む）。
+fn is_minus_sign(ch: char) -> bool {
+    matches!(ch, '△' | '▲' | '\u{E888}')
+}
+
+/// 数字（DynaFont の私用領域の数字を含む）。
+fn is_amount_digit(ch: char) -> bool {
+    ch.is_ascii_digit() || ('\u{E88A}'..='\u{E893}').contains(&ch)
+}
+
+/// 字片の末尾の減の印を、同じ基線ですぐ右に続く金額の字片の前へ移す。官報の金額は印を前に
+/// 付け、次の欄の印は罫線の手前から描かれて前の字片の描画に含まれることがある（官報 0324 の
+/// 「2,228,367,390△｜839,236,580」）。
+fn move_trailing_minus_signs(parsed: &mut ParsedDocument) {
+    let count = parsed.text_elements.len();
+    for index in 0..count {
+        let text = &parsed.text_elements[index];
+        let trimmed = text.text.trim_end();
+        let Some(mark) = trimmed.chars().next_back().filter(|&ch| is_minus_sign(ch)) else {
+            continue;
+        };
+        let body = trimmed[..trimmed.len() - mark.len_utf8()].trim_end();
+        if !body.chars().next_back().is_some_and(is_amount_digit) {
+            continue;
+        }
+        let bounds = normalized_bounds(text.bounds);
+        let (page, size) = (text.page, text.font_size);
+        let Some(next) = (0..count)
+            .filter(|&other| other != index)
+            .filter(|&other| {
+                let other_text = &parsed.text_elements[other];
+                let b = normalized_bounds(other_text.bounds);
+                other_text.page == page
+                    && (b.y0 - bounds.y0).abs() <= 1.0
+                    && b.x0 >= bounds.x1 - size
+                    && b.x0 <= bounds.x1 + 2.0 * size
+                    && other_text
+                        .text
+                        .trim_start()
+                        .chars()
+                        .next()
+                        .is_some_and(is_amount_digit)
+            })
+            .min_by(|&a, &b| {
+                normalized_bounds(parsed.text_elements[a].bounds)
+                    .x0
+                    .total_cmp(&normalized_bounds(parsed.text_elements[b].bounds).x0)
+            })
+        else {
+            continue;
+        };
+        let body = body.to_owned();
+        parsed.text_elements[index].text = body;
+        // 範囲は変えない（広げると前の金額の字片に重なり、一つの欄にまとめられる）。
+        let next_text = &mut parsed.text_elements[next];
+        next_text.text = format!("{mark}{}", next_text.text.trim_start());
+    }
+}
+
 fn split_at_draw_starts(
     text: &ParsedTextElement,
     starts: &[(u32, f32)],
@@ -1558,7 +1625,21 @@ fn split_at_draw_starts(
     let mut cuts: Vec<usize> = Vec::with_capacity(crossing.len());
     let mut rules: Vec<f32> = Vec::with_capacity(crossing.len());
     for &rule in crossing {
-        let next = (1..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        let mut next = (1..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        // 欄の始まりの減の印（△）は、罫線の少し手前から描くことがある（官報 0324。罫線の
+        // 1.5pt 手前）。印は罫線の後の金額に付けるので、印の手前で分ける。印が字片の最初の
+        // 描画なら、この罫線では分けない。
+        let sign_before = starts[next - 1].1 >= rule - SIGN_OVERHANG_PT
+            && usize::try_from(starts[next - 1].0)
+                .ok()
+                .and_then(|at| chars.get(at))
+                .is_some_and(|&ch| is_minus_sign(ch));
+        if sign_before {
+            if next == 1 {
+                continue;
+            }
+            next -= 1;
+        }
         // 前の罫線と同じ描画が続く罫線（間の欄に字の無い、字下げの欄の罫線など）は分けない。
         if cuts.last() == Some(&next) {
             continue;
@@ -1776,7 +1857,7 @@ fn split_text_at_vertical_rules(parsed: &mut ParsedDocument, spacing: &SourceCha
 fn single_amount(text: &str) -> bool {
     let body = text
         .trim()
-        .trim_start_matches(['△', '▲', '－', '-', '(', '（'])
+        .trim_start_matches(['△', '▲', '\u{E888}', '－', '-', '(', '（'])
         .trim_end_matches([')', '）']);
     let mut groups = body.split([',', '\u{EA75}']);
     let first = groups.next().unwrap_or("");
@@ -1831,10 +1912,22 @@ fn split_at_rules(
             continue;
         };
         let bounds = normalized_bounds(text.bounds);
+        // 先頭の減の印は罫線の少し手前から描かれる。その罫線では分けない（官報 0324）。
+        let start_slack = if text
+            .text
+            .trim_start()
+            .chars()
+            .next()
+            .is_some_and(is_minus_sign)
+        {
+            SIGN_OVERHANG_PT
+        } else {
+            1.0
+        };
         let mut crossing = rules
             .iter()
             .map(|rule| rule.at)
-            .filter(|x| *x > bounds.x0 + 1.0 && *x < bounds.x1 - 1.0)
+            .filter(|x| *x > bounds.x0 + start_slack && *x < bounds.x1 - 1.0)
             .filter(|x| table_grid::is_ruled(rules, *x, bounds.y0, bounds.y1))
             .collect::<Vec<_>>();
         if crossing.is_empty() {
@@ -6735,6 +6828,9 @@ fn structured_text_runs_with_guides(
         let source_spacing = character_spacing
             .get(text)
             .filter(|_| synthetic_separator || value == text.text);
+        let half_em_digit_spacing = (value == text.text)
+            .then(|| half_em_digits::spacing(text))
+            .flatten();
         runs.push(StructuredTextRun {
             text: value,
             style: StructuredTextStyle {
@@ -6746,6 +6842,7 @@ fn structured_text_runs_with_guides(
                 embedded_face: None,
                 fill_color: text.fill_color.clone(),
                 underlined: parsed_text_has_underline(text, page_graphics),
+                half_em_digit_spacing,
                 source_bounds: text
                     .baseline_y
                     .filter(|y| {
@@ -6906,6 +7003,12 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     }
     // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで字間を詰める。
     else if let Some(spacing) = native_table_text::noto_accounting_spacing(structured_run) {
+        run = run.character_spacing(spacing);
+    }
+    // 明朝の原本の半em数字をヒラギノ明朝（数字 0.588em）で出すときは、run の長さを原本にそろえる。
+    else if !structured_run.style.font_embedded
+        && let Some(spacing) = structured_run.style.half_em_digit_spacing
+    {
         run = run.character_spacing(spacing);
     }
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
@@ -7692,6 +7795,8 @@ struct StructuredTextStyle {
     fill_color: Option<String>,
     /// PDF の短い水平線から推定した下線。
     underlined: bool,
+    /// 半em送りの原本の数字をヒラギノ明朝で組むときに、run全体の長さを原本にそろえる字間（twips）。
+    half_em_digit_spacing: Option<i32>,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
     /// 原本断片の表示座標での矩形。正立baselineの確認を求めない。
@@ -7725,6 +7830,7 @@ impl Default for StructuredTextStyle {
             embedded_face: None,
             fill_color: None,
             underlined: false,
+            half_em_digit_spacing: None,
             source_bounds: None,
             source_rect: None,
             source_accounting_width: None,
@@ -8764,6 +8870,8 @@ fn docx_table_from_model_with_row_height_and_nested(
                             if has_source_line_spacing
                                 || has_nested_tables
                                 || parent.is_some_and(|table| !table.source_cell_runs.is_empty())
+                                // 対照表の外側の表の見出しは、原本どおり表の上端から組む。
+                                || parent.is_some_and(side_by_side_tables::is_layout_wrapper)
                             {
                                 VAlignType::Top
                             } else {
@@ -10623,6 +10731,16 @@ fn infer_positioned_table_from_graphics_with_table_text(
         .filter(|page| !vertical_pages::is_vertical(page))
         .map(display_page_size)
         .and_then(|size| page_cut_table_top(&xs, &ys, &vertical, &horizontal, size));
+    // 備考の行を持つ広い表のうち、本文が列の幅いっぱいに流れる対照表（官報 0305）は、行を
+    // 文の行ごとに切ると読めなくなるため表にしない。図を入れた子表を持つ対照表（官報 1112）は、
+    // 左右の表と図を並べる別の組み方に任せる。一つの欄に子表が上下に二つ重なる対照表（官報
+    // 1059）は、子表の間の見出しの位置を保てないため表にしない。
+    let cut_top = cut_top.filter(|&top| {
+        ys.len() == 1
+            || !(prose_columns(parsed, page, &xs, ys[0] as f32, top as f32)
+                || holds_figures(parsed, page, &xs, ys[0] as f32, top as f32)
+                || stacks_inner_tables(parsed, page, &xs, ys[0] as f32, top as f32))
+    });
     if let Some(top) = cut_top {
         ys.push(top);
     }
@@ -11404,6 +11522,93 @@ fn display_page_size(page: &ParsedPage) -> (f32, f32) {
     }
 }
 
+/// 表の列の中の縦罫線（子表の罫線）が、同じ横位置で途切れて上下に二つ以上並ぶか。
+fn stacks_inner_tables(
+    parsed: &ParsedDocument,
+    page: usize,
+    xs: &[i32],
+    bottom: f32,
+    top: f32,
+) -> bool {
+    let (Some(&left), Some(&right)) = (xs.first(), xs.last()) else {
+        return false;
+    };
+    let mut segments = BTreeMap::<i32, Vec<(f32, f32)>>::new();
+    for graphic in parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+    {
+        let b = normalized_bounds(graphic.bounds);
+        if (b.x1 - b.x0).abs() > 0.5
+            || b.x0 <= left as f32 + 1.
+            || b.x0 >= right as f32 - 1.
+            || xs.iter().any(|&x| (b.x0 - x as f32).abs() <= 1.)
+            || b.y0 < bottom - 1.
+            || b.y1 > top + 1.
+        {
+            continue;
+        }
+        segments
+            .entry(b.x0.round() as i32)
+            .or_default()
+            .push((b.y0, b.y1));
+    }
+    segments.values_mut().any(|spans| {
+        spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let mut reach = f32::NEG_INFINITY;
+        let mut runs = 0;
+        for &(y0, y1) in spans.iter() {
+            if y0 > reach + 5. {
+                runs += 1;
+            }
+            reach = reach.max(y1);
+        }
+        runs >= 2
+    })
+}
+
+/// 表の範囲の中に、範囲より小さい画像があるか。
+fn holds_figures(parsed: &ParsedDocument, page: usize, xs: &[i32], bottom: f32, top: f32) -> bool {
+    let (Some(&left), Some(&right)) = (xs.first(), xs.last()) else {
+        return false;
+    };
+    parsed
+        .image_elements
+        .iter()
+        .filter(|image| image.page == page)
+        .map(|image| normalized_bounds(image.bounds))
+        .any(|b| b.x0 >= left as f32 && b.x1 <= right as f32 && b.y0 >= bottom && b.y1 <= top)
+}
+
+/// 列の中の文の行の 4 分の 1 以上が、いちばん狭い列の幅いっぱいまで続くか。
+fn prose_columns(parsed: &ParsedDocument, page: usize, xs: &[i32], bottom: f32, top: f32) -> bool {
+    let (Some(&left), Some(&right)) = (xs.first(), xs.last()) else {
+        return false;
+    };
+    let narrow = xs.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0) as f32;
+    let mut lines = BTreeMap::<(usize, i32), (f32, f32)>::new();
+    for b in parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page)
+        .map(|text| normalized_bounds(text.bounds))
+        .filter(|b| b.y0 >= bottom && b.y1 <= top && b.x0 >= left as f32 && b.x1 <= right as f32)
+    {
+        let column = xs.iter().filter(|&&x| x as f32 <= b.x0).count();
+        let line = lines
+            .entry((column, b.y0.round() as i32))
+            .or_insert((f32::MAX, f32::MIN));
+        line.0 = line.0.min(b.x0);
+        line.1 = line.1.max(b.x1);
+    }
+    let wide = lines
+        .values()
+        .filter(|(x0, x1)| x1 - x0 >= 0.85 * narrow)
+        .count();
+    !lines.is_empty() && wide * 4 >= lines.len()
+}
+
 /// 前のページから続く表の、ページの頭で切れた本体の上端を返す。行罫線は下端の 1 本だけで、
 /// どの列の縦罫線も（継ぎ目で途切れても）その罫線から同じ高さまで続き、上端に行罫線が無い表。
 fn page_cut_table_top(
@@ -11413,16 +11618,18 @@ fn page_cut_table_top(
     horizontal: &[ParsedBounds],
     (page_width, page_height): (f32, f32),
 ) -> Option<i32> {
-    let [bottom] = ys else {
-        return None;
+    // 下端の行罫線のほか、表の下の備考の行を分ける行罫線を 1 本まで許す（官報 0558）。
+    let (bottom, note) = match ys {
+        [bottom] => (*bottom as f32, None),
+        [bottom, note] => (*bottom as f32, Some(*note as f32)),
+        _ => return None,
     };
     if xs.len() < 3 {
         return None;
     }
-    let bottom = *bottom as f32;
     let (left, right) = (*xs.first()? as f32, *xs.last()? as f32);
     // 段を分ける本文の枠（左右の段にまたがる幅のもの）は表ではない。
-    if right - left > 0.6 * page_width {
+    if note.is_none() && right - left > 0.6 * page_width {
         return None;
     }
     let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
@@ -11433,7 +11640,7 @@ fn page_cut_table_top(
                 && (line.x1 - right).abs() <= tolerance
         })
     };
-    if !full_width(bottom) {
+    if !full_width(bottom) || note.is_some_and(|y| !full_width(y)) {
         return None;
     }
     // 各列の縦罫線を下端の罫線からつないで、届く高さを測る。
@@ -11449,7 +11656,11 @@ fn page_cut_table_top(
             let mut reach = None::<f32>;
             for (y0, y1) in segments {
                 match reach {
-                    None if (y0 - bottom).abs() <= tolerance => reach = Some(y1),
+                    None if (y0 - bottom).abs() <= tolerance
+                        || note.is_some_and(|note| (y0 - note).abs() <= tolerance) =>
+                    {
+                        reach = Some(y1)
+                    }
                     Some(top) if y0 <= top + tolerance => reach = Some(top.max(y1)),
                     _ => {}
                 }
@@ -12391,6 +12602,55 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(
             page_cut_table_top(&frame_xs, &ys, &frame_v, &frame_h, page),
+            None
+        );
+    }
+
+    /// 一つの欄に子表が上下に二つ重なる対照表（官報 1059）は、子表の縦罫線が同じ横位置で途切れる。
+    #[test]
+    fn stacked_inner_tables_break_their_column_rules() {
+        let mut parsed = source_grid_selection_tests::source();
+        let rule = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        };
+        let xs = [70, 425, 781];
+        parsed.graphics = vec![rule(83.0, 78.0, 241.0), rule(83.0, 280.0, 549.0)];
+        assert!(stacks_inner_tables(&parsed, 0, &xs, 46.0, 549.0));
+        // 一つの子表の罫線（継ぎ目で少し途切れるものを含む）は重ならない。
+        parsed.graphics = vec![rule(83.0, 141.0, 200.0), rule(83.0, 202.0, 221.0)];
+        assert!(!stacks_inner_tables(&parsed, 0, &xs, 46.0, 549.0));
+    }
+
+    /// 前のページから続く新旧対照表（官報 0558）は、下の備考の行を分ける幅いっぱいの行罫線を
+    /// 持ち、中央の縦罫線はその罫線から上へ続く。広い表でも、上端の開いた本体として扱う。
+    #[test]
+    fn page_cut_table_top_allows_a_note_row_below_the_body() {
+        let b = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedBounds { x0, y0, x1, y1 };
+        let xs = [70, 425, 781];
+        let ys = [159, 179];
+        let horizontal = [b(70.0, 159.0, 781.0, 159.0), b(70.0, 179.0, 781.0, 179.0)];
+        let vertical = [
+            b(70.0, 159.0, 70.0, 549.0),
+            b(425.0, 179.0, 425.0, 549.0),
+            b(781.0, 159.0, 781.0, 549.0),
+        ];
+        let page = (842.0, 595.0);
+        assert_eq!(
+            page_cut_table_top(&xs, &ys, &vertical, &horizontal, page),
+            Some(549)
+        );
+        // 備考を分ける罫線が幅いっぱいでなければ扱わない。
+        let partial = [horizontal[0], b(70.0, 179.0, 425.0, 179.0)];
+        assert_eq!(
+            page_cut_table_top(&xs, &ys, &vertical, &partial, page),
             None
         );
     }
