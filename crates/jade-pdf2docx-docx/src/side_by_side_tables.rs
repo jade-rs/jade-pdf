@@ -58,7 +58,7 @@ pub(super) fn group(blocks: &mut Vec<StructuredBlock>, in_band_cell: bool) {
                 labelled(table, &left, &right, &texts);
             }
             if !heading_lines.is_empty() {
-                table.native_cells = vec![heading_cells(&left, &right, heading_lines)];
+                place_headings(table, &left, &right, heading_lines);
                 *top_y = normalized_bounds(table.bounds).y1;
             }
             table.nested_tables = vec![left, right];
@@ -95,16 +95,20 @@ fn headings(blocks: &[StructuredBlock], index: usize, partner: usize) -> Vec<usi
         {
             continue;
         }
-        let beside_lower = if lower.x0 == left.x0 {
-            line.right_x <= right.x0 + 1.0
+        // 行は低い方の表のセル（左の表の左端から右の表の左端まで、または二表の間の溝から右の表の
+        // 右端まで）に収まること。セルの左端より左から始まる行は左端へ寄せるので、寄せた分も
+        // 含めて収まること。
+        let (cell_left, cell_right) = if lower.x0 == left.x0 {
+            (left.x0, right.x0)
         } else {
-            line.left_x >= right.x0 - 1.0
+            (left.x1, right.x1)
         };
+        let beside_lower = line.right_x + (cell_left - line.left_x).max(0.0) <= cell_right + 1.0;
         let bottom = line.top_y - size;
         if !beside_lower
             || found
                 .iter()
-                .any(|&(_, top_y, low)| line.top_y > low && bottom < top_y)
+                .any(|&(_, top_y, low)| line.top_y > low + 1.0 && bottom < top_y - 1.0)
         {
             return Vec::new();
         }
@@ -113,13 +117,16 @@ fn headings(blocks: &[StructuredBlock], index: usize, partner: usize) -> Vec<usi
     found.into_iter().map(|(i, _, _)| i).collect()
 }
 
-/// 外側の表の二つのセル（左の表の左端から右の表の左端まで、右の表の幅）に、それぞれの子表の
-/// 上に組む見出しの行を割り当てる。
-fn heading_cells(
+/// 外側の表の二つのセル（左の表の左端からセルの境まで、セルの境から右の表の右端まで）に、
+/// それぞれの子表の上に組む見出しの行を割り当てる。セルの境は右の表の左端か、右のセルの
+/// 見出しがそれより左（二表の間の溝）から始まればその左端（右の表の左端で切ると見出しが
+/// 折り返す。官報 0953）。
+fn place_headings(
+    table: &mut PositionedTable,
     left: &PositionedTable,
     right: &PositionedTable,
     lines: Vec<StructuredTextLine>,
-) -> Vec<Option<native_table_text::Cell>> {
+) {
     let (l, r) = (
         normalized_bounds(left.bounds),
         normalized_bounds(right.bounds),
@@ -128,29 +135,32 @@ fn heading_cells(
     let (on_left, on_right): (Vec<_>, Vec<_>) = lines
         .into_iter()
         .partition(|line| line.right_x <= r.x0 + 1.0);
-    let cell = |lines: Vec<StructuredTextLine>, bounds: ParsedBounds| {
-        (!lines.is_empty()).then(|| native_table_text::captions::cell(lines, bounds))
+    let split = on_right
+        .iter()
+        .map(|line| line.left_x)
+        .fold(r.x0, f32::min)
+        .max(l.x1);
+    let cell = |lines: Vec<StructuredTextLine>, x0: f32, x1: f32, y0: f32| {
+        (!lines.is_empty()).then(|| {
+            native_table_text::captions::cell(
+                lines,
+                ParsedBounds {
+                    x0,
+                    x1,
+                    y0,
+                    y1: top,
+                },
+            )
+        })
     };
-    vec![
-        cell(
-            on_left,
-            ParsedBounds {
-                x0: l.x0,
-                x1: r.x0,
-                y0: l.y0,
-                y1: top,
-            },
-        ),
-        cell(
-            on_right,
-            ParsedBounds {
-                x0: r.x0,
-                x1: r.x1,
-                y0: r.y0,
-                y1: top,
-            },
-        ),
-    ]
+    table.native_cells = vec![vec![
+        cell(on_left, l.x0, split, l.y0),
+        cell(on_right, split, r.x1, r.y0),
+    ]];
+    table.column_widths_twips = [split - l.x0, r.x1 - split]
+        .into_iter()
+        .filter_map(pdf_points_to_twips)
+        .collect();
 }
 
 /// 二表それぞれの左外に縦に組んだ見出しの列を加える（新旧対照表の「三教育費」。官報 1114）。
@@ -454,18 +464,15 @@ mod tests {
         assert!(is_layout_wrapper(table));
     }
 
-    /// 縦書きの公告のセル（上端 440）の横で、低い表（上端 400）の上に並ぶ社名や「貸借対照表の
-    /// 要旨」の行（官報 0954 の第 10 期決算公告）は、外側の表の前に積まず、表と同じセルの表の上に
-    /// 組む。外側の表は公告の上端から始まる。公告より上の題は外側の表の前に残す。
-    #[test]
-    fn headings_beside_a_taller_notice_go_into_the_table_cell() {
-        let line = |text: &str, x: f32, top_y: f32| StructuredBlock::Paragraph {
+    /// `left_x`〜`right_x`、上端 `top_y` の 8pt の見出しの行。
+    fn heading(text: &str, left_x: f32, right_x: f32, top_y: f32) -> StructuredBlock {
+        StructuredBlock::Paragraph {
             top_y,
             flow_index: 0,
             line: StructuredTextLine {
                 top_y,
-                left_x: x,
-                right_x: x + 90.,
+                left_x,
+                right_x,
                 alignment: ParagraphAlignment::Left,
                 runs: vec![StructuredTextRun {
                     text: text.into(),
@@ -480,7 +487,15 @@ mod tests {
                 algorithm_marker_baseline: None,
             },
             tabs: None,
-        };
+        }
+    }
+
+    /// 縦書きの公告のセル（上端 440）の横で、低い表（上端 400）の上に並ぶ社名や「貸借対照表の
+    /// 要旨」の行（官報 0954 の第 10 期決算公告）は、外側の表の前に積まず、表と同じセルの表の上に
+    /// 組む。外側の表は公告の上端から始まる。公告より上の題は外側の表の前に残す。
+    #[test]
+    fn headings_beside_a_taller_notice_go_into_the_table_cell() {
+        let line = |text: &str, x: f32, top_y: f32| heading(text, x, x + 90., top_y);
         let mut notice = table(216., 300., 357., 440.);
         if let StructuredBlock::Table { table, .. } = &mut notice {
             table.vertical_notice = Some(Box::new(Table::new(Vec::new())));
@@ -508,6 +523,50 @@ mod tests {
         let nested = xml[xml.find("<w:tc>").unwrap()..].find("<w:tbl>").unwrap()
             + xml.find("<w:tc>").unwrap();
         assert!(xml.find("株式会社小谷流美術館").unwrap() < heading && heading < nested);
+    }
+
+    /// 低い右の表（損益計算書、左端 438）の上の見出しが、左の表の右端（432）と右の表の左端の
+    /// 間から始まる（官報 0953 の第２期決算公告の「（自 令和７年12月１日」）。見出しは右の表の
+    /// セルへ移し、セルの境は見出しの左端に寄せる（右の表の左端で切ると見出しが折り返す）。
+    /// 上下の行の字の枠がわずかに重なっても、同じ高さに並ぶ行とはみなさない。セルの幅を越える
+    /// 見出しは移さない。
+    #[test]
+    fn a_heading_starting_in_the_gutter_goes_into_the_right_cell() {
+        let mut blocks = vec![
+            heading("貸借対照表の要旨", 226., 432., 368.),
+            // 字の枠は上下の行と 0.2pt 重なる（原本の行送りは字の大きさより狭い）。
+            heading("損益計算書の要旨", 457., 521., 360.),
+            heading("（自 令和７年12月１日", 433., 537., 352.2),
+            table(226., 242., 432., 360.),
+            table(438., 242., 540., 328.),
+        ];
+        group(&mut blocks, true);
+        assert_eq!(blocks.len(), 2, "both headings move into the right cell");
+        let StructuredBlock::Table {
+            table: container,
+            top_y,
+            ..
+        } = &blocks[1]
+        else {
+            panic!("expected the container after the left caption");
+        };
+        assert_eq!(*top_y, 360.);
+        assert_eq!(container.column_widths_twips, vec![4140, 2140]);
+
+        // 右の表の右端を越える見出し（官報 0229 の「貸借対照表の要旨(令和７年７月31日現在)」）は
+        // セルに収まらず折り返すので、移さない。
+        let mut blocks = vec![
+            heading("損益計算書の要旨", 457., 545., 360.),
+            table(226., 242., 432., 360.),
+            table(438., 242., 540., 328.),
+        ];
+        group(&mut blocks, true);
+        assert_eq!(
+            blocks.len(),
+            2,
+            "the wide heading stays before the container"
+        );
+        assert!(matches!(blocks[0], StructuredBlock::Paragraph { .. }));
     }
 
     /// 縦書きの公告のセルと、その横の低い囲みの表（官報 1271 の第 22 期決算公告）は、高さが
