@@ -11,6 +11,8 @@ mod mapping;
 mod order;
 #[path = "pdfium_reconcile_rows.rs"]
 mod rows;
+#[path = "pdfium_reconcile_runs.rs"]
+mod runs;
 #[path = "pdfium_reconcile_spaces.rs"]
 mod spaces;
 
@@ -48,6 +50,8 @@ struct Page {
     compatible: bool,
     /// 対応しないページのnative要素位置。
     fallback: Vec<usize>,
+    /// ページのnative要素の位置の範囲（native要素の並びの中）。
+    native_range: std::ops::Range<usize>,
     /// 描画順とSDK順の違いを、同一位置にある同一文字片の組として確認したか。
     source_order_confirmed: bool,
     /// 文字片の位置と内容を別々に確認できた、手順行の非空白文字範囲。
@@ -76,7 +80,7 @@ pub(super) fn reconcile(
     }
     let mut index = Map::<usize, usize>::default();
     let mut pages: Vec<Page> = Vec::new();
-    for element in native_elements {
+    for (position, element) in native_elements.iter().enumerate() {
         if budget.is_stopped() {
             return None;
         }
@@ -102,6 +106,7 @@ pub(super) fn reconcile(
                 native_elements: 0,
                 compatible: false,
                 fallback: Vec::new(),
+                native_range: 0..0,
                 source_order_confirmed: false,
                 confirmed_rows: Vec::new(),
                 native_spans: 0,
@@ -113,6 +118,12 @@ pub(super) fn reconcile(
             })?;
             slot
         };
+        let range = &mut pages[slot].native_range;
+        if range.start == range.end {
+            *range = position..position + 1;
+        } else {
+            range.end = position + 1;
+        }
         pages[slot].native_elements = pages[slot].native_elements.checked_add(1)?;
         let count = nonspace_count(&element.text);
         pages[slot].native_spans += usize::from(count > 0);
@@ -211,7 +222,9 @@ pub(super) fn reconcile(
         }
     }
     let mut output = budget.metadata_vector(capacity)?;
-    for element in pure_elements {
+    // SDKが別の順に読んだ範囲として原本の本文を保つ文字片の終わり（排他）。
+    let mut kept_until = 0;
+    for (position, element) in pure_elements.iter().enumerate() {
         let Some(&slot) = index.get(&element.page) else {
             continue;
         };
@@ -232,6 +245,14 @@ pub(super) fn reconcile(
             .get(row)
             .is_some_and(|row| row.contains(&page.offset))
         {
+            output.push(copy_element(budget, element, true)?);
+            page.offset += nonspace_count(&element.text);
+            continue;
+        }
+        if position >= kept_until && !page.preserve_variations {
+            kept_until = runs::kept_run_end(pure_elements, native_elements, position, page);
+        }
+        if position < kept_until {
             output.push(copy_element(budget, element, true)?);
             page.offset += nonspace_count(&element.text);
             continue;

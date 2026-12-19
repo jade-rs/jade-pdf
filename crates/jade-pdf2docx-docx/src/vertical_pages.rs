@@ -1147,17 +1147,27 @@ fn join_line_fragments(
     tiers: &[(f32, f32)],
     pitches: &Pitches,
 ) {
-    for text in parsed
+    // 字の枠を戻しても、同じ行で後に続く文字片の始まりは越えない（句点の後に半角に詰めた
+    // 括弧が続くと、句点の全角の枠が括弧を覆い、括弧が行の終わりへ回る）。
+    let ends = (0..parsed.text_elements.len())
+        .map(|index| {
+            let bounds = parsed.text_elements[index].bounds;
+            next_start_in_row(parsed, page, index)
+                .map_or(f32::INFINITY, |start| start.max(bounds.x1))
+        })
+        .collect::<Vec<_>>();
+    for (text, end) in parsed
         .text_elements
         .iter_mut()
-        .filter(|text| text.page == page)
+        .zip(ends)
+        .filter(|(text, _)| text.page == page)
     {
-        let tier = tiers
+        let (tier_start, tier_end) = tiers
             .get(nearest_tier(tiers, text.bounds.x0, text.bounds.x1))
             .copied()
             .unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
         let pitch = pitches.near(text);
-        restore_em_extent(text, tier, pitch);
+        restore_em_extent(text, (tier_start, tier_end.min(end)), pitch);
     }
     let mut indices = (0..parsed.text_elements.len())
         .filter(|&index| parsed.text_elements[index].page == page)
@@ -1242,6 +1252,28 @@ fn join_line_fragments(
         index += 1;
         keep
     });
+}
+
+/// 回した座標の同じ行で、文字片 `index` の後に続く文字片の始まり（最も近いもの）。
+///
+/// 中心が文字片の行の幅の中にあり、終わりが文字片より先にある文字片を後に続く字とみなす。
+fn next_start_in_row(parsed: &ParsedDocument, page: usize, index: usize) -> Option<f32> {
+    let base = &parsed.text_elements[index];
+    let size = base.font_size.max(1.0);
+    parsed
+        .text_elements
+        .iter()
+        .enumerate()
+        .filter(|&(other, candidate)| {
+            let center = (candidate.bounds.y0 + candidate.bounds.y1) / 2.0;
+            other != index
+                && candidate.page == page
+                && (center - base.bounds.y0).min(base.bounds.y1 - center) >= -0.1 * size
+                && candidate.bounds.x0 > base.bounds.x0
+                && candidate.bounds.x1 > base.bounds.x1
+        })
+        .map(|(_, candidate)| candidate.bounds.x0)
+        .min_by(f32::total_cmp)
 }
 
 /// 文字片の間 `(x0, x1)` を、行の高さ `(y0, y1)` で縦罫線（回した座標）が横切るか。
@@ -3836,6 +3868,27 @@ mod tests {
                 "大臣"
             ]
         );
+    }
+
+    /// 句点の後に半角に詰めた閉じ括弧が別の文字片で続く行は、括弧をその場でつなぐ（官報 0005 の
+    /// 座標）。句点を全角に戻した字の枠が括弧の終わりを越えると、括弧が行の終わりへ回る。
+    #[test]
+    fn a_squeezed_closing_bracket_after_a_period_stays_in_place() {
+        let mut parsed = document(vec![
+            piece("防災庁令 （告示を含む。 ", 269.3, 352.0, 231.8, 239.4),
+            piece("） ", 349.1, 356.0, 231.8, 239.4),
+            piece("・", 356.2, 360.0, 231.8, 236.5),
+            piece("主務省令」 に、 「内", 361.4, 420.6, 231.8, 239.4),
+        ]);
+        let tiers = vec![(0.0, 500.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["防災庁令（告示を含む。）・主務省令」に、「内"]);
     }
 
     /// ページの上端の横罫線より上の横組みの柱は本文から外し、語の間の広い空きは全角の空白で
