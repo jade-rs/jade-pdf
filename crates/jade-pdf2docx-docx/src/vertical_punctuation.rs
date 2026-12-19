@@ -381,6 +381,11 @@ fn table_end(xml: &str) -> Option<usize> {
 /// 一字あたりに詰める字間の上限（字の大きさに対する割合）。
 const FIT_MAX_EM: f32 = 0.3;
 
+/// 詰めた行の終わりと段の終わりの間に残す余り（twips）。段にちょうど収まる字間では LibreOffice が
+/// 最後の字を次の行へ折り返す（官報 1321 の 7 ページの「…同条第二十項の表」は余り 1 twip、
+/// 「…「、法第三」は 3 twips で折り返し、官報 0005 の 49 字の行は 7 twips で収まる）。
+const FIT_SLACK_TWIPS: i64 = 5;
+
 /// 一つの段落（原本の 1 行）の字間を、段の長さ `width`（twips）に収まるまで詰める。丸めによる 1 字
 /// までの超過か、約物をすべて半角に詰めれば収まる超過でなければ None。
 fn fit_spaced_line(paragraph: &str, width: i64) -> Option<String> {
@@ -468,7 +473,7 @@ fn fit_spaced_line(paragraph: &str, width: i64) -> Option<String> {
     if excess <= 0 || (excess > em && count * em - available > squeezable) {
         return None;
     }
-    let per_char = (excess + count - 1) / count;
+    let per_char = (excess + FIT_SLACK_TWIPS + count - 1) / count;
     let mut fitted = paragraph.to_owned();
     for (range, previous) in adjustments.into_iter().rev() {
         let spacing = per_char - previous;
@@ -850,6 +855,17 @@ mod tests {
             fitted.contains(r#"<w:spacing w:val="-23" /><w:sz "#),
             "{fitted}"
         );
+    }
+
+    /// 官報 1321 の 7 ページの「十八条の二…同条第二十項の表」（46 字、段 7400 twips、字下げ 85 twips）。
+    /// 段にちょうど収まる字間（-1、余り 1 twip）では LibreOffice が最後の「表」を次の行へ折り返すので、
+    /// [`FIT_SLACK_TWIPS`] の余りを残して詰める。
+    #[test]
+    fn a_fitted_line_leaves_slack_at_the_column_end() {
+        let text = "十八条の二第一項に規定する特定暗号資産に係る譲渡所得等の金額及び法」に改め、同条第二十項の表";
+        let body = body_line(text, None).replace(r#"w:left="0""#, r#"w:left="85""#);
+        let fitted = fit_column_widths(body, &[7400]);
+        assert!(fitted.contains(r#"<w:spacing w:val="-2" />"#), "{fitted}");
     }
 
     /// 約物を詰めても段に収まらない行（2 行に組む段落）と、段に収まる行は変えない。

@@ -7,10 +7,15 @@ use super::*;
 /// 括弧の外側の端と囲みの辺の、行の幅の向きのずれの許容（pt）。
 const EDGE_TOLERANCE: f32 = 1.5;
 
-/// 囲みの幅（行の幅の向き）の上限（字の大きさに対する比）。行の中の 2、3 行の囲みだけを扱う。
-/// 何行もの表を並べた囲み（官報 0463 の「中央防災会議の長」）は、括弧と間の字が表の横の
-/// 別のセルに組まれるので動かさない（動かすと表の横のセルから外れて字が落ちる）。
-const MAX_BOX_LINES: f32 = 4.0;
+/// 囲みの幅（行の幅の向き）の上限（字の大きさに対する比）。官報 1321 の 7 ページの改正表の抜粋は
+/// 18 行分ある。
+const MAX_BOX_LINES: f32 = 20.0;
+
+/// 括弧だけを中央の行へ移してよい囲みの幅の上限（字の大きさに対する比）。これより広い囲みでは、
+/// 囲みの直前・直後の字につなぐときだけ動かす。何行もの表を並べた囲み（官報 0463 の
+/// 「中央防災会議の長」）は、括弧と間の字が表の横の別のセルに組まれるので、離れた字を頼りに
+/// 動かすと表の横のセルから外れて字が落ちる。
+const MAX_LONE_BOX_LINES: f32 = 4.0;
 
 /// 囲みの中央と、囲みの前後の本文の字の中央のずれの許容（字の大きさに対する比）。
 const HOST_TOLERANCE: f32 = 0.3;
@@ -35,6 +40,8 @@ struct Corner {
     center: f32,
     /// 囲みの行の向きの範囲。
     span: (f32, f32),
+    /// 囲みが [`MAX_LONE_BOX_LINES`] 以下の幅で、つなぐ字が無くても括弧だけを動かせるか。
+    lone: bool,
 }
 
 /// 回した座標の `page` で、囲みの角に置かれた単独の括弧を、囲みの中央の行へ戻す。
@@ -87,7 +94,7 @@ pub(super) fn center_on_boxes(parsed: &mut ParsedDocument, page: usize) {
                 host.bounds.x0 = host.bounds.x0.min(bracket.bounds.x0);
             }
             joined.insert(corner.index);
-        } else if has_line_through(parsed, page, corner.center, corner.span, size) {
+        } else if corner.lone && has_line_through(parsed, page, corner.center, corner.span, size) {
             let bounds = &mut parsed.text_elements[corner.index].bounds;
             let shift = corner.center - (bounds.y0 + bounds.y1) / 2.0;
             bounds.y0 += shift;
@@ -152,6 +159,7 @@ fn corners(parsed: &ParsedDocument, page: usize) -> Vec<Corner> {
                 opening,
                 center: (outer.at + inner) / 2.0,
                 span: (outer.start, outer.end),
+                lone: (inner - outer.at).abs() <= MAX_LONE_BOX_LINES * size,
             });
         }
     }
@@ -292,7 +300,8 @@ mod tests {
     }
 
     /// 何行もの表を並べた囲みの間の「を」の行（官報 0463 の「中央防災会議の長」の 2 つの囲み、
-    /// 幅 90pt）は、括弧を動かさない。
+    /// 幅 90pt で、46pt と 136pt の外の辺の間の 87pt に欄の罫線がある）は、括弧を動かさない。
+    /// 括弧の角の囲みは欄の罫線までの 5 行分で、その中央は「を」の行ではない。
     #[test]
     fn brackets_between_two_wide_tables_stay() {
         let mut parsed = document(
@@ -303,8 +312,10 @@ mod tests {
             ],
             vec![
                 rule(69.0, 208.5, 46.2, 46.2),
+                rule(69.0, 208.5, 87.2, 87.2),
                 rule(69.0, 208.5, 136.2, 136.2),
                 rule(225.5, 416.5, 46.2, 46.2),
+                rule(225.5, 416.5, 87.2, 87.2),
                 rule(225.5, 416.5, 136.2, 136.2),
             ],
         );
@@ -328,6 +339,68 @@ mod tests {
         );
         center_on_boxes(&mut parsed, 0);
         assert!((center(&parsed, "「") - 374.0).abs() < 0.01);
+    }
+
+    /// 官報 1321 の 19 ページの 10 行分の囲み（「総所得金額」を「総所得金額、租税特別措置法…」に改める
+    /// 抜粋、幅 81pt）。行の中の囲みが何行分でも、囲みの角の括弧は中央の行の「一条第一号の項中」と
+    /// 「を」へつながる。
+    #[test]
+    fn brackets_at_a_wide_box_join_the_line_through_it() {
+        let mut parsed = document(
+            vec![
+                text("一条第一号の項中", 64.2, 124.6, 313.7, 321.7),
+                text("「", 126.9, 128.8, 350.7, 358.3),
+                text("総所得金額", 140.0, 180.0, 345.7, 353.7),
+                text("」", 385.1, 392.0, 276.7, 284.3),
+                text("を", 389.6, 396.3, 313.7, 321.7),
+            ],
+            vec![
+                rule(129.5, 384.5, 358.2, 358.2),
+                rule(129.5, 384.5, 277.2, 277.2),
+                rule(241.0, 241.0, 277.2, 358.2),
+            ],
+        );
+        center_on_boxes(&mut parsed, 0);
+        assert_eq!(
+            texts(&parsed),
+            vec!["一条第一号の項中「", "総所得金額", "」を"]
+        );
+    }
+
+    /// 官報 1321 の 7 ページの 18 行分の囲み（幅 145pt）の頭の角の開き括弧は、中央の行の
+    /// 「二百六十一条第一号の項中」へつながる。
+    #[test]
+    fn a_bracket_at_an_eighteen_line_box_joins_the_line_through_it() {
+        let mut parsed = document(
+            vec![
+                text("二百六十一条第一号の項中", 62.3, 156.6, 114.7, 122.7),
+                text("「", 158.9, 160.8, 183.7, 191.3),
+            ],
+            vec![
+                rule(161.5, 416.5, 191.2, 191.2),
+                rule(161.5, 416.5, 46.2, 46.2),
+            ],
+        );
+        center_on_boxes(&mut parsed, 0);
+        assert_eq!(texts(&parsed), vec!["二百六十一条第一号の項中「"]);
+    }
+
+    /// 何行分もの囲みの角の括弧は、囲みの直前・直後に中央の行の字が無ければ動かさない（官報 0463 の
+    /// 表の枠。行の幅の中央を通る字が 2 字分離れていても、その行は囲みの中央の行とは限らない）。
+    #[test]
+    fn a_lone_bracket_at_a_wide_box_stays() {
+        let mut parsed = document(
+            vec![
+                text("「", 106.9, 108.8, 222.1, 229.7),
+                text("に改め", 70.0, 94.0, 199.0, 207.0),
+            ],
+            vec![
+                rule(109.5, 364.5, 229.6, 229.6),
+                rule(109.5, 364.5, 180.6, 180.6),
+            ],
+        );
+        center_on_boxes(&mut parsed, 0);
+        assert!((center(&parsed, "「") - 225.9).abs() < 0.01);
     }
 
     /// 表のマスの中の括弧（囲みの角に接しない）は動かさない。

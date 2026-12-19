@@ -152,6 +152,7 @@ mod text_column_gutter;
 mod text_grid_limits;
 mod text_grid_ownership;
 mod text_row_segments;
+mod tier_cut_boxes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output::validate_distinct_paths;
 use package::pack_docx_to_bytes;
@@ -4742,6 +4743,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         if pending_vertical_table.is_none()
             && let Some(plan) = tier_table_lanes.remove(&block_index)
         {
+            // 次の段で始まる一行の表（段の頭の囲みと、その行の前後の本文）は、先に改段する。
+            if let Some(vertical) = vertical {
+                let tier = vertical_pages::tier_of(vertical, block.top_y());
+                if tier > previous_column_index {
+                    container = container.add_structured_paragraph(column_break_paragraph());
+                    previous_column_index = tier;
+                }
+            }
             if plan.before > 0 {
                 container =
                     container.add_structured_paragraph(vertical_table_lanes::gap(plan.before));
@@ -9745,6 +9754,15 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     }
     let closing = column_ruled_frame::closing_edges(&page_graphics);
     page_graphics.extend(closing);
+    // 縦書きの段の端で切れて次の行へ続く囲みは、段の罫線の手前で閉じる（官報 1321）。
+    if parsed
+        .pages
+        .iter()
+        .any(|source| source.page_number == page && vertical_pages::is_vertical(source))
+    {
+        let cut = tier_cut_boxes::closing_edges(&page_graphics);
+        page_graphics.extend(cut);
+    }
     let double_rules = double_table_rules::DoubleRules::collapse(
         parsed,
         page,
