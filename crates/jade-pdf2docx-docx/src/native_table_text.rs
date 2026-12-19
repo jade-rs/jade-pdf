@@ -1825,6 +1825,20 @@ mod unplaced_amount_tests {
         }
     }
 
+    /// 官報 0624：8 字で 64pt 送る「その他の資産合計」は、65pt のセルの左の空き 21 twips を
+    /// 行末に 1pt の残る 0 まで詰める。右に十分空いた行と欧文の行の左の空きは変えない。
+    #[test]
+    fn single_lines_near_the_cell_edge_give_up_their_left_gap() {
+        let mut label = cell(55.0, 120.0, 119.028, "その他の資産合計");
+        label.lines[0].left_x = 56.068;
+        assert_eq!(indent_leaving_end_room(21, 1300, &label.lines[0]), 0);
+        let mut short = cell(55.0, 120.0, 111.004, "その他の資産");
+        short.lines[0].left_x = 56.068;
+        assert_eq!(indent_leaving_end_room(21, 1300, &short.lines[0]), 21);
+        let latin = cell(0.0, 30.0, 29.7, "Detail A");
+        assert_eq!(indent_leaving_end_room(100, 600, &latin.lines[0]), 100);
+    }
+
     /// 原本で列の罫線を越える金額（官報 1216 の「△138,768,176」）は、符号を分けて数字を
     /// Times にし、セルに入るだけ字を細くして右にそろえる。
     #[test]
@@ -2417,9 +2431,29 @@ pub(super) fn single_line_horizontal_indent(cell: &Cell) -> Option<i32> {
 pub(super) fn single_line_fitted_indent(cell: &Cell, model: &DocxTableCellModel) -> Option<i32> {
     let indent = single_line_horizontal_indent(cell)?;
     let Some(fitted) = indent_inside_cell_rules(cell, model, indent as usize) else {
-        return Some(indent);
+        return Some(match (model.width_twips, cell.lines.first()) {
+            (Some(width), Some(line)) => indent_leaving_end_room(indent, width, line),
+            _ => indent,
+        });
     };
     i32::try_from(fitted).ok()
+}
+
+/// 和文の字は字面より広い 1 字分を送る。原本でセルの右端の近くまで組んだ和文の行（官報 0624 の
+/// 「その他の資産合計」：字面 62.96pt、8 字で 64pt を 65pt のセルの左から 1.05pt の所に組む）は、
+/// 原本の左の空きを保つと最後の字が折り返し、行の高さの外へ隠れる。和文の字の送りの和と行末の
+/// 1pt がセルに収まるよう、左の空き `indent`（twips）から引く。字面が送りより広い行は変えない。
+fn indent_leaving_end_room(indent: i32, width_twips: usize, line: &StructuredTextLine) -> i32 {
+    let (Some(run), Ok(width)) = (line.runs.first(), i32::try_from(width_twips)) else {
+        return indent;
+    };
+    let ink = line.right_x - line.left_x;
+    let wide = line.text.trim_end().chars().filter(|ch| *ch as u32 >= 0x2E80).count();
+    let advance = wide as f32 * run.style.font_size;
+    if advance <= ink {
+        return indent;
+    }
+    indent.min((width - (advance * 20.0).ceil() as i32 - 20).max(0))
 }
 
 /// 書式と幅が確認済みで、罫線の占める分だけ詰めれば収まる一行を補正する。
