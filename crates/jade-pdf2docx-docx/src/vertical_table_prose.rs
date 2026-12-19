@@ -238,10 +238,11 @@ fn below(
             return None;
         };
         let line_bottom = block.bottom_y();
+        // 表の端を 1 行に満たない分だけ越える行も、表の脇の行。
         if !(line.left_x >= bounds.x1
             && line.right_x > line.left_x
             && line.top_y <= bottom_y
-            && line_bottom >= bounds.y0
+            && line_bottom > bounds.y0 - structured_line_max_font_size(line)
             && vertical_pages::tier_of(page, line.top_y) == tier
             && vertical_pages::tier_of(page, line_bottom) == tier)
         {

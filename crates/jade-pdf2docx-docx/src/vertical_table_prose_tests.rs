@@ -256,3 +256,27 @@ fn side_prose_ends_before_an_upper_table_that_runs_past_the_lower_table() {
     let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
     assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(2));
 }
+
+/// 官報 0371 の上の段の左は、上の小段の座標の表（1〜12）の脇の下の小段に告示第千百十二号が
+/// 並び、最後の行（一五番一八号）の下端は表の端を 0.3pt 越える。1 行に満たない越えは表の脇の
+/// 行とみる（上段に本文を置く配置の署名の行と同じ）。
+#[test]
+fn a_lower_line_just_past_the_upper_table_end_stays_beside_it() {
+    let mut parsed = page();
+    parsed.graphics = rules(20., 200., 100., 300.);
+    let blocks = vec![
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(20., 200., 100., 300.),
+        },
+        line_at("〇国土交通省告示", 290., 250.),
+        // 下端 99.7 は表の端 100 より 0.3pt 先。
+        line_at("一五番一八号", 107.7, 260.),
+        line("次の告示", 90., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(2));
+}
