@@ -1309,8 +1309,9 @@ pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[Struct
     Some(&cell.lines)
 }
 
-/// 原本で約物を半角に詰めて組んだ行（括弧・読点の多い行）は、全角で送ると原本の行の長さを超えて
-/// 欄の中で折り返し、後ろの行を隠す（官報 0498 の縦書きの表）。超える分を字間で詰め、原本の行の
+/// 原本で約物を半角に詰めて組んだ行（括弧・読点の多い行や、行末の追い込みで単独の読点を詰めた
+/// 行）は、全角で送ると原本の行の長さを超えて欄の中で折り返し、後ろの行を隠す（官報 0498・0315 の
+/// 縦書きの表）。超える分を字間で詰め、原本の行の
 /// 長さに収める。字の位置を決めた run や字間を測った run の行は扱わない。
 fn condensed_to_source(line: &StructuredTextLine, right: f32) -> Option<Vec<StructuredTextRun>> {
     let font_size = line.runs.first()?.style.font_size;
@@ -1336,7 +1337,9 @@ fn condensed_to_source(line: &StructuredTextLine, right: f32) -> Option<Vec<Stru
         }
     }
     let halves = vertical_punctuation::halves(&line.text);
-    if halves == 0 || count < 2 {
+    // 連なりの無い単独の約物も、行末の追い込みで半角に詰められる（官報 0315 の市町村の一覧）。
+    // 約物の無い行の短さは、詰めの根拠にしない。
+    if !vertical_punctuation::has_mark(&line.text) || count < 2 {
         return None;
     }
     let width = line.right_x - line.left_x;
@@ -1463,10 +1466,36 @@ fn positioned_cell(
             && let Some(left) = punctuation_fit_indent(line, cell.left, cell.right)
         {
             paragraph = paragraph.indent(Some(left), None, Some(0), None);
+        } else if cell.on_vertical_page && cell.source_tabs.is_none() {
+            paragraph = with_line_end_slack(paragraph, line);
         }
         out = out.add_paragraph(paragraph);
     }
     Some(out)
+}
+
+/// 原本の 1 行を 1 段落にした縦書きのセルの行は、折り返さない。描画側の字幅や和欧文間の空きの
+/// 差で行がセルの長さをわずかに超えると、最後の字が次の行へ折り返して後ろの行をセルの外へ押し出す
+/// （官報 0315 の「0140102の項、0140103の項、」）。左揃えの行の終わりの字下げを 1 字分だけ負に
+/// して、わずかな超過を折り返さずに組む。
+fn with_line_end_slack(mut paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
+    let Some(em) = line
+        .runs
+        .first()
+        .and_then(|run| pdf_points_to_indent_twips(run.style.font_size))
+    else {
+        return paragraph;
+    };
+    if !matches!(line.alignment, ParagraphAlignment::Left) || paragraph.property.alignment.is_some()
+    {
+        return paragraph;
+    }
+    match &mut paragraph.property.indent {
+        Some(indent) if indent.end.unwrap_or(0) == 0 => indent.end = Some(-em),
+        Some(_) => {}
+        None => paragraph = paragraph.indent(None, None, Some(-em), None),
+    }
+    paragraph
 }
 
 /// 罫線に近い和文行の末尾の句読点が折り返す場合、元の字下げから必要な分だけ引く。
@@ -2518,11 +2547,23 @@ mod condensed_line_tests {
         assert!(condensed_to_source(&line("法令の本文語", 48.0), 219.0).is_none());
     }
 
-    /// 座標や単独の読点は、原本の約物詰めの根拠にしない。
+    /// 座標の行と、全角で送ってもセルに収まる単独の読点の行は詰めない。
     #[test]
-    fn source_condensing_requires_a_punctuation_pair() {
+    fn source_condensing_skips_coordinates_and_lines_that_fit() {
         assert!(condensed_to_source(&line("137°55′10.4971″", 55.0), 219.0).is_none());
         assert!(condensed_to_source(&line("東の町、西の町", 48.0), 219.0).is_none());
+    }
+
+    /// 行末の追い込みで単独の読点を半角に詰めた行（官報 0315：28 字を 27 字分の欄に組む）は、
+    /// 約物の連なりが無くても原本の長さに詰める。約物の無い行は詰めない。
+    #[test]
+    fn lone_commas_squeezed_at_the_line_end_are_condensed() {
+        let text = "市、東京都武蔵村山市、神奈川県南足柄市、神奈川県綾瀬市、";
+        // 28 字を全角で送ると 224pt、原本の字面は 218.72pt、セルの残り幅は 219.47pt。
+        let runs = condensed_to_source(&line(text, 218.72), 319.47).unwrap();
+        assert_eq!(runs[0].style.source_spacing, Some(-4));
+        let plain = "市東京都武蔵村山市東神奈川県南足柄市東神奈川県綾瀬市東東";
+        assert!(condensed_to_source(&line(plain, 218.72), 319.47).is_none());
     }
 
     /// 原本の字面から求めた調整が通常の約物詰めより弱ければ、従来の詰めを使う。
@@ -2532,6 +2573,22 @@ mod condensed_line_tests {
             condensed_to_source(&line("「呉市Ａ」、「東広島市」、「福山交", 130.0), 219.0)
                 .is_none()
         );
+    }
+
+    /// 縦書きのページのセルの左揃えの行は、終わりの字下げを 1 字分だけ負にして折り返さない。
+    /// 右揃えの行と、終わりの字下げを持つ行は変えない。
+    #[test]
+    fn vertical_cell_lines_get_one_em_of_end_slack() {
+        let source = line("0140102の項、0140103の項、", 96.0);
+        let indent = |paragraph: Paragraph| paragraph.property.indent.map(|indent| indent.end);
+        assert_eq!(
+            indent(with_line_end_slack(Paragraph::new(), &source)),
+            Some(Some(-160))
+        );
+        let kept = Paragraph::new().indent(Some(85), None, Some(40), None);
+        assert_eq!(indent(with_line_end_slack(kept, &source)), Some(Some(40)));
+        let right = Paragraph::new().align(AlignmentType::Right);
+        assert_eq!(indent(with_line_end_slack(right, &source)), None);
     }
 
     /// 従来の約物詰めでセル内に収まる表示行の字間は変えない。

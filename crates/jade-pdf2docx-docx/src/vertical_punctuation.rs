@@ -24,6 +24,11 @@ fn is_closing(ch: char) -> bool {
     CLOSING.contains(&ch)
 }
 
+/// 半角に詰められる約物（始め括弧・終わりの約物）を含むか。
+pub(crate) fn has_mark(text: &str) -> bool {
+    text.chars().any(|ch| is_opening(ch) || is_closing(ch))
+}
+
 /// 段落の文字列の中で、半角に詰める約物の数。
 ///
 /// 約物が続くとき、次に約物が続く終わりの約物と、始め括弧が続く始め括弧を詰める。終わりの
