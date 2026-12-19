@@ -49,6 +49,7 @@ mod vertical_prose;
 mod visible_source_content;
 use prepared_docx::PreparedDocx;
 mod accounting_text_grid;
+mod cell_line_fit;
 mod adjacent_source_tables;
 mod algorithm_comment_tabs;
 mod body_fragment_tabs;
@@ -8625,6 +8626,7 @@ fn apply_positioned_table_layout(
         .unwrap_or(POSITIONED_TABLE_CELL_HORIZONTAL_MARGIN_TWIPS);
     // 両側の余白を引くと 2 字も入らない細い列があるときは、余白を付けない（縦書きのページの
     // 正誤表では、列幅が字の行の長さになり、余白を引くと 1 行に 1 字ずつしか入らない）。
+    // 列の中の 1 行の字が余白を引いた幅に収まらない列があるときも同じ。
     let two_glyphs = table
         .font_size
         .and_then(|size| pdf_points_to_twips(2.0 * size))
@@ -8633,6 +8635,7 @@ fn apply_positioned_table_layout(
         .column_widths_twips
         .iter()
         .any(|&width| width < 2 * horizontal_cell_margin + two_glyphs)
+        || cell_line_fit::any_column_too_narrow(table, horizontal_cell_margin)
     {
         0
     } else {
