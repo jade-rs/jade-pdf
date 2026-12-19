@@ -2106,11 +2106,37 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
         if texts.len() < 2 || !sideways || size <= 0.0 || right - left > 2.0 * size {
             continue;
         }
-        // 下から上へ読む列を、左から右へ読む行にする。行はページの上端の上に置き、本文の
-        // どの段・表（上端の外まで縦罫線の続く表など）よりも前の行にする。
+        // 下から上へ読む列を、左から右へ読む行にする。行は本文のどの段・表（上端の外まで
+        // 縦罫線の続く表など）よりも前の行にし、上端はページの上端の上に置く（後の処理は上端の
+        // 上の行を柱とみる）。本文の上の余白に行全体が収まれば、行の残りはページの中に下ろす（行全体を
+        // 上端の上に置くと、本文の前の空きが柱の行の高さだけ広がる。官報 1059）。
+        let content_top = parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.page == page && !head(text) && char_count(text) > 0)
+            .map(|text| normalized_bounds(text.bounds).y1)
+            .chain(
+                parsed
+                    .graphics
+                    .iter()
+                    .filter(|graphic| graphic.page == page)
+                    .map(|graphic| normalized_bounds(graphic.bounds).y1),
+            )
+            .fold(f32::NEG_INFINITY, f32::max);
+        // 字の上端は列の横の位置の差だけずれる。どの字の上端もページの上端の上に出す。
+        let spread = texts
+            .iter()
+            .map(|text| normalized_bounds(text.bounds).x0 - left)
+            .fold(0.0f32, f32::max);
+        // 本文の前に柱の行と 1 行分の空きが残るときだけ下ろす（上端の印などに近づけない）。
+        let line_top = if content_top + 2.0 * size + spread <= height {
+            height + HEAD_ABOVE_PAGE_PT + spread
+        } else {
+            height + size
+        };
         for text in parsed.text_elements.iter_mut().filter(|text| head(text)) {
             let bounds = normalized_bounds(text.bounds);
-            let top = height + size - (bounds.x0 - left);
+            let top = line_top - (bounds.x0 - left);
             text.bounds = ParsedBounds {
                 x0: bounds.y0,
                 y0: top - text.font_size,
@@ -2124,6 +2150,8 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
 
 /// 横長のページの柱の縦罫線とみなす、ページの高さに対する長さの割合。
 const LANDSCAPE_HEAD_RULE_SPAN: f32 = 0.6;
+/// 横長のページの柱の行の上端を、ページの上端より上に出す高さ（pt）。
+const HEAD_ABOVE_PAGE_PT: f32 = 0.5;
 
 /// 横書き表を原本座標で確保し、残る縦書き本文を横向きの解析座標へ回す。
 pub(super) fn rotate(
@@ -3215,15 +3243,27 @@ mod tests {
             stroke_width: 0.6,
             dashed: false,
         });
+        let mut full = parsed.clone();
         place_landscape_running_heads(&mut parsed);
         let head = &parsed.text_elements[..3];
         // 下から上へ読む列は、左から右へ読む上端近くの行になる。
         let first = normalized_bounds(head[0].bounds);
         assert_eq!((first.x0, first.x1), (87.5, 230.0));
-        // ページの上端より上の行（表示の高さは 595pt）。
+        // 本文の上の余白に収まるので、ページの上端（表示の高さは 595pt）から組む行
+        // （官報 1059: 上端の上に置くと柱の行の高さだけ本文が下がり、ページからあふれる）。
+        // 本文と罫線のどれよりも上にあり、どの字の上端もページの上端の上に出る（後の処理は
+        // 上端の上の字を柱とみる）。
+        assert!(head.iter().all(|text| {
+            let bounds = normalized_bounds(text.bounds);
+            bounds.y0 >= 557.5 && bounds.y1 > 595.0 && bounds.y1 <= 595.0 + 3.0
+        }));
+        // 本文がページの上端まで達するページでは、上端の上に置く。
+        full.text_elements[3].bounds.y1 = 594.0;
+        place_landscape_running_heads(&mut full);
         assert!(
-            head.iter()
-                .all(|text| normalized_bounds(text.bounds).y0 >= 590.0)
+            full.text_elements[..3]
+                .iter()
+                .all(|text| normalized_bounds(text.bounds).y0 >= 594.0 - 3.0)
         );
         let tops = head
             .iter()
