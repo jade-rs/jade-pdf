@@ -690,11 +690,13 @@ fn height_rows(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<O
         })
         .collect::<Vec<_>>();
     lines.sort_by(|a, b| b.2.top_y.total_cmp(&a.2.top_y));
-    let mut rows: Vec<(f32, Vec<Option<usize>>)> = Vec::new();
+    // 行の上端・行の字の最小の大きさ・各セルの表示行。
+    let mut rows: Vec<(f32, f32, Vec<Option<usize>>)> = Vec::new();
     for (position, index, line) in lines {
         let size = structured_line_max_font_size(line);
         match rows.last_mut() {
-            Some((top, slots)) if *top - line.top_y <= SAME_ROW_RATIO * size => {
+            Some((top, least, slots)) if *top - line.top_y <= SAME_ROW_RATIO * size => {
+                *least = least.min(size);
                 if slots[position].replace(index).is_some() {
                     return None;
                 }
@@ -702,11 +704,49 @@ fn height_rows(native: &[Option<Cell>], positions: &[usize]) -> Option<Vec<Vec<O
             _ => {
                 let mut slots = vec![None; native.len()];
                 slots[position] = Some(index);
-                rows.push((line.top_y, slots));
+                rows.push((line.top_y, size, slots));
             }
         }
     }
-    Some(rows.into_iter().map(|(_, slots)| slots).collect())
+    Some(
+        overlapping_pairs_joined(rows)
+            .into_iter()
+            .map(|(_, _, slots)| slots)
+            .collect(),
+    )
+}
+
+/// 字の高さが重なる（上端の差が字の大きさより小さい）隣の行どうしで、どちらも 2 つ以上のセルに
+/// 字があり、字のあるセルが重ならないものを一つの行にする。左右に並べた欄（資産と負債など）の
+/// 科目と金額の組が半行ずれた行（官報 1038）。1 つのセルだけの行（折り返した科目の中ほどの金額）
+/// は別の行のまま。
+fn overlapping_pairs_joined(
+    rows: Vec<(f32, f32, Vec<Option<usize>>)>,
+) -> Vec<(f32, f32, Vec<Option<usize>>)> {
+    let filled = |slots: &[Option<usize>]| slots.iter().filter(|slot| slot.is_some()).count();
+    let mut joined: Vec<(f32, f32, Vec<Option<usize>>)> = Vec::with_capacity(rows.len());
+    for row in rows {
+        if let Some(previous) = joined.last_mut()
+            && previous.0 - row.0 < previous.1.min(row.1)
+            && filled(&previous.2) >= 2
+            && filled(&row.2) >= 2
+            && previous
+                .2
+                .iter()
+                .zip(&row.2)
+                .all(|(above, below)| above.is_none() || below.is_none())
+        {
+            previous.1 = previous.1.min(row.1);
+            for (slot, below) in previous.2.iter_mut().zip(row.2) {
+                if below.is_some() {
+                    *slot = below;
+                }
+            }
+            continue;
+        }
+        joined.push(row);
+    }
+    joined
 }
 
 /// 行の各セルの、表の列の位置。
@@ -962,6 +1002,70 @@ mod tests {
         ] {
             assert!(!section_label(text), "{text}");
         }
+    }
+
+    /// 左右に並べた資産と負債の欄で、片側の科目と金額の行が字の大きさの半分を超えて（4.8pt）
+    /// ずれていても、字の高さが重なる組は同じ行にする（官報 1038。別の行にすると行の高さが 96・
+    /// 140 twips になり、8pt の行の下半分が切れていた）。1 つのセルだけの行（折り返した科目の
+    /// 中ほどの金額）と、字の大きさ以上離れた行は別の行。
+    #[test]
+    fn lines_overlapping_in_height_share_a_row() {
+        let cell = |tops: &[f32]| {
+            let lines = tops
+                .iter()
+                .map(|&top_y| {
+                    let mut runs = vec![StructuredTextRun {
+                        text: "科目".into(),
+                        style: Default::default(),
+                    }];
+                    runs[0].style.font_size = 8.0;
+                    StructuredTextLine {
+                        top_y,
+                        left_x: 0.0,
+                        right_x: 10.0,
+                        alignment: ParagraphAlignment::Left,
+                        runs,
+                        tab_baseline: None,
+                        algorithm_marker_baseline: None,
+                        split_from_row: false,
+                        text: "科目".into(),
+                    }
+                })
+                .collect();
+            Some(Cell {
+                background: None,
+                left: 0.0,
+                right: 50.0,
+                top: 120.0,
+                bottom: 60.0,
+                lines,
+                single_line_runs: Vec::new(),
+                fallback_runs: Vec::new(),
+                logical_row_right_anchor: None,
+                source_tabs: None,
+                fitted_source_width: None,
+                closes_at_tier_edge: false,
+                on_vertical_page: false,
+            })
+        };
+        let left = [110.0, 98.2];
+        let right = [105.2, 93.4];
+        let native = [cell(&left), cell(&left), cell(&right), cell(&right)];
+        assert_eq!(
+            height_rows(&native, &[0, 1, 2, 3]),
+            Some(vec![vec![Some(0); 4], vec![Some(1); 4]])
+        );
+        let single = [cell(&[110.0, 101.0]), cell(&[105.2])];
+        assert_eq!(
+            height_rows(&single, &[0, 1]),
+            Some(vec![
+                vec![Some(0), None],
+                vec![None, Some(0)],
+                vec![Some(1), None]
+            ])
+        );
+        let apart = [cell(&[110.0]), cell(&[110.0]), cell(&[102.0]), cell(&[102.0])];
+        assert_eq!(height_rows(&apart, &[0, 1, 2, 3]).map(|rows| rows.len()), Some(2));
     }
 
     /// 負の金額の三角は括弧の内外どちらでも、零の「－」も金額。
