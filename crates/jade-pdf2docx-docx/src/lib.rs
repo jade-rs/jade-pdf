@@ -194,6 +194,7 @@ mod rule_glyphs;
 mod ruled_notice_strips;
 mod spaced_labels;
 mod crossed_boundaries;
+mod stacked_vertical_pieces;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
 mod stepped_table_grid;
@@ -518,6 +519,7 @@ fn convert_pdf_file_with_check(
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
     move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
+    stacked_vertical_pieces::join(&mut parsed);
 
     let version = format!("{}.{}", parsed.version.major, parsed.version.minor);
     let normalized_text_preview =
@@ -672,6 +674,7 @@ fn convert_pdf_bytes_with_check(
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
     move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
+    stacked_vertical_pieces::join(&mut parsed);
     let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
     frame_drawings.mark_tier_closed_cells(&mut positioned_tables);
