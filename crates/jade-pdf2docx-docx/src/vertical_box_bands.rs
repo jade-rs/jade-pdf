@@ -394,6 +394,27 @@ mod tests {
         assert!(plans(&blocks, &page(), &[(57.0, 560.0)], |_| 57.0).is_empty());
     }
 
+    /// 官報 1321 の 7 ページの 4 行分の囲み（回した座標）。囲みの前の「配当所」と「譲渡所」を「」は
+    /// 字の大きさと同じ送りのベタ組みで、字の枠が丸めで 0.14pt 重なる。重なっても前の本文のセルに
+    /// 2 行とも組み、囲みと同じ送り幅の一行の表にする。
+    #[test]
+    fn solid_set_lines_before_a_box_share_its_row() {
+        let bounds = ParsedBounds {
+            x0: 110.0,
+            y0: 790.0,
+            x1: 365.0,
+            y1: 823.0,
+        };
+        let blocks = vec![
+            boxed(bounds),
+            line("配当所", 61.4, 84.6, 817.9),
+            line("譲渡所」を「", 61.3, 113.1, 810.04),
+            line("」に改め、同表第", 365.06, 420.55, 809.97),
+        ];
+        let plans = plans(&blocks, &page(), &[(57.0, 425.0)], |_| 57.0);
+        assert_eq!(plans[&0].last, 3);
+    }
+
     /// 囲みの送り幅に本文の無い表（独立した表）はまとめない。
     #[test]
     fn a_table_without_a_line_through_it_stays() {

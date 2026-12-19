@@ -166,6 +166,10 @@ fn assemble(
     ))
 }
 
+/// 前の行の字の枠と次の行の字の枠の重なりの許容（pt）。字の大きさと同じ送りのベタ組みでは、
+/// 字の枠が丸めで僅かに重なる（官報 1321 の 7 ページの囲みの前の行で 0.14pt）。
+const SOLID_OVERLAP: f32 = 0.5;
+
 /// 同じ領域に入る本文行の字下げと送りを原本座標から求める。
 pub(super) fn prose(
     mut cell: TableCell,
@@ -174,7 +178,7 @@ pub(super) fn prose(
     mut bottom: f32,
 ) -> Option<(TableCell, f32)> {
     for line in lines {
-        if line.top_y > bottom {
+        if line.top_y > bottom + SOLID_OVERLAP {
             return None;
         }
         let before = pdf_vertical_blank_gap_between_y(bottom, line.top_y).unwrap_or(0);
