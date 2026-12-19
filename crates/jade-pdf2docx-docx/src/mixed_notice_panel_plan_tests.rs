@@ -1,6 +1,6 @@
 //! 決算公告の囲みを並べたページを、原本の位置の図形にするかの判定（`plan`）の回帰。
 use super::*;
-use jade_pdf2docx_parser::ParsedTextElement;
+use jade_pdf2docx_parser::{ParsedImageElement, ParsedTextElement};
 
 /// 用紙の幅（pt、官報の A4）。
 const WIDTH: f32 = 595.;
@@ -48,8 +48,8 @@ fn text(x: f32, y: f32, label: String) -> ParsedTextElement {
     }
 }
 
-/// 公告の囲み（外側の太い線と、2pt 内側の細い線の二重の枠）と、その中の 2 列 3 行の表。
-fn framed_table(parsed: &mut ParsedDocument, frame: ParsedBounds, label: &str) {
+/// 公告の囲み（外側の太い線と、2pt 内側の細い線の二重の枠）。
+fn double_frame(parsed: &mut ParsedDocument, frame: ParsedBounds) {
     parsed.graphics.extend(rectangle(frame, 1.08));
     parsed.graphics.extend(rectangle(
         ParsedBounds {
@@ -60,6 +60,11 @@ fn framed_table(parsed: &mut ParsedDocument, frame: ParsedBounds, label: &str) {
         },
         0.36,
     ));
+}
+
+/// 公告の囲みと、その中の 2 列 3 行の表。
+fn framed_table(parsed: &mut ParsedDocument, frame: ParsedBounds, label: &str) {
+    double_frame(parsed, frame);
     let (left, middle, right) = (frame.x0 + 10., frame.x0 + 70., frame.x0 + 150.);
     let top = frame.y1 - 20.;
     let rows = [top, top - 15., top - 30., top - 45.];
@@ -140,4 +145,62 @@ fn unrepeated_frames_with_one_owner_each_are_planned() {
         .expect("囲みごとに表が一つずつある");
     assert_eq!(plan.panels.len(), 6);
     assert!(plan.panels.iter().all(|panel| panel.slots.len() == 1));
+}
+
+/// 官報令和8年10月20日号外第230号78頁の形。右端の囲みは官報の案内で、字は背景の画像の中にあり、
+/// 二次元コードの画像だけが置かれる。表の囲みの右側には縦書きの公告が並ぶ。右端の画像だけの囲みも
+/// 左端と同じく背景の囲みとして組み、囲みの中の画像はページを図形にする妨げにしない。
+#[test]
+fn a_raster_rail_on_the_right_edge_with_its_own_image_is_planned() {
+    let frames = [
+        frame(47., 606., 377., 780.),
+        frame(47., 422., 461., 596.),
+        frame(47., 238., 461., 412.),
+        frame(47., 54., 461., 228.),
+        frame(386., 606., 548., 780.),
+    ];
+    let mut parsed = page(&frames);
+    let rail = frame(470., 54., 548., 596.);
+    double_frame(&mut parsed, rail);
+    parsed.image_elements.push(ParsedImageElement {
+        page: 0,
+        first_page_paint: false,
+        bounds: frame(477., 448., 497., 468.),
+        png_bytes: Vec::new(),
+        width_px: 167,
+        height_px: 167,
+        floating: false,
+        rotation_degrees: 0,
+    });
+    let mut notices = Vec::new();
+    for &notice_frame in &frames[..4] {
+        let bounds = frame(
+            notice_frame.x1 - 40.,
+            notice_frame.y0 + 10.,
+            notice_frame.x1 - 30.,
+            notice_frame.y1 - 10.,
+        );
+        notices.push((bounds, vec![parsed.text_elements.len()]));
+        parsed.text_elements.push(ParsedTextElement {
+            baseline_y: None,
+            bounds,
+            ..text(0., 0., "公告の列".into())
+        });
+    }
+    let plan = plan(
+        &parsed,
+        &SourceCharacterSpacing::default(),
+        0,
+        WIDTH,
+        &notices,
+    )
+    .expect("右端の囲みは背景の囲み");
+    assert!(plan.raster_rail);
+    assert_eq!(plan.panels.len(), 6);
+    let rail_panel = plan
+        .panels
+        .iter()
+        .find(|panel| panel.frame == rail)
+        .expect("右端の囲みも描く");
+    assert!(rail_panel.slots.is_empty() && rail_panel.notices.is_empty());
 }

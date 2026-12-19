@@ -234,8 +234,8 @@ fn plan<'a>(
             .map_or(frame.x1, |notice| notice.0.x0 - 2.);
         let slots = horizontal_slots(frame, right, &tables)?;
         if tables.is_empty() {
-            // 左端の枠が背景画像の中にある構成。文字があるときは通常の組版に任せる。
-            if raster_rail || !frame_notices.is_empty() || frame.x1 > page_width * 0.24 {
+            // 左端か右端の枠が背景画像の中にある構成。文字があるときは通常の組版に任せる。
+            if raster_rail || !frame_notices.is_empty() || !at_page_side(frame, page_width) {
                 return None;
             }
             raster_rail = true;
@@ -279,11 +279,14 @@ fn plan<'a>(
         {
             return None;
         }
-        if source
-            .image_elements
-            .iter()
-            .any(|image| image.page == page && !is_page_sized_image(source, image))
-        {
+        // 背景と囲みの中の画像は原本の位置に置く。囲みの外の画像は本文の流れに属する。
+        if source.image_elements.iter().any(|image| {
+            image.page == page
+                && !is_page_sized_image(source, image)
+                && !panels
+                    .iter()
+                    .any(|panel| contains(panel.frame, normalized_bounds(image.bounds), 0.))
+        }) {
             return None;
         }
     }
@@ -292,6 +295,12 @@ fn plan<'a>(
         raster_rail,
         stacked,
     })
+}
+
+/// 囲みがページの左右どちらかの端の帯（幅の 24% 以内）に収まるか。
+fn at_page_side(frame: ParsedBounds, page_width: f32) -> bool {
+    const SIDE_RATIO: f32 = 0.24;
+    frame.x1 <= page_width * SIDE_RATIO || frame.x0 >= page_width * (1. - SIDE_RATIO)
 }
 
 /// 四つの囲みが同じ左右端と高さを持つ、縦四段の原本か確認する。
