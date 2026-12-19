@@ -1811,7 +1811,11 @@ mod draw_start_tests {
         ];
         let pieces = split_at_draw_starts(&text, &starts, &[241.0]).unwrap();
         assert_eq!(pieces[0].text, "17,966,236,336,976");
-        assert!((pieces[0].bounds.x1 - 240.3).abs() < 0.01, "{:?}", pieces[0].bounds);
+        assert!(
+            (pieces[0].bounds.x1 - 240.3).abs() < 0.01,
+            "{:?}",
+            pieces[0].bounds
+        );
         assert_eq!(pieces[1].text, "預り金");
         // 和文で終わる字片は、罫線までのままにする。
         let text = row("本社収益3,770本社費用13,545");
