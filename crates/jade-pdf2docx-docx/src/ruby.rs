@@ -107,6 +107,21 @@ fn char_centers(text: &ParsedTextElement) -> Vec<(char, f32)> {
     centers
 }
 
+/// ページ `page` の文字片のうち、ほかの文字片の上に振ったルビの番号。
+pub(crate) fn ruby_indices(parsed: &ParsedDocument, page: usize) -> BTreeSet<usize> {
+    (0..parsed.text_elements.len())
+        .filter(|&index| {
+            let ruby = &parsed.text_elements[index];
+            ruby.page == page
+                && is_ruby_text(&ruby.text)
+                && parsed
+                    .text_elements
+                    .iter()
+                    .any(|base| is_ruby_over(ruby, base))
+        })
+        .collect()
+}
+
 /// 親文字の上のルビを見つけ、親文字の文字片にルビを埋め込む。
 ///
 /// ルビの字ごとに、真下の親文字の字を求める（ルビは親文字の上に字間を空けて振り分けて
@@ -423,8 +438,22 @@ pub(super) fn reuse_source_space_before(before: u32, runs: &[StructuredTextRun])
     if before == 0 {
         return before;
     }
-    let guide_height = runs
-        .iter()
+    let guide_height = guide_height_twips(runs);
+    before.checked_sub(guide_height).unwrap_or(before)
+}
+
+/// 縦書きの行の前の空き `before`（twip）から、読みの行の分を除く。
+///
+/// 縦書きの原本の読みは行の右の空きに置かれ、前の行の字の枠にかかることもある（官報 0632 の
+/// 表の政党名の読み）。Word・LibreOffice は読みの分だけ行を広げるので、空きは読みの行が
+/// 受け持ち、読みより狭い空きはすべて読みの行に移す。
+pub(super) fn absorb_space_before(before: u32, runs: &[StructuredTextRun]) -> u32 {
+    before.saturating_sub(guide_height_twips(runs))
+}
+
+/// 行の中の読みのうち最も大きいものの高さ（twip）。読みが無ければ 0。
+fn guide_height_twips(runs: &[StructuredTextRun]) -> u32 {
+    runs.iter()
         .filter(|run| run.text.contains(ANCHOR) && split_annotations(&run.text).is_some())
         .filter_map(|run| {
             let base = pdf_font_size_to_half_points(run.style.font_size)
@@ -434,8 +463,7 @@ pub(super) fn reuse_source_space_before(before: u32, runs: &[StructuredTextRun])
                 .checked_mul(10)
         })
         .max()
-        .unwrap_or(0);
-    before.checked_sub(guide_height).unwrap_or(before)
+        .unwrap_or(0)
 }
 
 /// document.xml の注記の記号を `w:ruby` に書き換える。
@@ -655,6 +683,25 @@ mod tests {
             "{xml}"
         );
         assert!(!xml.contains(ANCHOR));
+    }
+
+    /// 縦書きの行の前の空きが読みより狭いとき（官報 0632 の表の政党名の行、空き 2.7pt に 4pt の
+    /// 読み）は、空きをすべて読みの行に移す。読みの無い行の空きはそのまま。
+    #[test]
+    fn vertical_space_narrower_than_the_reading_goes_to_the_reading() {
+        let run = |text: String| StructuredTextRun {
+            text,
+            style: StructuredTextStyle {
+                font_size: 8.0,
+                ..StructuredTextStyle::default()
+            },
+        };
+        let ruby = [run(format!(
+            "{ANCHOR}日本保守党{SEPARATOR}につぽんほしゆとう{TERMINATOR}"
+        ))];
+        assert_eq!(absorb_space_before(54, &ruby), 0);
+        assert_eq!(absorb_space_before(100, &ruby), 20);
+        assert_eq!(absorb_space_before(54, &[run("令和八年".into())]), 54);
     }
 
     /// サイズ指定が無い下線付きの run から作るルビでも、字の大きさは下線より前に置く。

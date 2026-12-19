@@ -1386,10 +1386,12 @@ pub(crate) fn sub_tier_separators(parsed: &ParsedDocument, page: usize) -> Vec<P
 /// 字数にすれば、同じ行のまま原本の位置に置ける。罫線・地紋のある間（表のマスの境目）は
 /// 埋めない。
 fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], pitches: &Pitches) {
+    // ルビは行の脇に組む字で、行の字の並びに入らない（官報 0632 の表のセルの 2 行目「合」の読み）。
+    let ruby = ruby::ruby_indices(parsed, page);
     let mut indices = (0..parsed.text_elements.len())
         .filter(|&index| {
             let text = &parsed.text_elements[index];
-            text.page == page && char_count(text) > 0
+            text.page == page && char_count(text) > 0 && !ruby.contains(&index)
         })
         .collect::<Vec<_>>();
     indices.sort_by(|&a, &b| {
@@ -4648,6 +4650,23 @@ mod tests {
         let mut parsed = document(Vec::new());
         parsed.graphics.push(vertical_rule(241.0, 299.0, 549.0));
         assert_eq!(sub_tier_separators(&parsed, 0).len(), 1);
+    }
+
+    /// 次の文字片の手前にその文字片のルビがあっても、ルビを越えて間を埋める（官報 0632 の表の
+    /// 最後の行の「四日」と、2 行目に送った「合」）。
+    #[test]
+    fn ruby_before_the_next_fragment_does_not_stop_padding() {
+        let mut ruby = piece("ごう", 504.4, 512.4, 54.5, 58.5);
+        ruby.font_size = 4.0;
+        let mut parsed = document(vec![
+            piece("四日", 436.0, 451.9, 51.0, 59.0),
+            ruby,
+            piece("合", 507.9, 515.9, 46.5, 54.5),
+        ]);
+        let tiers = vec![(429.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        pad_row_gaps(&mut parsed, 0, &tiers, &pitches);
+        assert!(parsed.text_elements[0].text.starts_with("四日\u{3000}"));
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。
