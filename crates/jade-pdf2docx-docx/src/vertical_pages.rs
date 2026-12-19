@@ -1766,6 +1766,27 @@ fn full_height_region(
         })
 }
 
+/// 段に分ける行（区切りの罫線の行の範囲）の図形を、その範囲の中に切り詰める。段をまたぐ表は
+/// clip で切って描かれ、見えない罫線の先が全高の範囲まで伸びる（官報 0756）。段の行の図形は
+/// 区切りの罫線の行の外に出ない。
+fn clip_tier_graphics(parsed: &mut ParsedDocument, page: usize, region: &FullHeightRegion) {
+    for graphic in parsed
+        .graphics
+        .iter_mut()
+        .filter(|graphic| graphic.page == page)
+    {
+        let bounds = normalized_bounds(graphic.bounds);
+        if region.is_full_height(&bounds) {
+            continue;
+        }
+        graphic.bounds = ParsedBounds {
+            y0: bounds.y0.max(region.rows.0),
+            y1: bounds.y1.min(region.rows.1),
+            ..bounds
+        };
+    }
+}
+
 /// 全高の範囲の字・図形・塗り・画像を x 方向に `dx` だけ動かす。
 fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeightRegion, dx: f32) {
     let moved = |bounds: &mut ParsedBounds| {
@@ -1952,7 +1973,10 @@ fn sub_tier_rows(
                     .any(|(other, _)| (other - y).abs() <= 0.3 * size)
             })
             .count();
-        if aligned * 2 >= right.len().min(left.len()) {
+        // 行の位置の大半がそろい、ずれた行も少なければ、行の組み立てでつながる。半分の行が
+        // そろっても、残りの行が交互に並べば段からあふれる。
+        let shorter = right.len().min(left.len());
+        if aligned * 2 >= shorter && shorter.saturating_sub(aligned) < MIN_SUB_TIER_ROWS {
             continue;
         }
         // 罫線の通る範囲（罫線の無い表、囲み）は小段にしない。小段の区切りの罫線は除く。
@@ -2172,6 +2196,7 @@ pub(super) fn rotate(
         };
         if let (Some(region), Some(split)) = (region, &region_tiers) {
             full_height_regions.insert(page, region);
+            clip_tier_graphics(parsed, page, &region);
             // 全高の範囲の字・図形を段の外へ一時的に寄せ、行の文字片を段の中だけでつなぐ処理に、
             // 別の段として渡す。
             move_full_height(parsed, page, &region, REGION_OFFSET_PT);
@@ -4323,6 +4348,42 @@ mod tests {
         assert_eq!(SEPARATOR_CROSSING_CHECKS.with(|count| count.get()), 2);
     }
 
+    /// 段に分けた行の表の罫線は、全高の範囲へ伸びていても段の側で切る。官報 0756 は段を
+    /// またぐ表を clip で切って描き、上の段の罫線の見えない先が全高の範囲の見出しの下まで届く。
+    /// 切らないと段の表がその長さで組まれ、全高の範囲を次のページへ送る。
+    #[test]
+    fn tier_rules_stop_at_the_full_height_region() {
+        let line = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(Vec::new());
+        parsed.graphics = vec![
+            line(70.0, 171.0, 372.0),
+            line(90.0, 300.0, 400.0),
+            line(120.0, 20.0, 180.0),
+        ];
+        let region = FullHeightRegion {
+            rule_x: 300.0,
+            rows: (222.0, 549.0),
+            first: false,
+        };
+        clip_tier_graphics(&mut parsed, 0, &region);
+        let spans = parsed
+            .graphics
+            .iter()
+            .map(|graphic| (graphic.bounds.y0, graphic.bounds.y1))
+            .collect::<Vec<_>>();
+        assert_eq!(spans, [(222.0, 372.0), (300.0, 400.0), (20.0, 180.0)]);
+    }
+
     /// 罫線の無い上下の小段の行は、行の多い方の行の位置にそろえる（官報 0156。行送りの違う
     /// 小段の行が交互に並ぶと、段の行の数が倍になる）。
     #[test]
@@ -4363,6 +4424,34 @@ mod tests {
         let before = ruled.text_elements.clone();
         align_sub_tier_rows(&mut ruled, 0, &[(0.0, 360.0)]);
         assert_eq!(ruled.text_elements, before);
+    }
+
+    /// 半分以上の行の位置がそろっても、ずれた行が多ければ小段の行をそろえる（官報 0655 で、
+    /// ずれた行が交互に並んで段の行の数が増え、末尾の字が描画されない）。
+    #[test]
+    fn sub_tiers_with_many_offset_rows_are_aligned() {
+        let upper_rows = (0..4)
+            .map(|row| 500.0 - 12.0 * row as f32)
+            .chain((1..9).map(|row| 452.0 - 14.0 * row as f32))
+            .collect::<Vec<_>>();
+        let mut texts = upper_rows
+            .iter()
+            .map(|y| piece("上の小段の行", 0.0, 170.0, y - 4.0, y + 4.0))
+            .collect::<Vec<_>>();
+        for row in 0..13 {
+            let y = 500.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let upper = parsed.text_elements[..12]
+            .iter()
+            .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
+            .collect::<Vec<_>>();
+        let lower = (0..12)
+            .map(|row| 500.0 - 12.0 * row as f32)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, lower);
     }
 
     /// 幅の異なる行で区切り位置の候補が複数あっても、段の行順は一度だけ求める。
