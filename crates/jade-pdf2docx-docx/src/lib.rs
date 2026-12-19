@@ -4697,6 +4697,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         if pending_vertical_table.is_none()
             && let Some(plan) = tier_table_lanes.remove(&block_index)
         {
+            // 次の段で始まる一行の表（段の頭の囲みと、その行の前後の本文）は、先に改段する。
+            if let Some(vertical) = vertical {
+                let tier = vertical_pages::tier_of(vertical, block.top_y());
+                if tier > previous_column_index {
+                    container = container.add_structured_paragraph(column_break_paragraph());
+                    previous_column_index = tier;
+                }
+            }
             if plan.before > 0 {
                 container =
                     container.add_structured_paragraph(vertical_table_lanes::gap(plan.before));

@@ -980,3 +980,66 @@ fn staggered_tables_follow_a_verified_column_rule() {
         assert!(xml.contains(&format!(r#"w:tblpY="{y:.0}""#)));
     }
 }
+
+/// 官報 1321 の 7 ページ：下の段の頭の囲みと、囲みへ入る行（「を「」）・囲みから出る行（「」に改める。」）を
+/// 一行の表にしたときも、その表の前で改段する。改段が表の後になると、表が上の段の終わりに組まれて
+/// あふれ、下の段の残りの行が次のページへ送られる。
+#[test]
+fn a_band_at_the_head_of_the_lower_tier_follows_the_column_break() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 720;
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 1190.;
+    let sample = parsed.text_elements[0].clone();
+    parsed.text_elements.clear();
+    for (x0, x1, top, text) in [
+        (65., 420., 1050., "FIRST TIER PROSE"),
+        (429.6, 444.8, 479.3, "を「"),
+        (701.1, 748., 479.9, "」に改める。"),
+        (429.25, 789., 380., "SECOND TIER PROSE"),
+    ] {
+        let mut line = sample.clone();
+        line.text = text.into();
+        line.font_size = 8.;
+        line.baseline_y = Some(top - 8.);
+        line.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: top - 8.,
+            y1: top,
+        };
+        parsed.text_elements.push(line);
+    }
+    let mut table = positioned_table(0);
+    let bounds = ParsedBounds {
+        x0: 446.,
+        x1: 701.,
+        y0: 404.,
+        y1: 549.,
+    };
+    table.bounds = bounds;
+    table.font_size = Some(8.);
+    table.column_widths_twips = vec![2550; 2];
+    table.row_heights_twips = vec![1450.; 2];
+    table.table.rows[0][0] = "LOWER TIER BOX".into();
+    for x in [bounds.x0, bounds.x1] {
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                x1: x,
+                ..bounds
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+    }
+    let xml = packaged(parsed, &[table]);
+    let position = |text| xml.find(text).unwrap();
+    let column_break = position("w:type=\"column\"");
+    assert!(position("FIRST TIER PROSE") < column_break);
+    assert!(column_break < position("を「"), "{xml}");
+    assert_eq!(xml.matches("w:type=\"column\"").count(), 1);
+}

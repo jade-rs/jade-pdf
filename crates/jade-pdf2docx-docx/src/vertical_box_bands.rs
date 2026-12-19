@@ -32,9 +32,15 @@ pub(super) fn plans(
         let Some(&(_, limit)) = tiers.get(tier) else {
             continue;
         };
-        if let Some((first, plan)) =
-            assemble(blocks, index, table, tier_origin(tier), limit, previous)
-            && first >= next
+        if let Some((first, plan)) = assemble(
+            blocks,
+            index,
+            table,
+            (page, tier),
+            tier_origin(tier),
+            limit,
+            previous,
+        ) && first >= next
         {
             next = plan.last + 1;
             previous = Some((plan.last, plan.bottom));
@@ -136,11 +142,13 @@ fn fitted(line: &StructuredTextLine, end: f32) -> Option<StructuredTextLine> {
 /// 表 `index` の前後に続く、表の送り幅に収まる行（前の本文・後の本文）を集めて一行の表にする。
 ///
 /// `previous` は直前の一行の表の最後のブロックと下端。そのすぐ後に続く表の前の空きは、前の
-/// ブロック（前の表の行の後の本文）でなく前の表の下端から測る。
+/// ブロック（前の表の行の後の本文）でなく前の表の下端から測る。表が段 `tier` の頭にあり、前の
+/// ブロックが前の段にあれば、空きは置かない。
 fn assemble(
     blocks: &[StructuredBlock],
     index: usize,
     table: &PositionedTable,
+    (page, tier): (&ParsedPage, usize),
     origin: f32,
     limit: f32,
     previous: Option<(usize, f32)>,
@@ -213,7 +221,8 @@ fn assemble(
     let previous_bottom = match previous {
         Some((last, bottom)) if last + 1 == first => Some(bottom),
         _ => first.checked_sub(1).map(|i| blocks[i].bottom_y()),
-    };
+    }
+    .filter(|&bottom| vertical_pages::tier_of(page, bottom) == tier);
     let gap = previous_bottom
         .and_then(|bottom| pdf_vertical_blank_gap_between_y(bottom, bounds.y1))
         .unwrap_or(0);
@@ -429,6 +438,33 @@ mod tests {
         ];
         let plans = plans(&blocks, &page(), &[(57.0, 425.0)], |_| 57.0);
         assert_eq!(plans[&3].before, 80);
+    }
+
+    /// 官報 1321 の 7 ページの下の段の頭の 18 行分の囲み（回した座標、2 段のページ）。直前のブロックは
+    /// 上の段の最後の「」」で、段をまたいだ空き（91pt）を囲みの前に置かない。
+    #[test]
+    fn a_band_at_the_head_of_a_tier_has_no_gap_from_the_tier_above() {
+        let page = ParsedPage {
+            page_number: 0,
+            width: 842.0,
+            height: 1190.0,
+            rotation: vertical_pages::MARK + 720,
+        };
+        let blocks = vec![
+            line("」", 417.1, 424.0, 648.4),
+            boxed(ParsedBounds {
+                x0: 446.0,
+                y0: 404.0,
+                x1: 701.0,
+                y1: 549.0,
+            }),
+            line("を「", 429.6, 444.8, 479.3),
+            line("」に改める。", 701.1, 748.0, 479.9),
+        ];
+        let plans = plans(&blocks, &page, &[(57.0, 425.0), (429.0, 793.0)], |tier| {
+            [57.0, 429.0][tier]
+        });
+        assert_eq!(plans[&1].before, 0);
     }
 
     /// 何行分もの罫線の表の横に並ぶ本文の行は、表の中央を通っても表に接しないので、行の中の
