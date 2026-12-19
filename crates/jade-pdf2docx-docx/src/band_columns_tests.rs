@@ -861,3 +861,49 @@ fn a_separator_shorter_than_seven_tenths_of_the_page_is_not_a_full_band_edge() {
     }
     assert!(column_bands::column_band_edges(&parsed, 0, &tables).is_empty());
 }
+
+/// 縦書きの公告のセルは、原本の字の範囲より字の余裕の分だけ下へ延びる（官報 0954 の組織変更
+/// 公告）。その後の本文の空きは、範囲の下端ではなくセルの下端から測る（範囲の下端から測ると
+/// 余裕の分を二重に足し、囲みが原本より高くなる）。
+#[test]
+fn text_below_a_vertical_notice_cell_is_spaced_from_the_cell_bottom() {
+    let (mut parsed, mut tables) = banded_source(false);
+    // 左の段の中で、表の右に、範囲（500〜560）より 15pt 低い 485 まで延びる縦書きのセルを置く。
+    tables[0].bounds.x1 = 150.;
+    let notice = &mut tables[1];
+    notice.bounds.x0 = 160.;
+    notice.bounds.x1 = 248.;
+    notice.vertical_notice = Some(Box::new(Table::without_borders(vec![
+        TableRow::new(vec![TableCell::new()])
+            .row_height(1500.)
+            .height_rule(HeightRule::Exact),
+    ])));
+    notice.row_heights_twips = vec![1500.];
+    parsed.text_elements.push(ParsedTextElement {
+        baseline_y: None,
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 52.,
+            x1: 120.,
+            y0: 462.,
+            y1: 470.,
+        },
+        font_size: 8.,
+        font_name: Some("Helvetica".into()),
+        fill_color: None,
+        text: "NEXT NOTICE".into(),
+        source_background: None,
+        fill_stroke_width: None,
+        font_weight: None,
+    });
+    let xml = packaged(parsed, &tables);
+    let index = xml.find("NEXT NOTICE").unwrap();
+    let preceding = &xml[..index];
+    let start = preceding
+        .rfind("<w:p>")
+        .max(preceding.rfind("<w:p "))
+        .unwrap();
+    let paragraph = &xml[start..index];
+    // セルの下端 485 から 470 まで 15pt。
+    assert!(paragraph.contains("w:before=\"300\""), "{paragraph}");
+}
