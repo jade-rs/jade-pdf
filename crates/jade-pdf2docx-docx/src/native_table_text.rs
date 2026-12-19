@@ -796,13 +796,20 @@ fn fitted_mixed_run_width(line: &StructuredTextLine, left: f32, right: f32) -> O
     pdf_points_to_twips(bounds.x1 - bounds.x0).filter(|width| *width > 0)
 }
 
-/// 前進幅を確認した一行だけを整形し、その他のrunには既存の書式を使う。
+/// 前進幅を確認した一行だけを整形し、その他のrunには既存の書式を使う。原本の次の行から始まる
+/// run の前では改行する（[`crate::joined_source_lines`]）。
 fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) -> Paragraph {
     if let (Some(width), [source]) = (fitted_width, runs) {
         return Paragraph::new().add_run(fitted_cell_run(source, width));
     }
-    runs.iter()
-        .fold(Paragraph::new(), |p, run| p.add_run(cell_run(run)))
+    let mut paragraph = Paragraph::new();
+    for (index, run) in runs.iter().enumerate() {
+        if index > 0 && crate::joined_source_lines::starts_source_line(&runs[index - 1], run) {
+            paragraph = paragraph.add_run(Run::new().add_break(BreakType::TextWrapping));
+        }
+        paragraph = paragraph.add_run(cell_run(run));
+    }
+    paragraph
 }
 
 /// 原本で幅を確認したrunを、編集可能な文字とWordの幅指定で表す。
@@ -2683,6 +2690,34 @@ mod condensed_line_tests {
         assert_eq!(indent(with_line_end_slack(kept, &source)), Some(Some(40)));
         let right = Paragraph::new().align(AlignmentType::Right);
         assert_eq!(indent(with_line_end_slack(right, &source)), None);
+    }
+
+    /// 官報 0215：原本で「法人税、住民税及び」と「事業税」の 2 行に折り返したセルの段落は、
+    /// 原本の行の変わり目で改行する。描画側の折り返しに任せると、行の終わりの余裕で 1 行目に
+    /// 「業」まで入り、セルの端で切れる。
+    #[test]
+    fn cell_paragraphs_break_where_the_source_line_wraps() {
+        let rect = |x0, y0, x1, y1| Some(ParsedBounds { x0, y0, x1, y1 });
+        let runs = [
+            StructuredTextRun {
+                text: "法人税、住民税及び".into(),
+                style: StructuredTextStyle {
+                    source_rect: rect(442.83, 82.818, 498.4272, 88.518),
+                    ..StructuredTextStyle::default()
+                },
+            },
+            StructuredTextRun {
+                text: "事業税".into(),
+                style: StructuredTextStyle {
+                    source_rect: rect(442.734, 76.842, 460.7424, 82.344),
+                    ..StructuredTextStyle::default()
+                },
+            },
+        ];
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&cell_line_paragraph(&runs, None)))
+            .unwrap();
+        let wrap = xml.find("<w:br").expect("source line break");
+        assert!(xml.find("及び").unwrap() < wrap && wrap < xml.find("事業税").unwrap(), "{xml}");
     }
 
     /// 官報 0534：子表の上下に原本の位置で置くセルの行も、1 行を 1 段落にした行なので、
