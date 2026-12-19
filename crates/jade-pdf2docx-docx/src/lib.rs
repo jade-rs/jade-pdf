@@ -205,6 +205,7 @@ mod table_cell_text;
 mod table_grid;
 mod tate_chu_yoko_slack;
 mod vertical_blocks;
+mod vertical_box_quotes;
 mod vertical_comparison_table;
 mod vertical_forms;
 mod vertical_labels;
