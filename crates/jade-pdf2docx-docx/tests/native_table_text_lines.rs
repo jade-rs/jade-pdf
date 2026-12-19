@@ -640,3 +640,20 @@ fn courier_cell_preserves_scaled_source_advance() {
         }
     }
 }
+
+/// 最後の行の字の箱が下の罫線を 1pt 未満越えるだけのセルも、行を分けたまま前余白を詰める
+/// （官報 0624 の損益計算書。金額の行の字の箱が下の罫線を 0.5pt 越え、金額の欄の 12 行が
+/// 1 段落に潰れて折り返し、セルの下で切れていた）。
+#[test]
+fn tight_cell_keeps_lines_whose_last_box_grazes_the_bottom_rule() {
+    let source = owned_pdf_content(
+        "1 w 72 670 m 272 670 l S 72 700 m 272 700 l S 72 670 m 72 700 l S 172 670 m 172 700 l S 272 670 m 272 700 l S BT /F1 10 Tf 82 680 Td (Alpha) Tj ET BT /F1 10 Tf 92 669.5 Td (Beta) Tj ET BT /F1 10 Tf 182 680 Td (Control) Tj ET",
+    );
+    assert_eq!(
+        paragraphs(&first_cell_from_source(&source)),
+        [
+            ("Alpha".into(), 200, 190, vec![20]),
+            ("Beta".into(), 200, 10, vec![20]),
+        ]
+    );
+}

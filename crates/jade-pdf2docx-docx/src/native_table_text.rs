@@ -3,6 +3,8 @@ use std::cell::OnceCell;
 
 use super::*;
 
+#[path = "cell_bottom_rule_graze.rs"]
+mod bottom_rule_graze;
 #[path = "nested_table_captions.rs"]
 pub(super) mod captions;
 #[path = "nested_table_side_by_side.rs"]
@@ -1279,10 +1281,12 @@ fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
 }
 
 /// セル既定の余白と中央寄せを重ねず、原本の各表示行を編集可能な段落にする。
+/// `bottom_rule` はセルの下辺に罫線を描くかどうか。
 pub(super) fn table_cell(
     cell: &Cell,
     row_anchor: Option<&Cell>,
     placement: TablePlacement,
+    bottom_rule: bool,
 ) -> Option<TableCell> {
     if cell.lines.is_empty()
         || (cell.lines.len() < 2
@@ -1294,7 +1298,8 @@ pub(super) fn table_cell(
     }
     let spacings = line_spacings(cell)?;
     positioned_cell(cell, spacings, placement).or_else(|| {
-        tight_cell_spacings(cell).and_then(|spacings| positioned_cell(cell, spacings, placement))
+        tight_cell_spacings(cell, bottom_rule)
+            .and_then(|spacings| positioned_cell(cell, spacings, placement))
     })
 }
 
@@ -1310,7 +1315,7 @@ pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[Struct
     {
         return None;
     }
-    let output = table_cell(cell, None, TablePlacement::Inline)?;
+    let output = table_cell(cell, None, TablePlacement::Inline, false)?;
     if output.children.len() != cell.lines.len()
         || output.children.iter().zip(&cell.lines).any(|(paragraph, line)| {
             !matches!(paragraph, docx_rs::TableCellContent::Paragraph(p) if p.children.len() == line.runs.len())
@@ -2363,14 +2368,16 @@ fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_
 }
 
 /// 原本行がセル内にあり、行高の積み重ねが1pt以内であふれる場合だけ先頭余白を詰める。
-fn tight_cell_spacings(cell: &Cell) -> Option<impl Iterator<Item = Option<(u32, i32)>> + '_> {
+/// `bottom_rule` のセルは、下の罫線に触れる最後の行もセル内とみなす。
+fn tight_cell_spacings(
+    cell: &Cell,
+    bottom_rule: bool,
+) -> Option<impl Iterator<Item = Option<(u32, i32)>> + '_> {
     if cell.lines.len() < 2
-        || !cell.lines.iter().all(|line| {
-            line.top_y <= cell.top
-                && line.top_y - structured_line_max_font_size(line) >= cell.bottom
-                && line.left_x >= cell.left
-                && line.right_x <= cell.right
-        })
+        || !cell
+            .lines
+            .iter()
+            .all(|line| bottom_rule_graze::line_inside(cell, line, bottom_rule))
     {
         return None;
     }
@@ -2601,7 +2608,7 @@ mod cell_line_alignment_tests {
             (TablePlacement::Nested, 100),
             (TablePlacement::Floating, 100),
         ] {
-            let native = table_cell(&cell, None, placement).unwrap();
+            let native = table_cell(&cell, None, placement, true).unwrap();
             let table = Table::new(vec![TableRow::new(vec![native])]);
             let bytes = pack_docx_to_bytes(Docx::new().add_table(table), &[]).unwrap();
             let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
