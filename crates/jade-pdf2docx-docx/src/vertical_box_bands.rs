@@ -7,7 +7,8 @@ use super::*;
 use vertical_table_lanes::{prose, with_table};
 
 /// 囲みの幅（行の幅の向き）の上限（字の大きさに対する比）。これより広い表は行の中の囲みではない。
-const MAX_BOX_LINES: f32 = 4.0;
+/// 官報 1321 の 19 ページの改正表の抜粋は 10 行分ある。
+const MAX_BOX_LINES: f32 = 12.0;
 
 /// 囲みの表と、その送り幅に載る行の前後の本文をまとめる位置（最初のブロック）ごとの計画。
 pub(super) fn plans(
@@ -59,6 +60,24 @@ fn line_through(
     let before = line.left_x >= origin - 0.5 && line.right_x <= bounds.x0 + size;
     let after = line.left_x >= bounds.x1 - size && line.right_x <= limit + 0.5;
     (inside && (before || after)).then_some((line, before))
+}
+
+/// 行の中の囲みの中央と、囲みへ入る行の字の中央のずれの許容（字の大きさに対する比）。
+const CENTER_TOLERANCE: f32 = 0.3;
+
+/// 行 `line` が囲み `bounds` の中央を通り、囲みの頭（前の本文 `before`）か尻（後の本文）に接するか。
+///
+/// 行の中の囲みには、囲みの中央の行が囲みの頭まで来て尻から続く。罫線の表の横に並ぶ本文の行
+/// （段の中の別の表）は表に接しない。
+fn runs_into(line: &StructuredTextLine, bounds: ParsedBounds, before: bool) -> bool {
+    let size = structured_line_max_font_size(line);
+    let center = line.top_y - size / 2.0;
+    (center - (bounds.y0 + bounds.y1) / 2.0).abs() <= CENTER_TOLERANCE * size
+        && if before {
+            line.right_x >= bounds.x0 - size
+        } else {
+            line.left_x <= bounds.x1 + size
+        }
 }
 
 /// 行 `line` を全角の送りで組んだ長さ。
@@ -138,7 +157,12 @@ fn assemble(
             .iter()
             .take_while(|block| through(block).is_some())
             .count();
-    if first == last {
+    if first == last
+        || !blocks[first..=last]
+            .iter()
+            .filter_map(through)
+            .any(|(line, before)| runs_into(line, bounds, before))
+    {
         return None;
     }
     let (before, after): (Vec<_>, Vec<_>) = blocks[first..=last]
@@ -223,7 +247,7 @@ mod tests {
         }
     }
 
-    /// テスト用の囲みの表（1 行 2 列、回した座標）。
+    /// テスト用の囲みの表（1 行 2 列、回した座標）。欄の幅の和は囲みの長さ。
     fn boxed(bounds: ParsedBounds) -> StructuredBlock {
         let table = PositionedTable {
             page: 0,
@@ -233,7 +257,10 @@ mod tests {
             font_embedded: false,
             embedded_face: None,
             font_size: Some(8.),
-            column_widths_twips: vec![1740, 1760],
+            column_widths_twips: {
+                let width = ((bounds.x1 - bounds.x0) * 20.0).round() as usize;
+                vec![width / 2, width - width / 2]
+            },
             source_rule_grid: None,
             row_heights_twips: vec![500.],
             legacy_source_grid_row_heights: None,
@@ -328,6 +355,43 @@ mod tests {
             .unwrap();
         let advance = lead.chars().count() as f32 * (8.0 + spacing / 20.0);
         assert!(advance <= bounds.x0 - 74.9, "{advance}");
+    }
+
+    /// 官報 1321 の 19 ページの 10 行分の囲み（幅 81pt、回した座標）。何行分の囲みでも、囲みの
+    /// 中央を通る行の「一条第一号の項中「」と「」を「」は囲みと同じ送り幅の一行の表のセルになる。
+    #[test]
+    fn a_wide_box_and_the_line_through_it_share_one_row() {
+        let bounds = ParsedBounds {
+            x0: 130.0,
+            y0: 872.0,
+            x1: 385.0,
+            y1: 953.0,
+        };
+        let blocks = vec![
+            boxed(bounds),
+            line("一条第一号の項中「", 64.2, 132.0, 916.4),
+            line("」を「", 385.1, 400.8, 915.8),
+        ];
+        let plans = plans(&blocks, &page(), &[(57.0, 425.0)], |_| 57.0);
+        assert_eq!(plans[&0].last, 2);
+    }
+
+    /// 何行分もの罫線の表の横に並ぶ本文の行は、表の中央を通っても表に接しないので、行の中の
+    /// 囲みではない（段の中の別の表）。
+    #[test]
+    fn lines_beside_a_wide_table_that_do_not_run_into_it_stay() {
+        let bounds = ParsedBounds {
+            x0: 340.0,
+            y0: 500.0,
+            x1: 540.0,
+            y1: 560.0,
+        };
+        let blocks = vec![
+            line("上の段の一行目", 62.0, 174.0, 548.0),
+            line("上の段の二行目", 62.0, 174.0, 534.0),
+            boxed(bounds),
+        ];
+        assert!(plans(&blocks, &page(), &[(57.0, 560.0)], |_| 57.0).is_empty());
     }
 
     /// 囲みの送り幅に本文の無い表（独立した表）はまとめない。
