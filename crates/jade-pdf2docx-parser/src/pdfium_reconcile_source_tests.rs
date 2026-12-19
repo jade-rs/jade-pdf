@@ -106,6 +106,58 @@ fn baseline_less_spans_keep_their_text_when_the_sdk_reads_the_same_characters_in
     assert_eq!(actual.as_deref(), Some(source.as_slice()));
 }
 
+/// SDKが縦書きの段落の行を別の順に読んでも、同じ位置に同じ本文の行がある範囲は原本の行の
+/// 本文を保つ（官報 0621 の座標）。読順の文字を行へ順に割り当てると、後ろの行の字が前の行へ
+/// 回り、行の順が逆になる。
+#[test]
+fn vertical_lines_read_in_another_order_keep_their_source_text() {
+    let line = |text, left, bottom, shift: f32| {
+        let mut span = element(text, 0);
+        span.bounds = crate::ParsedBounds {
+            x0: left - shift,
+            y0: bottom,
+            x1: left + 8. - shift,
+            y1: 413.,
+        };
+        span.font_size = 8.;
+        span.baseline_y = None;
+        span
+    };
+    let lines = |shift| {
+        [
+            line("下記の者に係る", 505.8, 53., shift),
+            line("の翌日から六箇月", 493.8, 53., shift),
+            line("申出書二通を", 481.7, 53., shift),
+            line("保証金は返還", 469.6, 301., shift),
+            line("令和八年", 457.5, 53., shift),
+        ]
+    };
+    let source = lines(0.).to_vec();
+    let [first, second, third, fourth, last] = lines(1.75);
+    let native = vec![first, fourth, third, second, last];
+    let actual = reconcile(
+        &DecodeBudget::default(),
+        &source,
+        &native,
+        &Default::default(),
+    )
+    .unwrap();
+    let texts = actual
+        .iter()
+        .map(|part| part.text.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        texts,
+        [
+            "下記の者に係る",
+            "の翌日から六箇月",
+            "申出書二通を",
+            "保証金は返還",
+            "令和八年"
+        ]
+    );
+}
+
 /// 原本とSDKが同じ位置を指す手順行では、異なる描画順やアクセントの幅を保つ。
 #[test]
 fn numbered_formula_row_keeps_source_span_ownership() {
