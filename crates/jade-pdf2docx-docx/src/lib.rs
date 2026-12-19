@@ -193,6 +193,7 @@ mod ruby;
 mod rule_glyphs;
 mod ruled_notice_strips;
 mod spaced_labels;
+mod crossed_boundaries;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
 mod stepped_table_grid;
@@ -10895,17 +10896,32 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let underline_graphics = table_rules.for_underlines(page_graphics);
     // 列の境界をまたいで字間を空けた見出しは、1 つのセルにまとめる。
     let spaced = spaced_labels::columns(table_text.nonempty_texts(page), &xs, &ys, page_graphics);
+    // 縦罫線の通らない境界を字の行がまたぐ行では、またがれた列を一つの列にする。
+    let crossed = crossed_boundaries::CrossedBoundaries::new(
+        table_text.nonempty_texts(page),
+        &xs,
+        &ys,
+        page_graphics,
+    );
     for text in table_text.nonempty_texts(page) {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
+        let Some(row) = row_index_for_y(center_y, &ys) else {
+            continue;
+        };
         let Some(col) = spaced
             .get(&std::ptr::from_ref(text))
             .copied()
             .or_else(|| column_index_for_x(center_x, &xs))
+            .map(|col| {
+                // 結合を表のセルに反映できる格子だけで、またがれた列を寄せる。
+                if horizontal_only || text_augmented_columns {
+                    col
+                } else {
+                    crossed.column(row, col)
+                }
+            })
         else {
-            continue;
-        };
-        let Some(row) = row_index_for_y(center_y, &ys) else {
             continue;
         };
         if stepped && row + col + 1 < cols {
