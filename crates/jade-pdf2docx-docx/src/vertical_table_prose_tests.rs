@@ -175,3 +175,48 @@ fn a_shorter_table_before_the_side_prose_stays_beside_the_longer_table() {
     let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
     assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(3));
 }
+
+/// テスト用の、回した座標の x `left_x` から始まる本文の行（8pt）。
+fn line_at(text: &str, top_y: f32, left_x: f32) -> StructuredBlock {
+    let mut block = line(text, top_y, ParagraphAlignment::Left);
+    if let StructuredBlock::Paragraph { line, .. } = &mut block {
+        line.right_x += left_x - line.left_x;
+        line.left_x = left_x;
+    }
+    block
+}
+
+/// 官報 0201 の上の段の左は、上の小段の座標の表（1〜10）の脇の下の小段に、告示第千三十号の
+/// 末尾の行と下の小段の座標の表（1〜8）が並ぶ。下の小段の行と表を上の小段の表の脇に置く
+/// （表の後に積むと、行が表の幅だけ先へ送られて段からあふれ、下の段が次のページへ出る）。
+#[test]
+fn side_prose_and_table_below_an_upper_table_stay_beside_it() {
+    let mut parsed = page();
+    parsed.graphics = rules(20., 200., 100., 300.);
+    parsed.graphics.extend(rules(250., 380., 100., 270.));
+    let blocks = vec![
+        line_at("二　砂防法第二条の土地の表示", 310., 250.),
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(20., 200., 100., 300.),
+        },
+        line_at("静岡県伊豆の国市", 292., 260.),
+        line_at("次の一点から八点まで", 280., 250.),
+        StructuredBlock::Table {
+            order_index: 1,
+            band_rank: (false, 0),
+            top_y: 270.,
+            table: table(250., 380., 100., 270.),
+        },
+        line("次の告示", 90., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&1).map(|plan| plan.last_line), Some(4));
+    assert_eq!(
+        plans.get(&1).and_then(|plan| plan.prose_origin()),
+        Some(200.)
+    );
+}
