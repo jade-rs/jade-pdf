@@ -1731,8 +1731,16 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
         Some(_) => return None,
         None => name,
     };
-    let digits = run.text.bytes().all(|byte| byte.is_ascii_digit());
-    let separators = run.text.bytes().all(|byte| matches!(byte, b',' | b'.'));
+    // Type0 font の BaseFont は CIDFont 名と CMap 名をつなぐ（官報 0243 の「MFRoman-Identity-H」）。
+    let family = ["-Identity-H", "-Identity-V"]
+        .iter()
+        .find_map(|cmap| family.strip_suffix(cmap))
+        .unwrap_or(family);
+    // 隣のセルの字との空きを末尾に持つ run（官報 0215 の「167 」）は、空白を除いて照合する。
+    // 右揃えの行の末尾の空白は行の長さに数えない。
+    let text = run.text.trim_end_matches(' ');
+    let digits = text.bytes().all(|byte| byte.is_ascii_digit());
+    let separators = text.bytes().all(|byte| matches!(byte, b',' | b'.'));
     // 明朝の原本の数字は半em・区切りは四分em送りが多いが、代わりのヒラギノ明朝の数字は半emより広い。
     let measured = style
         .source_accounting_width
@@ -1741,15 +1749,14 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
         measured.is_some() && docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN";
     // 数字用フォントの金額（「2,360,160」）は、半emの数字と四分emの区切りを一つのrunで組む。
     let railway_amount = || {
-        run.text
-            .bytes()
+        text.bytes()
             .map(|byte| match byte {
                 b'0'..=b'9' => Some(0.5),
                 b',' | b'.' => Some(0.25),
                 _ => None,
             })
             .sum::<Option<f32>>()
-            .map(|width| width / run.text.len().max(1) as f32)
+            .map(|width| width / text.len().max(1) as f32)
     };
     let advance = match family {
         "MFMingRailwayNum" if digits => 0.5,
@@ -1759,7 +1766,7 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
         _ if mincho && separators => 0.25,
         _ => return None,
     };
-    if run.text.is_empty()
+    if text.is_empty()
         || style.font_embedded
         || style.placement.is_some()
         || style.source_stretch.is_some()
@@ -1769,7 +1776,7 @@ fn accounting_advance(run: &StructuredTextRun, mixed: bool) -> Option<f32> {
     {
         return None;
     }
-    let width = run.text.len() as f32 * advance;
+    let width = text.len() as f32 * advance;
     let expected = style.font_size * width;
     // native解析のboundsは字面なので、前進幅として確認できた場合だけ標準送りと比較する。
     measured
@@ -2150,6 +2157,52 @@ mod fallback_width_tests {
             assert!(xml.contains(&format!(r#"w:ascii="{expected}""#)), "{xml}");
             assert!(xml.contains(&format!(">{text}</w:t>")), "{xml}");
         }
+    }
+
+    /// 官報 0243 の貸借対照表の金額は、Type0 font の BaseFont（CIDFont 名と CMap 名を
+    /// つないだ「MFMingRailwayNum-Identity-H」「MFRoman-Identity-H」）で組まれている。CMap 名を
+    /// 除いた字体名で照合し、送りの同じ Times で出す。名前のまま残すと描画側が 0.65em の数字で
+    /// 代用し、金額がセルの幅を超えて最後の桁が隠れる。
+    #[test]
+    fn accounting_fonts_named_with_their_cmap_use_times() {
+        for (text, name) in [
+            ("543", "MFMingRailwayNum-Identity-H"),
+            (",", "MFRoman-Identity-H"),
+            ("543", "ABCDEF+MFMingRailwayNum-Identity-V"),
+        ] {
+            let source = StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_name: Some(name.into()),
+                    font_size: 8.0,
+                    ..StructuredTextStyle::default()
+                },
+            };
+            let xml = String::from_utf8(cell_run(&source).build()).unwrap();
+            assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{name}: {xml}");
+        }
+    }
+
+    /// 官報 0215 の「72,496,167」の最後の「167」は、隣のセルの「固定負債」との空きを末尾の空白に
+    /// 持つ。空白は金額の字ではないので、数字の run として照合して Times で出す。
+    #[test]
+    fn accounting_digits_followed_by_a_separator_space_use_times() {
+        let source = StructuredTextRun {
+            text: "167 ".into(),
+            style: StructuredTextStyle {
+                font_name: Some("MFMingRailwayNum".into()),
+                font_size: 8.0,
+                source_bounds: Some(ParsedBounds {
+                    x0: 315.5,
+                    y0: 319.5,
+                    x1: 327.5,
+                    y1: 327.7,
+                }),
+                ..StructuredTextStyle::default()
+            },
+        };
+        let xml = String::from_utf8(cell_run(&source).build()).unwrap();
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
     }
 
     /// 代替字幅で折り返す金額は原本の幅へ詰め、十分な空きがある場合は既存幅で組む。
