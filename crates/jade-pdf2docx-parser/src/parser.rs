@@ -1970,6 +1970,16 @@ fn unpainted_xobject_image_object_numbers(
     unpainted
 }
 
+/// 切り抜いた後の範囲が、画像の範囲のどこかの辺で 1pt より内側にあるか。
+fn trims_visibly(full: ParsedBounds, visible: ParsedBounds) -> bool {
+    const TOLERANCE_PT: f32 = 1.0;
+    let (full, visible) = (normalized_bounds(full), normalized_bounds(visible));
+    visible.x0 - full.x0 > TOLERANCE_PT
+        || visible.y0 - full.y0 > TOLERANCE_PT
+        || full.x1 - visible.x1 > TOLERANCE_PT
+        || full.y1 - visible.y1 > TOLERANCE_PT
+}
+
 /// PDF 内の Image XObject stream 情報。
 #[derive(Debug)]
 struct ImageStreamEntry {
@@ -2305,7 +2315,7 @@ fn extract_image_placements_from_pdf_bytes(
         decode_budget,
         &structural_source,
         &contents,
-        |page, name, matrix, mut paint| {
+        |page, name, matrix, mut paint, clip| {
             if !matrix.iter().all(|value| value.is_finite()) {
                 return Some(());
             }
@@ -2327,15 +2337,34 @@ fn extract_image_placements_from_pdf_bytes(
                 && white_page_image::has_all_contents(page, &references, &contents);
             paint.first_unclipped_draw =
                 first_page_paint && white_page_image::covers_media_box(decode_budget, page, matrix);
+            // 切り抜きで一部だけが見える画像は、見える範囲を配置とし、その外の画素を落とす。
+            // 画像の枠をなぞるだけの切り抜き（どの辺も 1pt 以内）は、切り抜きとみなさない。
+            let full = bounds_from_unit_square_matrix(matrix);
+            let (bounds, clip) =
+                match clip.filter(|clip| !clip.contains_rect([0., 0., 1., 1.], matrix)) {
+                    Some(clip) => {
+                        let Some(bounds) =
+                            clip.transformed_bounds(decode_budget, [0., 0., 1., 1.], matrix)
+                        else {
+                            return (!decode_budget.is_stopped()).then_some(());
+                        };
+                        if trims_visibly(full, bounds) {
+                            (bounds, Some(clip.intersection(decode_budget, clip)?))
+                        } else {
+                            (full, None)
+                        }
+                    }
+                    None => (full, None),
+                };
             crate::metadata_workspace::try_push(
                 decode_budget,
                 &mut placements,
                 ImagePlacement {
-                    clip: None,
+                    clip,
                     paint,
                     page,
                     object_number: *object_number,
-                    bounds: bounds_from_unit_square_matrix(matrix),
+                    bounds,
                     floating: matrix_has_rotation_or_skew(matrix),
                     first_page_paint,
                     rotation_degrees: rotation_degrees_from_matrix(matrix),

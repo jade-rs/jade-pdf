@@ -1,6 +1,7 @@
 //! 画像Doの借用字句走査とページ別CTMを累積metadata予算で制限する。
 use crate::{
     decode::DecodeBudget,
+    form_clip::Clip,
     form_operands::Operands,
     metadata_names::valid_resource_name,
     metadata_workspace::try_push,
@@ -102,7 +103,18 @@ pub(super) fn visit(
 pub(super) fn visit_painted(
     budget: &DecodeBudget,
     contents: &[(usize, Vec<u8>)],
-    draw: impl FnMut(usize, &[u8], [f32; 6], ImagePaint) -> Option<()>,
+    mut draw: impl FnMut(usize, &[u8], [f32; 6], ImagePaint) -> Option<()>,
+) -> Option<()> {
+    visit_clipped(budget, contents, |page, name, matrix, paint, _| {
+        draw(page, name, matrix, paint)
+    })
+}
+
+/// 画像描画の行列・塗り色と、描画時に有効なページのclip（`W`/`W*`）を返す。
+pub(super) fn visit_clipped(
+    budget: &DecodeBudget,
+    contents: &[(usize, Vec<u8>)],
+    draw: impl FnMut(usize, &[u8], [f32; 6], ImagePaint, Option<&Clip>) -> Option<()>,
 ) -> Option<()> {
     visit_resolved(budget, contents, |_, _| None, draw)
 }
@@ -112,7 +124,7 @@ fn visit_resolved(
     budget: &DecodeBudget,
     contents: &[(usize, Vec<u8>)],
     mut resolve_state: impl FnMut(usize, &[u8]) -> Option<paint::Parameters>,
-    mut draw: impl FnMut(usize, &[u8], [f32; 6], ImagePaint) -> Option<()>,
+    mut draw: impl FnMut(usize, &[u8], [f32; 6], ImagePaint, Option<&Clip>) -> Option<()>,
 ) -> Option<()> {
     if budget.is_stopped() {
         return None;
@@ -132,7 +144,7 @@ fn visit_resolved(
             &mut states[index].1,
             content,
             |name| resolve_state(*page, name),
-            |name, matrix, color| draw(*page, name, matrix, color),
+            |name, matrix, color, clip| draw(*page, name, matrix, color, clip),
         )?;
     }
     Some(())
@@ -144,7 +156,7 @@ fn scan<'a>(
     state: &mut State<'a>,
     content: &'a [u8],
     mut resolve_state: impl FnMut(&[u8]) -> Option<paint::Parameters>,
-    mut draw: impl FnMut(&[u8], [f32; 6], ImagePaint) -> Option<()>,
+    mut draw: impl FnMut(&[u8], [f32; 6], ImagePaint, Option<&Clip>) -> Option<()>,
 ) -> Option<()> {
     if budget.is_stopped() {
         return None;
@@ -152,6 +164,8 @@ fn scan<'a>(
     if state.stopped {
         return Some(());
     }
+    // 先に切り抜いた範囲の外の画素は描かれないので、描画時のclipを画像の配置へ渡す。
+    let clips = crate::content_clip::scan(budget, content, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
     let mut lexer = Lexer {
         bytes: content,
         cursor: 0,
@@ -222,7 +236,7 @@ fn scan<'a>(
                                 first_unclipped_draw,
                                 ..state.graphics.paint.snapshot()
                             };
-                            draw(name, state.graphics.matrix, paint)?;
+                            draw(name, state.graphics.matrix, paint, clips.get(lexer.cursor))?;
                         }
                     }
                     b"BI" => {
