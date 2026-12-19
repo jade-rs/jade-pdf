@@ -216,6 +216,7 @@ mod vertical_mixed_layout;
 mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
+mod vertical_row_pieces;
 mod vertical_shared_rows;
 mod vertical_side_prose;
 mod vertical_table_lanes;
@@ -4487,6 +4488,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         && let Some(vertical) = vertical
     {
         vertical_shared_rows::align(&mut blocks, vertical, page_rules, origin_x);
+        if let Some(tiers) = vertical_tiers.as_deref() {
+            vertical_row_pieces::join(
+                &mut blocks,
+                vertical,
+                tiers,
+                origin_x,
+                page_rules.rules(vertical.page_number),
+            );
+        }
     }
     // 同じ高さの科目と金額（間を大きく空けて分けた行の断片）は、1 つの段落にして金額を右揃えの
     // タブで置く（別の段落にすると縦に積まれ、行が倍の高さになる）。
