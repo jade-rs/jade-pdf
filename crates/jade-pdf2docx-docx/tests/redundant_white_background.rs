@@ -179,17 +179,19 @@ fn an_undecodable_page_background_drawn_first_goes_behind_the_body() {
     assert!(!actual.contains("<wp:inline"), "{actual}");
 }
 
-/// 本文の後に描かれた画像は、紙面全体を覆っていても本文の背面へ移さない。
+/// 本文の後に描かれた画像は、紙面全体を覆っていても本文の背面へ移さず、前面に浮かせて置く
+/// （kanpo-parser の `uniform-overpaint160`、コーパスの 1011。行の送りに入れると、その画像
+/// だけで二ページ目を使う）。
 #[test]
-fn a_page_sized_later_image_does_not_move_behind_the_body() {
+fn a_page_sized_later_image_floats_in_front_of_the_body() {
     let actual = convert(&source(
         &format!("{BODY} {PAGE_IMAGE}"),
         &[0, 255, 255, 255, 255, 255],
     ));
     assert!(actual.contains("<w:drawing>"), "the foreground is kept");
     assert!(
-        actual.contains("<wp:inline"),
-        "the original inline fallback is used"
+        !actual.contains("<wp:inline"),
+        "the foreground is not in the text flow"
     );
     assert!(!actual.contains("behindDoc=\"1\""), "{actual}");
 }

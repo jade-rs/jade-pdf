@@ -4166,9 +4166,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     }
     // 縦書きのページの画像は本文の行の送りに入れず、原本の位置に浮かせて置く。
     let mut vertical_images = Vec::new();
-    // 横書きのページ全体を覆う画像（背景）は、本文の行の送りに入れず、本文の背面に置く（行の
-    // 送りに入れると、その画像だけで一ページを使い、本文が次のページへ送られる）。
-    let mut page_backgrounds = Vec::new();
+    // 横書きのページ全体を覆う画像は、本文の行の送りに入れず、原本の位置に浮かせて置く（行の
+    // 送りに入れると、その画像だけで一ページを使い、本文が次のページへ送られる）。本文より先に
+    // 描いたと確かめられた画像（背景）だけを本文の背面に置き、それ以外は原本どおり前面に置く。
+    let mut page_backgrounds: Vec<(usize, bool)> = Vec::new();
     for (image_index, image) in parsed
         .image_elements
         .iter()
@@ -4192,12 +4193,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             vertical_images.push((image_index, image.clone()));
             continue;
         }
-        if image.first_page_paint
-            && is_page_sized_image(parsed, image)
+        if is_page_sized_image(parsed, image)
             && image_inside_table != Some(image_index)
             && !anchored_images.contains(&image_index)
         {
-            page_backgrounds.push(image_index);
+            page_backgrounds.push((image_index, image.first_page_paint));
             continue;
         }
         if image_inside_table == Some(image_index)
@@ -4269,7 +4269,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             container.add_structured_paragraph(runs.into_iter().fold(paragraph, Paragraph::add_run))
         };
     }
-    for index in page_backgrounds {
+    for (index, behind) in page_backgrounds {
         let mut image = parsed.image_elements[index].clone();
         if let Some(payloads) = image_payloads.as_deref_mut() {
             image.png_bytes = std::mem::take(&mut payloads[index]);
@@ -4279,8 +4279,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .pages
             .iter()
             .find(|source| source.page_number == image.page);
-        let picture = image_anchor::picture(image, source)
-            .relative_height(vertical_pages::FLOATING_PICTURE_MARK);
+        let picture = image_anchor::picture(image, source);
+        let picture = if behind {
+            picture.relative_height(vertical_pages::FLOATING_PICTURE_MARK)
+        } else {
+            picture
+        };
         container = container.add_structured_paragraph(
             page_end::empty_page(None).add_run(Run::new().add_image(picture)),
         );
