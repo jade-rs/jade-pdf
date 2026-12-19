@@ -379,8 +379,17 @@ pub(super) fn append(
         |_| false,
         || false,
         |_, _| None,
-        false,
+        PageFrame::Upright(None),
     )
+}
+
+/// clip で隠れた罫線の先を切り詰める規則を選ぶ、ページの向きと大きさ。
+#[derive(Clone, Copy)]
+pub(crate) enum PageFrame {
+    /// 横に倒して刷った横長のページ。隠れた先が他の罫線をまたぐときだけ切り詰める。
+    Rotated,
+    /// 正立のページ。値は content 座標でのページの矩形（x0, y0, x1, y1）。分からなければ `None`。
+    Upright(Option<[f32; 4]>),
 }
 
 /// 白の描画候補だけで所属ページの合成・色変換を遅延検証する。
@@ -394,7 +403,7 @@ pub(super) fn append_filtered(
     mut confirmed_white: impl FnMut(usize) -> bool,
     mut may_define_stroke: impl FnMut() -> bool,
     mut resolve_stroke: impl FnMut(usize, &[u8]) -> Option<StrokeUpdate>,
-    trim_hidden: bool,
+    frame: PageFrame,
 ) -> Option<()> {
     if budget.is_stopped() {
         return None;
@@ -684,13 +693,40 @@ pub(super) fn append_filtered(
         dash_operand = None;
         name_operand = None;
     }
-    if trim_hidden {
-        apply_crossing_trims(output, first_output, &trims);
-    } else if !apply_parallel_trims(output, &mut trims) {
-        // 二つの欄に流した表の clip（隠れた先が次の欄に続く）でなければ、外枠で切り詰める。
-        apply_closing_border_trims(output, first_output, &mut trims);
+    match frame {
+        PageFrame::Rotated => apply_crossing_trims(output, first_output, &trims),
+        PageFrame::Upright(page_box) => {
+            if !apply_parallel_trims(output, &mut trims) {
+                // 二つの欄に流した表の clip（隠れた先が次の欄に続く）でなければ、外枠で切り詰める。
+                apply_closing_border_trims(output, first_output, &mut trims);
+                if let Some(page_box) = page_box {
+                    apply_off_page_trims(output, &trims, page_box);
+                }
+            }
+        }
     }
     Some(())
+}
+
+/// 隠れた先がページの外まで伸びた罫線を、見える範囲に切り詰める。
+///
+/// ページより大きく組んだ表を clip で欄の分だけ見せたもので、隠れた先はこのページの表の一部では
+/// ない。残すと表の範囲が隠れた先にある隣の本文に重なる。
+fn apply_off_page_trims(output: &mut [ParsedGraphicElement], trims: &[Trim], page_box: [f32; 4]) {
+    let [px0, py0, px1, py1] = page_box;
+    for trim in trims {
+        let (Some(visible), Some(rule)) = (trim.visible, output.get_mut(trim.index)) else {
+            continue;
+        };
+        let r = normalized_bounds(rule.bounds);
+        if r.x0 < px0 - CLIP_SLACK_PT
+            || r.x1 > px1 + CLIP_SLACK_PT
+            || r.y0 < py0 - CLIP_SLACK_PT
+            || r.y1 > py1 + CLIP_SLACK_PT
+        {
+            rule.bounds = visible;
+        }
+    }
 }
 
 /// clip で見えない部分が、このstreamの他の罫線をまたぐ（別の表の中まで伸びて隠された）罫線だけを
