@@ -1878,9 +1878,20 @@ fn split_at_rules(
     skip: &BTreeSet<usize>,
 ) {
     let mut rules_by_page = BTreeMap::<usize, Vec<table_grid::Rule>>::new();
+    // 縦書きのページの小段の区切りの罫線は、表のマスの境目ではないので分けない（官報 0074）。
+    let separators = parsed
+        .pages
+        .iter()
+        .filter(|page| vertical_pages::is_vertical(page))
+        .flat_map(|page| {
+            vertical_pages::sub_tier_separators(parsed, page.page_number)
+                .into_iter()
+                .map(|bounds| (page.page_number, bounds))
+        })
+        .collect::<Vec<_>>();
     for graphic in &parsed.graphics {
         let bounds = normalized_bounds(graphic.bounds);
-        if is_vertical_line(&bounds) {
+        if is_vertical_line(&bounds) && !separators.contains(&(graphic.page, bounds)) {
             rules_by_page
                 .entry(graphic.page)
                 .or_default()
