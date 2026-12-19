@@ -1,0 +1,349 @@
+//! 縦書きの行の中の囲み（改正表の抜粋など）を、その行の前後の本文と同じ送り幅に置く。
+//!
+//! 囲みは表になり、行の前後の本文は表の前後の別の行になる。原本では囲みの幅の中に行が
+//! 通るので、表・前の本文・後の本文を罫線の無い一行の表のセルに並べる。
+use super::*;
+
+use vertical_table_lanes::{prose, with_table};
+
+/// 囲みの幅（行の幅の向き）の上限（字の大きさに対する比）。これより広い表は行の中の囲みではない。
+const MAX_BOX_LINES: f32 = 4.0;
+
+/// 囲みの表と、その送り幅に載る行の前後の本文をまとめる位置（最初のブロック）ごとの計画。
+pub(super) fn plans(
+    blocks: &[StructuredBlock],
+    page: &ParsedPage,
+    tiers: &[(f32, f32)],
+    tier_origin: impl Fn(usize) -> f32,
+) -> BTreeMap<usize, vertical_side_prose::Plan> {
+    let mut plans = BTreeMap::new();
+    let mut next = 0;
+    for (index, block) in blocks.iter().enumerate() {
+        let StructuredBlock::Table { table, .. } = block else {
+            continue;
+        };
+        if index < next {
+            continue;
+        }
+        let tier = vertical_pages::tier_of(page, block.top_y());
+        let Some(&(_, limit)) = tiers.get(tier) else {
+            continue;
+        };
+        if let Some((first, plan)) = assemble(blocks, index, table, tier_origin(tier), limit)
+            && first >= next
+        {
+            next = plan.last + 1;
+            plans.insert(first, plan);
+        }
+    }
+    plans
+}
+
+/// 囲み `bounds` の送り幅に収まり、囲みの前（真）または後（偽）に置かれた本文の行。
+fn line_through(
+    block: &StructuredBlock,
+    bounds: ParsedBounds,
+    origin: f32,
+    limit: f32,
+) -> Option<(&StructuredTextLine, bool)> {
+    let StructuredBlock::Paragraph {
+        line, tabs: None, ..
+    } = block
+    else {
+        return None;
+    };
+    let size = structured_line_max_font_size(line);
+    let inside = line.top_y <= bounds.y1 + 0.5
+        && line.top_y - size >= bounds.y0 - 0.5
+        && bounds.y1 - bounds.y0 <= MAX_BOX_LINES * size;
+    let before = line.left_x >= origin - 0.5 && line.right_x <= bounds.x0 + size;
+    let after = line.left_x >= bounds.x1 - size && line.right_x <= limit + 0.5;
+    (inside && (before || after)).then_some((line, before))
+}
+
+/// 行 `line` を全角の送りで組んだ長さ。
+fn full_width(line: &StructuredTextLine) -> f32 {
+    let count = line
+        .runs
+        .iter()
+        .map(|run| run.text.chars().filter(|ch| !ch.is_whitespace()).count())
+        .sum::<usize>();
+    count as f32 * structured_line_max_font_size(line)
+}
+
+/// 詰めた行をセルに収めるときに残す余り（pt）。セルの幅いっぱいでは LibreOffice が最後の字を
+/// 折り返す（官報 1321 の「」を」）。
+const FIT_SLACK: f32 = 0.5;
+
+/// 一字あたりに詰める字間の上限（字の大きさに対する比）。
+const FIT_MAX_EM: f32 = 0.3;
+
+/// 行 `line` を全角の送りで組んで `end` を越える分を、行の字に均した負の字間で詰めた写し。
+///
+/// 原本は約物を半角に詰めて囲みの頭までに収める。字間を持つ run・ルビ・字の大きさの違う run の
+/// ある行と、一字あたり [`FIT_MAX_EM`] を越えて詰める行は組めない。
+fn fitted(line: &StructuredTextLine, end: f32) -> Option<StructuredTextLine> {
+    let size = structured_line_max_font_size(line);
+    let count = line
+        .runs
+        .iter()
+        .map(|run| run.text.chars().filter(|ch| !ch.is_whitespace()).count())
+        .sum::<usize>();
+    let deficit = count as f32 * size + FIT_SLACK - (end - line.left_x);
+    let mut line = line.clone();
+    if deficit <= 0.0 || count == 0 {
+        return Some(line);
+    }
+    if deficit > FIT_MAX_EM * size * count as f32
+        || line.runs.iter().any(|run| {
+            run.style.source_spacing.is_some()
+                || run.style.ruby.is_some()
+                || (run.style.font_size - size).abs() > 0.01
+        })
+    {
+        return None;
+    }
+    let spacing = -((deficit * 20.0 / count as f32).ceil() as i32);
+    for run in &mut line.runs {
+        run.style.source_spacing = Some(spacing);
+    }
+    Some(line)
+}
+
+/// 表 `index` の前後に続く、表の送り幅に収まる行（前の本文・後の本文）を集めて一行の表にする。
+fn assemble(
+    blocks: &[StructuredBlock],
+    index: usize,
+    table: &PositionedTable,
+    origin: f32,
+    limit: f32,
+) -> Option<(usize, vertical_side_prose::Plan)> {
+    let bounds = normalized_bounds(positioned_table_layout_bounds(table));
+    if !table.nested_tables.is_empty()
+        || table.vertical_notice.is_some()
+        || table.table.validate().is_err()
+    {
+        return None;
+    }
+    let width = vertical_table_pairs::source_width(table, bounds)?;
+    let through = |block| line_through(block, bounds, origin, limit);
+    let first = index
+        - blocks[..index]
+            .iter()
+            .rev()
+            .take_while(|block| through(block).is_some())
+            .count();
+    let last = index
+        + blocks[index + 1..]
+            .iter()
+            .take_while(|block| through(block).is_some())
+            .count();
+    if first == last {
+        return None;
+    }
+    let (before, after): (Vec<_>, Vec<_>) = blocks[first..=last]
+        .iter()
+        .filter_map(through)
+        .partition(|(_, before)| *before);
+    // 後の本文は全角の送りの長さまで取る（段の終わりまで）。
+    let end = after
+        .iter()
+        .map(|(line, _)| line.right_x.max(line.left_x + full_width(line)))
+        .fold(bounds.x1, f32::max)
+        .min(limit);
+    let before = before
+        .into_iter()
+        .map(|(line, _)| fitted(line, bounds.x0))
+        .collect::<Option<Vec<_>>>()?;
+    let after = after
+        .into_iter()
+        .map(|(line, _)| fitted(line, end))
+        .collect::<Option<Vec<_>>>()?;
+    let widths = [
+        pdf_points_to_twips(bounds.x0 - origin)?,
+        width,
+        pdf_points_to_twips(end - bounds.x1)?,
+    ];
+    let cell = |width: usize| TableCell::new().width(width, WidthType::Dxa);
+    let (lead, lead_bottom) = prose(
+        cell(widths[0]),
+        &before.iter().collect::<Vec<_>>(),
+        origin,
+        bounds.y1,
+    )?;
+    let (tail, tail_bottom) = prose(
+        cell(widths[2]),
+        &after.iter().collect::<Vec<_>>(),
+        bounds.x1,
+        bounds.y1,
+    )?;
+    let cells = vec![lead, with_table(cell(width), table, bounds.x0), tail];
+    let previous = first.checked_sub(1).map(|i| &blocks[i]);
+    let gap = previous
+        .and_then(|block| pdf_vertical_blank_gap_between_y(block.bottom_y(), bounds.y1))
+        .unwrap_or(0);
+    Some((
+        first,
+        vertical_side_prose::Plan {
+            last,
+            before: gap,
+            bottom: bounds.y0.min(lead_bottom).min(tail_bottom),
+            table: vertical_table_pairs::without_borders(cells, widths.to_vec(), 0),
+        },
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// テスト用の 1 行の段落ブロック（回した座標）。
+    fn line(text: &str, left_x: f32, right_x: f32, top_y: f32) -> StructuredBlock {
+        StructuredBlock::Paragraph {
+            top_y,
+            flow_index: 0,
+            line: StructuredTextLine {
+                top_y,
+                left_x,
+                right_x,
+                alignment: ParagraphAlignment::Left,
+                text: text.into(),
+                runs: vec![StructuredTextRun {
+                    text: text.into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.,
+                        ..Default::default()
+                    },
+                }],
+                split_from_row: false,
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            },
+            tabs: None,
+        }
+    }
+
+    /// テスト用の囲みの表（1 行 2 列、回した座標）。
+    fn boxed(bounds: ParsedBounds) -> StructuredBlock {
+        let table = PositionedTable {
+            page: 0,
+            bounds,
+            stroke_width: 0.3,
+            font_name: None,
+            font_embedded: false,
+            embedded_face: None,
+            font_size: Some(8.),
+            column_widths_twips: vec![1740, 1760],
+            source_rule_grid: None,
+            row_heights_twips: vec![500.],
+            legacy_source_grid_row_heights: None,
+            source_row_heights_twips: None,
+            table: OcrTable::new(vec![vec![
+                "及びデジタル庁".into(),
+                "、デジタル庁及び復興庁".into(),
+            ]]),
+            cell_underlines: vec![vec![false; 2]],
+            cell_alignments: vec![vec![ParagraphAlignment::Left; 2]],
+            plain_source_grid: false,
+            row_heights_are_minimums: false,
+            docx_table: None,
+            native_cells: vec![vec![None; 2]],
+            source_cell_runs: Vec::new(),
+            nested_tables: Vec::new(),
+            tier_cut_edges: [None; 2],
+            vertical_notice: None,
+        };
+        StructuredBlock::Table {
+            order_index: 0,
+            top_y: bounds.y1,
+            table,
+            band_rank: (false, 0),
+        }
+    }
+
+    /// テスト用の回した 1 段のページ。
+    fn page() -> ParsedPage {
+        ParsedPage {
+            page_number: 0,
+            width: 842.0,
+            height: 595.0,
+            rotation: 0,
+        }
+    }
+
+    /// 表の行のセルの数。
+    fn cell_count(table: &Table) -> usize {
+        let docx_rs::TableChild::TableRow(row) = &table.rows[0];
+        row.cells.len()
+    }
+
+    /// 官報 0005 の 2 行分の囲み（回した座標）。囲みの前の「…の事務」に、「」と後の「」を「及び防災」は
+    /// 囲みと同じ送り幅の一行の表のセルになり、次の行はまとめない。官報 1321 の 19 ページの
+    /// 「…総所得金額…」の囲みも同じ形。
+    #[test]
+    fn a_box_and_the_line_through_it_share_one_row() {
+        let bounds = ParsedBounds {
+            x0: 193.5,
+            y0: 451.5,
+            x1: 368.5,
+            y1: 476.5,
+        };
+        let blocks = vec![
+            line("に、「各府省及びデジタル庁」を", 74.9, 420.0, 487.2),
+            boxed(bounds),
+            line("「、防災庁及び復興庁の事務」に、「", 74.9, 200.0, 467.9),
+            line("」を「及び防災", 369.1, 428.0, 467.9),
+            line("庁、防災庁及び復興庁」に改め", 69.0, 428.0, 443.6),
+        ];
+        let plans = plans(&blocks, &page(), &[(66.0, 430.0)], |_| 66.0);
+        let plan = &plans[&1];
+        assert_eq!(plan.last, 3);
+        assert_eq!(cell_count(&plan.table), 3);
+    }
+
+    /// 囲みの前の本文は、原本で約物を半角に詰めて囲みの頭までに収めている。全角の送りでは囲みの頭を
+    /// 越えてセルの中で折り返すので、越えた分を字間で詰める（官報 0005）。
+    #[test]
+    fn the_line_before_a_box_fits_before_the_box() {
+        use docx_rs::BuildXML;
+        let bounds = ParsedBounds {
+            x0: 193.5,
+            y0: 451.5,
+            x1: 368.5,
+            y1: 476.5,
+        };
+        let lead = "「、防災庁及び復興庁の事務」に、「";
+        let blocks = vec![
+            boxed(bounds),
+            line(lead, 74.9, 200.0, 467.9),
+            line("」を「及び防災", 369.1, 428.0, 467.9),
+        ];
+        let plans = plans(&blocks, &page(), &[(66.0, 430.0)], |_| 66.0);
+        let xml = String::from_utf8(plans[&0].table.build()).unwrap();
+        let spacing = xml
+            .split(r#"<w:spacing w:val=""#)
+            .nth(1)
+            .and_then(|tail| tail.split('"').next())
+            .and_then(|value| value.parse::<f32>().ok())
+            .unwrap();
+        let advance = lead.chars().count() as f32 * (8.0 + spacing / 20.0);
+        assert!(advance <= bounds.x0 - 74.9, "{advance}");
+    }
+
+    /// 囲みの送り幅に本文の無い表（独立した表）はまとめない。
+    #[test]
+    fn a_table_without_a_line_through_it_stays() {
+        let bounds = ParsedBounds {
+            x0: 193.5,
+            y0: 451.5,
+            x1: 368.5,
+            y1: 476.5,
+        };
+        let blocks = vec![
+            line("に、「各府省及びデジタル庁」を", 74.9, 420.0, 487.2),
+            boxed(bounds),
+            line("庁、防災庁及び復興庁」に改め", 69.0, 428.0, 443.6),
+        ];
+        assert!(plans(&blocks, &page(), &[(66.0, 430.0)], |_| 66.0).is_empty());
+    }
+}

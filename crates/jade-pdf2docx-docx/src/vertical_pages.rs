@@ -2305,6 +2305,7 @@ pub(super) fn rotate(
         let pitches = Pitches::measure(parsed, page);
         align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
+        vertical_box_quotes::center_on_boxes(parsed, page);
         join_line_fragments(parsed, page, &tiers, &pitches);
         pad_row_gaps(parsed, page, &tiers, &pitches);
         vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
