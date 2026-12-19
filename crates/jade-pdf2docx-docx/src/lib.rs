@@ -214,6 +214,8 @@ mod vertical_side_prose;
 mod vertical_table_lanes;
 mod vertical_table_pairs;
 mod vertical_table_prose;
+#[cfg(test)]
+mod vertical_table_prose_tests;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
 
@@ -4793,10 +4795,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .map(|origin| (origin / 20.0) as f32)
                     .unwrap_or_else(|| tier_origin(column_index));
                 // 段のセルの中の中央の行は、原本の位置の左の字下げで組む（ページの原点で中央を
-                // 求めると、右の字下げがセルの幅を越える）。
+                // 求めると、右の字下げがセルの幅を越える）。表の脇の本文のセルも同じ。
                 if column_layout.is_some()
                     || (section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center)
                     || mixed_prose_tiers
+                    || pending_vertical_table.is_some()
                 {
                     line.alignment = ParagraphAlignment::Left;
                 }
@@ -5003,7 +5006,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     paragraph = source_chart_package::mark(paragraph, page.page);
                 }
                 if let Some(pending) = pending_vertical_table.as_mut() {
-                    pending.paragraphs.push(paragraph);
+                    pending.push_paragraph(paragraph);
                     if block_index == pending.plan.last_line {
                         let pending = pending_vertical_table
                             .take()
@@ -5062,9 +5065,40 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .table
                     .validate()
                     .map_err(ConvertError::InvalidOcrTable)?;
+                if let Some(pending) =
+                    pending_vertical_table.take_if(|pending| block_index == pending.plan.last_line)
+                {
+                    let mut pending = pending;
+                    pending.push_table(&table);
+                    previous_nonparagraph_bottom_y = Some(pending.plan.bottom_y);
+                    container = container.add_structured_table(pending.finish());
+                    continue;
+                }
                 if let Some(plan) = prose_tables.remove(&block_index) {
-                    pending_vertical_table = Some(plan.start(&table));
-                    previous_nonparagraph_bottom_y = Some(table_bounds.y1);
+                    // 短い表を上段の本文の前に置く計画では、次のブロックが下段の表。
+                    let lead = plan.leads();
+                    let pending = if lead
+                        && let Some((main_index, StructuredBlock::Table { table: main, .. })) =
+                            blocks.next()
+                    {
+                        main.table
+                            .validate()
+                            .map_err(ConvertError::InvalidOcrTable)?;
+                        block_index = main_index;
+                        let mut pending = plan.start(&main);
+                        pending.push_table(&table);
+                        pending
+                    } else {
+                        plan.start(&table)
+                    };
+                    pending_vertical_table = Some(pending);
+                    // 上段の本文は、本文の前の短い表があればその後から、無ければ下段の表の
+                    // 上端から送る。
+                    previous_nonparagraph_bottom_y = Some(if lead {
+                        table_bounds.y0
+                    } else {
+                        table_bounds.y1
+                    });
                     continue;
                 }
                 let pair = if let Some(vertical) = vertical

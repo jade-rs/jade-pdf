@@ -219,3 +219,25 @@ fn repeated_paint_at_one_position_does_not_establish_a_shared_span() {
         ]
     );
 }
+
+/// 表の外枠の縦罫線（x=332）を clip の端に置き、横罫線をその外（x=296）まで伸ばして隠した表は、
+/// 外枠で横罫線を切り詰める（官報 0199 の上の小段の座標の表。隠れた先は隣の告示の行に重なり、
+/// 残すと表がその行を取り込む）。外枠の無い端で隠れた罫線は元の長さのまま。
+#[test]
+fn hidden_rule_ends_beyond_a_closing_border_are_trimmed() {
+    let table = b"q 332 61 138 176 re W n 0.36 w \
+                  296 69.5 m 458.6 69.5 l S 296 92.5 m 458.6 92.5 l S \
+                  296 160.5 m 458.6 160.5 l S 296 228.5 m 458.6 228.5 l S \
+                  332.2 69.5 m 332.2 228.5 l S Q";
+    assert_eq!(
+        horizontal_extents(table)
+            .into_iter()
+            .filter(|(x0, x1)| x0 != x1)
+            .collect::<Vec<_>>(),
+        [(331.5, 458.6); 4]
+    );
+    let open = b"q 332 61 138 176 re W n 0.36 w \
+                 296 69.5 m 458.6 69.5 l S 296 92.5 m 458.6 92.5 l S \
+                 296 160.5 m 458.6 160.5 l S 296 228.5 m 458.6 228.5 l S Q";
+    assert_eq!(horizontal_extents(open), [(296., 458.6); 4]);
+}
