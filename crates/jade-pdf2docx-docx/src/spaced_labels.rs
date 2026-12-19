@@ -31,7 +31,7 @@ fn is_spaced_glyph(text: &ParsedTextElement) -> bool {
 }
 
 /// 列の境界 `x` に、行 `y0..y1` の中を通る縦罫線があるか。
-fn ruled(graphics: &[ParsedGraphicElement], x: f32, y0: f32, y1: f32) -> bool {
+pub(super) fn ruled(graphics: &[ParsedGraphicElement], x: f32, y0: f32, y1: f32) -> bool {
     graphics.iter().any(|graphic| {
         let bounds = normalized_bounds(graphic.bounds);
         is_vertical_line(&bounds)
