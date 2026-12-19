@@ -178,6 +178,7 @@ mod output_path;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output_path::resolve_output_parent;
 mod column_bands;
+mod crossed_boundaries;
 mod landscape_clipped_grids;
 mod landscape_column_form;
 mod landscape_forms;
@@ -193,7 +194,6 @@ mod ruby;
 mod rule_glyphs;
 mod ruled_notice_strips;
 mod spaced_labels;
-mod crossed_boundaries;
 mod stacked_vertical_pieces;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;

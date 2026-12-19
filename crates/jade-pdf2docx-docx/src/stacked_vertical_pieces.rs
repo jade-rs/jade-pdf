@@ -28,7 +28,10 @@ fn is_column(text: &ParsedTextElement) -> bool {
 
 /// `upper` のすぐ下に同じ列の続きとして `lower` が接しているか。
 fn continues(upper: &ParsedTextElement, lower: &ParsedTextElement) -> bool {
-    let (a, b) = (normalized_bounds(upper.bounds), normalized_bounds(lower.bounds));
+    let (a, b) = (
+        normalized_bounds(upper.bounds),
+        normalized_bounds(lower.bounds),
+    );
     let size = upper.font_size.max(lower.font_size).max(1.0);
     let gap = a.y0 - b.y1;
     upper.page == lower.page
@@ -106,7 +109,10 @@ pub(super) fn join(parsed: &mut ParsedDocument) {
         let target = &mut parsed.text_elements[root];
         let text = format!("{}{}", target.text.trim_end(), piece.text);
         target.text = text;
-        let (a, b) = (normalized_bounds(target.bounds), normalized_bounds(piece.bounds));
+        let (a, b) = (
+            normalized_bounds(target.bounds),
+            normalized_bounds(piece.bounds),
+        );
         target.bounds = ParsedBounds {
             x0: a.x0.min(b.x0),
             y0: a.y0.min(b.y0),
