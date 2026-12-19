@@ -9,6 +9,7 @@
 //! `w:ruby` に書き換える。
 
 use super::*;
+use std::collections::HashMap;
 
 /// 親文字の開始。
 pub(crate) const ANCHOR: char = '\u{FFF9}';
@@ -72,13 +73,38 @@ fn is_ruby_over(ruby: &ParsedTextElement, base: &ParsedTextElement) -> bool {
 /// 文字片の各字の中心の x 座標（字の幅を等しいとみなす）。
 fn char_centers(text: &ParsedTextElement) -> Vec<(char, f32)> {
     let bounds = normalized_bounds(text.bounds);
-    let chars = text.text.trim().chars().collect::<Vec<_>>();
-    let advance = (bounds.x1 - bounds.x0) / chars.len().max(1) as f32;
-    chars
-        .into_iter()
-        .enumerate()
-        .map(|(index, ch)| (ch, bounds.x0 + advance * (index as f32 + 0.5)))
-        .collect()
+    // 字の枠は前後の空白（全角の空白を含む）の分も含むので、空白も数えて字送りを求める
+    // （官報 0632 の「中道改革連　　」）。官報は括弧・読点を半角に詰めて組むので、それらと
+    // 半角の字は半分の字送りとする（官報 1188 の「「高額療養費按分率」を」）。
+    let all = text.text.chars().collect::<Vec<_>>();
+    let weight = |ch: char| {
+        if ch.is_ascii()
+            || matches!(
+                ch,
+                '「' | '」' | '（' | '）' | '、' | '。' | '『' | '』' | '・'
+            )
+        {
+            0.5
+        } else {
+            1.0
+        }
+    };
+    let total = all.iter().map(|&ch| weight(ch)).sum::<f32>().max(0.5);
+    let unit = (bounds.x1 - bounds.x0) / total;
+    let lead = all.iter().take_while(|ch| ch.is_whitespace()).count();
+    let trail = all[lead..]
+        .iter()
+        .rev()
+        .take_while(|ch| ch.is_whitespace())
+        .count();
+    let mut x = bounds.x0 + all[..lead].iter().map(|&ch| weight(ch)).sum::<f32>() * unit;
+    let mut centers = Vec::new();
+    for &ch in &all[lead..all.len() - trail] {
+        let advance = weight(ch) * unit;
+        centers.push((ch, x + advance / 2.0));
+        x += advance;
+    }
+    centers
 }
 
 /// 親文字の上のルビを見つけ、親文字の文字片にルビを埋め込む。
@@ -119,6 +145,9 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
     });
     let mut remove = BTreeSet::new();
     let mut merged_targets: Vec<usize> = Vec::new();
+    // まとめる前の文字片ごとの字の位置（まとめた範囲に字を等分すると、文字片の間の空きで位置が
+    // ずれ、読みが隣の字に付く。官報 0632 の「二十」と「中道改革連合」）。
+    let mut centers = HashMap::<usize, Vec<(char, f32)>>::new();
     for index in targets {
         let next = &parsed.text_elements[index];
         let b = normalized_bounds(next.bounds);
@@ -133,6 +162,11 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
                 && b.x0 - a.x1 <= 0.8 * size
         });
         if let Some(last) = previous {
+            let next_centers = char_centers(next);
+            centers
+                .entry(last)
+                .or_insert_with(|| char_centers(&parsed.text_elements[last]))
+                .extend(next_centers);
             let text = next.text.trim().to_string();
             let a = normalized_bounds(parsed.text_elements[last].bounds);
             let element = &mut parsed.text_elements[last];
@@ -203,7 +237,10 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
                     if !is_ruby_over(ruby_element, element) {
                         return None;
                     }
-                    let centers = char_centers(element);
+                    let centers = centers
+                        .get(&base)
+                        .cloned()
+                        .unwrap_or_else(|| char_centers(element));
                     let advance = centers
                         .get(1)
                         .map_or(size_of(element), |next| next.1 - centers[0].1);
@@ -229,24 +266,48 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
                 break;
             }
         }
-        let (Some(base), Some(first), Some(last)) = (
-            base_of_group,
-            positions.iter().min().copied(),
-            positions.iter().max().copied(),
-        ) else {
+        let Some(base) = base_of_group else {
             continue;
         };
-        let reading = group
-            .iter()
-            .map(|&index| parsed.text_elements[index].text.trim())
-            .collect::<String>();
-        let left = normalized_bounds(parsed.text_elements[group[0]].bounds).x0;
-        let right = normalized_bounds(parsed.text_elements[group[group.len() - 1]].bounds).x1;
+        if positions.is_empty() {
+            continue;
+        }
         let size = size_of(&parsed.text_elements[group[0]]);
-        assignments
-            .entry(base)
-            .or_default()
-            .push((first, last, reading, left, right, size));
+        let kana = group
+            .iter()
+            .flat_map(|&index| char_centers(&parsed.text_elements[index]))
+            .zip(positions.iter().copied())
+            .collect::<Vec<_>>();
+        // 読みの字が離れた親文字に付くところで分ける（同じ語が二度出る行で、二つの読みが一つに
+        // まとまり、間の字まで親文字にしない。官報 1188 の「按分」）。
+        let mut clusters: Vec<Vec<((char, f32), usize)>> = Vec::new();
+        for item in kana {
+            match clusters.last_mut() {
+                Some(cluster)
+                    if cluster
+                        .last()
+                        .is_some_and(|(_, previous)| item.1.abs_diff(*previous) <= 1) =>
+                {
+                    cluster.push(item);
+                }
+                _ => clusters.push(vec![item]),
+            }
+        }
+        for cluster in clusters {
+            let (Some(first), Some(last)) = (
+                cluster.iter().map(|(_, position)| *position).min(),
+                cluster.iter().map(|(_, position)| *position).max(),
+            ) else {
+                continue;
+            };
+            let reading = cluster.iter().map(|((ch, _), _)| *ch).collect::<String>();
+            let left = cluster[0].0.1 - size / 2.0;
+            let right = cluster[cluster.len() - 1].0.1 + size / 2.0;
+            assignments
+                .entry(base)
+                .or_default()
+                .push((first, last, reading, left, right, size));
+        }
         remove.extend(group);
     }
     // 親文字の文字片ごとに、隣り合う字のルビで字間の狭いものを 1 つにまとめて埋め込む。
@@ -671,6 +732,76 @@ mod tests {
                 format!("{ANCHOR}大分林研{SEPARATOR}おおいたりんけん{TERMINATOR}").as_str(),
                 "号"
             ]
+        );
+    }
+
+    /// 字送りの違う文字片をまとめた親文字（官報 0632 の日付の「二十」と政党名）でも、ルビは
+    /// 文字片ごとの字の位置で親文字に付け、隣の文字片の字に付けない。
+    #[test]
+    fn ruby_follows_the_character_positions_of_each_merged_fragment() {
+        let mut parsed = ParsedDocument {
+            quality: QualityReport::default(),
+            path: std::path::PathBuf::new(),
+            byte_len: 0,
+            header: "%PDF-1.4".into(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 4 },
+            page_count: 1,
+            pages: Vec::new(),
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            text_elements: vec![
+                text("二十", 400.0, 160.0, 408.0, 8.0),
+                text("中道", 412.0, 160.0, 428.0, 8.0),
+                text("ちゆうどう", 412.0, 168.0, 428.0, 4.0),
+            ],
+            source_diagonals: Vec::new(),
+        };
+        attach(&mut parsed);
+        assert_eq!(
+            parsed.text_elements[0].text,
+            format!("二十{ANCHOR}中道{SEPARATOR}ちゆうどう{TERMINATOR}")
+        );
+    }
+
+    /// 同じ行に離れて付いた二つの読み（官報 1317 の「顆」と「灌」）は、それぞれの親文字に付け、
+    /// 間の字を親文字にしない。親文字の字の位置は前後の全角の空白も数えて求める。
+    #[test]
+    fn separate_readings_on_one_line_stay_on_their_own_characters() {
+        let mut parsed = ParsedDocument {
+            quality: QualityReport::default(),
+            path: std::path::PathBuf::new(),
+            byte_len: 0,
+            header: "%PDF-1.4".into(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 4 },
+            page_count: 1,
+            pages: Vec::new(),
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            text_elements: vec![
+                text(
+                    "顆粒球製剤、灌流用\u{3000}\u{3000}",
+                    400.0,
+                    160.0,
+                    488.0,
+                    8.0,
+                ),
+                text("か", 400.0, 168.0, 408.0, 4.0),
+                text("かん", 448.0, 168.0, 456.0, 4.0),
+            ],
+            source_diagonals: Vec::new(),
+        };
+        attach(&mut parsed);
+        assert_eq!(
+            parsed.text_elements[0].text.trim_end(),
+            format!(
+                "{ANCHOR}顆{SEPARATOR}か{TERMINATOR}粒球製剤、{ANCHOR}灌{SEPARATOR}かん{TERMINATOR}流用"
+            )
         );
     }
 
