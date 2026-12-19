@@ -112,6 +112,7 @@ mod column_ruled_frame;
 mod fractional_table_rules;
 mod html_table;
 mod image_anchor;
+mod image_side_labels;
 mod inline_baseline;
 mod inline_fractions;
 mod inline_ruby;
@@ -4274,6 +4275,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         });
     }
     blocks.sort_by(compare_structured_blocks);
+    // 回したページの図の横に横倒しで組んだ添え書きは、本文の行にせず図と同じ行に置く。
+    let mut image_side_labels = if vertical.is_none() {
+        image_side_labels::take(&mut blocks, parsed, page.page)
+    } else {
+        BTreeMap::new()
+    };
     // 段に分けたページや横向きのページの、左右に並ぶ二表を一行に並べる（正立の単純なページの
     // 同じ上端の表は adjacent_source_tables が原本の位置に浮かせる）。
     let source_page = parsed
@@ -5223,6 +5230,22 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .pages
                     .iter()
                     .find(|page| page.page_number == image.page);
+                if block_index + 1 < block_count
+                    && let Some(labels) = image_side_labels.remove(&image_index)
+                {
+                    let bounds = normalized_bounds(image.bounds);
+                    let table = image_side_labels::table(
+                        Paragraph::new().add_run(
+                            Run::new().add_image(image_anchor::picture(image, source_page)),
+                        ),
+                        &bounds,
+                        &labels,
+                        origin_x,
+                    );
+                    previous_nonparagraph_bottom_y = Some(labels.bottom().min(bounds.y0));
+                    container = container.add_structured_table(table);
+                    continue;
+                }
                 // 同じ高さに横に並ぶ図は、1 つの段落に並べる（左の図の右に、原本の左端のタブ位置で）。
                 let mut row = vec![image];
                 while let Some((
