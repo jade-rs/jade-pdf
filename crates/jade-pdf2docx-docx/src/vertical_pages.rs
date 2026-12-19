@@ -16,6 +16,9 @@
 use super::*;
 use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
+#[path = "vertical_region_frame.rs"]
+mod region_frame;
+
 /// 縦書きのページの印（回転角に足す。360 の倍数なので回転角としての意味は変えない）。
 /// 印の後ろに段の数 × 360 を足して、段の数も持たせる。
 pub(crate) const MARK: i32 = 3600;
@@ -1572,6 +1575,8 @@ pub(super) struct FullHeightRegion {
     pub(super) rows: (f32, f32),
     /// 全高の範囲を段より先に読むか（罫線の行より上、原本では右側にある）。
     pub(super) first: bool,
+    /// 区切りの罫線の端を止めた、段をまたぐ表の枠の罫線の y（[`region_frame::spanning_frame`]）。
+    pub(super) frame: Option<f32>,
 }
 
 impl FullHeightRegion {
@@ -1584,10 +1589,14 @@ impl FullHeightRegion {
         }
     }
 
-    /// 全高の範囲（区切りの罫線の行の範囲の外）にあるか。
+    /// 全高の範囲（区切りの罫線の行の範囲の外）にあるか。区切りの罫線の端を止めた枠の罫線は、
+    /// 行の範囲の余裕の内側にあっても全高の範囲の表の枠。
     fn is_full_height(&self, bounds: &ParsedBounds) -> bool {
         let y = (bounds.y0 + bounds.y1) / 2.0;
-        y < self.rows.0 - REGION_SLACK_PT || y > self.rows.1 + REGION_SLACK_PT
+        let frame = self.frame.is_some_and(|frame| {
+            bounds.y1 - bounds.y0 <= THIN_RULE_PT && (y - frame).abs() <= TOUCH_PT
+        });
+        frame || y < self.rows.0 - REGION_SLACK_PT || y > self.rows.1 + REGION_SLACK_PT
     }
 }
 
@@ -1706,6 +1715,7 @@ fn gap_region(
                                 rule_x: x,
                                 rows: (rows0, rows1),
                                 first: tiered_first,
+                                frame: None,
                             },
                         ));
                     }
@@ -1789,6 +1799,7 @@ fn full_height_region(
                 rule_x: x,
                 rows: (rule.y0, rule.y1),
                 first: false,
+                frame: region_frame::spanning_frame(&rules, rule, width),
             };
             // 表の行の罫線は、同じ範囲に並ぶほかの罫線がある（段の区切りの罫線は 1 本だけ）。
             let parallel = rules.iter().any(|other| {
@@ -3710,6 +3721,46 @@ mod tests {
         assert_eq!((region.rule_x, region.rows), (425.0, (46.0, 307.0)));
     }
 
+    /// 区切りの罫線の端を止めた枠の罫線は、行の範囲の余裕（[`REGION_SLACK_PT`]）の内側にあっても
+    /// 全高の範囲の表の枠として段の行に切り詰めず、全高の範囲と一緒に動かす。官報 0052 は対照表の
+    /// 左の枠（原本 x 310）が区切りの罫線の端（x 307）の 3pt 先にあり、切り詰めで上下が逆の矩形に
+    /// なって、両半分にまたがる備考の欄が表から落ちていた。
+    #[test]
+    fn the_frame_that_stops_the_separator_moves_with_the_full_height_region() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..4 {
+            let y = 330.0 + 20.0 * row as f32;
+            texts.push(text("全高の行", 100.0, y, 380.0, y + 8.0));
+            texts.push(text("全高の行", 440.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..8 {
+            let y = 60.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 440.0, y, 760.0, y + 8.0));
+            texts.push(text("下の段", 100.0, y, 380.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![
+            rule(425.0, 46.0, 425.0, 307.0),
+            // 表の枠と、枠の 18.6pt 先から始まる改正後と改正前の境の罫線（備考の欄はまたぐ）。
+            rule(69.5, 310.0, 780.5, 310.0),
+            rule(425.0, 328.6, 425.0, 536.6),
+        ];
+        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        clip_tier_graphics(&mut parsed, 0, &region);
+        move_full_height(&mut parsed, 0, &region, 100.0);
+        let frame = parsed.graphics[1].bounds;
+        assert_eq!(
+            (frame.x0, frame.y0, frame.x1, frame.y1),
+            (169.5, 310.0, 880.5, 310.0)
+        );
+    }
+
     /// 区切りの罫線が無くても、片側の行だけが字の無い帯で上下の段に分かれ、残りの行が罫線を持つ表で
     /// 帯をまたげば、全高の範囲とみる（官報 0077）。全高の行に表の罫線が無ければみない。
     #[test]
@@ -4574,6 +4625,7 @@ mod tests {
             rule_x: 300.0,
             rows: (222.0, 549.0),
             first: false,
+            frame: None,
         };
         clip_tier_graphics(&mut parsed, 0, &region);
         let spans = parsed

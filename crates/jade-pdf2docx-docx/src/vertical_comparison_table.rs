@@ -842,6 +842,7 @@ mod tests {
             rule_x: 425.0,
             rows: (110.0, 549.0),
             first: false,
+            frame: None,
         };
         let layout = region_plan(&blocks, &parsed.pages[0], &margin, &rules, region)
             .expect("both tables and the full-height prose fit on one physical page");
