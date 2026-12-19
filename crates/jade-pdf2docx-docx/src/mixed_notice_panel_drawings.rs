@@ -186,17 +186,10 @@ fn plan<'a>(
     }
     let top = frames.iter().map(|frame| frame.y1).reduce(f32::max)?;
     let four_bands = four_aligned_bands(&frames) && notices.len() > frames.len();
-    if stacked.is_none()
-        && !four_bands
-        && (frames.len() < 5
-            || (notices.len() < 3
-                && !frames
-                    .iter()
-                    .any(|&a| frames.iter().any(|&b| aligned_neighbors(a, b)))))
-        || frames
-            .iter()
-            .enumerate()
-            .any(|(i, a)| frames[..i].iter().any(|b| overlaps(*a, *b)))
+    if frames
+        .iter()
+        .enumerate()
+        .any(|(i, a)| frames[..i].iter().any(|b| overlaps(*a, *b)))
         || !notices
             .iter()
             .all(|(b, _)| frames.iter().any(|f| contains(*f, *b, 0.)))
@@ -272,15 +265,13 @@ fn plan<'a>(
             return None;
         }
     } else {
-        // 横書き表が並ぶ囲み、または別々の囲みが同じ高さで並ぶ行の繰り返しを確認する。
+        // 縦四段の囲みは、横書き表と公告が並ぶ囲みが繰り返すときだけ組む。
         let repeated_mixed_frames = panels
             .iter()
             .filter(|panel| !panel.notices.is_empty() && panel.slots.len() > 1)
             .take(2)
             .count()
             == 2;
-        let qualified_notices =
-            notices.len() >= 3 && (repeated_mixed_frames || repeated_neighbor_frames(&panels));
         if four_bands
             && (!repeated_mixed_frames
                 || panels.iter().any(|panel| panel.notices.is_empty())
@@ -288,11 +279,10 @@ fn plan<'a>(
         {
             return None;
         }
-        if stacked.is_none() && !qualified_notices && !repeated_horizontal_pairs(&panels)
-            || source
-                .image_elements
-                .iter()
-                .any(|image| image.page == page && !is_page_sized_image(source, image))
+        if source
+            .image_elements
+            .iter()
+            .any(|image| image.page == page && !is_page_sized_image(source, image))
         {
             return None;
         }
@@ -315,30 +305,6 @@ fn four_aligned_bands(frames: &[ParsedBounds]) -> bool {
                 && (frame.x1 - first.x1).abs() <= EDGE_TOLERANCE
                 && ((frame.y1 - frame.y0) - (first.y1 - first.y0)).abs() <= EDGE_TOLERANCE
         })
-}
-
-/// 同じ上下端の別枠に単独の表と横並びの二表が置かれる行を確認する。
-fn repeated_horizontal_pairs(panels: &[Panel<'_>]) -> bool {
-    let mut pairs = panels.iter().filter(|panel| {
-        panel.notices.is_empty()
-            && panel.slots.len() == 2
-            && panels.iter().any(|neighbor| {
-                neighbor.notices.is_empty()
-                    && neighbor.slots.len() == 1
-                    && aligned_neighbors(panel.frame, neighbor.frame)
-            })
-    });
-    let Some(first) = pairs.next() else {
-        return false;
-    };
-    pairs.any(|panel| (panel.frame.y1 - first.frame.y1).abs() > EDGE_TOLERANCE)
-}
-
-/// 互いに離れた二枠の上端と下端が原本の同じ行にそろっているか確認する。
-fn aligned_neighbors(a: ParsedBounds, b: ParsedBounds) -> bool {
-    (a.x1 < b.x0 || b.x1 < a.x0)
-        && (a.y0 - b.y0).abs() <= EDGE_TOLERANCE
-        && (a.y1 - b.y1).abs() <= EDGE_TOLERANCE
 }
 
 /// 文字片を共有する候補をまとめ、四段組では同じ高さで離れた公告を独立して保持する。
@@ -424,26 +390,6 @@ fn include_vertical_signatures(
         members.sort_unstable();
         members.dedup();
     }
-}
-
-/// 同じ上下端の横書き専用枠と混在枠が複数行の中で横に並ぶか調べる。
-fn repeated_neighbor_frames(panels: &[Panel<'_>]) -> bool {
-    panels
-        .iter()
-        .filter(|panel| {
-            !panel.notices.is_empty()
-                && panel.slots.len() == 1
-                && panels.iter().any(|neighbor| {
-                    neighbor.notices.is_empty()
-                        && neighbor.slots.len() == 1
-                        && neighbor.frame.x1 < panel.frame.x0
-                        && (neighbor.frame.y0 - panel.frame.y0).abs() <= EDGE_TOLERANCE
-                        && (neighbor.frame.y1 - panel.frame.y1).abs() <= EDGE_TOLERANCE
-                })
-        })
-        .take(2)
-        .count()
-        == 2
 }
 
 /// すべての範囲が重ならないと確認できたら、原本の位置に内容を作る。
@@ -693,30 +639,12 @@ fn outline(
 }
 
 #[cfg(test)]
+#[path = "mixed_notice_panel_plan_tests.rs"]
+mod plan_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 同じ高さに三つの枠があっても、別の行で同じ表の配置が繰り返されるまで確定しない。
-    #[test]
-    fn horizontal_pairs_must_repeat_on_different_rows() {
-        let panel = |x: f32, y: f32, grids| {
-            let frame = ParsedBounds {
-                x0: x,
-                y0: y,
-                x1: x + 100.,
-                y1: y + 80.,
-            };
-            Panel {
-                frame,
-                slots: vec![frame; grids],
-                notices: Vec::new(),
-            }
-        };
-        let mut panels = vec![panel(0., 0., 2), panel(110., 0., 1), panel(220., 0., 2)];
-        assert!(!repeated_horizontal_pairs(&panels));
-        panels.extend([panel(0., 90., 1), panel(110., 90., 2)]);
-        assert!(repeated_horizontal_pairs(&panels));
-    }
 
     /// 同じ文字片を共有する候補だけを統合し、重複した文字番号を除く。
     #[test]
