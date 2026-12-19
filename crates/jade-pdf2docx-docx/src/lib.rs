@@ -10978,6 +10978,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
                     unruled_labels,
                     open_side_rows,
                     doubles: &table_rules.doubles,
+                    text_bounds: &cell_text_bounds,
                 },
             )
         })
@@ -11120,6 +11121,7 @@ fn docx_table_model_from_grid(
             unruled_labels: false,
             open_side_rows: false,
             doubles: &double_table_rules::DoubleRules::default(),
+            text_bounds: &[],
         },
     )
 }

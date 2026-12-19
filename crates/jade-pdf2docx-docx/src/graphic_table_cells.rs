@@ -11,6 +11,8 @@ pub(super) struct Options<'a> {
     pub(super) open_side_rows: bool,
     /// 一つの論理境界へまとめた二重罫線。
     pub(super) doubles: &'a double_table_rules::DoubleRules,
+    /// 各セルに割り当てた字の外接矩形（行・列の順）。空なら字の位置を使わない。
+    pub(super) text_bounds: &'a [Vec<Option<ParsedBounds>>],
 }
 
 /// セル境界で使う向きと固定座標の順に並べた原本罫線。
@@ -80,6 +82,7 @@ pub(super) fn model(
         unruled_labels,
         open_side_rows,
         doubles,
+        text_bounds,
     } = options;
     if cells.is_empty()
         || cells.len().checked_add(1)? != ys.len()
@@ -113,7 +116,8 @@ pub(super) fn model(
                 && col + span < row.len()
                 && !rules.vertical(xs[col + span], bottom, top)
                 && (open_side_rows && ri == 0
-                    || should_merge_across_missing_vertical_boundary(row, col, span))
+                    || should_merge_across_missing_vertical_boundary(row, col, span)
+                    || text_crosses_boundary(text_bounds.get(ri), col, span, xs[col + span]))
                 && uniform_horizontal(&rules, xs, top, col, span + 1)
                 && uniform_horizontal(&rules, xs, bottom, col, span + 1)
             {
@@ -234,6 +238,33 @@ pub(super) fn model(
     needed.then_some(DocxTableModel { rows })
 }
 
+/// 行 `row` の `col` から `span` 個のセルの字か、次のセルの字が、列の境目 `x` を
+/// [`CROSSING_TEXT_PT`] より深くまたぐか（罫線の無い境目をまたぐ字は 1 つのセルの字）。
+fn text_crosses_boundary(
+    row: Option<&Vec<Option<ParsedBounds>>>,
+    col: usize,
+    span: usize,
+    x: i32,
+) -> bool {
+    let Some(row) = row else {
+        return false;
+    };
+    let x = x as f32;
+    let before = row[col..col + span]
+        .iter()
+        .flatten()
+        .any(|bounds| bounds.x1 > x + CROSSING_TEXT_PT);
+    let after = row
+        .get(col + span)
+        .copied()
+        .flatten()
+        .is_some_and(|bounds| bounds.x0 < x - CROSSING_TEXT_PT);
+    before || after
+}
+
+/// 列の境目をまたぐとみる字のはみ出しの最小の深さ（pt）。
+const CROSSING_TEXT_PT: f32 = 2.0;
+
 /// 全辺を覆う破線があり、同じ辺の内部に実線が重ならない場合だけ破線にする。
 fn dashed_edge(
     rules: &BoundaryRules<'_>,
@@ -322,6 +353,7 @@ mod tests {
                     unruled_labels: false,
                     open_side_rows: false,
                     doubles: &double_table_rules::DoubleRules::default(),
+                    text_bounds: &[],
                 }
             )
             .is_none()
@@ -332,5 +364,63 @@ mod tests {
             "visited {visits} rules for {} rows",
             cells.len()
         );
+    }
+
+    /// 官報 1059: 列の罫線の通らない行の「［121～219　略］」は、字が列の境目をまたぐので、
+    /// 両方の欄に字があっても 1 つのセルに結合する（狭い番号の欄で折り返さない）。
+    #[test]
+    fn text_crossing_a_missing_column_rule_merges_the_row() {
+        let xs = [0, 30, 200];
+        let ys = [0, 20, 120];
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            dashed: false,
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.5,
+        };
+        // 番号の欄の縦罫線は上の行だけに引かれる。
+        let graphics = vec![
+            rule(0., 0., 200., 0.),
+            rule(0., 20., 200., 20.),
+            rule(0., 120., 200., 120.),
+            rule(0., 0., 0., 120.),
+            rule(200., 0., 200., 120.),
+            rule(30., 20., 30., 120.),
+        ];
+        let cells = vec![
+            vec!["120".into(), "削除".into()],
+            vec!["［121～219".into(), "略］".into()],
+        ];
+        let bounds = |x0: f32, x1: f32, y0: f32| {
+            Some(ParsedBounds {
+                x0,
+                y0,
+                x1,
+                y1: y0 + 8.,
+            })
+        };
+        let text_bounds = vec![
+            vec![bounds(5., 20., 60.), bounds(40., 56., 60.)],
+            vec![bounds(5., 45., 6.), bounds(53., 69., 6.)],
+        ];
+        let modeled = model(
+            &graphics,
+            &xs,
+            &ys,
+            &cells,
+            &[],
+            Options {
+                allow_horizontal_merges: true,
+                unruled_labels: false,
+                open_side_rows: false,
+                doubles: &double_table_rules::DoubleRules::default(),
+                text_bounds: &text_bounds,
+            },
+        )
+        .expect("missing rule needs a model");
+        assert_eq!(modeled.rows[0].len(), 2);
+        assert_eq!(modeled.rows[1].len(), 1);
+        assert_eq!(modeled.rows[1][0].grid_span, 2);
+        assert_eq!(modeled.rows[1][0].text, "［121～219 略］");
     }
 }
