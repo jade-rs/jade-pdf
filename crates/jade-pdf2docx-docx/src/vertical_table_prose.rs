@@ -14,6 +14,8 @@ pub(super) struct Plan {
     table_x: f32,
     /// 上段セル内で、本文に続く表の字下げを求める原点（段の左端）。
     prose_x: f32,
+    /// 計画の鍵の表が、上段の本文の前に置く短い表で、下段の表は次のブロックであるか。
+    lead: bool,
 }
 
 /// 原本の表の縦位置と、直後に並ぶ上段の本文を照合する。
@@ -28,8 +30,20 @@ pub(super) fn plans(
         .iter()
         .enumerate()
         .filter_map(|(index, block)| {
-            let StructuredBlock::Table { table, .. } = block else {
+            let StructuredBlock::Table { table: first, .. } = block else {
                 return None;
+            };
+            // 同じ行から始まる次の長い表（官報 0064 の下の小段の座標の表）があれば、それを
+            // 下段の表にし、この短い表は上段の本文の前に置く。
+            let lead = match blocks.get(index + 1) {
+                Some(StructuredBlock::Table { table: next, .. }) => {
+                    leading_table(first, next, page, page_rules, &tier_origin)
+                }
+                _ => None,
+            };
+            let (main_index, table) = match (lead, blocks.get(index + 1)) {
+                (Some(_), Some(StructuredBlock::Table { table: next, .. })) => (index + 1, next),
+                _ => (index, first),
             };
             let bounds = normalized_bounds(positioned_table_layout_bounds(table));
             let tier = vertical_pages::tier_of(page, bounds.y1);
@@ -44,9 +58,9 @@ pub(super) fn plans(
                 return None;
             }
 
-            let mut last_line = index;
-            let mut bottom_y = bounds.y1;
-            for (offset, block) in blocks[index + 1..].iter().enumerate() {
+            let mut last_line = main_index;
+            let mut bottom_y = lead.map_or(bounds.y1, |lead| lead.y0);
+            for (offset, block) in blocks[main_index + 1..].iter().enumerate() {
                 if block.top_y() <= bounds.y0 {
                     break;
                 }
@@ -54,7 +68,7 @@ pub(super) fn plans(
                 // なら上段のセルに置き、そこで上段を終える。
                 if let StructuredBlock::Table { table: side, .. } = block {
                     let side_bounds = normalized_bounds(positioned_table_layout_bounds(side));
-                    if last_line == index
+                    if last_line == main_index
                         || !side_table_fits(side, side_bounds, bounds, origin, bottom_y)
                         || vertical_pages::tier_of(page, side_bounds.y1) != tier
                         || !vertical_table_pairs::has_source_ends(
@@ -64,7 +78,7 @@ pub(super) fn plans(
                     {
                         return None;
                     }
-                    last_line = index + 1 + offset;
+                    last_line = main_index + 1 + offset;
                     bottom_y = side_bounds.y0;
                     break;
                 }
@@ -92,10 +106,10 @@ pub(super) fn plans(
                 {
                     return None;
                 }
-                last_line = index + 1 + offset;
+                last_line = main_index + 1 + offset;
                 bottom_y = line_bottom;
             }
-            if last_line == index || (has_section_end && last_line + 1 == blocks.len()) {
+            if last_line == main_index || (has_section_end && last_line + 1 == blocks.len()) {
                 return None;
             }
 
@@ -119,10 +133,31 @@ pub(super) fn plans(
                     widths: [prose_width, table_width],
                     table_x: bounds.x0,
                     prose_x: origin,
+                    lead: lead.is_some(),
                 },
             ))
         })
         .collect()
+}
+
+/// 表 `first` が、同じ行から始まる次の長い表 `next` の脇の、上段の本文の前に置く短い表なら、
+/// その範囲。
+fn leading_table(
+    first: &PositionedTable,
+    next: &PositionedTable,
+    page: &ParsedPage,
+    page_rules: &table_rule_topology::PageRules<'_>,
+    tier_origin: impl Fn(usize) -> f32,
+) -> Option<ParsedBounds> {
+    let lead = normalized_bounds(positioned_table_layout_bounds(first));
+    let bounds = normalized_bounds(positioned_table_layout_bounds(next));
+    let tier = vertical_pages::tier_of(page, bounds.y1);
+    (side_table_fits(first, lead, bounds, tier_origin(tier), bounds.y1)
+        && (lead.y1 - bounds.y1).abs() <= 2.0
+        && lead.y0 > bounds.y0 + 2.0
+        && vertical_pages::tier_of(page, lead.y1) == tier
+        && vertical_table_pairs::has_source_ends(page_rules.rules(page.page_number), lead))
+    .then_some(lead)
 }
 
 /// 上段の表 `side`（範囲 `side_bounds`）が、下段の表（範囲 `bounds`）の脇の、段の左端
@@ -144,6 +179,11 @@ fn side_table_fits(
 }
 
 impl Plan {
+    /// 計画の鍵の表が上段の本文の前に置く短い表で、下段の表が次のブロックであるか。
+    pub(super) fn leads(&self) -> bool {
+        self.lead
+    }
+
     /// 下段の表を確保し、上段は本来の段落生成処理から受け取る。
     pub(super) fn start(self, table: &PositionedTable) -> Pending {
         let table = docx_table_from_structured_table(table, self.table_x, TablePlacement::Inline);
@@ -172,12 +212,11 @@ impl Pending {
             .push(TableCellContent::Paragraph(Box::new(paragraph)));
     }
 
-    /// 本文に続く上段の表を、段の左端からの字下げで加える。
+    /// 上段の表（本文の前の短い表・本文に続く表）を、段の左端からの字下げで加える。
     pub(super) fn push_table(&mut self, table: &PositionedTable) {
         let table =
             docx_table_from_structured_table(table, self.plan.prose_x, TablePlacement::Inline);
         self.prose.push(TableCellContent::Table(Box::new(table)));
-        self.push_paragraph(page_end::empty_page(None));
     }
 
     /// 本文段落と表を、両方の送り幅を共有する一行にする。
@@ -185,6 +224,10 @@ impl Pending {
         let [prose_width, table_width] = self.plan.widths;
         let mut prose_cell = TableCell::new().width(prose_width, WidthType::Dxa);
         prose_cell.children = self.prose;
+        // セルの最後の子が表なら、セルを閉じる段落が要る。
+        if matches!(prose_cell.children.last(), Some(TableCellContent::Table(_))) {
+            prose_cell = prose_cell.add_paragraph(page_end::empty_page(None));
+        }
         let table_cell = TableCell::new()
             .width(table_width, WidthType::Dxa)
             .add_table(self.table)

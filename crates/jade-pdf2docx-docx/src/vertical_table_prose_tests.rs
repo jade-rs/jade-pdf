@@ -145,3 +145,33 @@ fn a_table_after_the_side_prose_stays_beside_the_table() {
     let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
     assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(3));
 }
+
+/// 官報 0064 の下の段は、上の小段の短い座標の表と下の小段の長い座標の表が同じ行から始まり、
+/// 上の小段では表の後に告示が続く。短い表も告示とともに長い表の脇に置く（短い表を先に
+/// 積むと、段の行が表の行の数だけ増える）。
+#[test]
+fn a_shorter_table_before_the_side_prose_stays_beside_the_longer_table() {
+    let mut parsed = page();
+    parsed.graphics = rules(300., 400., 100., 300.);
+    parsed.graphics.extend(rules(20., 200., 250., 300.));
+    let blocks = vec![
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(20., 200., 250., 300.),
+        },
+        StructuredBlock::Table {
+            order_index: 1,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(300., 400., 100., 300.),
+        },
+        line("〇国土交通省告示", 246., ParagraphAlignment::Left),
+        line("砂防法", 234., ParagraphAlignment::Left),
+        line("次の告示", 90., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(3));
+}

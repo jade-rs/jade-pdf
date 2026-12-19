@@ -5042,8 +5042,30 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     continue;
                 }
                 if let Some(plan) = prose_tables.remove(&block_index) {
-                    pending_vertical_table = Some(plan.start(&table));
-                    previous_nonparagraph_bottom_y = Some(table_bounds.y1);
+                    // 短い表を上段の本文の前に置く計画では、次のブロックが下段の表。
+                    let lead = plan.leads();
+                    let pending = if lead
+                        && let Some((main_index, StructuredBlock::Table { table: main, .. })) =
+                            blocks.next()
+                    {
+                        main.table
+                            .validate()
+                            .map_err(ConvertError::InvalidOcrTable)?;
+                        block_index = main_index;
+                        let mut pending = plan.start(&main);
+                        pending.push_table(&table);
+                        pending
+                    } else {
+                        plan.start(&table)
+                    };
+                    pending_vertical_table = Some(pending);
+                    // 上段の本文は、本文の前の短い表があればその後から、無ければ下段の表の
+                    // 上端から送る。
+                    previous_nonparagraph_bottom_y = Some(if lead {
+                        table_bounds.y0
+                    } else {
+                        table_bounds.y1
+                    });
                     continue;
                 }
                 let pair = if let Some(vertical) = vertical
