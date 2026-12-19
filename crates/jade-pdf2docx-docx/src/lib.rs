@@ -8799,6 +8799,7 @@ fn docx_table_from_model_with_row_height_and_nested(
                             minimums.as_ref()?;
                             native_table_text::side_by_side::layout(cell, child)
                         })
+                        .or_else(|| native_table_text::captions::layout(cell, child))
                         .map(|(before, table, after)| {
                             (
                                 before

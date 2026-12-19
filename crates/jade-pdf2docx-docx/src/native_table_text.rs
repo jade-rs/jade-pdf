@@ -3,6 +3,8 @@ use std::cell::OnceCell;
 
 use super::*;
 
+#[path = "nested_table_captions.rs"]
+pub(super) mod captions;
 #[path = "nested_table_side_by_side.rs"]
 pub(super) mod side_by_side;
 #[path = "nested_table_stacked.rs"]
