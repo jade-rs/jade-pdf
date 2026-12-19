@@ -73,7 +73,7 @@ pub(super) fn add_separators(parsed: &mut ParsedDocument, page: usize, bounds: P
 pub(super) fn notices(parsed: &ParsedDocument, page: usize) -> Vec<(ParsedBounds, Vec<usize>)> {
     merged(as_one_table(parsed, page, blocks(parsed, page)))
         .into_iter()
-        .filter(|block| !block.drop_rules)
+        .filter(|block| !block.ruled)
         .map(|block| (block.bounds, block.members))
         .collect()
 }
@@ -94,8 +94,11 @@ pub(super) fn rotate_into(bounds: ParsedBounds, text: ParsedBounds) -> ParsedBou
 struct Block {
     bounds: ParsedBounds,
     members: Vec<usize>,
-    /// 回した字に合わなくなる範囲の中の罫線（縦罫線で区切った縦書きの表の欄の罫線）を除くか。
+    /// 回した字に合わなくなる範囲の中の線（縦罫線で区切った縦書きの表の欄の罫線、外字を描いた
+    /// 線）を除くか。
     drop_rules: bool,
+    /// 範囲の中に罫線（字の大きさより長い線）があるか。
+    ruled: bool,
 }
 
 fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
@@ -184,6 +187,7 @@ fn blocks(parsed: &ParsedDocument, page: usize) -> Vec<Block> {
                 bounds,
                 members: inside,
                 drop_rules: false,
+                ruled: false,
             });
         }
     }
@@ -260,12 +264,21 @@ fn as_one_table(parsed: &ParsedDocument, page: usize, blocks: Vec<Block>) -> Vec
             && b.y0 < bounds.y1 - 1.0
             && b.y1 > bounds.y0 + 1.0
     };
+    // 字形を線で描いた外字の線（官報 0239 の一覧の 1 字が 1 字の枠の中の数十本の線）は罫線では
+    // ない。罫線は範囲の字の大きさより長い。
+    let mut sizes = inside
+        .iter()
+        .map(|&index| parsed.text_elements[index].font_size)
+        .collect::<Vec<_>>();
+    sizes.sort_by(f32::total_cmp);
+    let em = sizes.get(sizes.len() / 2).copied().unwrap_or(0.0);
     let rules = parsed
         .graphics
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| normalized_bounds(graphic.bounds))
         .filter(overlaps)
+        .filter(|b| (b.x1 - b.x0).max(b.y1 - b.y0) > em)
         .collect::<Vec<_>>();
     let vertical_rules = rules.iter().filter(|b| b.x1 - b.x0 < 1.0).count();
     let gridded = vertical_rules >= MIN_TABLE_VERTICAL_RULES
@@ -283,10 +296,17 @@ fn as_one_table(parsed: &ParsedDocument, page: usize, blocks: Vec<Block>) -> Vec
     if horizontal || ruled {
         return blocks;
     }
+    let drawn = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .any(|b| overlaps(&b));
     vec![Block {
         bounds,
         members: inside,
-        drop_rules: !rules.is_empty(),
+        drop_rules: drawn,
+        ruled: !rules.is_empty(),
     }]
 }
 
@@ -671,6 +691,47 @@ mod tests {
         assert!((centre("項目1欄0右") - first).abs() > 8.0);
     }
 
+    /// 一覧の中の外字を線で描いた字（官報 0239 の 1 字、字の枠の中の短い縦線）は罫線ではない。
+    /// 一覧は罫線の無い縦書きの範囲として縦書きのセルにでき、組み直すときは線を除く。
+    #[test]
+    fn strokes_of_a_drawn_character_are_not_rules_of_a_vertical_table() {
+        let mut texts = Vec::new();
+        for entry in 0..4 {
+            let x = 500.0 - 22.0 * entry as f32;
+            for (y0, y1) in [
+                (740.0, 780.0),
+                (680.0, 730.0),
+                (620.0, 670.0),
+                (560.0, 610.0),
+            ] {
+                texts.push(text("項目の右の本文", x, y0, x + 8.0, y1));
+                texts.push(text("項目の左の本文", x - 10.0, y0, x - 2.0, y1));
+            }
+        }
+        let mut parsed = document(texts);
+        let strokes: Vec<_> = (0..12)
+            .map(|index| ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: 470.0 + index as f32 * 0.5,
+                    y0: 606.0,
+                    x1: 470.0 + index as f32 * 0.5,
+                    y1: 611.0,
+                },
+                stroke_width: 0.04,
+                dashed: false,
+            })
+            .collect();
+        parsed.graphics.clone_from(&strokes);
+        assert_eq!(notices(&parsed, 0).len(), 1);
+        transpose(&mut parsed);
+        assert!(
+            strokes
+                .iter()
+                .all(|stroke| !parsed.graphics.contains(stroke))
+        );
+    }
+
     /// 縦書きの表を横に組み直すとき、横切る紙面全体の罫線は残す。
     #[test]
     fn transposing_a_ruled_table_preserves_a_rule_crossing_the_page() {
@@ -829,6 +890,7 @@ mod tests {
             bounds: ParsedBounds { x0, y0, x1, y1 },
             members,
             drop_rules: false,
+            ruled: false,
         };
         let blocks = merged(vec![
             block(384.0, 613.0, 540.0, 772.0, vec![0, 1, 2]),
