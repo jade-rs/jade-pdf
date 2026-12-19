@@ -12,13 +12,28 @@ pub(super) fn cuts(
     let Some(first) = row.first() else {
         return Vec::new();
     };
+    // 段の区切りの罫線がある行も、罫線の外の広い空き（同じ囲みの中で左右に並ぶ見出しと所在地など）
+    // では分ける。
     if let Some(rule) = gutter.filter(|gutter| gutter.source_rule) {
-        return if rule.contains(first) {
-            vec![rule.x]
-        } else {
-            Vec::new()
-        };
+        let mut cuts = gap_cuts(row, None);
+        if rule.contains(first) {
+            cuts.retain(|cut| (cut - rule.x).abs() > RULE_CUT_SLACK_PT);
+            cuts.push(rule.x);
+            cuts.sort_by(f32::total_cmp);
+        }
+        return cuts;
     }
+    gap_cuts(row, gutter)
+}
+
+/// 段の区切りの罫線と同じ分割とみる、空きの中央と罫線の差（pt）。
+const RULE_CUT_SLACK_PT: f32 = 12.0;
+
+/// 字の高さに比べて広い空きと、推定した段間で行を分ける位置。
+fn gap_cuts(row: &[&ParsedTextElement], gutter: Option<text_column_gutter::Gutter>) -> Vec<f32> {
+    let Some(first) = row.first() else {
+        return Vec::new();
+    };
     let avg_height = row
         .iter()
         .map(|text| (text.bounds.y1 - text.bounds.y0).abs().max(1.0))
@@ -324,6 +339,23 @@ mod tests {
             total.push(value);
         }
         assert!(cuts(&total.iter().collect::<Vec<_>>(), None).is_empty());
+    }
+
+    /// 段の区切りの罫線がある行も、罫線の外の広い空き（同じ囲みの左右の所在地と見出し）で分ける。
+    /// 罫線の近くの空きは罫線の位置で一度だけ分ける。
+    #[test]
+    fn a_source_rule_row_is_also_cut_at_wide_gaps() {
+        let mut row = vec![
+            text(61., 180., 700.),
+            text(286., 380., 700.),
+            text(440., 520., 700.),
+        ];
+        row[0].text = "東京都千代田区丸の内二丁目".into();
+        row[1].text = "損益計算書の要旨".into();
+        row[2].text = "第８期決算公告".into();
+        let refs = row.iter().collect::<Vec<_>>();
+        let rule = text_column_gutter::Gutter::source_rule_for_test(420.0, 600.0, 800.0);
+        assert_eq!(cuts(&refs, Some(rule)), vec![233.0, 420.0]);
     }
 
     /// 本文の外にある全幅数値行は狭い段間で割らず、本文内と従来の広い間隔は分割する。

@@ -31,6 +31,18 @@ pub(super) struct Gutter {
 }
 
 impl Gutter {
+    /// テスト用の、原本の罫線を根拠にした段間。
+    #[cfg(test)]
+    pub(super) fn source_rule_for_test(x: f32, bottom: f32, top: f32) -> Self {
+        Self {
+            x,
+            bottom,
+            top,
+            cut_outside_body: false,
+            source_rule: true,
+        }
+    }
+
     /// 実際に空白帯を確認した垂直区間にある片側の継続行も同じ段組へ含める。
     pub(super) fn contains(self, text: &ParsedTextElement) -> bool {
         (self.bottom..=self.top).contains(&super::native_baseline::line_y(text))

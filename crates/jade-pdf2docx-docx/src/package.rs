@@ -31,6 +31,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
         crate::vertical_pages::place_header_background_behind_text(header);
     }
     crate::image_anchor::restore_rotated_form_offsets(&mut package.document);
+    crate::adjacent_tables::separate(&mut package.document);
     for part in std::iter::once(&mut package.document)
         .chain(package.headers.iter_mut())
         .chain(package.footers.iter_mut())

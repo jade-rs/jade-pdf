@@ -772,8 +772,77 @@ fn separators(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<f32> {
     if first < last {
         result.extend([first, last]);
     }
+    // 前後のページへ続く表（新旧対照表）は、開いた辺の外側に破線を引く（官報 0759）。対になる
+    // 破線とその間の罫線は表の辺と列の罫線で、段を区切る罫線ではない。
+    // 欄の字が短い値（数や記号）の表は、行を欄ごとにそろえて組むので段に分けたまま残す
+    // （官報 0682）。どの欄にも長い本文が続く表だけを一つの段に組む。
+    let open_edges = continued_table_edges(parsed, page, height)
+        .into_iter()
+        .filter(|&(low, high)| {
+            let mut edges = result
+                .iter()
+                .copied()
+                .filter(|&x| x > low && x < high)
+                .collect::<Vec<_>>();
+            edges.sort_unstable_by(f32::total_cmp);
+            edges.len() >= 2
+                && edges.windows(2).all(|band| {
+                    let mut counts = parsed
+                        .text_elements
+                        .iter()
+                        .filter(|text| {
+                            let center = (text.bounds.x0 + text.bounds.x1) / 2.0;
+                            text.page == page && center > band[0] && center < band[1]
+                        })
+                        .map(char_count)
+                        .filter(|&count| count > 0)
+                        .collect::<Vec<_>>();
+                    counts.sort_unstable();
+                    counts
+                        .get(counts.len() / 2)
+                        .is_some_and(|&median| median >= MIN_CONTINUED_BAND_CHARS)
+                })
+        })
+        .collect::<Vec<_>>();
+    result.retain(|&x| {
+        !open_edges
+            .iter()
+            .any(|&(low, high)| x >= low - OPEN_EDGE_SLACK_PT && x <= high + OPEN_EDGE_SLACK_PT)
+    });
     result.sort_unstable_by(f32::total_cmp);
     result
+}
+
+/// 続く表の開いた辺の破線と同じ位置とみる差（pt）。
+const OPEN_EDGE_SLACK_PT: f32 = 0.5;
+/// 続く表の欄を一つの段に組むのに要る、欄の字の断片の字数の中央値。
+const MIN_CONTINUED_BAND_CHARS: usize = 3;
+
+/// 段の高さいっぱいの破線を、同じ範囲を持つ隣どうしの対にした表の開いた辺の範囲。
+fn continued_table_edges(parsed: &ParsedDocument, page: usize, height: f32) -> Vec<(f32, f32)> {
+    let mut dashed = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page && graphic.dashed)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|bounds| {
+            bounds.x1 - bounds.x0 <= MAX_SEPARATOR_THICKNESS
+                && bounds.y1 - bounds.y0 >= SEPARATOR_SPAN * height
+        })
+        .collect::<Vec<_>>();
+    dashed.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    if dashed.len() % 2 != 0 {
+        return Vec::new();
+    }
+    dashed
+        .chunks(2)
+        .map(|pair| {
+            let [low, high] = pair else { return None };
+            ((low.y0 - high.y0).abs() <= CROSSING_PT && (low.y1 - high.y1).abs() <= CROSSING_PT)
+                .then_some((low.x0, high.x1))
+        })
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 /// 同じ高さの罫線が三本以上並ぶとき、細かい表罫線を段として拾わない。
@@ -2393,6 +2462,9 @@ fn close_cut_tables(
     moved_closures
 }
 
+/// 段の字面からこの距離までは、段の原点を示す罫線として扱う（pt）。
+const TIER_GRAPHIC_SLACK_PT: f32 = 20.0;
+
 /// 縦書きのページの段の左右の範囲（回した座標、pt）。段に積んだ高さから求める。
 pub(crate) fn tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
     let mut tiers = vec![(f32::INFINITY, f32::NEG_INFINITY); tier_count(page)];
@@ -2413,6 +2485,28 @@ pub(crate) fn tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32
     {
         include(text.bounds);
     }
+    // 段をまたぐ表の罫線が下の段の高さに入ると、下の段の始まりが上の段の中まで戻り、上の段の
+    // 幅がほとんど無くなる（上の段の字がほとんど表示されない）。そうした罫線では段を広げない。
+    let text_tiers = tiers.clone();
+    let mut include = |bounds: ParsedBounds| {
+        let bounds = normalized_bounds(bounds);
+        if !(bounds.x0.is_finite() && bounds.x1.is_finite()) {
+            return;
+        }
+        let index = tier_of(page, (bounds.y0 + bounds.y1) / 2.0);
+        // 前の段の字の範囲の中から始まる罫線は、前の段にかかる（段をまたぐ表の罫線）。
+        if index > 0
+            && text_tiers[index - 1].1.is_finite()
+            && text_tiers[index].0.is_finite()
+            && bounds.x0 < text_tiers[index - 1].1 - TIER_GRAPHIC_SLACK_PT
+            && bounds.x0 < text_tiers[index].0 - TIER_GRAPHIC_SLACK_PT
+        {
+            return;
+        }
+        let tier = &mut tiers[index];
+        tier.0 = tier.0.min(bounds.x0);
+        tier.1 = tier.1.max(bounds.x1);
+    };
     for bounds in parsed
         .graphics
         .iter()
@@ -2581,13 +2675,24 @@ pub(crate) fn apply_columns(
                     inserted_sections += 1;
                 }
                 None => {
-                    out.push_str(&body);
                     match tiers
                         .get(index)
                         .and_then(|tiers| section_with_columns(section, tiers))
                     {
-                        Some(rewritten) => out.push_str(&rewritten),
-                        None => out.push_str(section),
+                        Some(rewritten) => {
+                            let widths = rewritten
+                                .match_indices("<w:col ")
+                                .filter_map(|(start, _)| {
+                                    attribute(&rewritten[start..], "w:col", "w:w")
+                                })
+                                .collect::<Vec<_>>();
+                            out.push_str(&vertical_punctuation::fit_column_widths(body, &widths));
+                            out.push_str(&rewritten);
+                        }
+                        None => {
+                            out.push_str(&body);
+                            out.push_str(section);
+                        }
                     }
                 }
             }
@@ -2731,6 +2836,24 @@ fn section_with_columns(section: &str, tiers: &[(f32, f32)]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spaced_vertical_line_fits_its_measured_column() {
+        let line = "一".repeat(48);
+        let wrapped = "二".repeat(54);
+        let xml = format!(
+            r#"<w:p><w:pPr><w:ind w:left="105" w:right="0" /></w:pPr><w:r><w:rPr><w:spacing w:val="-7" /><w:sz w:val="16" /></w:rPr><w:t>{line}</w:t></w:r></w:p><w:p><w:pPr><w:ind w:left="105" w:right="0" /></w:pPr><w:r><w:rPr><w:spacing w:val="-7" /><w:sz w:val="16" /></w:rPr><w:t>{wrapped}</w:t></w:r></w:p><w:p><w:r><w:br w:type="column" /></w:r></w:p><w:p><w:pPr><w:ind w:left="105" w:right="0" /></w:pPr><w:r><w:rPr><w:spacing w:val="-7" /><w:sz w:val="16" /></w:rPr><w:t>{line}</w:t></w:r></w:p><w:sectPr><w:pgSz w:h="16840" /><w:pgMar w:top="1140" w:bottom="0" /><w:cols /><w:textDirection w:val="tbRl" /></w:sectPr>"#
+        );
+        let mut output = xml.into_bytes();
+        apply_columns(
+            &mut output,
+            &[vec![(57.0, 427.3), (429.3, 842.0)]],
+            &mut BTreeSet::new(),
+        );
+        let output = String::from_utf8(output).unwrap();
+        assert_eq!(output.matches(r#"<w:spacing w:val="-8" />"#).count(), 1);
+        assert_eq!(output.matches(r#"<w:spacing w:val="-7" />"#).count(), 2);
+    }
 
     /// テスト用の文字片。
     fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
@@ -3329,6 +3452,69 @@ mod tests {
         assert_eq!(upper.y1 - lower.y1, 595.0);
     }
 
+    /// 上の段から始まり下の段の高さに入る表の罫線（官報 0547 の新旧対照表）で、下の段の始まりを
+    /// 上の段の中まで戻さない（戻すと上の段の幅がほとんど無くなり、上の段の字が表示されない）。
+    #[test]
+    fn a_rule_reaching_from_the_upper_tier_does_not_move_the_lower_tier() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text(body, 540.0, 60.0, 548.0, 400.0),
+            text(body, 540.0, 440.0, 548.0, 780.0),
+            text(body, 60.0, 440.0, 68.0, 780.0),
+        ]);
+        rotate(&mut parsed, None);
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 69.5,
+                y0: 300.0,
+                x1: 412.5,
+                y1: 300.0,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        });
+        let page = &parsed.pages[0];
+        let measured_tiers = tiers(&parsed, page);
+        assert_eq!(measured_tiers, vec![(62.0, 402.0), (442.0, 782.0)]);
+        let section = r#"<w:sectPr><w:pgSz w:w="11900" w:h="16840"/><w:pgMar w:top="1240" w:bottom="0"/><w:cols w:num="2"/><w:textDirection w:val="tbRl"/></w:sectPr>"#;
+        let mut document = section.as_bytes().to_vec();
+        apply_columns(&mut document, &[measured_tiers], &mut BTreeSet::new());
+        let xml = String::from_utf8(document).unwrap();
+        assert!(xml.contains(r#"<w:col w:w="7560" w:space="40"/>"#), "{xml}");
+    }
+
+    /// 段が重なっていても、同じ段の字のすぐ手前にある罫線は段の原点として残す。
+    #[test]
+    fn overlapping_tiers_keep_a_rule_just_before_the_lower_text() {
+        let body = "農業の担い手に対する経営安定のための交付金の交付に関する法律";
+        let mut parsed = document(vec![
+            text(body, 540.0, 60.0, 548.0, 400.0),
+            text(body, 540.0, 440.0, 548.0, 780.0),
+            text(body, 60.0, 440.0, 68.0, 780.0),
+        ]);
+        rotate(&mut parsed, None);
+        let page = &parsed.pages[0];
+        let upper_text = parsed
+            .text_elements
+            .iter_mut()
+            .find(|text| tier_of(page, (text.bounds.y0 + text.bounds.y1) / 2.0) == 0)
+            .unwrap();
+        upper_text.bounds.x1 = 480.0;
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 438.0,
+                y0: 300.0,
+                x1: 770.0,
+                y1: 300.0,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        });
+        assert_eq!(tiers(&parsed, page), vec![(62.0, 480.0), (438.0, 782.0)]);
+    }
+
     /// 段の範囲に合わせて縦書きの section の段幅を書き換える。
     #[test]
     fn columns_follow_the_tiers() {
@@ -3847,6 +4033,51 @@ mod tests {
             line(69.5, 100.0, 412.5, 100.0),
         ];
         assert_eq!(separators(&parsed, 0, 595.0), vec![69.5, 425.0]);
+    }
+
+    /// 続く表（官報 0759）の開いた辺の破線の対の間の罫線は、表の列の罫線で段を区切らない。
+    /// 欄の字が短い値の表（官報 0682）は、行を欄ごとにそろえるため段に分けたまま残す。
+    #[test]
+    fn rules_between_dashed_open_edges_of_a_continued_table_do_not_separate_tiers() {
+        let line = |x: f32, dashed: bool| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0: 46.0,
+                x1: x,
+                y1: 549.0,
+            },
+            stroke_width: 0.36,
+            dashed,
+        };
+        let rules = || {
+            vec![
+                line(69.5, false),
+                line(81.25, true),
+                line(83.25, false),
+                line(307.25, false),
+                line(411.25, false),
+                line(413.25, true),
+                line(425.0, false),
+            ]
+        };
+        let mut parsed = document(vec![
+            piece("北海道増毛町、北海道", 100.0, 108.0, 60.0, 300.0),
+            piece("0040056の項、", 350.0, 358.0, 60.0, 200.0),
+        ]);
+        parsed.graphics = rules();
+        assert_eq!(separators(&parsed, 0, 595.0), vec![69.5, 425.0]);
+
+        let mut parsed = document(vec![
+            piece("酸素濃度測定器", 100.0, 108.0, 60.0, 300.0),
+            piece("一", 350.0, 358.0, 60.0, 68.0),
+            piece("五", 350.0, 358.0, 80.0, 88.0),
+        ]);
+        parsed.graphics = rules();
+        assert_eq!(
+            separators(&parsed, 0, 595.0),
+            vec![69.5, 81.25, 83.25, 307.25, 411.25, 413.25, 425.0]
+        );
     }
 
     /// 短い罫線が多くても、ほぼ全幅を横切る図形についてだけ交差を調べる。

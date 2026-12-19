@@ -97,7 +97,7 @@ pub(super) fn positioned_table_at(table: &PositionedTable, left: f32, top: f32) 
     let x = pdf_points_to_indent_twips(left)?;
     let y = pdf_points_to_indent_twips(top)?;
     Some(
-        docx_table_from_structured_table(table, table.bounds.x0, TablePlacement::Floating)
+        docx_table_with_nested_captions(table, table.bounds.x0, TablePlacement::Floating, true)
             .position(
                 TablePositionProperty::new()
                     .vertical_anchor("page")

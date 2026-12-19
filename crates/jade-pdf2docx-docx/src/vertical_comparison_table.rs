@@ -11,10 +11,6 @@ mod mixed_tier;
 mod nested;
 pub(super) use full_height::region_plan;
 
-/// [Word の実装仕様](https://learn.microsoft.com/en-us/openspecs/office_standards/ms-oi29500/232ad787-a044-4a52-851d-b4544c285aab)
-/// で定められた一行のセル数上限。
-const WORD_MAX_CELLS_PER_ROW: usize = 63;
-
 /// 完結した表の縦書きセルを折り返す際、読み手による字送りの差に備えて行に取る余裕。
 const COMPLETE_TABLE_ROW_CLEARANCE_TWIPS: u32 = 100;
 
