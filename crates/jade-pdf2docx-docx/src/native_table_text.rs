@@ -245,7 +245,8 @@ pub(super) fn text_outside_nested_tables(
         .then_some(outside)
 }
 
-/// 親表・子表の原点からの余白を段落で保持し、表示行の文字を増やさない。
+/// 親表・子表の原点からの余白を段落で保持し、表示行の文字を増やさない。原本の 1 行を
+/// 1 段落にするので、セルの行と同じく行末に余裕を付けて折り返さない（官報 0534）。
 fn positioned_caption_paragraphs(
     lines: &[&StructuredTextLine],
     left: f32,
@@ -279,7 +280,10 @@ fn positioned_caption_paragraphs(
                 0
             };
             let spacing = native_line_pitch::spacing(height, before, after)?;
-            Some(paragraph_from_structured_line(line, left, None, None).line_spacing(spacing))
+            Some(with_line_end_slack(
+                paragraph_from_structured_line(line, left, None, None).line_spacing(spacing),
+                line,
+            ))
         })
         .collect()
 }
@@ -2651,6 +2655,25 @@ mod condensed_line_tests {
         assert_eq!(indent(with_line_end_slack(kept, &source)), Some(Some(40)));
         let right = Paragraph::new().align(AlignmentType::Right);
         assert_eq!(indent(with_line_end_slack(right, &source)), None);
+    }
+
+    /// 官報 0534：子表の上下に原本の位置で置くセルの行も、1 行を 1 段落にした行なので、
+    /// 和欧文の境目の空きで最後の字が折り返さないよう、終わりの字下げを負にする。
+    #[test]
+    fn lines_around_a_nested_table_get_end_slack() {
+        let source = line(
+            "基本法（平成26年法律第104号）第25条第１項第２号に掲げられたサイバー",
+            300.0,
+        );
+        let paragraphs =
+            positioned_caption_paragraphs(&[&source], 0.0, source.top_y, None).unwrap();
+        let end = paragraphs[0]
+            .property
+            .indent
+            .as_ref()
+            .and_then(|indent| indent.end);
+        // 1 字と、「成2」「6年」「第1」「4号」「第2」「5条」の 6 か所の四分アキ。
+        assert_eq!(end, Some(-400));
     }
 
     /// 従来の約物詰めでセル内に収まる表示行の字間は変えない。
