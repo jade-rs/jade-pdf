@@ -106,6 +106,7 @@ mod verified_source_grid_height_tests;
 mod verified_source_grid_heights;
 
 mod bare_page_footers;
+mod block_after_spacing;
 mod cell_line_rounding;
 mod column_ruled_frame;
 mod fractional_table_rules;
@@ -4492,28 +4493,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             _ => false,
         })
         .collect::<Vec<_>>();
-    // 表・画像の前の段落の後の空きは、それまでに組んだブロックの一番下から測る（前の図の横に
-    // ある行の後に、図の高さを重ねて空けない）。
-    let paragraph_after_spacing = blocks
-        .iter()
-        .enumerate()
-        .scan(f32::INFINITY, |lowest, (index, block)| {
-            *lowest = lowest.min(block.bottom_y());
-            Some(match block {
-                StructuredBlock::Paragraph { .. }
-                    if matches!(
-                        blocks.get(index + 1),
-                        Some(StructuredBlock::Table { .. } | StructuredBlock::Image { .. })
-                    ) =>
-                {
-                    blocks
-                        .get(index + 1)
-                        .and_then(|next| pdf_vertical_blank_gap_between_y(*lowest, next.top_y()))
-                }
-                _ => None,
-            })
-        })
-        .collect::<Vec<_>>();
+    let paragraph_after_spacing = block_after_spacing::paragraph_after_spacing(&blocks, vertical);
     let leading_table_spacings = (parsed.page_count == 1
         && plain_page
         && text_column_layout.is_none()
