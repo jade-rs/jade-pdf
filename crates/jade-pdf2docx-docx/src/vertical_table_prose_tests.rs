@@ -203,7 +203,7 @@ fn side_prose_and_table_below_an_upper_table_stay_beside_it() {
             table: table(20., 200., 100., 300.),
         },
         line_at("静岡県伊豆の国市", 292., 260.),
-        line_at("次の一点から八点まで", 280., 250.),
+        line_at("次の一点から八点までを順次結んだ", 280., 250.),
         StructuredBlock::Table {
             order_index: 1,
             band_rank: (false, 0),
@@ -219,4 +219,40 @@ fn side_prose_and_table_below_an_upper_table_stay_beside_it() {
         plans.get(&1).and_then(|plan| plan.prose_origin()),
         Some(200.)
     );
+    // 上段のセルは表の下端（x 200）まで。下段のセルは、最も長い行（x 250〜378）の終わりから
+    // 1 字（8pt）先の x 386 まで。
+    let mut plans = plans;
+    let plan = plans.remove(&1).expect("plan");
+    let container = plan.start(&table(20., 200., 100., 300.)).finish();
+    assert_eq!(container.grid, vec![4000, 3720]);
+}
+
+/// 官報 0015 の上の段の右は、下の小段の座標の表（13〜18）の脇に上の小段の告示の行が並び、
+/// その後に続く上の小段の座標の表（1〜10）は下の表の端より先まで延びる。脇に入らない表の
+/// 手前で上段を終え、行は表の脇に置く（計画を捨てると、行が下の表の幅だけ先へ送られる）。
+#[test]
+fn side_prose_ends_before_an_upper_table_that_runs_past_the_lower_table() {
+    let mut parsed = page();
+    parsed.graphics = rules(300., 400., 200., 300.);
+    parsed.graphics.extend(rules(20., 200., 50., 210.));
+    let blocks = vec![
+        StructuredBlock::Table {
+            order_index: 0,
+            band_rank: (false, 0),
+            top_y: 300.,
+            table: table(300., 400., 200., 300.),
+        },
+        line("砂防法第二条", 298., ParagraphAlignment::Left),
+        line("荒神沢", 286., ParagraphAlignment::Left),
+        StructuredBlock::Table {
+            order_index: 1,
+            band_rank: (false, 0),
+            top_y: 210.,
+            table: table(20., 200., 50., 210.),
+        },
+        line("次の告示", 40., ParagraphAlignment::Left),
+    ];
+    let page_rules = table_rule_topology::PageRules::new(&parsed);
+    let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
+    assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(2));
 }

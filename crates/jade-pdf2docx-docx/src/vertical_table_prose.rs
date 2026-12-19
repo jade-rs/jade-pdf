@@ -101,9 +101,16 @@ fn above(
             break;
         }
         // 本文に続く上段の表（官報 0085 の上の小段の座標の表）も、表の脇に入る
-        // なら上段のセルに置き、そこで上段を終える。
+        // なら上段のセルに置き、そこで上段を終える。下の表の端より先まで延びる上段の表
+        // （官報 0015 の上の段の右の座標の表）は脇に入らないので、その手前で上段を終える。
         if let StructuredBlock::Table { table: side, .. } = block {
             let side_bounds = normalized_bounds(positioned_table_layout_bounds(side));
+            if last_line > main_index
+                && side_bounds.x1 < bounds.x0
+                && side_bounds.y0 < bounds.y0 - 1.0
+            {
+                break;
+            }
             if last_line == main_index
                 || !side_table_fits(side, side_bounds, bounds, origin, bottom_y)
                 || vertical_pages::tier_of(page, side_bounds.y1) != tier
@@ -242,7 +249,9 @@ fn below(
         }
         last_line = index + 1 + offset;
         bottom_y = line_bottom;
-        right = right.max(line.right_x);
+        // 上段の本文と同じく、行の終わりから 1 字分の余裕をセルに残す（行末を詰めた原本の行は、
+        // セルの幅ちょうどでは折り返す）。
+        right = right.max(line.right_x + structured_line_max_font_size(line));
         lines += 1;
     }
     if lines == 0 || (has_section_end && last_line + 1 == blocks.len()) {
