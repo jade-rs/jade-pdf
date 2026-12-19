@@ -2193,7 +2193,10 @@ mod fallback_width_tests {
                 },
             };
             let xml = String::from_utf8(cell_run(&source).build()).unwrap();
-            assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{name}: {xml}");
+            assert!(
+                xml.contains(r#"w:ascii="Times New Roman""#),
+                "{name}: {xml}"
+            );
         }
     }
 
@@ -2448,7 +2451,12 @@ fn indent_leaving_end_room(indent: i32, width_twips: usize, line: &StructuredTex
         return indent;
     };
     let ink = line.right_x - line.left_x;
-    let wide = line.text.trim_end().chars().filter(|ch| *ch as u32 >= 0x2E80).count();
+    let wide = line
+        .text
+        .trim_end()
+        .chars()
+        .filter(|ch| *ch as u32 >= 0x2E80)
+        .count();
     let advance = wide as f32 * run.style.font_size;
     if advance <= ink {
         return indent;
@@ -2801,10 +2809,13 @@ mod condensed_line_tests {
                 },
             },
         ];
-        let xml = String::from_utf8(docx_rs::BuildXML::build(&cell_line_paragraph(&runs, None)))
-            .unwrap();
+        let xml =
+            String::from_utf8(docx_rs::BuildXML::build(&cell_line_paragraph(&runs, None))).unwrap();
         let wrap = xml.find("<w:br").expect("source line break");
-        assert!(xml.find("及び").unwrap() < wrap && wrap < xml.find("事業税").unwrap(), "{xml}");
+        assert!(
+            xml.find("及び").unwrap() < wrap && wrap < xml.find("事業税").unwrap(),
+            "{xml}"
+        );
     }
 
     /// 官報 0534：子表の上下に原本の位置で置くセルの行も、1 行を 1 段落にした行なので、

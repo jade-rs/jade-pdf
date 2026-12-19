@@ -38,7 +38,10 @@ mod tests {
     /// 官報 0215：「法人税、住民税及び」の下の行の「事業税」は、原本で折り返した行。
     #[test]
     fn a_run_on_the_next_source_line_starts_a_line() {
-        let first = run("法人税、住民税及び", Some((442.83, 82.818, 498.4272, 88.518)));
+        let first = run(
+            "法人税、住民税及び",
+            Some((442.83, 82.818, 498.4272, 88.518)),
+        );
         let next = run("事業税 ", Some((442.734, 76.842, 460.7424, 82.344)));
         assert!(starts_source_line(&first, &next));
     }
