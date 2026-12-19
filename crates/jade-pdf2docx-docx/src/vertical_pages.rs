@@ -1297,7 +1297,7 @@ fn graphics_between(
 /// 段の一部の行だけに引いた、段の中を上下の小段に分ける区切りの罫線（官報 0074 の上の段の
 /// y=241、x 123〜549）。
 ///
-/// 回した座標で縦の細い線で、原本の行の長さ（1 段の高さ）の [`REGION_RULE_SPAN`] 以上にわたり、
+/// 回した座標で縦の細い線で、原本の行の長さ（1 段の高さ）の [`SUB_TIER_SEPARATOR_SPAN`] 以上にわたり、
 /// 同じ範囲に並ぶほかの縦の罫線（表の行の罫線）も、横切る罫線（表の列の罫線）も無い。回す前と
 /// 回した後のどちらの座標でも求められる。
 pub(crate) fn sub_tier_separators(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
@@ -1325,7 +1325,7 @@ pub(crate) fn sub_tier_separators(parsed: &ParsedDocument, page: usize) -> Vec<P
         .iter()
         .filter(|rule| {
             rule.x1 - rule.x0 <= MAX_SEPARATOR_THICKNESS
-                && rule.y1 - rule.y0 >= REGION_RULE_SPAN * line_length
+                && rule.y1 - rule.y0 >= SUB_TIER_SEPARATOR_SPAN * line_length
         })
         .filter(|rule| {
             let x = (rule.x0 + rule.x1) / 2.0;
@@ -1800,6 +1800,8 @@ fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeigh
     }
 }
 
+/// 小段の区切りの罫線の、原本の行の長さに対する最小の長さ。
+const SUB_TIER_SEPARATOR_SPAN: f32 = 0.35;
 /// 全高の範囲を見つける区切りの罫線の、段の高さに対する最小の長さ。
 const REGION_RULE_SPAN: f32 = 0.45;
 /// 全高の範囲とみる、罫線の位置の両側それぞれにある字の最小の数。
@@ -4457,6 +4459,15 @@ mod tests {
         assert_eq!(table.text_elements[0].text, "北緯二八度");
     }
 
+    /// 段の半分に満たない行だけを分ける区切りの罫線（官報 0062 の上の段の y=241、x 299〜549）も
+    /// 小段の区切り。
+    #[test]
+    fn a_separator_over_less_than_half_the_lines_is_a_sub_tier_separator() {
+        let mut parsed = document(Vec::new());
+        parsed.graphics.push(vertical_rule(241.0, 299.0, 549.0));
+        assert_eq!(sub_tier_separators(&parsed, 0).len(), 1);
+    }
+
     /// 表のマスの境目の罫線をまたいで空白で埋めない。
     #[test]
     fn gaps_across_a_cell_rule_stay_apart() {
@@ -4512,4 +4523,3 @@ mod tests {
         );
     }
 }
-
