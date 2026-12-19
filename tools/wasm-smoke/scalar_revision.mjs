@@ -9,9 +9,10 @@ export function scalarRevisionInput(gold,output) {
 }
 
 export function checkScalarRevision(root,gold,output,source='scalar') {
+  // 低速なmacOS CIでは30秒を超えることがあるため、ページ監査と同じ120秒を認める。
   const input=JSON.stringify(scalarRevisionInput(gold,output));
   const run=spawnSync('python3',[path.join(root,'tools/audit_scalar_revision.py'),'--check-json'],
-    {input,encoding:'utf8',timeout:30000,maxBuffer:2*1024*1024});
+    {input,encoding:'utf8',timeout:120000,maxBuffer:2*1024*1024});
   if(![0,1].includes(run.status)||!run.stdout.trim())
     throw new Error(`Independent ${source} revision checker failed (${Buffer.byteLength(input)} input bytes): `+
       (run.stderr||String(run.error)).slice(0,2000));
