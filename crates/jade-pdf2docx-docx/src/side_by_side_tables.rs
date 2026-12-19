@@ -118,8 +118,11 @@ fn partner(
     if first.page != second.page
         || shorter <= 0.0
         || overlap < MIN_OVERLAP_RATIO * shorter
-        // 高さの大きく違う二表（大きな表の中の小さな部分表など）は並べない。
-        || shorter < MIN_OVERLAP_RATIO * taller
+        // 高さの大きく違う二表（大きな表の中の小さな部分表など）は並べない。縦書きの公告の
+        // セルと横の囲みの表（官報 1271）は、高さが違っても並べる。
+        || (shorter < MIN_OVERLAP_RATIO * taller
+            && first.vertical_notice.is_none()
+            && second.vertical_notice.is_none())
         || gap < MIN_GAP_PT
         // 段の区切りの両側の表は、段ごとに組む（段のセルの中では、すべて同じセルの表）。
         || (!in_band_cell
@@ -342,5 +345,19 @@ mod tests {
         assert_eq!(table.table.rows[0], ["三教", "", "三教", ""]);
         assert_eq!(table.column_widths_twips, vec![220, 6900, 220, 6640]);
         assert!(is_layout_wrapper(table));
+    }
+
+    /// 縦書きの公告のセルと、その横の低い囲みの表（官報 1271 の第 22 期決算公告）は、高さが
+    /// 違っても一行に並べる。
+    #[test]
+    fn a_vertical_notice_sits_beside_a_shorter_table() {
+        let mut notice = table(339., 237., 497., 405.);
+        if let StructuredBlock::Table { table, .. } = &mut notice {
+            table.vertical_notice = Some(Box::new(Table::new(Vec::new())));
+        }
+        let mut blocks = vec![table(98., 238., 329., 314.), notice];
+        group(&mut blocks, true);
+        assert_eq!(blocks.len(), 1);
+        assert_eq!(nested(&blocks[0]), 2);
     }
 }
