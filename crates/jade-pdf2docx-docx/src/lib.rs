@@ -4931,7 +4931,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             // 下の「とある」の後の括弧）。
                             vertical_paragraph_gap_after_table(
                                 vertical.is_some(),
-                                before,
+                                if vertical.is_some() {
+                                    ruby::absorb_space_before(before, &line.runs)
+                                } else {
+                                    before
+                                },
                                 last_nonparagraph_bottom_y,
                                 line.top_y,
                             )
