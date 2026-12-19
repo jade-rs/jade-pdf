@@ -41,7 +41,7 @@ fn preparation(bytes: &[u8]) -> u64 {
         let source = parser_source_with_compressed_objects(target, bytes);
         let _ = page_xobject_refs_from_source(target, &source);
         let contents = extract_page_content_streams_with_page(target, bytes);
-        let _ = image_draws::visit_in_source(target, &source, &contents, |_, _, _, _| Some(()));
+        let _ = image_draws::visit_in_source(target, &source, &contents, |_, _, _, _, _| Some(()));
     })
 }
 

@@ -394,17 +394,17 @@ fn band_of_notices(
         })
 }
 
-/// 公告の字片が縦書きの字か（一字か、縦に長い字片）。半角の括弧と数字の二字（「（１」）は、
-/// 縦書きでもほぼ正方形の字片になる（官報 0695）。
+/// 公告の字片が縦書きの字か（一字か、縦に長い字片）。半角の括弧と数字の二字（「（１」）や、
+/// 左右の半分を重ねた括弧付きの番号（「(15)」）は、縦書きでもほぼ正方形の 1 字の枠の字片に
+/// なる（官報 0695）。
 fn vertical_fragment(text: &ParsedTextElement) -> bool {
     let b = normalized_bounds(text.bounds);
-    let count = text.text.trim().chars().count();
-    count < 2
+    text.text.trim().chars().count() < 2
         || b.y1 - b.y0 >= b.x1 - b.x0
-        || (count == 2 && b.x1 - b.x0 <= SHORT_FRAGMENT_ASPECT * (b.y1 - b.y0))
+        || b.x1 - b.x0 <= SHORT_FRAGMENT_ASPECT * (b.y1 - b.y0)
 }
 
-/// 二字の字片を縦書きの字とみる、横幅の高さに対する上限。
+/// ほぼ正方形の字片を縦書きの字とみる、横幅の高さに対する上限。
 const SHORT_FRAGMENT_ASPECT: f32 = 1.25;
 
 /// 柱とみる、用紙の高さに対する下端の割合（この高さより上の字）。
@@ -950,6 +950,8 @@ mod clear_area_tests {
             669.
         )));
         assert!(!vertical_fragment(&text("（１", 280., 661., 296., 669.)));
+        // 左右の半分を重ねて 1 字の枠に組んだ番号（「(15)」）も同じ 1 字の枠の字片。
+        assert!(vertical_fragment(&text("(15)", 282.7, 661., 291.0, 669.)));
     }
 
     /// 官報 0197：公告のすぐ上の柱（日付と号数の行）は、公告の範囲の字とみなさない。

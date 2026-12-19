@@ -1149,23 +1149,24 @@ fn circled_number(number: u32) -> Option<char> {
     }
 }
 
-/// 丸囲みの 2 桁の番号の左右の字が別の文字片で重なるとき（右の字だけの文字片が、左の字で
-/// 終わる文字片と同じ所で終わる）、左の文字片へ右の字を寄せる（[`join_circled_twenties`] で
-/// 1 字にする）。
-fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
+/// 丸囲みの 2 桁の番号と括弧付きの 2 桁の番号の左右の字が別の文字片で重なるとき（右の字だけの
+/// 文字片が、左の字で終わる文字片と同じ所で終わる）、左の文字片へ右の字を寄せる（丸囲みの
+/// 番号は [`join_circled_twenties`] で 1 字にし、括弧付きの番号は 1 字の枠に組む番号にする）。
+fn join_overlaid_number_halves(parsed: &mut ParsedDocument) {
     let mut taken = vec![false; parsed.text_elements.len()];
     for index in 0..parsed.text_elements.len() {
         let base = &parsed.text_elements[index];
-        if base
-            .text
-            .trim_end()
-            .chars()
-            .last()
-            .and_then(circled_tens)
-            .is_none()
-        {
+        // 左の字が丸囲みの十の位なら一の位、括弧付き番号の左の半分なら右の半分を探す。
+        let Some(last) = base.text.trim_end().chars().last() else {
             continue;
-        }
+        };
+        let pairs: fn(char) -> bool = if circled_tens(last).is_some() {
+            |ch| circled_unit(ch).is_some()
+        } else if ordinal_left_digit(last).is_some() {
+            |ch| ordinal_right_digit(ch).is_some()
+        } else {
+            continue;
+        };
         let a = normalized_bounds(base.bounds);
         let em = base.font_size.max(1.0);
         // 右の字は、左の字の 1 字分の枠に重なる文字片の頭にある（右の字だけの文字片か、
@@ -1179,13 +1180,7 @@ fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
                 other != index
                     && !taken[other]
                     && text.page == base.page
-                    && text
-                        .text
-                        .trim_start()
-                        .chars()
-                        .next()
-                        .and_then(circled_unit)
-                        .is_some()
+                    && text.text.trim_start().chars().next().is_some_and(pairs)
                     && (a.y0 - b.y0).abs() <= 1.0
                     && ((a.x1 - b.x1).abs() <= 1.0 && b.x0 >= a.x0 - 1.0
                         || (b.x0 - (a.x1 - em)).abs() <= 1.0)
@@ -1193,7 +1188,7 @@ fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
         if let Some(other) = partner {
             let rest = parsed.text_elements[other].text.trim_start().to_string();
             let mut chars = rest.chars();
-            let unit = chars.next().expect("partner starts with a unit");
+            let unit = chars.next().expect("partner starts with the right half");
             let remainder = chars.as_str().to_string();
             if remainder.trim().is_empty() {
                 taken[other] = true;
@@ -1203,7 +1198,17 @@ fn join_overlaid_circled_twenties(parsed: &mut ParsedDocument) {
                 partner.bounds.x0 = partner.bounds.x0.max(a.x1);
             }
             let base = &mut parsed.text_elements[index];
-            base.text = format!("{}{}", base.text.trim_end(), unit);
+            let mut joined = base.text.trim_end().to_string();
+            // 括弧付き番号の左右の半分は、重ねた 1 字の枠に組む 1 つの番号にする。
+            if let Some((tens, ones)) = ordinal_left_digit(last).zip(ordinal_right_digit(unit)) {
+                joined.pop();
+                joined.push_str(&vertical_punctuation::mark_tate_chu_yoko(&format!(
+                    "({tens}{ones})"
+                )));
+            } else {
+                joined.push(unit);
+            }
+            base.text = joined;
         }
     }
     let mut index = 0;
@@ -1263,6 +1268,9 @@ const DYNAFONT_PARENTHESIZED_ROMAN_RUNS: &[(u32, u32, u32)] =
     &[(0xE82F, 0x2160, 9), (0xE839, 0x2170, 10)];
 
 /// DynaFont の私用領域の字に対応する文字列を返す。
+///
+/// 括弧付きの番号・かな・ローマ数字は、原本では 1 字の枠の字形なので、括弧と数字を半角にして
+/// 1 字の枠に組む印を付ける（全角で展開すると 1 字が 2〜3 字分になり、行が延びて折り返す）。
 fn dynafont_private_use_glyph(ch: char) -> Option<String> {
     if let Some((_, value)) = DYNAFONT_PRIVATE_USE_GLYPHS
         .iter()
@@ -1270,28 +1278,26 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
     {
         return Some((*value).to_string());
     }
+    let one_em = |text: String| vertical_punctuation::mark_tate_chu_yoko(&text);
     let code = ch as u32;
-    let (left_start, left_count) = DYNAFONT_ORDINAL_LEFT_HALVES;
-    if (left_start..left_start + left_count).contains(&code) {
-        return char::from_u32('１' as u32 + code - left_start).map(|digit| format!("（{digit}"));
+    if let Some(digit) = ordinal_left_digit(ch) {
+        return Some(one_em(format!("({digit}")));
     }
     let (kana_start, kana) = DYNAFONT_PARENTHESIZED_KANA;
     if let Some(kana) = code
         .checked_sub(kana_start)
         .and_then(|offset| kana.chars().nth(offset as usize))
     {
-        return Some(format!("（{kana}）"));
+        return Some(one_em(format!("({kana})")));
     }
-    let (right_start, right_count) = DYNAFONT_ORDINAL_RIGHT_HALVES;
-    if (right_start..right_start + right_count).contains(&code) {
-        let digit = (code - right_start + 1) % 10;
-        return char::from_u32('０' as u32 + digit).map(|digit| format!("{digit}）"));
+    if let Some(digit) = ordinal_right_digit(ch) {
+        return Some(one_em(format!("{digit})")));
     }
     if let Some((start, roman, _)) = DYNAFONT_PARENTHESIZED_ROMAN_RUNS
         .iter()
         .find(|(start, _, count)| (*start..*start + *count).contains(&code))
     {
-        return char::from_u32(roman + code - start).map(|numeral| format!("（{numeral}）"));
+        return char::from_u32(roman + code - start).map(|numeral| one_em(format!("({numeral})")));
     }
     DYNAFONT_PRIVATE_USE_RUNS
         .iter()
@@ -1303,7 +1309,7 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
 /// 縦書き用の約物を横組みの字へ戻し、既知のフォントの私用領域の字・Unicode の対応が無い字を
 /// Unicode の字へ置き換え、罫線用フォントの字は除く。
 fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
-    join_overlaid_circled_twenties(parsed);
+    join_overlaid_number_halves(parsed);
     let is_private_use = |ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch);
     parsed.text_elements.retain_mut(|text| {
         if let Some(normalized) = vertical_forms::normalize(&text.text) {
@@ -1361,6 +1367,24 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
         }
         true
     });
+}
+
+/// 2 桁の括弧付き番号の左の半分の字なら、その十の位の数字。
+fn ordinal_left_digit(ch: char) -> Option<char> {
+    let (start, count) = DYNAFONT_ORDINAL_LEFT_HALVES;
+    let code = (ch as u32)
+        .checked_sub(start)
+        .filter(|offset| *offset < count)?;
+    char::from_digit(code + 1, 10)
+}
+
+/// 2 桁の括弧付き番号の右の半分の字なら、その一の位の数字。
+fn ordinal_right_digit(ch: char) -> Option<char> {
+    let (start, count) = DYNAFONT_ORDINAL_RIGHT_HALVES;
+    let code = (ch as u32)
+        .checked_sub(start)
+        .filter(|offset| *offset < count)?;
+    char::from_digit((code + 1) % 10, 10)
 }
 
 /// 数字に挟まれた、Unicode の分からない小さな点の字を小数点（`.`）に戻す。
@@ -4178,9 +4202,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     }
     // 縦書きのページの画像は本文の行の送りに入れず、原本の位置に浮かせて置く。
     let mut vertical_images = Vec::new();
-    // 横書きのページ全体を覆う画像（背景）は、本文の行の送りに入れず、本文の背面に置く（行の
-    // 送りに入れると、その画像だけで一ページを使い、本文が次のページへ送られる）。
-    let mut page_backgrounds = Vec::new();
+    // 横書きのページ全体を覆う画像は、本文の行の送りに入れず、原本の位置に浮かせて置く（行の
+    // 送りに入れると、その画像だけで一ページを使い、本文が次のページへ送られる）。本文より先に
+    // 描いたと確かめられた画像（背景）だけを本文の背面に置き、それ以外は原本どおり前面に置く。
+    let mut page_backgrounds: Vec<(usize, bool)> = Vec::new();
     for (image_index, image) in parsed
         .image_elements
         .iter()
@@ -4204,12 +4229,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             vertical_images.push((image_index, image.clone()));
             continue;
         }
-        if image.first_page_paint
-            && is_page_sized_image(parsed, image)
+        if is_page_sized_image(parsed, image)
             && image_inside_table != Some(image_index)
             && !anchored_images.contains(&image_index)
         {
-            page_backgrounds.push(image_index);
+            page_backgrounds.push((image_index, image.first_page_paint));
             continue;
         }
         if image_inside_table == Some(image_index)
@@ -4281,7 +4305,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             container.add_structured_paragraph(runs.into_iter().fold(paragraph, Paragraph::add_run))
         };
     }
-    for index in page_backgrounds {
+    for (index, behind) in page_backgrounds {
         let mut image = parsed.image_elements[index].clone();
         if let Some(payloads) = image_payloads.as_deref_mut() {
             image.png_bytes = std::mem::take(&mut payloads[index]);
@@ -4291,8 +4315,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             .pages
             .iter()
             .find(|source| source.page_number == image.page);
-        let picture = image_anchor::picture(image, source)
-            .relative_height(vertical_pages::FLOATING_PICTURE_MARK);
+        let picture = image_anchor::picture(image, source);
+        let picture = if behind {
+            picture.relative_height(vertical_pages::FLOATING_PICTURE_MARK)
+        } else {
+            picture
+        };
         container = container.add_structured_paragraph(
             page_end::empty_page(None).add_run(Run::new().add_image(picture)),
         );
@@ -12899,6 +12927,9 @@ mod tests {
             source_diagonals: Vec::new(),
         };
         map_known_private_use_glyphs(&mut parsed);
+        for text in &mut parsed.text_elements {
+            vertical_punctuation::unmark(&mut text.text);
+        }
         let texts = parsed
             .text_elements
             .iter()
@@ -12912,14 +12943,14 @@ mod tests {
                 "⑶②",
                 "\u{E88B}",
                 "“Due to reasons”",
-                "（１１）（２０）",
+                "(11)(20)",
                 "（社員退職給付引当",
                 "金）",
                 "支給額㉖・㉑",
                 "8000㎏／㎥",
                 "Ｅ－⑭－㉜－㊵－㊻",
-                "（ハ）式（８３）0.3μm Article XIII",
-                "兵庫県芦屋市榊原（ヘ）（リ）(D)㈠",
+                "(ハ)式(83)0.3μm Article XIII",
+                "兵庫県芦屋市榊原(ヘ)(リ)(D)㈠",
                 "Fußball I\u{0301}slands Jamaʿat",
             ]
         );
@@ -12972,6 +13003,86 @@ mod tests {
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["－㊵", "－", "48488"]);
+    }
+
+    /// 1 字の枠に重ねて組んだ 2 桁の括弧付き番号の左右の半分は、別の文字片でも 1 つの番号に
+    /// して 1 字の枠に組む（官報 0766 の縦書きの「⑴～(29)」。右の半分を別の字として後ろに置くと、
+    /// 番号が 2 つに割れて間に空白が入る）。
+    #[test]
+    fn overlaid_ordinal_halves_join_into_one_em() {
+        let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: 359.0,
+                x1,
+                y1: 383.0,
+            },
+            font_size: 8.0,
+            font_name: Some("ABCDEF+DFHSMinchoRPro6N-W3".to_string()),
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        };
+        let mut parsed = ParsedDocument {
+            quality: Default::default(),
+            path: "ordinal.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: Vec::new(),
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            text_elements: vec![
+                text(100.0, 124.0, "～\u{EAC2}"),
+                text(116.0, 124.0, "\u{EAD3}"),
+            ],
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        };
+        map_known_private_use_glyphs(&mut parsed);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![format!(
+                "～{}",
+                vertical_punctuation::mark_tate_chu_yoko("(29)")
+            )]
+        );
+    }
+
+    /// DynaFont の括弧付き番号・かな・ローマ数字の私用領域の字は、原本では 1 字の枠の字形なので、
+    /// 1 字の枠に組む印を付け、括弧と数字は半角にする（官報 1325 の「(17)」の左右の半分を全角の
+    /// 「（１」「７）」にすると 4 字分になり、行が折り返して段からあふれる）。
+    #[test]
+    fn one_em_dynafont_glyphs_keep_one_em_each() {
+        let one_em = crate::vertical_punctuation::mark_tate_chu_yoko;
+        assert_eq!(
+            dynafont_private_use_glyph('\u{EAC1}').as_deref(),
+            Some(one_em("(1").as_str())
+        );
+        assert_eq!(
+            dynafont_private_use_glyph('\u{EAD1}').as_deref(),
+            Some(one_em("7)").as_str())
+        );
+        assert_eq!(
+            dynafont_private_use_glyph('\u{E9E5}').as_deref(),
+            Some(one_em("(ア)").as_str())
+        );
+        assert_eq!(
+            dynafont_private_use_glyph('\u{E82F}').as_deref(),
+            Some(one_em("(Ⅰ)").as_str())
+        );
     }
 
     /// 罫線用フォントの細長い私用領域の字は除き、点のような字は文字のまま残す。

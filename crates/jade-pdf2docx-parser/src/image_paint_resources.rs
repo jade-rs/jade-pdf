@@ -1,6 +1,7 @@
 //! 画像に対応するExtGStateを、所属ページのResourceから解決する。
 use crate::{
     decode::DecodeBudget,
+    form_clip::Clip,
     metadata,
     metadata_names::resource_name_order,
     resource_resolver::ResourceResolver,
@@ -12,14 +13,14 @@ pub(crate) fn visit(
     budget: &DecodeBudget,
     source: &[u8],
     contents: &[(usize, Vec<u8>)],
-    draw: impl FnMut(usize, &[u8], [f32; 6], super::ImagePaint) -> Option<()>,
+    draw: impl FnMut(usize, &[u8], [f32; 6], super::ImagePaint, Option<&Clip>) -> Option<()>,
 ) -> Option<()> {
     // gsを含まない本文はResourceを参照しない。誤検出は余分な解決だけで画素を変えない。
     if !contents
         .iter()
         .any(|(_, content)| content.windows(2).any(|word| word == b"gs"))
     {
-        return super::visit_painted(budget, contents, draw);
+        return super::visit_clipped(budget, contents, draw);
     }
     let objects = crate::object_index::build(budget, source)?;
     let mut resolver = ResourceResolver::new(&objects, budget);
@@ -257,7 +258,7 @@ mod tests {
         let contents = [(0, b"/Im Do".to_vec())];
         let source = b"%PDF-1.7\n1 0 obj << /Type /Page /Resources << >> >> endobj\n%%EOF";
         assert_eq!(
-            visit(&budget, source, &contents, |_, _, _, color| {
+            visit(&budget, source, &contents, |_, _, _, color, _| {
                 assert_eq!(color, super::super::ImagePaint::default());
                 Some(())
             }),
@@ -276,7 +277,7 @@ mod tests {
         ];
         let budget = DecodeBudget::default();
         let mut colors = Vec::new();
-        visit(&budget, source, &contents, |page, _, _, color| {
+        visit(&budget, source, &contents, |page, _, _, color, _| {
             colors.push((page, color.color, color.opacity));
             Some(())
         })
@@ -298,7 +299,7 @@ mod tests {
         let contents = [(0, b"/S gs /Im Do".to_vec())];
         let budget = DecodeBudget::default();
         let mut values = Vec::new();
-        visit(&budget, source, &contents, |_, _, _, paint| {
+        visit(&budget, source, &contents, |_, _, _, paint, _| {
             values.push(paint.opacity);
             Some(())
         })
@@ -318,7 +319,7 @@ mod tests {
         ];
         let budget = DecodeBudget::default();
         let mut values = Vec::new();
-        visit(&budget, source, &contents, |page, _, _, paint| {
+        visit(&budget, source, &contents, |page, _, _, paint, _| {
             values.push((page, paint.opacity));
             Some(())
         })
