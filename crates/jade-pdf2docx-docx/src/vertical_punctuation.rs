@@ -334,7 +334,14 @@ pub(super) fn fit_column_widths(body: String, widths: &[i64]) -> String {
                 if paragraph.contains(COLUMN_BREAK) {
                     width_index += 1;
                     out.push_str(paragraph);
-                } else if let Some(fitted) = fit_spaced_line(paragraph, widths[width_index]) {
+                } else if let Some(fitted) = fit_spaced_line(paragraph, widths[width_index])
+                    .or_else(|| {
+                        crate::tate_chu_yoko_slack::with_tate_chu_yoko_slack(
+                            paragraph,
+                            widths[width_index],
+                        )
+                    })
+                {
                     out.push_str(&fitted);
                 } else {
                     out.push_str(paragraph);
@@ -637,7 +644,7 @@ pub(crate) fn source_compresses(parsed: &jade_pdf2docx_parser::ParsedDocument) -
 }
 
 /// `<tag>` か `<tag ...>` の開始位置（`<w:pPr>` など名前の続く要素は除く）。
-fn find_element(xml: &str, tag: &str) -> Option<usize> {
+pub(crate) fn find_element(xml: &str, tag: &str) -> Option<usize> {
     let open = format!("<{tag}");
     let mut from = 0;
     while let Some(offset) = xml[from..].find(&open) {
@@ -742,7 +749,7 @@ pub(super) fn half_width_spacing(halves: usize, size_half_points: usize, chars: 
 }
 
 /// run の `w:t` の文字列（実体参照は 1 字に戻す）。
-fn run_text(run: &str) -> String {
+pub(crate) fn run_text(run: &str) -> String {
     let mut text = String::new();
     let mut from = 0;
     while let Some(offset) = find_element(&run[from..], "w:t") {
@@ -772,7 +779,7 @@ fn run_text(run: &str) -> String {
 }
 
 /// run の字の大きさ（半ポイント）。
-fn half_points(run: &str) -> Option<usize> {
+pub(crate) fn half_points(run: &str) -> Option<usize> {
     let start = run.find("<w:sz w:val=\"")? + "<w:sz w:val=\"".len();
     run[start..start + run[start..].find('"')?].parse().ok()
 }
