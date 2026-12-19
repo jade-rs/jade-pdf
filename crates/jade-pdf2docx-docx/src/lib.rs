@@ -178,6 +178,7 @@ mod output_path;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output_path::resolve_output_parent;
 mod column_bands;
+mod crossed_boundaries;
 mod landscape_clipped_grids;
 mod landscape_column_form;
 mod landscape_forms;
@@ -193,7 +194,6 @@ mod ruby;
 mod rule_glyphs;
 mod ruled_notice_strips;
 mod spaced_labels;
-mod crossed_boundaries;
 mod stacked_vertical_pieces;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
@@ -4645,6 +4645,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 段の幅とずれるため、段の原点からの字下げで原本の位置を保つ。
     let mixed_prose_tiers = section_refs.mixed_divider.is_some()
         && vertical_tiers.as_ref().is_some_and(|tiers| tiers.len() > 1);
+    // 縦書きの複数段では、回したページの中央は段の中の位置ではない。ページ全体で中央寄せと
+    // 推定した行も段の原点からの字下げで組む（中央の字下げが段の外へ負に出るのを防ぐ）。
+    let vertical_tiered = vertical.is_some_and(|page| vertical_pages::tier_count(page) > 1);
     if let Some(divider) = section_refs.mixed_divider {
         tier_table_lanes.extend(vertical_mixed_layout::plans(&blocks, divider, origin_x));
     }
@@ -4803,7 +4806,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 段のセルの中の中央の行は、原本の位置の左の字下げで組む（ページの原点で中央を
                 // 求めると、右の字下げがセルの幅を越える）。表の脇の本文のセルも同じ。
                 if column_layout.is_some()
-                    || (section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center)
+                    || ((section_refs.band.is_some() || vertical_tiered)
+                        && line.alignment == ParagraphAlignment::Center)
                     || mixed_prose_tiers
                     || pending_vertical_table.is_some()
                 {
