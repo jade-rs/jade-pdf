@@ -283,3 +283,73 @@ fn hidden_rule_ends_running_off_the_page_are_trimmed() {
                     403.8 344.5 m 560 344.5 l S 403.8 412.5 m 560 412.5 l S Q";
     assert_eq!(run(on_page), [(403.8, 560.); 4]);
 }
+
+/// 横に倒したページの横罫線を描き、両端の範囲を描画順に読む。
+fn rotated_horizontal_extents(content: &[u8]) -> Vec<(f32, f32)> {
+    let budget = DecodeBudget::new(&ParseLimits::default());
+    let mut output = Vec::new();
+    append_filtered(
+        &budget,
+        0,
+        content,
+        &mut output,
+        &mut Vec::new(),
+        |_| false,
+        || false,
+        |_, _| None,
+        PageFrame::Rotated,
+    )
+    .expect("append");
+    output
+        .iter()
+        .map(|rule| (rule.bounds.x0, rule.bounds.x1))
+        .collect()
+}
+
+/// 横に倒したページで、1 回描いた表を二つの clip で同じ位置（x=46 から）に並べて見せるときは、
+/// 両方の罫線を見える範囲に切り詰める（官報 0324 のキャッシュ・フロー計算書。左の半分は表の後ろ、
+/// 右の半分は表の前を見せ、罫線の隠れた先は x=-116 と x=335.857 まで伸びる。残すと隠れた先が
+/// 表の行を原本の約 1.4 倍に広げ、本体の行が 2 ページ目へ出る）。
+#[test]
+fn a_rotated_table_shown_twice_side_by_side_is_trimmed_to_each_clip() {
+    let content = b"q 219 781 -173 -360 re W n 0.36 w \
+                    -116 772.5 m 173.857 772.5 l S -116 500.5 m 173.857 500.5 l S \
+                    -116 429.5 m 173.857 429.5 l S Q \
+                    q 207.75 413 -172.75 -360 re W n 0.36 w \
+                    46 404.5 m 335.857 404.5 l S 46 132.5 m 335.857 132.5 l S \
+                    46 61.5 m 335.857 61.5 l S Q";
+    assert_eq!(
+        rotated_horizontal_extents(content),
+        [
+            (45.5, 173.857),
+            (45.5, 173.857),
+            (45.5, 173.857),
+            (46., 208.25),
+            (46., 208.25),
+            (46., 208.25),
+        ]
+    );
+}
+
+/// 横に倒したページで、表の前と後ろを別々の位置（x=46 からと x=369.5 から）に流して見せる clip は、
+/// 罫線の長さを変えない（官報 0194。切り詰めると表の欄の見出しが表から外れ、表が 2 ページ目へ出る）。
+#[test]
+fn a_rotated_table_continued_further_along_keeps_its_rules() {
+    let content = b"q 46 421 151.5 360 re W n 0.36 w \
+                    -133.4 772.5 m 186.5 772.5 l S -133.4 601 m 186.5 601 l S \
+                    -133.4 429.5 m 186.5 429.5 l S Q \
+                    q 358.5 53 190.2 360 re W n 0.36 w \
+                    369.5 404.5 m 689.5 404.5 l S 369.5 233 m 689.5 233 l S \
+                    369.5 61.5 m 689.5 61.5 l S Q";
+    assert_eq!(
+        rotated_horizontal_extents(content),
+        [
+            (-133.4, 186.5),
+            (-133.4, 186.5),
+            (-133.4, 186.5),
+            (369.5, 689.5),
+            (369.5, 689.5),
+            (369.5, 689.5),
+        ]
+    );
+}

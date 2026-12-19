@@ -386,7 +386,8 @@ pub(super) fn append(
 /// clip で隠れた罫線の先を切り詰める規則を選ぶ、ページの向きと大きさ。
 #[derive(Clone, Copy)]
 pub(crate) enum PageFrame {
-    /// 横に倒して刷った横長のページ。隠れた先が他の罫線をまたぐときだけ切り詰める。
+    /// 横に倒して刷った横長のページ。一つの表を二つの clip で同じ位置から並べて見せたときと、
+    /// 隠れた先が他の罫線をまたぐときだけ切り詰める。
     Rotated,
     /// 正立のページ。値は content 座標でのページの矩形（x0, y0, x1, y1）。分からなければ `None`。
     Upright(Option<[f32; 4]>),
@@ -694,7 +695,12 @@ pub(super) fn append_filtered(
         name_operand = None;
     }
     match frame {
-        PageFrame::Rotated => apply_crossing_trims(output, first_output, &trims),
+        PageFrame::Rotated => {
+            // 一つの表を二つの clip で同じ位置から並べて見せたのでなければ、またぐ先だけ切り詰める。
+            if !apply_parallel_trims(output, &mut trims) {
+                apply_crossing_trims(output, first_output, &trims);
+            }
+        }
         PageFrame::Upright(page_box) => {
             if !apply_parallel_trims(output, &mut trims) {
                 // 二つの欄に流した表の clip（隠れた先が次の欄に続く）でなければ、外枠で切り詰める。
