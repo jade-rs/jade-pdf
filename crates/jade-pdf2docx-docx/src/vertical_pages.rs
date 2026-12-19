@@ -1912,7 +1912,10 @@ fn sub_tier_rows(
                     .any(|(other, _)| (other - y).abs() <= 0.3 * size)
             })
             .count();
-        if aligned * 2 >= right.len().min(left.len()) {
+        // 行の位置の大半がそろい、ずれた行も少なければ、行の組み立てでつながる。半分の行が
+        // そろっても、残りの行が交互に並べば段からあふれる。
+        let shorter = right.len().min(left.len());
+        if aligned * 2 >= shorter && shorter.saturating_sub(aligned) < MIN_SUB_TIER_ROWS {
             continue;
         }
         // 罫線の通る範囲（罫線の無い表、囲み）は小段にしない。
@@ -4361,6 +4364,34 @@ mod tests {
         let before = ruled.text_elements.clone();
         align_sub_tier_rows(&mut ruled, 0, &[(0.0, 360.0)]);
         assert_eq!(ruled.text_elements, before);
+    }
+
+    /// 半分以上の行の位置がそろっても、ずれた行が多ければ小段の行をそろえる（官報 0655 で、
+    /// ずれた行が交互に並んで段の行の数が増え、末尾の字が描画されない）。
+    #[test]
+    fn sub_tiers_with_many_offset_rows_are_aligned() {
+        let upper_rows = (0..4)
+            .map(|row| 500.0 - 12.0 * row as f32)
+            .chain((1..9).map(|row| 452.0 - 14.0 * row as f32))
+            .collect::<Vec<_>>();
+        let mut texts = upper_rows
+            .iter()
+            .map(|y| piece("上の小段の行", 0.0, 170.0, y - 4.0, y + 4.0))
+            .collect::<Vec<_>>();
+        for row in 0..13 {
+            let y = 500.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let upper = parsed.text_elements[..12]
+            .iter()
+            .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
+            .collect::<Vec<_>>();
+        let lower = (0..12)
+            .map(|row| 500.0 - 12.0 * row as f32)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, lower);
     }
 
     /// 幅の異なる行で区切り位置の候補が複数あっても、段の行順は一度だけ求める。
