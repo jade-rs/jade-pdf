@@ -205,7 +205,7 @@ mod staged_output;
 mod stepped_table_grid;
 mod table_cell_text;
 mod table_grid;
-mod tate_chu_yoko_slack;
+mod tate_chu_yoko_extent;
 mod vertical_blocks;
 mod vertical_box_bands;
 mod vertical_box_quotes;

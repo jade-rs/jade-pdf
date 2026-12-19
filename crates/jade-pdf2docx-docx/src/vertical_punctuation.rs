@@ -162,38 +162,6 @@ fn tate_chu_yoko_runs(paragraph: &str, next_tate_id: &mut u32) -> String {
     out
 }
 
-/// 縦中横の run の rPr に、英数字が 1 字の枠に収まる字幅（`w:w`）を加える。
-///
-/// 3 字以上の英数字は 1 字の枠より広く、LibreOffice は行の高さを固定した行で枠の外を
-/// 切り落とす（「1086」が「08」に見える）。
-fn squeezed(head: &str, text: &str) -> String {
-    // 半角の字は 1、全角の字は 2 と数え、2（1 字の枠）に収める。
-    let units = text
-        .chars()
-        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
-        .sum::<usize>()
-        .max(1);
-    if units <= 2 {
-        return head.to_string();
-    }
-    let scale = 200 / units;
-    let Some(properties) = head.find("<w:rPr>") else {
-        return head.to_string();
-    };
-    let at = [
-        "<w:kern ",
-        "<w:position ",
-        "<w:sz ",
-        "<w:szCs ",
-        "<w:eastAsianLayout ",
-    ]
-    .iter()
-    .filter_map(|tag| head[properties..].find(tag).map(|at| properties + at))
-    .min()
-    .unwrap_or(properties + "<w:rPr>".len());
-    format!("{}<w:w w:val=\"{scale}\" />{}", &head[..at], &head[at..])
-}
-
 /// 1 つの run を、縦中横の印の前・中・後の run に分ける（中の run に縦中横を付ける）。
 fn split_tate_chu_yoko(run: &str, next_tate_id: &mut u32) -> String {
     let (Some(text_start), Some(text_end)) = (run.find("<w:t"), run.rfind("</w:t>")) else {
@@ -235,7 +203,7 @@ fn split_tate_chu_yoko(run: &str, next_tate_id: &mut u32) -> String {
         *next_tate_id += 1;
         // 縦中横の中の括弧は半角にする（全角の括弧で 1 字の枠に収めると字が細くなりすぎる）。
         let text = after[..close].replace('（', "(").replace('）', ")");
-        out.push_str(&piece(&squeezed(&tate_head(id), &text), &text));
+        out.push_str(&piece(&tate_head(id), &text));
         rest = &after[close + TATE_CHU_YOKO_CLOSE.len_utf8()..];
     }
     if !rest.is_empty() {
@@ -292,7 +260,9 @@ pub(crate) fn compress(xml: &str, next_tate_id: &mut u32) -> String {
             &rest[start..end],
             next_tate_id,
         )));
-        out.push_str(&allow_hanging_period(paragraph));
+        out.push_str(&crate::tate_chu_yoko_extent::fit_paragraph(
+            &allow_hanging_period(paragraph),
+        ));
         rest = &rest[end..];
     }
     out.push_str(rest);
@@ -334,14 +304,7 @@ pub(super) fn fit_column_widths(body: String, widths: &[i64]) -> String {
                 if paragraph.contains(COLUMN_BREAK) {
                     width_index += 1;
                     out.push_str(paragraph);
-                } else if let Some(fitted) = fit_spaced_line(paragraph, widths[width_index])
-                    .or_else(|| {
-                        crate::tate_chu_yoko_slack::with_tate_chu_yoko_slack(
-                            paragraph,
-                            widths[width_index],
-                        )
-                    })
-                {
+                } else if let Some(fitted) = fit_spaced_line(paragraph, widths[width_index]) {
                     out.push_str(&fitted);
                 } else {
                     out.push_str(paragraph);
@@ -956,8 +919,8 @@ mod tests {
         assert_eq!(set_ems(&line), 5.0);
     }
 
-    /// 縦中横の印の範囲を縦中横の run に分け、3 字以上は 1 字の枠に収まる字幅にする。印は
-    /// 本文に残さない。
+    /// 縦中横の印の範囲を縦中横の run に分け、1 字の長さに組む字の大きさにし（行頭の「1086」は
+    /// 6pt、和文に続く「90」は 5pt）、4 字の数字は 1 字の枠に収まる字幅にする。印は本文に残さない。
     #[test]
     fn marked_runs_are_set_as_tate_chu_yoko() {
         let xml = format!(
@@ -971,7 +934,11 @@ mod tests {
         let out = compress(&xml);
         assert!(!out.contains(TATE_CHU_YOKO_OPEN) && !out.contains(TATE_CHU_YOKO_CLOSE));
         assert_eq!(out.matches("w:vert=\"1\"").count(), 2, "{out}");
-        assert_eq!(out.matches("<w:w w:val=\"50\" />").count(), 1, "{out}");
+        assert!(
+            out.contains("<w:w w:val=\"66\" /><w:sz w:val=\"12\" />"),
+            "{out}"
+        );
+        assert_eq!(out.matches("<w:sz w:val=\"10\" />").count(), 1, "{out}");
         assert!(
             out.contains(">1086</w:t>") && out.contains(">から</w:t>") && out.contains(">90</w:t>")
         );
@@ -999,7 +966,10 @@ mod tests {
         assert_eq!(halves(&line), 0);
         assert_eq!(set_ems(&line), 5.0);
         let out = compress(&format!("<w:p>{}</w:p>", run(&line)));
-        assert!(out.contains("<w:w w:val=\"50\" />"), "{out}");
+        assert!(
+            out.contains("<w:w w:val=\"66\" /><w:sz w:val=\"12\" />"),
+            "{out}"
+        );
         assert!(out.contains(">(ア)</w:t>"), "{out}");
     }
 
