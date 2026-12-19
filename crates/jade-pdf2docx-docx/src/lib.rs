@@ -6176,8 +6176,8 @@ fn text_lines_with_source_layout<'a>(
                 inline_ruby::Guides::new()
             };
             let text_order = |a: &&ParsedTextElement, b: &&ParsedTextElement| {
-                native_baseline::line_y(b)
-                    .total_cmp(&native_baseline::line_y(a))
+                native_baseline::row_y(b)
+                    .total_cmp(&native_baseline::row_y(a))
                     .then(a.bounds.x0.total_cmp(&b.bounds.x0))
             };
             texts.sort_by(text_order);
@@ -6232,7 +6232,7 @@ fn text_lines_with_source_layout<'a>(
                     .iter_mut()
                     .rev()
                     .take_while(|row| {
-                        (native_baseline::line_y(row[0]) - native_baseline::line_y(text)).abs()
+                        (native_baseline::row_y(row[0]) - native_baseline::row_y(text)).abs()
                             <= TEXT_ROW_Y_TOLERANCE_PT
                     })
                     .find(|row| text_band(row[0]) == text_band(text))
