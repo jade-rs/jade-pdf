@@ -55,6 +55,7 @@ mod body_fragment_tabs;
 mod body_prose_alignment;
 mod body_tab_font_width;
 mod body_table_rules;
+mod cell_line_fit;
 mod double_table_rules;
 mod embedded_face;
 #[cfg(test)]
@@ -4645,6 +4646,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 段の幅とずれるため、段の原点からの字下げで原本の位置を保つ。
     let mixed_prose_tiers = section_refs.mixed_divider.is_some()
         && vertical_tiers.as_ref().is_some_and(|tiers| tiers.len() > 1);
+    // 縦書きの複数段では、回したページの中央は段の中の位置ではない。ページ全体で中央寄せと
+    // 推定した行も段の原点からの字下げで組む（中央の字下げが段の外へ負に出るのを防ぐ）。
+    let vertical_tiered = vertical.is_some_and(|page| vertical_pages::tier_count(page) > 1);
     if let Some(divider) = section_refs.mixed_divider {
         tier_table_lanes.extend(vertical_mixed_layout::plans(&blocks, divider, origin_x));
     }
@@ -4803,7 +4807,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 段のセルの中の中央の行は、原本の位置の左の字下げで組む（ページの原点で中央を
                 // 求めると、右の字下げがセルの幅を越える）。表の脇の本文のセルも同じ。
                 if column_layout.is_some()
-                    || (section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center)
+                    || ((section_refs.band.is_some() || vertical_tiered)
+                        && line.alignment == ParagraphAlignment::Center)
                     || mixed_prose_tiers
                     || pending_vertical_table.is_some()
                 {
@@ -4860,7 +4865,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                                 })
                                 .or(source_tabs)
                         })
-                        .unwrap_or_else(|| structured_line_runs(&line)),
+                        .unwrap_or_else(|| line_runs(&line, vertical.is_some())),
                     &line,
                     paragraph_origin_x,
                     page_width,
@@ -6173,8 +6178,8 @@ fn text_lines_with_source_layout<'a>(
                 inline_ruby::Guides::new()
             };
             let text_order = |a: &&ParsedTextElement, b: &&ParsedTextElement| {
-                native_baseline::line_y(b)
-                    .total_cmp(&native_baseline::line_y(a))
+                native_baseline::row_y(b)
+                    .total_cmp(&native_baseline::row_y(a))
                     .then(a.bounds.x0.total_cmp(&b.bounds.x0))
             };
             texts.sort_by(text_order);
@@ -6229,7 +6234,7 @@ fn text_lines_with_source_layout<'a>(
                     .iter_mut()
                     .rev()
                     .take_while(|row| {
-                        (native_baseline::line_y(row[0]) - native_baseline::line_y(text)).abs()
+                        (native_baseline::row_y(row[0]) - native_baseline::row_y(text)).abs()
                             <= TEXT_ROW_Y_TOLERANCE_PT
                     })
                     .find(|row| text_band(row[0]) == text_band(text))
@@ -6652,8 +6657,23 @@ fn paragraph_from_structured_line(
 
 /// 位置補正に渡す前に、本文行のrunを通常どおり直列化する。
 fn structured_line_runs(line: &StructuredTextLine) -> Paragraph {
+    line_runs(line, false)
+}
+
+/// 縦書きの本文行のrunを直列化する。横に倒して組む半em・四分em送りの会計用の数字は、表の
+/// セルと同じく送りの一致するTimesで組む（横組みの行では、Timesの読点が下の行に隠れる。官報 0250）。
+fn vertical_line_runs(line: &StructuredTextLine) -> Paragraph {
+    line_runs(line, true)
+}
+
+/// 本文行のrunを直列化する。`accounting_times` なら会計用の数字をTimesで組む。
+fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
     line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
-        let paragraph = paragraph.add_run(docx_run_from_structured_run(run));
+        let mut docx_run = docx_run_from_structured_run(run);
+        if accounting_times && native_table_text::has_times_compatible_amount_advance(run) {
+            docx_run = docx_run.fonts(run_fonts("Times New Roman"));
+        }
+        let paragraph = paragraph.add_run(docx_run);
         if let Some(guide) = &run.style.ruby {
             paragraph.add_run(guide.as_ref().clone())
         } else {
@@ -8625,6 +8645,7 @@ fn apply_positioned_table_layout(
         .unwrap_or(POSITIONED_TABLE_CELL_HORIZONTAL_MARGIN_TWIPS);
     // 両側の余白を引くと 2 字も入らない細い列があるときは、余白を付けない（縦書きのページの
     // 正誤表では、列幅が字の行の長さになり、余白を引くと 1 行に 1 字ずつしか入らない）。
+    // 列の中の 1 行の字が余白を引いた幅に収まらない列があるときも同じ。
     let two_glyphs = table
         .font_size
         .and_then(|size| pdf_points_to_twips(2.0 * size))
@@ -8633,6 +8654,7 @@ fn apply_positioned_table_layout(
         .column_widths_twips
         .iter()
         .any(|&width| width < 2 * horizontal_cell_margin + two_glyphs)
+        || cell_line_fit::any_column_too_narrow(table, horizontal_cell_margin)
     {
         0
     } else {
@@ -13323,6 +13345,44 @@ mod tests {
         };
 
         assert!(!table_bounds_contain_nested_candidate(parent, peer));
+    }
+
+    /// 官報 0879 の訂正公告の本文の金額（「2,360,160」）は、半 em の数字と四分 em の区切りの
+    /// 数字用フォント MFMingRailwayNum で組む。名前のまま残すと描画側が字幅の広い字で代用し、
+    /// 行が段より長くなって最後の字が折り返す。縦書きの行では表のセルと同じく、送りの同じ
+    /// Times で組む。
+    #[test]
+    fn vertical_body_amounts_in_the_half_em_digit_font_use_times() {
+        let line = StructuredTextLine {
+            text: "2,360,160".into(),
+            top_y: 100.0,
+            left_x: 625.0,
+            right_x: 657.0,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: "2,360,160".into(),
+                style: StructuredTextStyle {
+                    font_name: Some("ABCDEF+MFMingRailwayNum".into()),
+                    font_size: 8.0,
+                    source_bounds: Some(ParsedBounds {
+                        x0: 625.0,
+                        y0: 92.0,
+                        x1: 657.0,
+                        y1: 100.0,
+                    }),
+                    ..StructuredTextStyle::default()
+                },
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+        };
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&vertical_line_runs(&line))).unwrap();
+        assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
+        // 横組みの行は読点が下の行に隠れるので、Timesにしない（官報 0250）。
+        let xml =
+            String::from_utf8(docx_rs::BuildXML::build(&structured_line_runs(&line))).unwrap();
+        assert!(!xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
     }
 
     #[test]
