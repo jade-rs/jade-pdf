@@ -1654,6 +1654,16 @@ fn move_trailing_minus_signs(parsed: &mut ParsedDocument) {
     }
 }
 
+/// 罫線の手前で分けた字片の最後の描画が半 em の数字だけなら、その数字の終わりの x。罫線の手前で
+/// 終わる金額（官報 1038 の「17,966,236,336,976」）の幅を、罫線までの幅でなく字面の幅にする。
+fn digits_end(chars: &[char], starts: &[(u32, f32)], end: usize, font_size: f32) -> Option<f32> {
+    let (from, x) = starts[end.checked_sub(1)?];
+    let to = usize::try_from(starts[end].0).ok()?;
+    let digits = chars.get(usize::try_from(from).ok()?..to)?;
+    (!digits.is_empty() && digits.iter().all(char::is_ascii_digit))
+        .then(|| x + 0.5 * font_size * digits.len() as f32)
+}
+
 fn split_at_draw_starts(
     text: &ParsedTextElement,
     starts: &[(u32, f32)],
@@ -1721,7 +1731,8 @@ fn split_at_draw_starts(
             starts[first].1
         };
         let x1 = if end < starts.len() {
-            crossing[piece]
+            digits_end(&chars, starts, end, text.font_size)
+                .map_or(crossing[piece], |digits| digits.min(crossing[piece]))
         } else {
             bounds.x1
         };
@@ -1777,6 +1788,36 @@ mod draw_start_tests {
             .map(|piece| piece.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, ["本社収益", "3,770", "本社費用", "13,545"]);
+    }
+
+    /// 官報 1038：罫線の手前で終わる金額「17,966,236,336,976」の字片の右端は、罫線（241.0）
+    /// ではなく最後の描画の数字の終わり（228.3 + 3 字 × 半 em = 240.3）にする。罫線まで
+    /// 広げると、原本の金額の幅が半 em 数字の和から外れ、字幅を原本に合わせられない。
+    #[test]
+    fn an_amount_piece_ends_after_its_last_digits_not_at_the_rule() {
+        let mut text = row("17,966,236,336,976預り金");
+        text.bounds.x0 = 176.3;
+        let starts = [
+            (0, 176.3),
+            (2, 181.3),
+            (3, 186.3),
+            (6, 195.3),
+            (7, 200.3),
+            (10, 209.3),
+            (11, 214.3),
+            (14, 223.3),
+            (15, 228.3),
+            (18, 250.05),
+        ];
+        let pieces = split_at_draw_starts(&text, &starts, &[241.0]).unwrap();
+        assert_eq!(pieces[0].text, "17,966,236,336,976");
+        assert!((pieces[0].bounds.x1 - 240.3).abs() < 0.01, "{:?}", pieces[0].bounds);
+        assert_eq!(pieces[1].text, "預り金");
+        // 和文で終わる字片は、罫線までのままにする。
+        let text = row("本社収益3,770本社費用13,545");
+        let starts = [(0, 457.5), (4, 585.0), (9, 620.0), (13, 745.0)];
+        let pieces = split_at_draw_starts(&text, &starts, &[573.5, 617.0, 737.0]).unwrap();
+        assert_eq!(pieces[0].bounds.x1, 573.5);
     }
 
     /// 前の罫線と同じ描画が続く罫線（字下げの欄の罫線）は分けず、その欄は空ける。
