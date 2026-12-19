@@ -10,7 +10,8 @@ const HIRAGINO_DIGIT_EM: f32 = 0.588;
 /// 字間を詰める run に要る、数字の最小の数。
 const MIN_DIGITS: usize = 3;
 /// 字間で詰める、はみ出しの下限（字の大きさに対する比）と上限（run の長さに対する比）。
-/// 行の長さを合わせる [`fit_to_source_extent`] と同じ範囲。
+/// 行の長さを合わせる [`fit_to_source_extent`] と同じ範囲。数字の送りの差（一字 0.088em）で
+/// 説明できる分は、上限に数えない。
 const MIN_EXCESS_EMS: f32 = 0.4;
 const MAX_EXCESS_RATIO: f32 = 0.15;
 
@@ -44,7 +45,7 @@ pub(super) fn spacing(text: &ParsedTextElement) -> Option<i32> {
     if digits < MIN_DIGITS
         || !extent.is_finite()
         || excess < MIN_EXCESS_EMS * size
-        || excess > MAX_EXCESS_RATIO * estimate
+        || excess - (HIRAGINO_DIGIT_EM - 0.5) * size * digits as f32 > MAX_EXCESS_RATIO * estimate
     {
         return None;
     }
@@ -83,6 +84,14 @@ mod tests {
             spacing(&text("0140102の項、0140103の項、", 104.)),
             Some(-10)
         );
+    }
+
+    /// ほとんどが数字の行は、数字の送りの差だけで run の長さの 15% に届く。28 字の半em数字と
+    /// 12 字の全角は、読点を詰めた原本で 190pt、ヒラギノでは 227.7pt。
+    #[test]
+    fn runs_made_mostly_of_digits_are_tightened_too() {
+        let body = "1086から1090まで、1093から1095まで、1098、1099、1101";
+        assert_eq!(spacing(&text(body, 190.)), Some(-19));
     }
 
     #[test]

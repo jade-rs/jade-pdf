@@ -1328,12 +1328,20 @@ fn condensed_to_source(line: &StructuredTextLine, right: f32) -> Option<Vec<Stru
         {
             return None;
         }
+        // 縦中横の英数字（「1086」）は 1 字の枠に組むので、全角 1 字と数える。
+        let mut inside = false;
         for ch in run.text.chars() {
-            // 欧文や縦中横の字送りは、全角の字数から測れない。
-            if (ch as u32) < 0x2E80 || ch.is_whitespace() || matches!(ch, '\u{FDD0}' | '\u{FDD1}') {
-                return None;
+            match ch {
+                '\u{FDD0}' => {
+                    inside = true;
+                    count += 1;
+                }
+                '\u{FDD1}' => inside = false,
+                _ if inside => {}
+                // 縦中横にしない欧文の字送りは、全角の字数から測れない。
+                _ if (ch as u32) < 0x2E80 || ch.is_whitespace() => return None,
+                _ => count += 1,
             }
-            count += 1;
         }
     }
     let halves = vertical_punctuation::halves(&line.text);
@@ -1466,7 +1474,7 @@ fn positioned_cell(
             && let Some(left) = punctuation_fit_indent(line, cell.left, cell.right)
         {
             paragraph = paragraph.indent(Some(left), None, Some(0), None);
-        } else if cell.on_vertical_page && cell.source_tabs.is_none() {
+        } else if cell.source_tabs.is_none() {
             paragraph = with_line_end_slack(paragraph, line);
         }
         out = out.add_paragraph(paragraph);
@@ -1474,16 +1482,18 @@ fn positioned_cell(
     Some(out)
 }
 
-/// 原本の 1 行を 1 段落にした縦書きのセルの行は、折り返さない。描画側の字幅や和欧文間の空きの
-/// 差で行がセルの長さをわずかに超えると、最後の字が次の行へ折り返して後ろの行をセルの外へ押し出す
-/// （官報 0315 の「0140102の項、0140103の項、」）。左揃えの行の終わりの字下げを 1 字分だけ負に
-/// して、わずかな超過を折り返さずに組む。
+/// 原本の 1 行を 1 段落にしたセルの行は、折り返さない。描画側の字幅や和欧文間の空きの差で行が
+/// セルの長さをわずかに超えると、最後の字が次の行へ折り返して後ろの行をセルの外へ押し出す
+/// （官報 0315 の「0140102の項、0140103の項、」、0689 の「北緯35度12分47秒東経139度…」）。
+/// 左揃えの行の終わりの字下げを負にして、わずかな超過を折り返さずに組む。余裕は 1 字分に、
+/// 和文と欧文数字の境目ごとの四分アキを足した長さ。
 fn with_line_end_slack(mut paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
-    let Some(em) = line
-        .runs
-        .first()
-        .and_then(|run| pdf_points_to_indent_twips(run.style.font_size))
-    else {
+    let Some(font_size) = line.runs.first().map(|run| run.style.font_size) else {
+        return paragraph;
+    };
+    let boundaries = script_boundaries(&line.text).min(MAX_SLACK_BOUNDARIES);
+    let slack = font_size * (1.0 + 0.25 * boundaries as f32);
+    let Some(slack) = pdf_points_to_indent_twips(slack) else {
         return paragraph;
     };
     if !matches!(line.alignment, ParagraphAlignment::Left) || paragraph.property.alignment.is_some()
@@ -1491,11 +1501,42 @@ fn with_line_end_slack(mut paragraph: Paragraph, line: &StructuredTextLine) -> P
         return paragraph;
     }
     match &mut paragraph.property.indent {
-        Some(indent) if indent.end.unwrap_or(0) == 0 => indent.end = Some(-em),
+        Some(indent) if indent.end.unwrap_or(0) == 0 => indent.end = Some(-slack),
         Some(_) => {}
-        None => paragraph = paragraph.indent(None, None, Some(-em), None),
+        None => paragraph = paragraph.indent(None, None, Some(-slack), None),
     }
     paragraph
+}
+
+/// 行の終わりの余裕に数える、和欧文の境目の数の上限。これより多い行があふれるのは境目の空きの
+/// ためではないので、折り返して見えるままにする（官報 0077 の縦中横の数字の並ぶ行）。
+const MAX_SLACK_BOUNDARIES: usize = 12;
+
+/// 和文の字と欧文の英数字が隣り合う所の数。縦中横の英数字（官報 0077 の「1086」）は 1 字の枠に
+/// 組むので、和文の字として数える。
+fn script_boundaries(text: &str) -> usize {
+    let mut inside = false;
+    let classes = text
+        .chars()
+        .map(|ch| {
+            match ch {
+                '\u{FDD0}' => inside = true,
+                '\u{FDD1}' => inside = false,
+                _ => {}
+            }
+            if inside || (ch as u32) >= 0x2E80 {
+                Some(true)
+            } else if ch.is_ascii_alphanumeric() {
+                Some(false)
+            } else {
+                None
+            }
+        })
+        .collect::<Vec<_>>();
+    classes
+        .windows(2)
+        .filter(|pair| matches!((pair[0], pair[1]), (Some(a), Some(b)) if a != b))
+        .count()
 }
 
 /// 罫線に近い和文行の末尾の句読点が折り返す場合、元の字下げから必要な分だけ引く。
@@ -2554,6 +2595,15 @@ mod condensed_line_tests {
         assert!(condensed_to_source(&line("東の町、西の町", 48.0), 219.0).is_none());
     }
 
+    /// 縦中横の数字（官報 0077 の「1086」）は全角 1 字と数えて、読点を詰めた原本の長さに収める。
+    #[test]
+    fn tate_chu_yoko_numbers_count_as_one_em() {
+        let text = "\u{FDD0}1098\u{FDD1}、\u{FDD0}1099\u{FDD1}、\u{FDD0}1101\u{FDD1}から\u{FDD0}1103\u{FDD1}まで、";
+        // 4 つの数字と 7 字で 11 字分（88pt）。読点 3 つを半角に詰めた原本は 76pt。
+        let runs = condensed_to_source(&line(text, 76.0), 178.0).unwrap();
+        assert_eq!(runs[0].style.source_spacing, Some(-22));
+    }
+
     /// 行末の追い込みで単独の読点を半角に詰めた行（官報 0315：28 字を 27 字分の欄に組む）は、
     /// 約物の連なりが無くても原本の長さに詰める。約物の無い行は詰めない。
     #[test]
@@ -2575,14 +2625,26 @@ mod condensed_line_tests {
         );
     }
 
-    /// 縦書きのページのセルの左揃えの行は、終わりの字下げを 1 字分だけ負にして折り返さない。
-    /// 右揃えの行と、終わりの字下げを持つ行は変えない。
+    /// セルの左揃えの行は、終わりの字下げを 1 字分と和欧文の境目ごとの四分アキだけ負にして
+    /// 折り返さない。右揃えの行と、終わりの字下げを持つ行は変えない。
     #[test]
-    fn vertical_cell_lines_get_one_em_of_end_slack() {
-        let source = line("0140102の項、0140103の項、", 96.0);
+    fn cell_lines_get_end_slack_for_one_em_and_their_script_boundaries() {
         let indent = |paragraph: Paragraph| paragraph.property.indent.map(|indent| indent.end);
+        let plain = line("埼玉県ふじみ野市、埼玉県伊奈町、", 128.0);
+        assert_eq!(
+            indent(with_line_end_slack(Paragraph::new(), &plain)),
+            Some(Some(-160))
+        );
+        // 「2の」「、0」「3の」の 3 か所。
+        let source = line("0140102の項、0140103の項、", 96.0);
+        assert_eq!(script_boundaries(&source.text), 3);
         assert_eq!(
             indent(with_line_end_slack(Paragraph::new(), &source)),
+            Some(Some(-280))
+        );
+        let tate = line("\u{FDD0}1098\u{FDD1}、\u{FDD0}1099\u{FDD1}、", 32.0);
+        assert_eq!(
+            indent(with_line_end_slack(Paragraph::new(), &tate)),
             Some(Some(-160))
         );
         let kept = Paragraph::new().indent(Some(85), None, Some(40), None);
