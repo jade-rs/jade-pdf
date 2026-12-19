@@ -9053,7 +9053,9 @@ fn docx_table_from_model_with_row_height_and_nested(
                 && source_row_height.is_none_or(|height| height < MAX_UNSPLIT_ROW_TWIPS)
             {
                 table_row = table_row.cant_split();
-            } else if parent.is_some() && row_height_twips.is_none() {
+            } else if parent.is_some_and(|table| !nested_table_row_heights::on_vertical_page(table))
+                && row_height_twips.is_none()
+            {
                 nested_table_row_heights::allow_nested_rows_to_grow(&mut table_row);
             }
             if let Some(row_height_twips) = row_height_twips

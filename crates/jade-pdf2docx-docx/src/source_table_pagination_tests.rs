@@ -131,3 +131,53 @@ fn child_grid_preserves_heights_as_minimums_in_a_splittable_container() {
         "{unsplit}"
     );
 }
+
+/// 縦書きのページの表（官報 0681 の新旧対照表）は原本の 1 ページに収まるので、高い親行が
+/// 分割されうるときも子表の行は原本の高さに固定する（最小高にすると読み手がセルの余白を足して
+/// 行を広げ、表がページからはみ出す）。
+#[test]
+fn child_grid_on_a_vertical_page_keeps_exact_heights_in_a_splittable_container() {
+    let mut child =
+        infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source())
+            .into_iter()
+            .next()
+            .unwrap();
+    child.bounds.y0 = 40.0;
+    child.bounds.y1 = 100.0;
+    child.row_heights_twips = vec![600.0; child.table.row_count()];
+    child.row_heights_are_minimums = false;
+    for cell in child.native_cells.iter_mut().flatten().flatten() {
+        cell.on_vertical_page = true;
+    }
+    assert!(
+        child
+            .native_cells
+            .iter()
+            .flatten()
+            .flatten()
+            .next()
+            .is_some()
+    );
+    let mut parent = child.clone();
+    parent.bounds.y0 = 0.0;
+    parent.bounds.y1 = 300.0;
+    parent.table = OcrTable::new(vec![vec![String::new()]]);
+    parent.column_widths_twips = vec![4000];
+    parent.docx_table = None;
+    parent.native_cells.clear();
+    parent.source_rule_grid = None;
+    parent.row_heights_twips.clear();
+    parent.source_row_heights_twips = None;
+    parent.nested_tables = vec![child];
+
+    let xml = String::from_utf8(
+        docx_table_from_structured_table(&parent, parent.bounds.x0, TablePlacement::Inline).build(),
+    )
+    .unwrap();
+    let child_rows = parent.nested_tables[0].table.row_count();
+    assert_eq!(
+        xml.matches("w:val=\"600\" w:hRule=\"exact\"").count(),
+        child_rows,
+        "{xml}"
+    );
+}
