@@ -152,6 +152,7 @@ mod text_column_gutter;
 mod text_grid_limits;
 mod text_grid_ownership;
 mod text_row_segments;
+mod tier_cut_boxes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output::validate_distinct_paths;
 use package::pack_docx_to_bytes;
@@ -9708,6 +9709,15 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     }
     let closing = column_ruled_frame::closing_edges(&page_graphics);
     page_graphics.extend(closing);
+    // 縦書きの段の端で切れて次の行へ続く囲みは、段の罫線の手前で閉じる（官報 1321）。
+    if parsed
+        .pages
+        .iter()
+        .any(|source| source.page_number == page && vertical_pages::is_vertical(source))
+    {
+        let cut = tier_cut_boxes::closing_edges(&page_graphics);
+        page_graphics.extend(cut);
+    }
     let double_rules = double_table_rules::DoubleRules::collapse(
         parsed,
         page,
