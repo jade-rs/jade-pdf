@@ -9,6 +9,9 @@
 //! 負の字間を付けると LibreOffice は縦組みで一部しか詰めないが、段落の字に均した小さな字間は
 //! そのまま詰める。
 
+#[path = "mark_spaces.rs"]
+mod mark_spaces;
+
 /// 始め括弧。
 const OPENING: [char; 9] = ['（', '「', '『', '〔', '［', '【', '〈', '《', '｛'];
 /// 終わり括弧と句読点。
@@ -642,6 +645,8 @@ struct RunSpan {
 }
 
 fn compressed_paragraph(paragraph: &str) -> String {
+    let trimmed = mark_spaces::without_spaces_at_marks(paragraph);
+    let paragraph = trimmed.as_deref().unwrap_or(paragraph);
     let mut runs = Vec::new();
     let mut text = String::new();
     let mut from = 0;
@@ -1070,5 +1075,25 @@ mod tests {
         assert_eq!(first.matches("<w:spacing w:val=\"-").count(), 2, "{first}");
         assert!(!first.contains("<w:sz w:val=\"8\" /><w:spacing"), "{first}");
         assert!(!second.contains("<w:spacing"), "{second}");
+    }
+
+    /// 原本が重ねて組んだ「。）（」の間に文字抽出が生成した半角空白（官報 0516）は除いて、
+    /// 約物の連なりとして詰める。
+    #[test]
+    fn generated_spaces_inside_punctuation_runs_do_not_block_compression() {
+        let paragraph = format!(
+            "<w:p>{}{}{}</w:p>",
+            run("野菜作農業"),
+            run("（きのこ類の栽培を含む。 "),
+            run("） （製造加工設")
+        );
+        let compressed = compressed_paragraph(&paragraph);
+        assert!(!compressed.contains("。 "), "{compressed}");
+        assert!(!compressed.contains("） （"), "{compressed}");
+        assert_eq!(
+            compressed.matches("<w:spacing w:val=\"-").count(),
+            3,
+            "{compressed}"
+        );
     }
 }
