@@ -49,6 +49,7 @@ mod source_cell_tab_stops;
 mod source_chart_labels;
 mod source_chart_package;
 mod source_widget_tabs;
+mod spaced_separator;
 mod text_column_crossings;
 mod upright_table_frames;
 mod vertical_prose;
@@ -6849,6 +6850,15 @@ fn vertical_line_runs(line: &StructuredTextLine) -> Paragraph {
 /// 本文行のrunを直列化する。`accounting_times` なら会計用の数字をTimesで組む。
 fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
     line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
+        // 足した空白の後ろの、原本の字間を持つ run は、空白を別の run にして字間を保つ。
+        let (paragraph, run) = match spaced_separator::split(run) {
+            Some((separator, body)) => (
+                paragraph.add_run(docx_run_from_structured_run(&separator)),
+                std::borrow::Cow::Owned(body),
+            ),
+            None => (paragraph, std::borrow::Cow::Borrowed(run)),
+        };
+        let run = run.as_ref();
         let mut docx_run = docx_run_from_structured_run(run);
         if accounting_times && native_table_text::has_times_compatible_amount_advance(run) {
             docx_run = docx_run.fonts(run_fonts("Times New Roman"));
