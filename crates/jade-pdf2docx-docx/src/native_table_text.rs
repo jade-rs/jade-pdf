@@ -1292,7 +1292,8 @@ pub(super) fn table_cell(
         || (cell.lines.len() < 2
             && cell.logical_row_right_anchor.is_none()
             && cell.source_tabs.is_none()
-            && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor)))
+            && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor))
+            && signed_amount_tab::paragraph(&cell.lines[0], cell.left, cell.right).is_none())
     {
         return None;
     }
@@ -1433,6 +1434,10 @@ fn positioned_cell(
             .is_none()
             .then(|| distributed_indents(line, cell.left, cell.right))
             .flatten();
+        let signed_amount = (cell.source_tabs.is_none() && distributed.is_none())
+            .then(|| signed_amount_tab::paragraph(line, cell.left, cell.right))
+            .flatten();
+        let signed = signed_amount.is_some();
         let paragraph = cell
             .source_tabs
             .as_ref()
@@ -1443,6 +1448,7 @@ fn positioned_cell(
                     tabs.alignment,
                 ))
             })
+            .or(signed_amount)
             .unwrap_or_else(|| {
                 if distributed.is_some() {
                     cell_line_paragraph(&without_spaces(&line.runs), None)
@@ -1468,7 +1474,9 @@ fn positioned_cell(
             .is_none()
             .then(|| numeric_right_indent(line, cell.left, cell.right))
             .flatten();
-        if right_anchors[index] && cell.source_tabs.is_none() {
+        if signed {
+            paragraph = with_line_end_slack(paragraph, line);
+        } else if right_anchors[index] && cell.source_tabs.is_none() {
             let right = pdf_points_to_indent_twips(cell.right - line.right_x)?;
             paragraph =
                 paragraph
@@ -1828,6 +1836,37 @@ mod unplaced_amount_tests {
             closes_at_tier_edge: false,
             on_vertical_page: false,
         }
+    }
+
+    /// 官報 0325：一行だけのセルでも、欄の左の印と右端の金額（「△　　416,432」）は、セルの
+    /// 余白を 0 にして、印の後ろの右揃えのタブで金額を原本の右端に置く。
+    #[test]
+    fn a_single_line_sign_and_amount_keep_apart() {
+        let mut signed = cell(282.5, 339.5, 339.0, "△");
+        let mut amount = signed.lines[0].runs[0].clone();
+        signed.lines[0].runs[0].style.source_rect = Some(ParsedBounds {
+            x0: 281.0,
+            y0: 290.0,
+            x1: 289.0,
+            y1: 298.0,
+        });
+        amount.text = "839,236,580".into();
+        amount.style.source_rect = Some(ParsedBounds {
+            x0: 299.0,
+            y0: 290.0,
+            x1: 339.0,
+            y1: 298.0,
+        });
+        signed.lines[0].runs.push(amount);
+        signed.lines[0].text = "△839,236,580".into();
+        signed.lines[0].left_x = 281.0;
+        let out = table_cell(&signed, None, TablePlacement::Inline, false).unwrap();
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&out)).unwrap();
+        assert!(
+            xml.contains(r#"<w:tab w:val="right" w:pos="1130" />"#),
+            "{xml}"
+        );
+        assert!(xml.contains(r#"<w:left w:w="0" w:type="dxa" />"#), "{xml}");
     }
 
     /// 官報 0624：8 字で 64pt 送る「その他の資産合計」は、65pt のセルの左の空き 21 twips を

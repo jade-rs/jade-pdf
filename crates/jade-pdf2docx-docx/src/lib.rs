@@ -38,6 +38,7 @@ mod numeric_row_tabs;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
+mod signed_amount_tab;
 mod source_cell_background;
 mod source_cell_diagonals;
 mod source_cell_rule_widths;
@@ -1676,10 +1677,13 @@ fn split_at_draw_starts(
     let mut cuts: Vec<usize> = Vec::with_capacity(crossing.len());
     let mut rules: Vec<f32> = Vec::with_capacity(crossing.len());
     for &rule in crossing {
-        let mut next = (1..starts.len()).find(|&k| starts[k].1 >= rule - 1.0)?;
+        // 罫線の後ろで始まる描画が無ければ、最後の描画の後ろ（末尾の印だけを調べる）。
+        let mut next = (1..starts.len())
+            .find(|&k| starts[k].1 >= rule - 1.0)
+            .unwrap_or(starts.len());
         // 欄の始まりの減の印（△）は、罫線の少し手前から描くことがある（官報 0324。罫線の
         // 1.5pt 手前）。印は罫線の後の金額に付けるので、印の手前で分ける。印が字片の最初の
-        // 描画なら、この罫線では分けない。
+        // 描画なら、この罫線では分けない。字片の最後の描画がその印のこともある。
         let sign_before = starts[next - 1].1 >= rule - SIGN_OVERHANG_PT
             && usize::try_from(starts[next - 1].0)
                 .ok()
@@ -1690,6 +1694,8 @@ fn split_at_draw_starts(
                 continue;
             }
             next -= 1;
+        } else if next == starts.len() {
+            return None;
         }
         // 前の罫線と同じ描画が続く罫線（間の欄に字の無い、字下げの欄の罫線など）は分けない。
         if cuts.last() == Some(&next) {
@@ -1825,6 +1831,46 @@ mod draw_start_tests {
         let starts = [(0, 457.5), (4, 585.0), (9, 620.0), (13, 745.0)];
         let pieces = split_at_draw_starts(&text, &starts, &[573.5, 617.0, 737.0]).unwrap();
         assert_eq!(pieces[0].bounds.x1, 573.5);
+    }
+
+    /// 官報 0324：字片の最後の描画が、罫線の 1.5pt 手前から描く次の欄の減の印だけのとき
+    /// （「△1,389,130,810 2,228,367,390△」）も、印の手前で分け、印は原本の位置に置く。
+    #[test]
+    fn a_trailing_sign_before_the_last_rule_starts_the_next_column() {
+        let mut text = row("△1,389,130,810 2,228,367,390△");
+        text.bounds.x0 = 167.0;
+        text.bounds.x1 = 289.0;
+        let starts = [
+            (0, 167.0),
+            (1, 179.0),
+            (2, 180.0),
+            (3, 185.0),
+            (6, 194.0),
+            (7, 199.0),
+            (10, 208.0),
+            (11, 213.0),
+            (15, 236.0),
+            (16, 237.0),
+            (17, 242.0),
+            (20, 251.0),
+            (21, 256.0),
+            (24, 265.0),
+            (25, 270.0),
+            (28, 281.0),
+        ];
+        let pieces = split_at_draw_starts(&text, &starts, &[225.5, 282.5]).unwrap();
+        let placed = pieces
+            .iter()
+            .map(|piece| (piece.text.as_str(), piece.bounds.x0, piece.bounds.x1))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            placed,
+            [
+                ("△1,389,130,810", 167.0, 225.5),
+                ("2,228,367,390", 236.0, 282.0),
+                ("△", 281.0, 289.0),
+            ]
+        );
     }
 
     /// 前の罫線と同じ描画が続く罫線（字下げの欄の罫線）は分けず、その欄は空ける。
