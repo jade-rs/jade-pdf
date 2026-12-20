@@ -9,8 +9,8 @@ use super::*;
 /// [`REGION_SLACK_PT`] 以内の先で、区切りの罫線の位置を横切る、ページの行の
 /// [`SEPARATOR_SPAN`] 以上の長さの枠の罫線（回した座標の横の線）の y。
 ///
-/// 枠の先の欄が区切りの罫線の行をまたぐときだけ返す。同じ行の罫線が枠から続く表（官報 0077 の
-/// 改正後と改正前の境が区切りの罫線の延長にある表）は、枠の先の欄も段ごとに分かれている。
+/// 同じ行の罫線が枠から続く表（官報 0077 の改正後と改正前の境が区切りの罫線の延長にある表）の
+/// 枠も、段をまたぐ表の枠として返す。
 pub(super) fn spanning_frame(
     rules: &[ParsedBounds],
     separator: &ParsedBounds,
@@ -32,13 +32,7 @@ pub(super) fn spanning_frame(
             && border.x0 < x - CROSSING_PT
             && border.x1 > x + CROSSING_PT
             && border.x1 - border.x0 >= SEPARATOR_SPAN * width;
-        let continued = rules.iter().any(|row| {
-            let near = if past_y1 { row.y0 } else { row.y1 };
-            row.x1 - row.x0 <= MAX_SEPARATOR_THICKNESS
-                && ((row.x0 + row.x1) / 2.0 - x).abs() <= CROSSING_PT
-                && (near - y).abs() <= TOUCH_PT
-        });
-        (frame && !continued).then_some(y)
+        frame.then_some(y)
     })
 }
 
@@ -51,10 +45,10 @@ mod tests {
         ParsedBounds { x0, y0, x1, y1 }
     }
 
-    /// 枠の先の欄が区切りの罫線の行をまたぐ表（官報 0052 の備考の欄）の枠を返す。区切りの
-    /// 罫線の行の罫線が枠から続く表（官報 0077）や、枠に接する罫線・遠い罫線は枠とみない。
+    /// 枠の先の欄が区切りの罫線の行をまたぐ表（官報 0052 の備考の欄）と、区切りの罫線の行の
+    /// 罫線が枠から続く表（官報 0077）の枠を返す。枠に接する罫線・遠い罫線は枠とみない。
     #[test]
-    fn the_frame_past_the_separator_end_is_found_when_its_column_spans_the_row() {
+    fn the_frame_just_past_the_separator_end_is_found() {
         let separator = rule(425.0, 46.0, 425.0, 307.0);
         let frame = rule(69.5, 310.0, 780.5, 310.0);
         let row_past_the_column = rule(425.0, 328.6, 425.0, 536.6);
@@ -65,7 +59,7 @@ mod tests {
         let row_from_the_frame = rule(425.0, 310.0, 425.0, 434.5);
         assert_eq!(
             spanning_frame(&[separator, frame, row_from_the_frame], &separator, 842.0),
-            None
+            Some(310.0)
         );
         let touching = rule(69.5, 307.5, 780.5, 307.5);
         assert_eq!(
