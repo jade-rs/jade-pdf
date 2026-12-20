@@ -956,15 +956,35 @@ fn viewport_for_page(viewports: &[ParsedPageViewport], page: usize) -> Option<&P
 }
 
 /// native文字を、pureと同じCropBox・回転基準の表示座標に移す。
+///
+/// `boxes` は要素と同じ並びの、字ごとの矩形（無い要素は `None`）。要素と一緒に移し、
+/// 表示領域から外れた要素と一緒に除く。字の一つでも表示領域から外れた要素の矩形は捨てる。
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn normalize_native_page_text(
     viewports: &[ParsedPageViewport],
     page: usize,
     text: &mut Vec<ParsedTextElement>,
+    boxes: &mut Vec<Option<Vec<(u32, ParsedBounds)>>>,
 ) {
-    if let Some(viewport) = viewport_for_page(viewports, page) {
-        text.retain_mut(|text| normalize_text_for_viewport(text, viewport));
+    let Some(viewport) = viewport_for_page(viewports, page) else {
+        return;
+    };
+    boxes.resize(text.len(), None);
+    let mut kept = Vec::with_capacity(text.len());
+    for (text, boxes) in text.iter_mut().zip(boxes.iter_mut()) {
+        kept.push(normalize_text_for_viewport(text, viewport));
+        if boxes.as_mut().is_some_and(|boxes| {
+            !boxes
+                .iter_mut()
+                .all(|(_, bounds)| normalize_bounds_for_viewport(bounds, viewport))
+        }) {
+            *boxes = None;
+        }
     }
+    let mut retained = kept.iter().copied();
+    text.retain(|_| retained.next().unwrap_or(false));
+    let mut retained = kept.into_iter();
+    boxes.retain(|_| retained.next().unwrap_or(false));
 }
 
 /// 文字と背景を一緒に移し、PDF水平原点は水平座標の場合だけ保持する。
