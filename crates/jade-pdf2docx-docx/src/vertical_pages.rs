@@ -1193,12 +1193,13 @@ fn join_line_fragments(
             let size = base.font_size.max(1.0);
             // 次に続く字（行の幅の中に中心がある字のうち、最も近いもの）。約物の外接矩形は
             // 字の枠の隅に寄るので、行の幅の中に収まるかで同じ行とみなす。
-            let follows = |other: usize| {
+            // `reach` は行の幅の外へ中心が出てよい量（字の大きさ比）。
+            let near = |other: usize, reach: f32| {
                 let candidate = &parsed.text_elements[other];
                 let center = (candidate.bounds.y0 + candidate.bounds.y1) / 2.0;
                 other != current
                     && !remove.contains(&other)
-                    && (center - base.bounds.y0).min(base.bounds.y1 - center) >= -0.1 * size
+                    && (center - base.bounds.y0).min(base.bounds.y1 - center) >= -reach * size
                     && candidate.bounds.y1 - candidate.bounds.y0
                         <= base.bounds.y1 - base.bounds.y0 + 0.3 * size
                     // 約物や縦書きの長音記号の枠は、前の字の枠に重なることがある
@@ -1207,10 +1208,60 @@ fn join_line_fragments(
                     && nearest_tier(tiers, candidate.bounds.x0, candidate.bounds.x1)
                         == nearest_tier(tiers, base.bounds.x0, base.bounds.x1)
             };
-            let next = indices
+            let candidates = indices
                 .iter()
                 .copied()
-                .filter(|&other| follows(other))
+                .filter(|&other| near(other, 0.1))
+                .collect::<Vec<_>>();
+            // 割注の片側の小さな字（長音記号など）は、中心が行の幅の外に出る。
+            let around = indices
+                .iter()
+                .copied()
+                .filter(|&other| near(other, 1.0))
+                .collect::<Vec<_>>();
+            let max_gap = JOIN_GAP_EM * pitches.near(base);
+            // 「〇」で始まる告示の見出しに続く連名の省名は、これまでどおり近い方の片側から順に
+            // つなぐ。省名を割注として読む順に並べると、官報 0761 では見出しの後の段の表と本文の
+            // 組み方が変わり、表の行が崩れる（原因は未特定）。
+            let mark = base.text.trim_start().starts_with('〇');
+            if let Some(note) = (!mark)
+                .then(|| {
+                    half_line_offsets::split_note(&parsed.text_elements, current, &around, max_gap)
+                })
+                .flatten()
+                .filter(|note| {
+                    let start = parsed.text_elements[note[0]].bounds.x0;
+                    !rule_between(
+                        parsed,
+                        page,
+                        (base.bounds.x1, start),
+                        (base.bounds.y0, base.bounds.y1),
+                    )
+                })
+            {
+                // 割注は行の幅を広げない。広げると、割注の前の行の字（「対内直接投資等に関する命令」）が
+                // 行の高さの違いで割注を含む文字片を続きとみなくなる（官報 0787）。
+                let mut text = parsed.text_elements[current].text.trim_end().to_string();
+                let mut x1 = parsed.text_elements[current].bounds.x1;
+                for &index in &note {
+                    text.push_str(parsed.text_elements[index].text.trim());
+                    x1 = x1.max(parsed.text_elements[index].bounds.x1);
+                    remove.insert(index);
+                }
+                let base = &mut parsed.text_elements[current];
+                base.text = text;
+                base.bounds.x1 = x1;
+                continue;
+            }
+            let next = candidates
+                .into_iter()
+                .filter(|&other| {
+                    mark || !half_line_offsets::off_line(
+                        &base.bounds,
+                        &parsed.text_elements[other].bounds,
+                        size,
+                    )
+                })
                 .min_by(|&a, &b| {
                     parsed.text_elements[a]
                         .bounds
@@ -1222,7 +1273,7 @@ fn join_line_fragments(
                     candidate.font_name == base.font_name
                         && (candidate.font_size - base.font_size).abs() <= 0.25
                         && candidate.fill_color == base.fill_color
-                        && candidate.bounds.x0 - base.bounds.x1 < JOIN_GAP_EM * pitches.near(base)
+                        && candidate.bounds.x0 - base.bounds.x1 < max_gap
                         // 表のマスの境の縦罫線を挟む文字片は別のマスの字。
                         && !rule_between(
                             parsed,
@@ -4077,6 +4128,103 @@ mod tests {
                 "大臣"
             ]
         );
+    }
+
+    /// 行の中に 2 行で割って組んだ字（割注の「金融庁／農林水産省」、官報 1235）は、行の幅の半分ずつ
+    /// 左右へずれて並ぶ。右の行（回した座標の y の大きい側）、左の行の順に行の字の後へつなぎ、
+    /// 割注の後の行の字を割注の片側の字につながない。
+    #[test]
+    fn a_split_note_joins_the_line_right_half_first() {
+        let mut parsed = document(vec![
+            piece("農林中央金庫法（令和五年", 0.0, 96.0, 100.0, 108.0),
+            piece("金融庁", 97.0, 136.0, 104.0, 112.0),
+            piece("農林水産省", 97.0, 136.0, 96.0, 104.0),
+            piece("告示第一号）", 137.0, 184.0, 100.0, 108.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec!["農林中央金庫法（令和五年金融庁農林水産省告示第一号）"]
+        );
+    }
+
+    /// 割注の片側の長音記号（「サイバー」の「ー」、官報 1320）は字の枠を占めず、行の中央の字と
+    /// みなすと割注がそこで切れる。行の幅の外に中心があれば割注の字として読む。
+    #[test]
+    fn a_small_mark_in_a_split_note_stays_with_its_side() {
+        let mut parsed = document(vec![
+            piece("を", 0.0, 8.0, 100.0, 108.0),
+            piece("「カジノ委員", 9.0, 57.0, 104.0, 112.0),
+            piece("サイバ", 9.0, 33.0, 96.0, 104.0),
+            piece("ー", 34.0, 40.0, 96.0, 100.6),
+            piece("通信", 41.0, 57.0, 96.0, 104.0),
+            piece("」に改める。", 58.0, 106.0, 100.0, 108.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["を「カジノ委員サイバー通信」に改める。"]);
+    }
+
+    /// 割注の片側は、反対側の長さに合わせて字間を空けて組むことがある（「（昭和五十五年［厚　生　省、
+    /// ／運　輸　省、］令第一号）」、官報 0785）。空けた字も割注の字として右の行から読む。
+    #[test]
+    fn a_spaced_half_of_a_split_note_is_read_with_its_side() {
+        let mut parsed = document(vec![
+            piece("（昭和五十五年", 0.0, 50.0, 100.0, 107.6),
+            piece("運", 51.0, 58.0, 96.0, 103.8),
+            piece("輸", 67.0, 74.0, 96.0, 103.8),
+            piece("省、", 83.0, 98.0, 96.0, 103.8),
+            piece("厚", 51.0, 58.3, 104.0, 111.7),
+            piece("生", 67.0, 74.3, 104.0, 111.7),
+            piece("省、", 83.0, 98.3, 104.0, 111.7),
+            piece("令第一号）", 99.0, 138.0, 100.0, 107.6),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["（昭和五十五年厚生省、運輸省、令第一号）"]);
+    }
+
+    /// 2 行にまたがる字（座標の表の「前」）は、上下の行の間に置かれる。その字に続く字を、上の行・
+    /// 下の行のどちらからも取らない（官報 0551 の「前ＢＡＤ三〇・七〇〜」）。
+    #[test]
+    fn a_label_between_two_lines_takes_no_piece_of_either() {
+        let mut parsed = document(vec![
+            piece("前", 0.0, 7.6, 104.0, 111.6),
+            piece("Ａ", 9.0, 16.0, 108.0, 115.6),
+            piece("三〇", 17.0, 31.0, 108.0, 115.6),
+            piece("Ｂ", 9.0, 15.5, 100.0, 107.6),
+            piece("一五", 17.0, 31.0, 100.0, 107.6),
+            // 「前」の行の幅の中に中心がある小さな記号（官報 0339 の点）は、割注の終わりにならない。
+            piece("・", 32.0, 36.0, 105.0, 109.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["前", "Ａ三〇", "Ｂ一五・"]);
     }
 
     /// 句点の後に半角に詰めた閉じ括弧が別の文字片で続く行は、括弧をその場でつなぐ（官報 0005 の

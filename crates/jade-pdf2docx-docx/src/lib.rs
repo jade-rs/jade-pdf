@@ -34,6 +34,7 @@ mod conversion_cancellation_tests;
 mod conversion_control;
 mod divider_reach;
 mod half_em_digits;
+mod half_line_offsets;
 mod illustrated_forms;
 mod numeric_row_tabs;
 mod open_side_headings;
