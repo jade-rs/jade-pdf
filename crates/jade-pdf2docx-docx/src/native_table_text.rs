@@ -1334,6 +1334,17 @@ pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[Struct
 /// 長さに収める。字の位置を決めた run や字間を測った run の行は扱わない。
 fn condensed_to_source(line: &StructuredTextLine, right: f32) -> Option<Vec<StructuredTextRun>> {
     let font_size = line.runs.first()?.style.font_size;
+    condensed_beyond(line, right, CONDENSE_MIN_OVERFLOW_EM * font_size)
+}
+
+/// [`condensed_to_source`] と同じく行を詰める。約物の詰めを適用した長さが `right` を
+/// `min_overflow`（pt）より多く越える行だけを扱う。
+pub(super) fn condensed_beyond(
+    line: &StructuredTextLine,
+    right: f32,
+    min_overflow: f32,
+) -> Option<Vec<StructuredTextRun>> {
+    let font_size = line.runs.first()?.style.font_size;
     let half_points = pdf_font_size_to_half_points(font_size)?;
     let mut count = 0;
     for run in &line.runs {
@@ -1378,7 +1389,7 @@ fn condensed_to_source(line: &StructuredTextLine, right: f32) -> Option<Vec<Stru
     let usual_spacing = vertical_punctuation::half_width_spacing(halves, half_points, count);
     let usual_advance = count as f32 * (half_points as f32 / 2.0 - usual_spacing as f32 / 20.0);
     let available = right - line.left_x;
-    if !(available > 0.0 && usual_advance - available > CONDENSE_MIN_OVERFLOW_EM * font_size)
+    if !(available > 0.0 && usual_advance - available > min_overflow)
         || per_char < usual_spacing
         || per_char > (CONDENSE_MAX_EM * font_size * 20.0) as usize
     {
