@@ -18,6 +18,8 @@ use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
 #[path = "vertical_region_frame.rs"]
 mod region_frame;
+#[path = "vertical_tier_frame.rs"]
+pub(super) mod tier_frame;
 
 /// 縦書きのページの印（回転角に足す。360 の倍数なので回転角としての意味は変えない）。
 /// 印の後ろに段の数 × 360 を足して、段の数も持たせる。
@@ -1577,6 +1579,8 @@ pub(super) struct FullHeightRegion {
     pub(super) first: bool,
     /// 区切りの罫線の端を止めた、段をまたぐ表の枠の罫線（[`region_frame::spanning_frame`]）。
     pub(super) frame: Option<ParsedBounds>,
+    /// 区切りの罫線を真ん中の行の罫線に持ち、上下の段を囲む表の枠（[`tier_frame::tier_frame`]）。
+    pub(super) tier_frame: Option<tier_frame::TierFrame>,
 }
 
 impl FullHeightRegion {
@@ -1724,6 +1728,7 @@ fn gap_region(
                                 rows: (rows0, rows1),
                                 first: tiered_first,
                                 frame: None,
+                                tier_frame: None,
                             },
                         ));
                     }
@@ -1747,11 +1752,15 @@ const GAP_REGION_MIN_TEXTS: usize = 10;
 /// 全高の範囲を見つける。区切りの罫線は段の高さの [`REGION_RULE_SPAN`] 以上で、何にも横切られず、
 /// その行の範囲の中の字は罫線をまたがない。範囲の外は段の後に読む側だけで、罫線の位置の両側に字が
 /// [`MIN_REGION_CROSSINGS`] 以上ずつある。
+///
+/// `framed` のときは、区切りの罫線を真ん中の行の罫線に持ち上下の段を囲む表の枠
+/// （[`tier_frame::tier_frame`]）の見出しの欄の罫線が区切りの罫線を横切ってもよい。
 fn full_height_region(
     parsed: &ParsedDocument,
     page: usize,
     width: f32,
     height: f32,
+    framed: bool,
 ) -> Option<FullHeightRegion> {
     let rules = parsed
         .graphics
@@ -1797,17 +1806,22 @@ fn full_height_region(
             let x = (rule.x0 + rule.x1) / 2.0;
             let crosses =
                 |bounds: &ParsedBounds| bounds.x0 < x - CROSSING_PT && bounds.x1 > x + CROSSING_PT;
+            let tier_frame = framed
+                .then(|| tier_frame::tier_frame(&rules, rule))
+                .flatten();
             let crossed = rules.iter().any(|other| {
                 other.y1 - other.y0 <= MAX_SEPARATOR_THICKNESS
                     && crosses(other)
                     && other.y0 > rule.y0
                     && other.y0 < rule.y1
+                    && !tier_frame.is_some_and(|frame| frame.spans(other))
             });
             let mut region = FullHeightRegion {
                 rule_x: x,
                 rows: (rule.y0, rule.y1),
                 first: false,
                 frame: region_frame::spanning_frame(&rules, rule, width),
+                tier_frame,
             };
             // 表の行の罫線は、同じ範囲に並ぶほかの罫線がある（段の区切りの罫線は 1 本だけ）。
             let parallel = rules.iter().any(|other| {
@@ -1841,9 +1855,12 @@ fn full_height_region(
                 // 全高の範囲は片側だけ。先に読む側は、表の行の罫線でないこと（多くの表は右から
                 // 始まり、罫線の行の上に表の続きの行がある）。
                 && before != after
-                && !(after && parallel)
+                && !(after && parallel && tier_frame.is_none())
                 && outside_width >= MIN_REGION_WIDTH_PT
-                && sides.into_iter().all(|count| count >= MIN_REGION_CROSSINGS))
+                // 段を囲む枠が区切りの罫線を裏付けるので、全高の範囲の字は両側に一つずつあればよい。
+                && sides.into_iter().all(|count| {
+                    count >= if tier_frame.is_some() { 1 } else { MIN_REGION_CROSSINGS }
+                }))
             .then(|| {
                 region.first = after;
                 region
@@ -1855,6 +1872,9 @@ fn full_height_region(
 /// clip で切って描かれ、見えない罫線の先が全高の範囲まで伸びる（官報 0756）。段の行の図形は
 /// 区切りの罫線の行の外に出ない。
 fn clip_tier_graphics(parsed: &mut ParsedDocument, page: usize, region: &FullHeightRegion) {
+    if let Some(frame) = region.tier_frame {
+        tier_frame::split_heading_rules(parsed, page, region, frame);
+    }
     for graphic in parsed
         .graphics
         .iter_mut()
@@ -2285,8 +2305,15 @@ pub(super) fn rotate(
         // ページ（官報 0410）は、区切りの罫線の行だけを段に分け、外の行は段の後の全高の範囲に組む。
         let region = (tiers.len() == 1)
             .then(|| {
-                full_height_region(parsed, page, display_height, display_width)
-                    .or_else(|| gap_region(parsed, page, display_height, display_width))
+                full_height_region(parsed, page, display_height, display_width, false).or_else(
+                    || {
+                        gap_region(parsed, page, display_height, display_width).map(|gap| {
+                            full_height_region(parsed, page, display_height, display_width, true)
+                                .filter(|framed| tier_frame::cut_by(framed, &gap))
+                                .unwrap_or(gap)
+                        })
+                    },
+                )
             })
             .flatten();
         let region_tiers = region.map(|region| {
@@ -2404,6 +2431,18 @@ pub(super) fn rotate(
             }
             shift(&mut image.bounds);
         }
+        if let (
+            Some(
+                region @ FullHeightRegion {
+                    tier_frame: Some(_),
+                    ..
+                },
+            ),
+            Some(split),
+        ) = (region, &split_tiers)
+        {
+            tier_frame::copy_separator(parsed, page, &region, split, display_width);
+        }
         let moved_closures = close_cut_tables(parsed, page, display_width, count);
         if !moved_closures.is_empty() {
             tier_closures.insert(page, moved_closures);
@@ -2477,6 +2516,15 @@ impl Restored {
                 }
             }
             self.mark_tier_closed_cells(&mut table.nested_tables);
+        }
+    }
+
+    /// 段を囲む枠（[`tier_frame::tier_frame`]）の表の、原本で開いた辺の罫線を引かない。
+    pub(super) fn open_tier_frame_sides(&self, tables: &mut [PositionedTable]) {
+        for (page, region) in &self.full_height_regions {
+            let start = tables.partition_point(|table| table.page < *page);
+            let end = tables.partition_point(|table| table.page <= *page);
+            tier_frame::open_sides(region, &mut tables[start..end]);
         }
     }
 
@@ -3184,7 +3232,7 @@ mod tests {
     }
 
     /// テスト用の文字片。
-    fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
+    pub(super) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
             baseline_y: None,
             page: 0,
@@ -3200,7 +3248,7 @@ mod tests {
     }
 
     /// テスト用の解析結果（A4 縦 1 ページ）。
-    fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
+    pub(super) fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
         ParsedDocument {
             quality: QualityReport::default(),
             path: std::path::PathBuf::new(),
@@ -3681,18 +3729,18 @@ mod tests {
         }
         let mut parsed = document(texts);
         parsed.graphics = vec![rule(425.0, 167.0, 549.0)];
-        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        let region = full_height_region(&parsed, 0, 842.0, 595.0, false).unwrap();
         assert_eq!((region.rule_x, region.rows), (425.0, (167.0, 549.0)));
         let mut narrow = parsed.clone();
         for text in &mut narrow.text_elements[..8] {
             text.bounds.y0 = 128.0;
             text.bounds.y1 = 136.0;
         }
-        assert!(full_height_region(&narrow, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&narrow, 0, 842.0, 595.0, false).is_none());
         parsed
             .text_elements
             .push(text("罫線をまたぐ", 300.0, 300.0, 500.0, 308.0));
-        assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&parsed, 0, 842.0, 595.0, false).is_none());
     }
 
     /// 段の区切りの罫線が、全高の表の枠の罫線の手前で止まるなら、段の高さの [`REGION_RULE_SPAN`]
@@ -3719,13 +3767,13 @@ mod tests {
         }
         let mut parsed = document(texts);
         parsed.graphics = vec![rule(425.0, 46.0, 425.0, 307.0)];
-        assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&parsed, 0, 842.0, 595.0, false).is_none());
         // 枠に接する罫線は表の中の行の罫線（官報 1307 の新旧対照表の改正後と改正前の境）。
         let mut joined = parsed.clone();
         joined.graphics.push(rule(69.5, 307.0, 780.5, 307.0));
-        assert!(full_height_region(&joined, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&joined, 0, 842.0, 595.0, false).is_none());
         parsed.graphics.push(rule(69.5, 310.0, 780.5, 310.0));
-        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        let region = full_height_region(&parsed, 0, 842.0, 595.0, false).unwrap();
         assert_eq!((region.rule_x, region.rows), (425.0, (46.0, 307.0)));
     }
 
@@ -3761,7 +3809,7 @@ mod tests {
             // 枠と同じ高さにある段の中の短い罫線は、枠ではない。
             rule(500.0, 310.0, 530.0, 310.0),
         ];
-        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        let region = full_height_region(&parsed, 0, 842.0, 595.0, false).unwrap();
         clip_tier_graphics(&mut parsed, 0, &region);
         move_full_height(&mut parsed, 0, &region, 100.0);
         let frame = parsed.graphics[1].bounds;
@@ -4637,6 +4685,7 @@ mod tests {
             rows: (222.0, 549.0),
             first: false,
             frame: None,
+            tier_frame: None,
         };
         clip_tier_graphics(&mut parsed, 0, &region);
         let spans = parsed
