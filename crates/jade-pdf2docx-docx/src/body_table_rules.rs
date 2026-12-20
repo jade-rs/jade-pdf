@@ -38,6 +38,8 @@ pub(super) struct TableRules<'a> {
     nested_frames: Vec<NestedFrame>,
     /// 表候補すべてで再利用する、ページ全体の文字下線候補。
     pub(super) page_underlines: Cow<'a, [ParsedGraphicElement]>,
+    /// 表の枠を閉じるためだけに足した、原本に描かれていない辺。セルの罫線にも字の下線にもしない。
+    undrawn: Vec<ParsedGraphicElement>,
 }
 
 /// 確認済みの子gridと、左右の縦罫線に接続する水平辺。
@@ -62,6 +64,7 @@ impl<'a> TableRules<'a> {
                 doubles: Default::default(),
                 nested_frames: Vec::new(),
                 page_underlines: Cow::Borrowed(all),
+                undrawn: Vec::new(),
             };
         }
         let frames = components
@@ -114,7 +117,48 @@ impl<'a> TableRules<'a> {
             doubles: Default::default(),
             nested_frames,
             page_underlines,
+            undrawn: Vec::new(),
         }
+    }
+
+    /// 表の枠を閉じるために足した `edges` を、表の形には使い、罫線と下線には使わない辺にする。
+    pub(super) fn leave_undrawn(&mut self, edges: Vec<ParsedGraphicElement>) {
+        if edges.is_empty() {
+            return;
+        }
+        self.page_underlines = Cow::Owned(
+            self.page_underlines
+                .iter()
+                .filter(|graphic| !edges.contains(graphic))
+                .cloned()
+                .collect(),
+        );
+        self.undrawn = edges;
+    }
+
+    /// セルの罫線の有無を決める罫線（原本に描かれていない辺を除く）。
+    pub(super) fn for_borders<'g>(
+        &self,
+        graphics: &'g [ParsedGraphicElement],
+    ) -> Cow<'g, [ParsedGraphicElement]> {
+        self.without_undrawn(Cow::Borrowed(graphics))
+    }
+
+    /// 原本に描かれていない辺を除く。
+    fn without_undrawn<'g>(
+        &self,
+        graphics: Cow<'g, [ParsedGraphicElement]>,
+    ) -> Cow<'g, [ParsedGraphicElement]> {
+        if self.undrawn.is_empty() {
+            return graphics;
+        }
+        Cow::Owned(
+            graphics
+                .iter()
+                .filter(|graphic| !self.undrawn.contains(graphic))
+                .cloned()
+                .collect(),
+        )
     }
 
     /// 閉じた子gridに近い独立した下線を、緩い接続による行境界の推定から除く。
@@ -150,12 +194,12 @@ impl<'a> TableRules<'a> {
         )
     }
 
-    /// 子grid罫線は表構造に残し、本文の下線候補を作るときだけ除く。
+    /// 子grid罫線と原本に描かれていない辺は表構造に残し、本文の下線候補を作るときだけ除く。
     pub(super) fn for_underlines<'g>(
         &self,
         graphics: &'g [ParsedGraphicElement],
     ) -> Cow<'g, [ParsedGraphicElement]> {
-        without_nested_grid_rules(graphics, &self.nested_frames)
+        self.without_undrawn(without_nested_grid_rules(graphics, &self.nested_frames))
     }
 }
 

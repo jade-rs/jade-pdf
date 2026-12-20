@@ -107,6 +107,7 @@ mod text_grid_cell_styles;
 mod verified_source_grid_height_tests;
 mod verified_source_grid_heights;
 
+mod bare_column_frame;
 mod bare_page_footers;
 mod block_after_spacing;
 mod cell_line_rounding;
@@ -9765,6 +9766,9 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     }
     let closing = column_ruled_frame::closing_edges(&page_graphics);
     page_graphics.extend(closing);
+    // 欄の縦罫線だけの表の後ろの半分は、原本に無い上下の辺で閉じ、その辺は引かない（官報 0324）。
+    let undrawn = bare_column_frame::page_closing_edges(table_text, page, &page_graphics);
+    page_graphics.extend(undrawn.iter().cloned());
     // 縦書きの段の端で切れて次の行へ続く囲みは、段の罫線の手前で閉じる（官報 1321）。
     if parsed
         .pages
@@ -9784,6 +9788,7 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     let strict_components = split_graphics_into_components_with_tolerance(&page_graphics, 0.0);
     let mut table_rules = body_table_rules::TableRules::new(&page_graphics, &strict_components);
     table_rules.doubles = double_rules;
+    table_rules.leave_undrawn(undrawn);
     let grid_graphics = table_rules.for_table_geometry(table_text, &strict_components);
     let loose_components = split_graphics_into_components_with_tolerance(
         &grid_graphics,
@@ -11187,7 +11192,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let modeled_grid = (!text_augmented_columns)
         .then(|| {
             graphic_table_cells::model(
-                page_graphics,
+                &table_rules.for_borders(page_graphics),
                 &xs,
                 &ys,
                 &cells,
