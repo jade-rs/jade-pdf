@@ -558,6 +558,7 @@ fn convert_pdf_file_with_check(
             Some(&character_spacing),
         );
         frame_drawings.mark_tier_closed_cells(&mut tables);
+        frame_drawings.open_tier_frame_sides(&mut tables);
         vertical_pages::Restored::mark_vertical_cells(&parsed, &mut tables);
         notice_tables.extend_tables(&mut tables, &parsed, &character_spacing);
         tables
@@ -702,6 +703,7 @@ fn convert_pdf_bytes_with_check(
     let mut positioned_tables =
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
     frame_drawings.mark_tier_closed_cells(&mut positioned_tables);
+    frame_drawings.open_tier_frame_sides(&mut positioned_tables);
     vertical_pages::Restored::mark_vertical_cells(&parsed, &mut positioned_tables);
     notice_tables.extend_tables(&mut positioned_tables, &parsed, &character_spacing);
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
@@ -9131,14 +9133,19 @@ fn docx_table_from_model_with_row_height_and_nested(
                             ParagraphAlignment::Right => paragraph.align(AlignmentType::Right),
                         }
                     };
-                    // 位置を確かめられなかった金額は、原本の右端にそろえて組む。
+                    // 位置を確かめられなかった金額と、セルの端までを埋める金額は、原本の右端に
+                    // そろえて組む。
                     let overflowing_amount = native_cell
-                        .filter(|_| source_indent.is_none())
                         .filter(|native| {
                             native_table_text::single_line_text(native)
                                 .is_some_and(|line| line.trim() == text.trim())
                         })
-                        .and_then(native_table_text::unplaced_amount_paragraph);
+                        .and_then(|native| {
+                            native_table_text::spanning_amount::paragraph(
+                                native,
+                                source_indent.is_some(),
+                            )
+                        });
                     let has_overflowing_amount = overflowing_amount.is_some();
                     if let Some(amount) = overflowing_amount {
                         paragraph = amount;

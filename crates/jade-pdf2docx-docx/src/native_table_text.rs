@@ -9,6 +9,8 @@ mod bottom_rule_graze;
 pub(super) mod captions;
 #[path = "nested_table_side_by_side.rs"]
 pub(super) mod side_by_side;
+#[path = "cell_spanning_amount.rs"]
+pub(super) mod spanning_amount;
 #[path = "nested_table_stacked.rs"]
 pub(super) mod stacked;
 
@@ -942,7 +944,12 @@ pub(super) fn unplaced_amount_paragraph(cell: &Cell) -> Option<Paragraph> {
         return None;
     }
     let right_indent = pdf_points_to_twips(cell.right - right)?;
-    let paragraph = accounting_number_runs(&line.runs, percent);
+    // 右にそろえる行の末尾の空白は、その幅だけ金額を原本の右端から左へずらす。
+    let mut runs = line.runs.clone();
+    if let Some(last) = runs.last_mut() {
+        last.text.truncate(last.text.trim_end().len());
+    }
+    let paragraph = accounting_number_runs(&runs, percent);
     let spacing = native_line_pitch::spacing(size, 0, 0)?;
     Some(
         paragraph
