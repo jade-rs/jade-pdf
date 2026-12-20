@@ -76,7 +76,7 @@ fn fitted_run(run: &str, previous: Option<char>) -> Option<String> {
         .map(|ch| if ch.is_ascii() { 1 } else { 2 })
         .sum::<usize>()
         .max(1);
-    let scale = 200 * em / (units * size);
+    let scale = (200 * em / (units * size)).max(1);
     let sized = run
         .replacen(
             &format!(r#"<w:sz w:val="{em}" />"#),
@@ -132,6 +132,13 @@ mod tests {
                 && !group.contains("<w:w "),
             "{out}"
         );
+    }
+
+    /// 字幅の倍率は 1% を下回らない。長い英数字の縦中横でも `w:w` を 0 にしない（0 は無効な値）。
+    #[test]
+    fn very_long_groups_keep_a_valid_character_scale() {
+        let out = fit_paragraph(&paragraph(&[run("、"), tate(&"1".repeat(300))]));
+        assert!(out.contains(r#"<w:w w:val="1" />"#), "{out}");
     }
 
     /// 官報 0077 の「で、1204、1206」。約物の後の縦中横には和欧文間の空きが付かず、8pt で
