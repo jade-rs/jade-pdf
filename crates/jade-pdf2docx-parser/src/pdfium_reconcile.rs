@@ -5,6 +5,8 @@ use crate::{ParsedTextElement, QualityReport, decode::DecodeBudget, metadata_map
 #[path = "pdfium_reconcile_source_tests.rs"]
 mod source_tests;
 
+#[path = "pdfium_reconcile_cover.rs"]
+mod cover;
 #[path = "pdfium_reconcile_mapping.rs"]
 mod mapping;
 #[path = "pdfium_reconcile_order.rs"]
