@@ -175,8 +175,8 @@ fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> V
 }
 
 /// ページの一部の高さだけを縦に区切る罫線（上半分だけ 2 段組のページなど）の最小の長さ
-/// （ページの高さに対する割合）。
-const MIN_PARTIAL_RULE_HEIGHT_RATIO: f32 = 0.3;
+/// （ページの高さに対する割合）。横長のページの上の数行だけを分ける罫線（官報 1242）も含む。
+const MIN_PARTIAL_RULE_HEIGHT_RATIO: f32 = 0.15;
 
 /// 横長に回したページで、全幅の表の上の本文が罫線の無い溝で左右に分かれるとき（官報 1168 の
 /// 表の上の二つの計算書）、その溝を表の上の本文の高さの区切りとして返す。
@@ -906,6 +906,44 @@ mod frame_gutter_tests {
         let edges = column_band_edges(&parsed, 0, &[]);
         assert_eq!(edges.len(), 1, "{edges:?}");
         assert!(edges[0] > 209.0 && edges[0] < 216.6, "{edges:?}");
+    }
+
+    /// 横長のページの上の数行だけを左右に分ける短い縦罫線（官報 1242 の座標。用紙の高さ
+    /// 595pt の 16%）も、両側に本文があれば一部の高さの段の区切りにする。分けないと右の段の
+    /// 表が左の段の行の間に入り、ページが長くなる。
+    #[test]
+    fn a_short_rule_between_top_columns_splits_them() {
+        let mut texts = Vec::new();
+        for line in 0..6 {
+            let y = 540.0 - 14.0 * line as f32;
+            texts.push(text("国からの出資金等", 60.0, y));
+            texts.push(text("役員の任期", 460.0, y));
+        }
+        texts.push(text("全幅の表題", 300.0, 300.0));
+        let parsed = ParsedDocument {
+            quality: Default::default(),
+            path: "landscape.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: vec![jade_pdf2docx_parser::ParsedPage {
+                page_number: 0,
+                width: 842.0,
+                height: 595.0,
+                rotation: 0,
+            }],
+            graphics: vec![rule(425.0, 453.0, 425.0, 549.0)],
+            fills: Vec::new(),
+            text_elements: texts,
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        };
+        let rules = partial_band_rules(&parsed, 0, &[]);
+        assert_eq!(rules.len(), 1, "{rules:?}");
+        assert_eq!(rules[0].x0, 425.0);
     }
 }
 

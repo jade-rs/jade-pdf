@@ -186,17 +186,10 @@ fn plan<'a>(
     }
     let top = frames.iter().map(|frame| frame.y1).reduce(f32::max)?;
     let four_bands = four_aligned_bands(&frames) && notices.len() > frames.len();
-    if stacked.is_none()
-        && !four_bands
-        && (frames.len() < 5
-            || (notices.len() < 3
-                && !frames
-                    .iter()
-                    .any(|&a| frames.iter().any(|&b| aligned_neighbors(a, b)))))
-        || frames
-            .iter()
-            .enumerate()
-            .any(|(i, a)| frames[..i].iter().any(|b| overlaps(*a, *b)))
+    if frames
+        .iter()
+        .enumerate()
+        .any(|(i, a)| frames[..i].iter().any(|b| overlaps(*a, *b)))
         || !notices
             .iter()
             .all(|(b, _)| frames.iter().any(|f| contains(*f, *b, 0.)))
@@ -241,8 +234,8 @@ fn plan<'a>(
             .map_or(frame.x1, |notice| notice.0.x0 - 2.);
         let slots = horizontal_slots(frame, right, &tables)?;
         if tables.is_empty() {
-            // 左端の枠が背景画像の中にある構成。文字があるときは通常の組版に任せる。
-            if raster_rail || !frame_notices.is_empty() || frame.x1 > page_width * 0.24 {
+            // 左端か右端の枠が背景画像の中にある構成。文字があるときは通常の組版に任せる。
+            if raster_rail || !frame_notices.is_empty() || !at_page_side(frame, page_width) {
                 return None;
             }
             raster_rail = true;
@@ -272,15 +265,13 @@ fn plan<'a>(
             return None;
         }
     } else {
-        // 横書き表が並ぶ囲み、または別々の囲みが同じ高さで並ぶ行の繰り返しを確認する。
+        // 縦四段の囲みは、横書き表と公告が並ぶ囲みが繰り返すときだけ組む。
         let repeated_mixed_frames = panels
             .iter()
             .filter(|panel| !panel.notices.is_empty() && panel.slots.len() > 1)
             .take(2)
             .count()
             == 2;
-        let qualified_notices =
-            notices.len() >= 3 && (repeated_mixed_frames || repeated_neighbor_frames(&panels));
         if four_bands
             && (!repeated_mixed_frames
                 || panels.iter().any(|panel| panel.notices.is_empty())
@@ -288,12 +279,14 @@ fn plan<'a>(
         {
             return None;
         }
-        if stacked.is_none() && !qualified_notices && !repeated_horizontal_pairs(&panels)
-            || source
-                .image_elements
-                .iter()
-                .any(|image| image.page == page && !is_page_sized_image(source, image))
-        {
+        // 背景と囲みの中の画像は原本の位置に置く。囲みの外の画像は本文の流れに属する。
+        if source.image_elements.iter().any(|image| {
+            image.page == page
+                && !is_page_sized_image(source, image)
+                && !panels
+                    .iter()
+                    .any(|panel| contains(panel.frame, normalized_bounds(image.bounds), 0.))
+        }) {
             return None;
         }
     }
@@ -302,6 +295,12 @@ fn plan<'a>(
         raster_rail,
         stacked,
     })
+}
+
+/// 囲みがページの左右どちらかの端の帯（幅の 24% 以内）に収まるか。
+fn at_page_side(frame: ParsedBounds, page_width: f32) -> bool {
+    const SIDE_RATIO: f32 = 0.24;
+    frame.x1 <= page_width * SIDE_RATIO || frame.x0 >= page_width * (1. - SIDE_RATIO)
 }
 
 /// 四つの囲みが同じ左右端と高さを持つ、縦四段の原本か確認する。
@@ -315,30 +314,6 @@ fn four_aligned_bands(frames: &[ParsedBounds]) -> bool {
                 && (frame.x1 - first.x1).abs() <= EDGE_TOLERANCE
                 && ((frame.y1 - frame.y0) - (first.y1 - first.y0)).abs() <= EDGE_TOLERANCE
         })
-}
-
-/// 同じ上下端の別枠に単独の表と横並びの二表が置かれる行を確認する。
-fn repeated_horizontal_pairs(panels: &[Panel<'_>]) -> bool {
-    let mut pairs = panels.iter().filter(|panel| {
-        panel.notices.is_empty()
-            && panel.slots.len() == 2
-            && panels.iter().any(|neighbor| {
-                neighbor.notices.is_empty()
-                    && neighbor.slots.len() == 1
-                    && aligned_neighbors(panel.frame, neighbor.frame)
-            })
-    });
-    let Some(first) = pairs.next() else {
-        return false;
-    };
-    pairs.any(|panel| (panel.frame.y1 - first.frame.y1).abs() > EDGE_TOLERANCE)
-}
-
-/// 互いに離れた二枠の上端と下端が原本の同じ行にそろっているか確認する。
-fn aligned_neighbors(a: ParsedBounds, b: ParsedBounds) -> bool {
-    (a.x1 < b.x0 || b.x1 < a.x0)
-        && (a.y0 - b.y0).abs() <= EDGE_TOLERANCE
-        && (a.y1 - b.y1).abs() <= EDGE_TOLERANCE
 }
 
 /// 文字片を共有する候補をまとめ、四段組では同じ高さで離れた公告を独立して保持する。
@@ -426,26 +401,6 @@ fn include_vertical_signatures(
     }
 }
 
-/// 同じ上下端の横書き専用枠と混在枠が複数行の中で横に並ぶか調べる。
-fn repeated_neighbor_frames(panels: &[Panel<'_>]) -> bool {
-    panels
-        .iter()
-        .filter(|panel| {
-            !panel.notices.is_empty()
-                && panel.slots.len() == 1
-                && panels.iter().any(|neighbor| {
-                    neighbor.notices.is_empty()
-                        && neighbor.slots.len() == 1
-                        && neighbor.frame.x1 < panel.frame.x0
-                        && (neighbor.frame.y0 - panel.frame.y0).abs() <= EDGE_TOLERANCE
-                        && (neighbor.frame.y1 - panel.frame.y1).abs() <= EDGE_TOLERANCE
-                })
-        })
-        .take(2)
-        .count()
-        == 2
-}
-
 /// すべての範囲が重ならないと確認できたら、原本の位置に内容を作る。
 fn compose(
     source: &mut ParsedDocument,
@@ -519,15 +474,14 @@ fn compose_panels(
             .as_ref()
             .is_none_or(|stacked| !contains(stacked.outer, *frame, 0.))
         {
-            xml.push_str(&outline(source, page, size.1, *frame, id)?);
-            id += 1;
+            xml.push_str(&outline(source, page, size.1, *frame, &mut id)?);
         }
     }
     if let Some(stacked) = &plan.stacked {
-        xml.push_str(&outline(source, page, size.1, stacked.outer, id)?);
+        xml.push_str(&outline(source, page, size.1, stacked.outer, &mut id)?);
         for (separator, stroke) in stacked.separators {
-            id += 1;
             xml.push_str(&separator_drawing(size.1, separator, stroke, id)?);
+            id += 1;
         }
     }
     Some(xml)
@@ -657,26 +611,38 @@ fn separator_drawing(page_height: f32, rule: ParsedBounds, stroke: f32, id: u32)
     ))
 }
 
-/// 背景のある枠にも、横書きと縦書きを囲む元の外罫を描く。
+/// 背景のある枠にも、横書きと縦書きを囲む元の外罫を描き、二重罫なら内線も描く。
+/// `id` は描いた図形の数だけ進める。
 fn outline(
     source: &ParsedDocument,
     page: usize,
     page_height: f32,
     frame: ParsedBounds,
-    id: u32,
+    id: &mut u32,
 ) -> Option<String> {
-    let width = pdf_points_to_emu(frame.x1 - frame.x0)?;
-    let height = pdf_points_to_emu(frame.y1 - frame.y0)?;
-    let offset = [
-        pdf_points_to_emu(frame.x0)?,
-        pdf_points_to_emu(page_height - frame.y1)?,
-    ];
     let stroke = source
         .graphics
         .iter()
         .filter(|g| g.page == page && owns(frame, g.bounds) && on_frame_edge(g, frame))
         .map(|g| g.stroke_width)
         .reduce(f32::max)?;
+    let mut xml = rectangle(page_height, frame, stroke, *id)?;
+    *id += 1;
+    if let Some((ring, stroke)) = frame_rings::inner_ring(&source.graphics, page, frame) {
+        xml.push_str(&rectangle(page_height, ring, stroke, *id)?);
+        *id += 1;
+    }
+    Some(xml)
+}
+
+/// 罫線の中心を通る長方形を、元の線幅で描く。
+fn rectangle(page_height: f32, frame: ParsedBounds, stroke: f32, id: u32) -> Option<String> {
+    let width = pdf_points_to_emu(frame.x1 - frame.x0)?;
+    let height = pdf_points_to_emu(frame.y1 - frame.y0)?;
+    let offset = [
+        pdf_points_to_emu(frame.x0)?,
+        pdf_points_to_emu(page_height - frame.y1)?,
+    ];
     let stroke = pdf_points_to_emu(stroke)?.max(1);
     let shape = format!(
         r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:noFill/><a:ln w="{stroke}"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#
@@ -692,31 +658,16 @@ fn outline(
     ))
 }
 
+#[path = "notice_frame_rings.rs"]
+mod frame_rings;
+
+#[cfg(test)]
+#[path = "mixed_notice_panel_plan_tests.rs"]
+mod plan_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// 同じ高さに三つの枠があっても、別の行で同じ表の配置が繰り返されるまで確定しない。
-    #[test]
-    fn horizontal_pairs_must_repeat_on_different_rows() {
-        let panel = |x: f32, y: f32, grids| {
-            let frame = ParsedBounds {
-                x0: x,
-                y0: y,
-                x1: x + 100.,
-                y1: y + 80.,
-            };
-            Panel {
-                frame,
-                slots: vec![frame; grids],
-                notices: Vec::new(),
-            }
-        };
-        let mut panels = vec![panel(0., 0., 2), panel(110., 0., 1), panel(220., 0., 2)];
-        assert!(!repeated_horizontal_pairs(&panels));
-        panels.extend([panel(0., 90., 1), panel(110., 90., 2)]);
-        assert!(repeated_horizontal_pairs(&panels));
-    }
 
     /// 同じ文字片を共有する候補だけを統合し、重複した文字番号を除く。
     #[test]

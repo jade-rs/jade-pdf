@@ -9,6 +9,9 @@
 //! 負の字間を付けると LibreOffice は縦組みで一部しか詰めないが、段落の字に均した小さな字間は
 //! そのまま詰める。
 
+#[path = "mark_spaces.rs"]
+mod mark_spaces;
+
 /// 始め括弧。
 const OPENING: [char; 9] = ['（', '「', '『', '〔', '［', '【', '〈', '《', '｛'];
 /// 終わり括弧と句読点。
@@ -22,6 +25,11 @@ fn is_opening(ch: char) -> bool {
 
 fn is_closing(ch: char) -> bool {
     CLOSING.contains(&ch)
+}
+
+/// 半角に詰められる約物（始め括弧・終わりの約物）を含むか。
+pub(crate) fn has_mark(text: &str) -> bool {
+    text.chars().any(|ch| is_opening(ch) || is_closing(ch))
 }
 
 /// 段落の文字列の中で、半角に詰める約物の数。
@@ -157,38 +165,6 @@ fn tate_chu_yoko_runs(paragraph: &str, next_tate_id: &mut u32) -> String {
     out
 }
 
-/// 縦中横の run の rPr に、英数字が 1 字の枠に収まる字幅（`w:w`）を加える。
-///
-/// 3 字以上の英数字は 1 字の枠より広く、LibreOffice は行の高さを固定した行で枠の外を
-/// 切り落とす（「1086」が「08」に見える）。
-fn squeezed(head: &str, text: &str) -> String {
-    // 半角の字は 1、全角の字は 2 と数え、2（1 字の枠）に収める。
-    let units = text
-        .chars()
-        .map(|ch| if ch.is_ascii() { 1 } else { 2 })
-        .sum::<usize>()
-        .max(1);
-    if units <= 2 {
-        return head.to_string();
-    }
-    let scale = 200 / units;
-    let Some(properties) = head.find("<w:rPr>") else {
-        return head.to_string();
-    };
-    let at = [
-        "<w:kern ",
-        "<w:position ",
-        "<w:sz ",
-        "<w:szCs ",
-        "<w:eastAsianLayout ",
-    ]
-    .iter()
-    .filter_map(|tag| head[properties..].find(tag).map(|at| properties + at))
-    .min()
-    .unwrap_or(properties + "<w:rPr>".len());
-    format!("{}<w:w w:val=\"{scale}\" />{}", &head[..at], &head[at..])
-}
-
 /// 1 つの run を、縦中横の印の前・中・後の run に分ける（中の run に縦中横を付ける）。
 fn split_tate_chu_yoko(run: &str, next_tate_id: &mut u32) -> String {
     let (Some(text_start), Some(text_end)) = (run.find("<w:t"), run.rfind("</w:t>")) else {
@@ -230,7 +206,7 @@ fn split_tate_chu_yoko(run: &str, next_tate_id: &mut u32) -> String {
         *next_tate_id += 1;
         // 縦中横の中の括弧は半角にする（全角の括弧で 1 字の枠に収めると字が細くなりすぎる）。
         let text = after[..close].replace('（', "(").replace('）', ")");
-        out.push_str(&piece(&squeezed(&tate_head(id), &text), &text));
+        out.push_str(&piece(&tate_head(id), &text));
         rest = &after[close + TATE_CHU_YOKO_CLOSE.len_utf8()..];
     }
     if !rest.is_empty() {
@@ -287,47 +263,97 @@ pub(crate) fn compress(xml: &str, next_tate_id: &mut u32) -> String {
             &rest[start..end],
             next_tate_id,
         )));
-        out.push_str(&allow_hanging_period(paragraph));
+        out.push_str(&crate::tate_chu_yoko_extent::fit_paragraph(
+            &allow_hanging_period(paragraph),
+        ));
         rest = &rest[end..];
     }
     out.push_str(rest);
     out.replace([TATE_CHU_YOKO_OPEN, TATE_CHU_YOKO_CLOSE], "")
 }
 
-/// Fit a measured vertical source line when rounding its existing character
-/// spacing would otherwise wrap the last character into another column.
+/// 原本の 1 行を 1 段落にした縦書きの本文の行を、段の長さに収める。
+///
+/// 原本は行末の追い込みで、連なりの無い約物（「」を「」の括弧や単独の読点）も半角に詰める。
+/// 約物の連なりだけから均した字間では行が段より長くなり、最後の数字が次の行へ折り返して段が
+/// あふれる（官報 0005）。約物をすべて半角に詰めれば収まる行は、足りない分を字間に足す。
+/// 表の中の段落はセルの幅で組むので扱わない。
 pub(super) fn fit_column_widths(body: String, widths: &[i64]) -> String {
     const COLUMN_BREAK: &str = r#"<w:br w:type="column" />"#;
-    if body.contains("<w:tbl")
-        || body.matches(COLUMN_BREAK).count() + 1 != widths.len()
-        || widths.is_empty()
-    {
+    if body.matches(COLUMN_BREAK).count() + 1 != widths.len() || widths.is_empty() {
         return body;
     }
     let mut out = String::with_capacity(body.len());
     let mut rest = body.as_str();
     let mut width_index = 0;
-    while let Some(start) = find_element(rest, "w:p") {
-        let Some(length) = rest[start..].find("</w:p>") else {
-            break;
-        };
-        let end = start + length + "</w:p>".len();
-        let paragraph = &rest[start..end];
-        out.push_str(&rest[..start]);
-        if paragraph.contains(COLUMN_BREAK) {
-            width_index += 1;
-            out.push_str(paragraph);
-        } else if let Some(fitted) = fit_spaced_line(paragraph, widths[width_index]) {
-            out.push_str(&fitted);
-        } else {
-            out.push_str(paragraph);
+    loop {
+        let paragraph = find_element(rest, "w:p");
+        let table = find_element(rest, "w:tbl");
+        match (paragraph, table) {
+            (_, Some(table)) if paragraph.is_none_or(|paragraph| table < paragraph) => {
+                let Some(end) = table_end(&rest[table..]) else {
+                    break;
+                };
+                out.push_str(&rest[..table + end]);
+                rest = &rest[table + end..];
+            }
+            (Some(start), _) => {
+                let Some(length) = rest[start..].find("</w:p>") else {
+                    break;
+                };
+                let end = start + length + "</w:p>".len();
+                let paragraph = &rest[start..end];
+                out.push_str(&rest[..start]);
+                if paragraph.contains(COLUMN_BREAK) {
+                    width_index += 1;
+                    out.push_str(paragraph);
+                } else if let Some(fitted) = fit_spaced_line(paragraph, widths[width_index]) {
+                    out.push_str(&fitted);
+                } else {
+                    out.push_str(paragraph);
+                }
+                rest = &rest[end..];
+            }
+            _ => break,
         }
-        rest = &rest[end..];
     }
     out.push_str(rest);
     out
 }
 
+/// 入れ子の表も含めて、先頭の `w:tbl` の終わりの位置を返す。
+fn table_end(xml: &str) -> Option<usize> {
+    let mut depth = 0usize;
+    let mut at = 0;
+    loop {
+        let open = find_element(&xml[at..], "w:tbl").map(|offset| at + offset);
+        let close = xml[at..].find("</w:tbl>").map(|offset| at + offset)?;
+        match open {
+            Some(open) if open < close => {
+                depth += 1;
+                at = open + "<w:tbl".len();
+            }
+            _ => {
+                depth = depth.checked_sub(1)?;
+                at = close + "</w:tbl>".len();
+                if depth == 0 {
+                    return Some(at);
+                }
+            }
+        }
+    }
+}
+
+/// 一字あたりに詰める字間の上限（字の大きさに対する割合）。
+const FIT_MAX_EM: f32 = 0.3;
+
+/// 詰めた行の終わりと段の終わりの間に残す余り（twips）。段にちょうど収まる字間では LibreOffice が
+/// 最後の字を次の行へ折り返す（官報 1321 の 7 ページの「…同条第二十項の表」は余り 1 twip、
+/// 「…「、法第三」は 3 twips で折り返し、官報 0005 の 49 字の行は 7 twips で収まる）。
+const FIT_SLACK_TWIPS: i64 = 5;
+
+/// 一つの段落（原本の 1 行）の字間を、段の長さ `width`（twips）に収まるまで詰める。丸めによる 1 字
+/// までの超過か、約物をすべて半角に詰めれば収まる超過でなければ None。
 fn fit_spaced_line(paragraph: &str, width: i64) -> Option<String> {
     if [
         "w:tab",
@@ -362,7 +388,9 @@ fn fit_spaced_line(paragraph: &str, width: i64) -> Option<String> {
     }
     let mut measured = 0;
     let mut count = 0;
+    let mut marks = 0;
     let mut font_em = None;
+    // run の範囲と、今の字間（無ければ 0）。
     let mut adjustments = Vec::new();
     while let Some(start) = find_element(runs, "w:r") {
         let end = start + runs[start..].find("</w:r>")? + "</w:r>".len();
@@ -380,30 +408,53 @@ fn fit_spaced_line(paragraph: &str, width: i64) -> Option<String> {
                 return None;
             }
             font_em = Some(em);
-            let spacing = find_element(run, "w:spacing")?;
-            let tag = &run[spacing..spacing + run[spacing..].find('>')?];
-            let value_start = tag.find(r#" w:val=""#)? + r#" w:val=""#.len();
-            let end_value = value_start + tag[value_start..].find('"')?;
-            let previous = tag[value_start..end_value].parse::<i64>().ok()?;
-            if previous >= 0 || previous <= -em {
+            let previous = match find_element(run, "w:spacing") {
+                Some(spacing) => {
+                    let tag = &run[spacing..spacing + run[spacing..].find('>')?];
+                    let value_start = tag.find(r#" w:val=""#)? + r#" w:val=""#.len();
+                    let end_value = value_start + tag[value_start..].find('"')?;
+                    tag[value_start..end_value].parse::<i64>().ok()?
+                }
+                None => 0,
+            };
+            if previous > 0 || previous <= -em {
                 return None;
             }
             let chars = text.chars().count() as i64;
             count += chars;
+            marks += text
+                .chars()
+                .filter(|ch| is_opening(*ch) || is_closing(*ch) || *ch == '・')
+                .count() as i64;
             measured += chars * (em + previous);
-            let offset = paragraph.len() - runs.len() + start + spacing;
-            adjustments.push((offset + value_start..offset + end_value, previous));
+            let offset = paragraph.len() - runs.len();
+            adjustments.push((offset + start..offset + end, previous));
         }
         runs = &runs[end..];
     }
+    let em = font_em?;
     let excess = measured - available;
-    if excess <= 0 || excess > font_em? {
+    // 字間の丸めによる 1 字までの超過か、約物をすべて半角に詰めれば収まる超過だけを詰める。
+    let squeezable = marks * em / 2 + em / 2;
+    if excess <= 0 || (excess > em && count * em - available > squeezable) {
         return None;
     }
-    let per_char = (excess + count - 1) / count;
+    let per_char = (excess + FIT_SLACK_TWIPS + count - 1) / count;
     let mut fitted = paragraph.to_owned();
-    for (position, previous) in adjustments.into_iter().rev() {
-        fitted.replace_range(position, &(previous - per_char).to_string());
+    for (range, previous) in adjustments.into_iter().rev() {
+        let spacing = per_char - previous;
+        if spacing as f32 > FIT_MAX_EM * em as f32 {
+            return None;
+        }
+        let run = &paragraph[range.clone()];
+        let bare = match find_element(run, "w:spacing") {
+            Some(start) => {
+                let end = start + run[start..].find('>')? + 1;
+                format!("{}{}", &run[..start], &run[end..])
+            }
+            None => run.to_owned(),
+        };
+        fitted.replace_range(range, &with_spacing(&bare, usize::try_from(spacing).ok()?));
     }
     Some(fitted)
 }
@@ -566,7 +617,7 @@ pub(crate) fn source_compresses(parsed: &jade_pdf2docx_parser::ParsedDocument) -
 }
 
 /// `<tag>` か `<tag ...>` の開始位置（`<w:pPr>` など名前の続く要素は除く）。
-fn find_element(xml: &str, tag: &str) -> Option<usize> {
+pub(crate) fn find_element(xml: &str, tag: &str) -> Option<usize> {
     let open = format!("<{tag}");
     let mut from = 0;
     while let Some(offset) = xml[from..].find(&open) {
@@ -594,6 +645,8 @@ struct RunSpan {
 }
 
 fn compressed_paragraph(paragraph: &str) -> String {
+    let trimmed = mark_spaces::without_spaces_at_marks(paragraph);
+    let paragraph = trimmed.as_deref().unwrap_or(paragraph);
     let mut runs = Vec::new();
     let mut text = String::new();
     let mut from = 0;
@@ -671,7 +724,7 @@ pub(super) fn half_width_spacing(halves: usize, size_half_points: usize, chars: 
 }
 
 /// run の `w:t` の文字列（実体参照は 1 字に戻す）。
-fn run_text(run: &str) -> String {
+pub(crate) fn run_text(run: &str) -> String {
     let mut text = String::new();
     let mut from = 0;
     while let Some(offset) = find_element(&run[from..], "w:t") {
@@ -701,7 +754,7 @@ fn run_text(run: &str) -> String {
 }
 
 /// run の字の大きさ（半ポイント）。
-fn half_points(run: &str) -> Option<usize> {
+pub(crate) fn half_points(run: &str) -> Option<usize> {
     let start = run.find("<w:sz w:val=\"")? + "<w:sz w:val=\"".len();
     run[start..start + run[start..].find('"')?].parse().ok()
 }
@@ -745,6 +798,65 @@ mod tests {
     /// 新しい文書の最初の section として段落を組む。
     fn compress(xml: &str) -> String {
         super::compress(xml, &mut 1)
+    }
+
+    /// 段の長さ 6720 twips（42 字）に、字間の付いた 1 行の段落を組む。
+    fn body_line(text: &str, spacing: Option<i64>) -> String {
+        let spacing = spacing
+            .map(|value| format!(r#"<w:spacing w:val="{value}" />"#))
+            .unwrap_or_default();
+        format!(
+            r#"<w:p><w:pPr><w:ind w:left="0" w:right="0" /></w:pPr><w:r><w:rPr>{spacing}<w:sz w:val="16" /></w:rPr><w:t>{text}</w:t></w:r></w:p>"#
+        )
+    }
+
+    /// 官報 0005：括弧と読点を 16 個含む 49 字の行は、約物をすべて半角に詰めれば 42 字の段に
+    /// 収まる。約物の連なりから均した字間（-10）に、足りない分を足す。
+    #[test]
+    fn a_line_that_fits_with_every_mark_squeezed_is_fitted_to_the_column() {
+        let text = "示を含む。）・主務省令」を「内閣府令（告示を含む。）・防災庁令（告示を含む。）・主務省令」に、「内";
+        let fitted = fit_column_widths(body_line(text, Some(-10)), &[6720]);
+        assert!(fitted.contains(r#"<w:spacing w:val="-23" />"#), "{fitted}");
+        // 字間の無い行にも字間を足す。
+        let fitted = fit_column_widths(body_line(text, None), &[6720]);
+        assert!(
+            fitted.contains(r#"<w:spacing w:val="-23" /><w:sz "#),
+            "{fitted}"
+        );
+    }
+
+    /// 官報 1321 の 7 ページの「十八条の二…同条第二十項の表」（46 字、段 7400 twips、字下げ 85 twips）。
+    /// 段にちょうど収まる字間（-1、余り 1 twip）では LibreOffice が最後の「表」を次の行へ折り返すので、
+    /// [`FIT_SLACK_TWIPS`] の余りを残して詰める。
+    #[test]
+    fn a_fitted_line_leaves_slack_at_the_column_end() {
+        let text = "十八条の二第一項に規定する特定暗号資産に係る譲渡所得等の金額及び法」に改め、同条第二十項の表";
+        let body = body_line(text, None).replace(r#"w:left="0""#, r#"w:left="85""#);
+        let fitted = fit_column_widths(body, &[7400]);
+        assert!(fitted.contains(r#"<w:spacing w:val="-2" />"#), "{fitted}");
+    }
+
+    /// 約物を詰めても段に収まらない行（2 行に組む段落）と、段に収まる行は変えない。
+    #[test]
+    fn lines_that_cannot_fit_by_squeezing_marks_stay() {
+        let long = "字".repeat(48);
+        let body = body_line(&long, Some(-10));
+        assert_eq!(fit_column_widths(body.clone(), &[6720]), body);
+        let short = body_line("、短い行、", None);
+        assert_eq!(fit_column_widths(short.clone(), &[6720]), short);
+    }
+
+    /// 表の中の段落はセルの幅で組むので変えず、表の後ろの本文の行は詰める。
+    #[test]
+    fn table_paragraphs_are_skipped_and_body_lines_after_them_are_fitted() {
+        let text = "示を含む。）・主務省令」を「内閣府令（告示を含む。）・防災庁令（告示を含む。）・主務省令」に、「内";
+        let cell = body_line(text, Some(-10));
+        let table = format!(
+            "<w:tbl><w:tr><w:tc><w:tbl><w:tr><w:tc>{cell}</w:tc></w:tr></w:tbl>{cell}</w:tc></w:tr></w:tbl>"
+        );
+        let fitted = fit_column_widths(format!("{table}{cell}"), &[6720]);
+        assert!(fitted.starts_with(&table), "{fitted}");
+        assert!(fitted[table.len()..].contains(r#"w:val="-23""#), "{fitted}");
     }
 
     /// 下寄せの縦書き段落は、末尾の句点を版面ぎりぎりでも落とさない。
@@ -812,8 +924,8 @@ mod tests {
         assert_eq!(set_ems(&line), 5.0);
     }
 
-    /// 縦中横の印の範囲を縦中横の run に分け、3 字以上は 1 字の枠に収まる字幅にする。印は
-    /// 本文に残さない。
+    /// 縦中横の印の範囲を縦中横の run に分け、1 字の長さに組む字の大きさにし（行頭の「1086」は
+    /// 6pt、和文に続く「90」は 5pt）、4 字の数字は 1 字の枠に収まる字幅にする。印は本文に残さない。
     #[test]
     fn marked_runs_are_set_as_tate_chu_yoko() {
         let xml = format!(
@@ -827,7 +939,11 @@ mod tests {
         let out = compress(&xml);
         assert!(!out.contains(TATE_CHU_YOKO_OPEN) && !out.contains(TATE_CHU_YOKO_CLOSE));
         assert_eq!(out.matches("w:vert=\"1\"").count(), 2, "{out}");
-        assert_eq!(out.matches("<w:w w:val=\"50\" />").count(), 1, "{out}");
+        assert!(
+            out.contains("<w:w w:val=\"66\" /><w:sz w:val=\"12\" />"),
+            "{out}"
+        );
+        assert_eq!(out.matches("<w:sz w:val=\"10\" />").count(), 1, "{out}");
         assert!(
             out.contains(">1086</w:t>") && out.contains(">から</w:t>") && out.contains(">90</w:t>")
         );
@@ -855,7 +971,10 @@ mod tests {
         assert_eq!(halves(&line), 0);
         assert_eq!(set_ems(&line), 5.0);
         let out = compress(&format!("<w:p>{}</w:p>", run(&line)));
-        assert!(out.contains("<w:w w:val=\"50\" />"), "{out}");
+        assert!(
+            out.contains("<w:w w:val=\"66\" /><w:sz w:val=\"12\" />"),
+            "{out}"
+        );
         assert!(out.contains(">(ア)</w:t>"), "{out}");
     }
 
@@ -956,5 +1075,25 @@ mod tests {
         assert_eq!(first.matches("<w:spacing w:val=\"-").count(), 2, "{first}");
         assert!(!first.contains("<w:sz w:val=\"8\" /><w:spacing"), "{first}");
         assert!(!second.contains("<w:spacing"), "{second}");
+    }
+
+    /// 原本が重ねて組んだ「。）（」の間に文字抽出が生成した半角空白（官報 0516）は除いて、
+    /// 約物の連なりとして詰める。
+    #[test]
+    fn generated_spaces_inside_punctuation_runs_do_not_block_compression() {
+        let paragraph = format!(
+            "<w:p>{}{}{}</w:p>",
+            run("野菜作農業"),
+            run("（きのこ類の栽培を含む。 "),
+            run("） （製造加工設")
+        );
+        let compressed = compressed_paragraph(&paragraph);
+        assert!(!compressed.contains("。 "), "{compressed}");
+        assert!(!compressed.contains("） （"), "{compressed}");
+        assert_eq!(
+            compressed.matches("<w:spacing w:val=\"-").count(),
+            3,
+            "{compressed}"
+        );
     }
 }

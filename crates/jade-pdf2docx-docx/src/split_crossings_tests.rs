@@ -365,3 +365,119 @@ fn short_parallel_tables_inside_a_cell_stay_together() {
         );
     }
 }
+
+/// 全幅の表の下を左右に分ける区切り線のほかに、表の脇の空白へ上に伸びる縦罫線（官報 0324 の
+/// キャッシュ・フロー計算書の右半分の罫線。clip で隠れた部分が何もまたがず残る）があっても、
+/// 表の下で分けて段に組む。上へ伸びた部分の左右の両方に上の部分の中身があるなら、その罫線は
+/// 上の部分も分けるので、この分け方は使わない。
+#[test]
+fn a_divider_reaching_up_beside_the_full_width_table_still_bands_the_part_below() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 600.;
+    parsed.pages[0].height = 800.;
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let mut table =
+        infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source()).remove(0);
+    table.bounds = ParsedBounds {
+        x0: 60.,
+        y0: 600.,
+        x1: 420.,
+        y1: 760.,
+    };
+    let rule = |x: f32, y1: f32| ParsedGraphicElement {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: x,
+            y0: 100.,
+            x1: x,
+            y1,
+        },
+        stroke_width: 0.36,
+        dashed: false,
+    };
+    // 表の下から始まる区切り線と、表の右の空白へ上に伸びる区切り線。
+    parsed.graphics.push(rule(300., 580.));
+    parsed.graphics.push(rule(460., 700.));
+    let mut lines = vec![line("表の題名", 60., 200., 775.)];
+    for y in [560., 540., 520., 500.] {
+        lines.push(line("左の段", 60., 280., y));
+        lines.push(line("中の段", 320., 440., y));
+        lines.push(line("右の段", 480., 580., y));
+    }
+    let mut page = StructuredTextPage {
+        page: 0,
+        lines,
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    let tables = [table];
+    let layout = band_columns(&parsed, &page, &tables, &[300., 460.], None).unwrap();
+    assert_eq!(layout.bands.len(), 3);
+    assert_eq!(layout.above, vec![0]);
+    // 上へ伸びた部分の右にも上の部分の行があれば、表の下で分けない。
+    page.lines.push(line("表の右の注記", 480., 580., 650.));
+    assert!(
+        band_columns(&parsed, &page, &tables, &[300., 460.], None)
+            .is_none_or(|layout| layout.bands.len() < 3)
+    );
+}
+
+/// 全幅の表とその前の全幅の告示の上だけを、表のすぐ上で終わる一本の縦罫線で左右に分けたページ
+/// （官報 0569 の罫線の無い肥料の登録の一覧）は、上の部分に表が無くても、またぐ行の上で分けて
+/// 上を段に組む。
+#[test]
+fn text_columns_above_a_full_width_table_split_at_a_divider_ending_above() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 600.;
+    parsed.pages[0].height = 800.;
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let mut table =
+        infer_positioned_tables_from_pdf_graphics(&source_grid_selection_tests::source()).remove(0);
+    table.bounds = ParsedBounds {
+        x0: 60.,
+        y0: 100.,
+        x1: 540.,
+        y1: 250.,
+    };
+    parsed.graphics.push(ParsedGraphicElement {
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 300.,
+            y0: 300.,
+            x1: 300.,
+            y1: 760.,
+        },
+        stroke_width: 0.36,
+        dashed: false,
+    });
+    let mut lines = Vec::new();
+    for y in [700., 680., 660., 640.] {
+        lines.push(line("左の段", 60., 280., y));
+        lines.push(line("右の段", 320., 540., y));
+    }
+    // 表の前の全幅の告示の行（区切りをまたぐ）と、その間の左の日付と右の署名。
+    lines.push(line("全幅の告示の本文", 60., 540., 292.));
+    lines.push(line("日付", 60., 120., 280.));
+    lines.push(line("署名", 450., 540., 280.));
+    lines.push(line("全幅の告示の本文の続き", 60., 540., 268.));
+    // 表の下の短い附則の行（左の段の幅に収まる）。
+    lines.push(line("附則", 60., 100., 90.));
+    let page = StructuredTextPage {
+        page: 0,
+        lines,
+        column_rule_x: None,
+        band_split_lines: None,
+        landscape_prose: None,
+        has_charts: false,
+        positioned_report: false,
+    };
+    let tables = [table];
+    let layout = band_columns(&parsed, &page, &tables, &[300.], None).unwrap();
+    assert_eq!(layout.bands.len(), 2);
+    assert_eq!(layout.below, vec![8, 9, 10, 11, 12]);
+}

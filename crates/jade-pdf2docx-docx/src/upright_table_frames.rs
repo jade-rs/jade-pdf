@@ -43,6 +43,13 @@ pub(super) fn extract(
     if candidates.is_empty() {
         return drawings;
     }
+    // 囲みの表の細いセルに縦に組んだ見出し（官報 0012 の「負債及び純資産の部」）は、表を推定する
+    // 前に 1 つの文字片にまとめる。1 字ずつのままだと、同じ高さの字が別々の表の行に分かれる。
+    for (&page, (_, boxes)) in &candidates {
+        for &bounds in boxes {
+            super::vertical_labels::merge_within(source, page, bounds);
+        }
+    }
     // 切り出す前にページ全体の罫線と本文を使って表を確定する。囲みを小さな別ページとして
     // 表推定へ掛けると、見出しや署名が表の外側の行に取り込まれることがある。
     let source_tables = infer_positioned_tables_for_source_pages(source, Some(spacing), |page| {

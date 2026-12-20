@@ -608,6 +608,60 @@ fn raster_text_on_a_landscape_line_stays_between_its_text_runs() {
     assert!(xml.contains("<wp:anchor"));
 }
 
+/// 官報 号外特第56号（0634）：アラビア文字の画像の後に閉じ括弧が二つ続き、最後の断片が
+/// 「)⒞」の行でも、画像を最初の閉じ括弧の前に戻して段を横に並べる（段に分けないと、右の
+/// 半分の告示が左の目次の後へ回り、2 ページになる）。
+#[test]
+fn raster_text_before_several_closing_runs_stays_in_its_line() {
+    let (mut parsed, _) = banded_source_with(
+        false,
+        Some(ParsedBounds {
+            x0: 395.,
+            y0: 419.,
+            x1: 435.,
+            y1: 427.,
+        }),
+        true,
+    );
+    parsed.pages[0].rotation = 270;
+    parsed.graphics[0].bounds.y0 = 31.;
+    parsed.graphics[0].bounds.y1 = 560.;
+    parsed.image_elements[0].width_px = 53;
+    parsed.image_elements[0].height_px = 11;
+    let mut text = parsed
+        .text_elements
+        .iter()
+        .find(|text| text.page == 0)
+        .unwrap()
+        .clone();
+    text.font_size = 8.;
+    for (body, x0, x1, y) in [
+        ("(Source label : ", 334., 393., 419.),
+        (")", 435.3, 439., 419.),
+        (")⒞", 439.5, 452., 419.),
+        ("Lower left row", 52., 100., 355.),
+        ("Lower right row", 334., 391., 355.),
+    ] {
+        text.text = body.into();
+        text.font_name = Some("Helvetica".into());
+        text.baseline_y = Some(y);
+        text.bounds = ParsedBounds {
+            x0,
+            x1,
+            y0: y,
+            y1: y + 8.,
+        };
+        parsed.text_elements.push(text.clone());
+    }
+    let xml = packaged(parsed, &[]);
+    assert_eq!(xml.matches("<w:tbl>").count(), 1, "{xml}");
+    let label = xml.split_once("(Source label :").unwrap().1;
+    let same_paragraph = label.split_once("</w:p>").unwrap().0;
+    let (before, after) = same_paragraph.split_once("</wp:inline>").unwrap();
+    assert!(!before.contains(">)</w:t>"), "{same_paragraph}");
+    assert!(after.contains(")⒞"), "{same_paragraph}");
+}
+
 /// 表のセルと隣の段で、文字画像をそれぞれの表示段落へ戻す。
 #[test]
 fn raster_text_in_a_source_table_and_its_neighbor_keeps_both_lanes() {
@@ -860,4 +914,50 @@ fn a_separator_shorter_than_seven_tenths_of_the_page_is_not_a_full_band_edge() {
         }
     }
     assert!(column_bands::column_band_edges(&parsed, 0, &tables).is_empty());
+}
+
+/// 縦書きの公告のセルは、原本の字の範囲より字の余裕の分だけ下へ延びる（官報 0954 の組織変更
+/// 公告）。その後の本文の空きは、範囲の下端ではなくセルの下端から測る（範囲の下端から測ると
+/// 余裕の分を二重に足し、囲みが原本より高くなる）。
+#[test]
+fn text_below_a_vertical_notice_cell_is_spaced_from_the_cell_bottom() {
+    let (mut parsed, mut tables) = banded_source(false);
+    // 左の段の中で、表の右に、範囲（500〜560）より 15pt 低い 485 まで延びる縦書きのセルを置く。
+    tables[0].bounds.x1 = 150.;
+    let notice = &mut tables[1];
+    notice.bounds.x0 = 160.;
+    notice.bounds.x1 = 248.;
+    notice.vertical_notice = Some(Box::new(Table::without_borders(vec![
+        TableRow::new(vec![TableCell::new()])
+            .row_height(1500.)
+            .height_rule(HeightRule::Exact),
+    ])));
+    notice.row_heights_twips = vec![1500.];
+    parsed.text_elements.push(ParsedTextElement {
+        baseline_y: None,
+        page: 0,
+        bounds: ParsedBounds {
+            x0: 52.,
+            x1: 120.,
+            y0: 462.,
+            y1: 470.,
+        },
+        font_size: 8.,
+        font_name: Some("Helvetica".into()),
+        fill_color: None,
+        text: "NEXT NOTICE".into(),
+        source_background: None,
+        fill_stroke_width: None,
+        font_weight: None,
+    });
+    let xml = packaged(parsed, &tables);
+    let index = xml.find("NEXT NOTICE").unwrap();
+    let preceding = &xml[..index];
+    let start = preceding
+        .rfind("<w:p>")
+        .max(preceding.rfind("<w:p "))
+        .unwrap();
+    let paragraph = &xml[start..index];
+    // セルの下端 485 から 470 まで 15pt。
+    assert!(paragraph.contains("w:before=\"300\""), "{paragraph}");
 }

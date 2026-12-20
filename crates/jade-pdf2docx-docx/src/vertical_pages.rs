@@ -16,6 +16,9 @@
 use super::*;
 use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
+#[path = "vertical_region_frame.rs"]
+mod region_frame;
+
 /// 縦書きのページの印（回転角に足す。360 の倍数なので回転角としての意味は変えない）。
 /// 印の後ろに段の数 × 360 を足して、段の数も持たせる。
 pub(crate) const MARK: i32 = 3600;
@@ -1147,17 +1150,27 @@ fn join_line_fragments(
     tiers: &[(f32, f32)],
     pitches: &Pitches,
 ) {
-    for text in parsed
+    // 字の枠を戻しても、同じ行で後に続く文字片の始まりは越えない（句点の後に半角に詰めた
+    // 括弧が続くと、句点の全角の枠が括弧を覆い、括弧が行の終わりへ回る）。
+    let ends = (0..parsed.text_elements.len())
+        .map(|index| {
+            let bounds = parsed.text_elements[index].bounds;
+            next_start_in_row(parsed, page, index)
+                .map_or(f32::INFINITY, |start| start.max(bounds.x1))
+        })
+        .collect::<Vec<_>>();
+    for (text, end) in parsed
         .text_elements
         .iter_mut()
-        .filter(|text| text.page == page)
+        .zip(ends)
+        .filter(|(text, _)| text.page == page)
     {
-        let tier = tiers
+        let (tier_start, tier_end) = tiers
             .get(nearest_tier(tiers, text.bounds.x0, text.bounds.x1))
             .copied()
             .unwrap_or((f32::NEG_INFINITY, f32::INFINITY));
         let pitch = pitches.near(text);
-        restore_em_extent(text, tier, pitch);
+        restore_em_extent(text, (tier_start, tier_end.min(end)), pitch);
     }
     let mut indices = (0..parsed.text_elements.len())
         .filter(|&index| parsed.text_elements[index].page == page)
@@ -1244,6 +1257,28 @@ fn join_line_fragments(
     });
 }
 
+/// 回した座標の同じ行で、文字片 `index` の後に続く文字片の始まり（最も近いもの）。
+///
+/// 中心が文字片の行の幅の中にあり、終わりが文字片より先にある文字片を後に続く字とみなす。
+fn next_start_in_row(parsed: &ParsedDocument, page: usize, index: usize) -> Option<f32> {
+    let base = &parsed.text_elements[index];
+    let size = base.font_size.max(1.0);
+    parsed
+        .text_elements
+        .iter()
+        .enumerate()
+        .filter(|&(other, candidate)| {
+            let center = (candidate.bounds.y0 + candidate.bounds.y1) / 2.0;
+            other != index
+                && candidate.page == page
+                && (center - base.bounds.y0).min(base.bounds.y1 - center) >= -0.1 * size
+                && candidate.bounds.x0 > base.bounds.x0
+                && candidate.bounds.x1 > base.bounds.x1
+        })
+        .map(|(_, candidate)| candidate.bounds.x0)
+        .min_by(f32::total_cmp)
+}
+
 /// 文字片の間 `(x0, x1)` を、行の高さ `(y0, y1)` で縦罫線（回した座標）が横切るか。
 fn rule_between(
     parsed: &ParsedDocument,
@@ -1268,10 +1303,12 @@ fn rule_between(
 /// 文字片の間 `(x0, x1)` の行の高さ `(y0, y1)` の範囲に、罫線・塗り・地紋があるか。
 ///
 /// 表のマスの境目の罫線や、見出しの囲みの地紋の切れ目は、表のマスを分ける根拠になる。
-/// その間を空白で埋めると文字がマスをまたぐので、何か描かれている間は埋めない。
+/// その間を空白で埋めると文字がマスをまたぐので、何か描かれている間は埋めない。小段の区切りの
+/// 罫線 `separators`（[`sub_tier_separators`]）は除く。
 fn graphics_between(
     parsed: &ParsedDocument,
     page: usize,
+    separators: &[ParsedBounds],
     (x0, x1): (f32, f32),
     (y0, y1): (f32, f32),
 ) -> bool {
@@ -1280,6 +1317,8 @@ fn graphics_between(
         .iter()
         .filter(|graphic| graphic.page == page)
         .map(|graphic| normalized_bounds(graphic.bounds))
+        // 小段の区切りの罫線は表のマスの境目ではない。
+        .filter(|bounds| !separators.contains(bounds))
         .chain(
             parsed
                 .fills
@@ -1290,6 +1329,58 @@ fn graphics_between(
         .any(|bounds| bounds.x1 > x0 && bounds.x0 < x1 && bounds.y1 >= y0 && bounds.y0 <= y1)
 }
 
+/// 段の一部の行だけに引いた、段の中を上下の小段に分ける区切りの罫線（官報 0074 の上の段の
+/// y=241、x 123〜549）。
+///
+/// 回した座標で縦の細い線で、原本の行の長さ（1 段の高さ）の [`SUB_TIER_SEPARATOR_SPAN`] 以上にわたり、
+/// 同じ範囲に並ぶほかの縦の罫線（表の行の罫線）も、横切る罫線（表の列の罫線）も無い。回す前と
+/// 回した後のどちらの座標でも求められる。
+pub(crate) fn sub_tier_separators(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
+    let Some(line_length) = parsed
+        .pages
+        .iter()
+        .find(|parsed_page| parsed_page.page_number == page)
+        .map(|parsed_page| {
+            if is_vertical(parsed_page) {
+                band_height(parsed_page)
+            } else {
+                parsed_page.width
+            }
+        })
+    else {
+        return Vec::new();
+    };
+    let rules = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page)
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .collect::<Vec<_>>();
+    rules
+        .iter()
+        .filter(|rule| {
+            rule.x1 - rule.x0 <= MAX_SEPARATOR_THICKNESS
+                && rule.y1 - rule.y0 >= SUB_TIER_SEPARATOR_SPAN * line_length
+        })
+        .filter(|rule| {
+            let x = (rule.x0 + rule.x1) / 2.0;
+            !rules.iter().any(|other| {
+                let parallel = other.x1 - other.x0 <= MAX_SEPARATOR_THICKNESS
+                    && (other.x0 - rule.x0).abs() > CROSSING_PT
+                    && (other.y0 - rule.y0).abs() <= CROSSING_PT
+                    && (other.y1 - rule.y1).abs() <= CROSSING_PT;
+                let crossing = other.y1 - other.y0 <= MAX_SEPARATOR_THICKNESS
+                    && other.x0 < x - CROSSING_PT
+                    && other.x1 > x + CROSSING_PT
+                    && other.y0 > rule.y0
+                    && other.y0 < rule.y1;
+                parallel || crossing
+            })
+        })
+        .copied()
+        .collect()
+}
+
 /// 同じ行の離れた文字片（日付と署名、目次の項目とページ番号など）の間を、前の文字片に
 /// 全角の空白を足して埋める。
 ///
@@ -1298,10 +1389,12 @@ fn graphics_between(
 /// 字数にすれば、同じ行のまま原本の位置に置ける。罫線・地紋のある間（表のマスの境目）は
 /// 埋めない。
 fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], pitches: &Pitches) {
+    // ルビは行の脇に組む字で、行の字の並びに入らない（官報 0632 の表のセルの 2 行目「合」の読み）。
+    let ruby = ruby::ruby_indices(parsed, page);
     let mut indices = (0..parsed.text_elements.len())
         .filter(|&index| {
             let text = &parsed.text_elements[index];
-            text.page == page && char_count(text) > 0
+            text.page == page && char_count(text) > 0 && !ruby.contains(&index)
         })
         .collect::<Vec<_>>();
     indices.sort_by(|&a, &b| {
@@ -1311,6 +1404,7 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
             .total_cmp(&parsed.text_elements[b].bounds.x0)
     });
     let mut pads = Vec::new();
+    let separators = sub_tier_separators(parsed, page);
     // 組んだときの文字片の始まり。原本の半角の括弧・中黒も全角で組まれるので、行の前の
     // 文字片からの送りで追い、空白の数はそこから次の文字片の位置までで決める。
     let mut set_start = vec![None::<f32>; parsed.text_elements.len()];
@@ -1387,6 +1481,7 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
             || graphics_between(
                 parsed,
                 page,
+                &separators,
                 (base.bounds.x1, candidate.bounds.x0),
                 (base.bounds.y0, base.bounds.y1),
             )
@@ -1480,6 +1575,8 @@ pub(super) struct FullHeightRegion {
     pub(super) rows: (f32, f32),
     /// 全高の範囲を段より先に読むか（罫線の行より上、原本では右側にある）。
     pub(super) first: bool,
+    /// 区切りの罫線の端を止めた、段をまたぐ表の枠の罫線（[`region_frame::spanning_frame`]）。
+    pub(super) frame: Option<ParsedBounds>,
 }
 
 impl FullHeightRegion {
@@ -1492,10 +1589,22 @@ impl FullHeightRegion {
         }
     }
 
-    /// 全高の範囲（区切りの罫線の行の範囲の外）にあるか。
+    /// 全高の範囲（区切りの罫線の行の範囲の外）にあるか。区切りの罫線の端を止めた枠の罫線は、
+    /// 行の範囲の余裕の内側にあっても全高の範囲の表の枠。
     fn is_full_height(&self, bounds: &ParsedBounds) -> bool {
         let y = (bounds.y0 + bounds.y1) / 2.0;
-        y < self.rows.0 - REGION_SLACK_PT || y > self.rows.1 + REGION_SLACK_PT
+        // 枠と同じ高さにある段の中の短い罫線は枠ではないので、枠そのもの（同じ位置と長さ）だけをみる。
+        let frame = self.frame.is_some_and(|frame| {
+            [
+                bounds.x0 - frame.x0,
+                bounds.y0 - frame.y0,
+                bounds.x1 - frame.x1,
+                bounds.y1 - frame.y1,
+            ]
+            .iter()
+            .all(|gap| gap.abs() <= TOUCH_PT)
+        });
+        frame || y < self.rows.0 - REGION_SLACK_PT || y > self.rows.1 + REGION_SLACK_PT
     }
 }
 
@@ -1558,6 +1667,12 @@ fn gap_region(
             if full1 - full0 < MIN_REGION_WIDTH_PT {
                 continue;
             }
+            let (Some(left0), Some(right1)) = (
+                tiered.iter().map(|b| b.x0).reduce(f32::min),
+                tiered.iter().map(|b| b.x1).reduce(f32::max),
+            ) else {
+                continue;
+            };
             let mut spans = tiered.iter().map(|b| (b.x0, b.x1)).collect::<Vec<_>>();
             spans.sort_by(|a, b| a.0.total_cmp(&b.0));
             let mut reach = f32::NEG_INFINITY;
@@ -1575,7 +1690,7 @@ fn gap_region(
                         .filter(|b| b.x0 < x - CROSSING_PT && b.x1 > x + CROSSING_PT)
                         .count();
                     // 全高の行は、帯をまたぐ罫線を持つ表（原本の右半分の対照表）であること。
-                    let ruled = rules
+                    let crossing_rules = rules
                         .iter()
                         .filter(|b| {
                             b.x0 < x - CROSSING_PT
@@ -1583,8 +1698,15 @@ fn gap_region(
                                 && b.y0 >= full0 - REGION_SLACK_PT
                                 && b.y1 <= full1 + REGION_SLACK_PT
                         })
-                        .count();
-                    if x > 0.1 * width
+                        .collect::<Vec<_>>();
+                    let ruled = crossing_rules.len();
+                    // 全高の表の罫線は両側の段の中ほどまで届く。帯の片側の段の中で終わる罫線は、
+                    // 帯が欄の間の空きになっている表（新旧対照表の改正前の別表など）の見出しの罫線。
+                    let one_table = crossing_rules
+                        .iter()
+                        .any(|b| b.x0 > (left0 + x) / 2.0 || b.x1 < (x + right1) / 2.0);
+                    if !one_table
+                        && x > 0.1 * width
                         && x < 0.9 * width
                         && side(true) >= GAP_REGION_MIN_TEXTS
                         && side(false) >= GAP_REGION_MIN_TEXTS
@@ -1601,6 +1723,7 @@ fn gap_region(
                                 rule_x: x,
                                 rows: (rows0, rows1),
                                 first: tiered_first,
+                                frame: None,
                             },
                         ));
                     }
@@ -1642,12 +1765,31 @@ fn full_height_region(
         .filter(|text| text.page == page && char_count(text) > 0)
         .map(|text| normalized_bounds(text.bounds))
         .collect::<Vec<_>>();
+    // 段の区切りの罫線の端が、段をまたいで延びる表の枠の罫線（回した座標の横の線）の手前で
+    // 止まるか。枠に接する罫線は、その表の中の行の罫線。
+    let stopped_by_border = |rule: &ParsedBounds| {
+        let x = (rule.x0 + rule.x1) / 2.0;
+        let borders = rules.iter().filter(|border| {
+            border.y1 - border.y0 <= MAX_SEPARATOR_THICKNESS
+                && border.x0 < x - CROSSING_PT
+                && border.x1 > x + CROSSING_PT
+        });
+        let gaps = borders
+            .clone()
+            .flat_map(|border| [rule.y0, rule.y1].map(|end| (border, (border.y0 - end).abs())));
+        gaps.clone().all(|(_, gap)| gap > TOUCH_PT)
+            && gaps.into_iter().any(|(border, gap)| {
+                border.x1 - border.x0 >= SEPARATOR_SPAN * width && gap <= REGION_SLACK_PT
+            })
+    };
     rules
         .iter()
         .filter(|rule| {
+            let span = rule.y1 - rule.y0;
             rule.x1 - rule.x0 <= MAX_SEPARATOR_THICKNESS
-                && rule.y1 - rule.y0 >= REGION_RULE_SPAN * height
-                && rule.y1 - rule.y0 < SEPARATOR_SPAN * height
+                && (span >= REGION_RULE_SPAN * height
+                    || (span >= BORDERED_REGION_RULE_SPAN * height && stopped_by_border(rule)))
+                && span < SEPARATOR_SPAN * height
                 && rule.x0 > 0.1 * width
                 && rule.x0 < 0.9 * width
         })
@@ -1665,6 +1807,7 @@ fn full_height_region(
                 rule_x: x,
                 rows: (rule.y0, rule.y1),
                 first: false,
+                frame: region_frame::spanning_frame(&rules, rule, width),
             };
             // 表の行の罫線は、同じ範囲に並ぶほかの罫線がある（段の区切りの罫線は 1 本だけ）。
             let parallel = rules.iter().any(|other| {
@@ -1708,6 +1851,27 @@ fn full_height_region(
         })
 }
 
+/// 段に分ける行（区切りの罫線の行の範囲）の図形を、その範囲の中に切り詰める。段をまたぐ表は
+/// clip で切って描かれ、見えない罫線の先が全高の範囲まで伸びる（官報 0756）。段の行の図形は
+/// 区切りの罫線の行の外に出ない。
+fn clip_tier_graphics(parsed: &mut ParsedDocument, page: usize, region: &FullHeightRegion) {
+    for graphic in parsed
+        .graphics
+        .iter_mut()
+        .filter(|graphic| graphic.page == page)
+    {
+        let bounds = normalized_bounds(graphic.bounds);
+        if region.is_full_height(&bounds) {
+            continue;
+        }
+        graphic.bounds = ParsedBounds {
+            y0: bounds.y0.max(region.rows.0),
+            y1: bounds.y1.min(region.rows.1),
+            ..bounds
+        };
+    }
+}
+
 /// 全高の範囲の字・図形・塗り・画像を x 方向に `dx` だけ動かす。
 fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeightRegion, dx: f32) {
     let moved = |bounds: &mut ParsedBounds| {
@@ -1742,8 +1906,14 @@ fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeigh
     }
 }
 
+/// 小段の区切りの罫線の、原本の行の長さに対する最小の長さ。
+const SUB_TIER_SEPARATOR_SPAN: f32 = 0.35;
 /// 全高の範囲を見つける区切りの罫線の、段の高さに対する最小の長さ。
 const REGION_RULE_SPAN: f32 = 0.45;
+/// 段をまたぐ表の枠の罫線で止まる区切りの罫線の、段の高さに対する最小の長さ。
+const BORDERED_REGION_RULE_SPAN: f32 = 0.35;
+/// 罫線の端が、直交する罫線に接するとみる距離（pt）。
+const TOUCH_PT: f32 = 1.0;
 /// 全高の範囲とみる、罫線の位置の両側それぞれにある字の最小の数。
 const MIN_REGION_CROSSINGS: usize = 3;
 /// 表の見出しの列と区別するために必要な、罫線の外の本文の最小幅（pt）。
@@ -1860,6 +2030,7 @@ fn sub_tier_rows(
         let bounds = parsed.text_elements[index].bounds;
         bounds.x0 < gap - 1.0 && bounds.x1 > gap + 1.0
     };
+    let separators = sub_tier_separators(parsed, page);
     let mut best: Option<(Vec<(f32, Vec<usize>)>, Vec<(f32, Vec<usize>)>)> = None;
     for run in ordered.split(|&index| crossing(index)) {
         let rows = |left: bool| {
@@ -1891,10 +2062,13 @@ fn sub_tier_rows(
                     .any(|(other, _)| (other - y).abs() <= 0.3 * size)
             })
             .count();
-        if aligned * 2 >= right.len().min(left.len()) {
+        // 行の位置の大半がそろい、ずれた行も少なければ、行の組み立てでつながる。半分の行が
+        // そろっても、残りの行が交互に並べば段からあふれる。
+        let shorter = right.len().min(left.len());
+        if aligned * 2 >= shorter && shorter.saturating_sub(aligned) < MIN_SUB_TIER_ROWS {
             continue;
         }
-        // 罫線の通る範囲（罫線の無い表、囲み）は小段にしない。
+        // 罫線の通る範囲（罫線の無い表、囲み）は小段にしない。小段の区切りの罫線は除く。
         let (top, bottom) = run
             .iter()
             .fold((f32::MIN, f32::MAX), |(top, bottom), &index| {
@@ -1905,10 +2079,9 @@ fn sub_tier_rows(
             .graphics
             .iter()
             .filter(|graphic| graphic.page == page)
-            .any(|graphic| {
-                let b = normalized_bounds(graphic.bounds);
-                b.x1 > start + 1.0 && b.x0 < end - 1.0 && b.y1 > bottom && b.y0 < top
-            })
+            .map(|graphic| normalized_bounds(graphic.bounds))
+            .filter(|b| !separators.contains(b))
+            .any(|b| b.x1 > start + 1.0 && b.x0 < end - 1.0 && b.y1 > bottom && b.y0 < top)
         {
             continue;
         }
@@ -1990,11 +2163,37 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
         if texts.len() < 2 || !sideways || size <= 0.0 || right - left > 2.0 * size {
             continue;
         }
-        // 下から上へ読む列を、左から右へ読む行にする。行はページの上端の上に置き、本文の
-        // どの段・表（上端の外まで縦罫線の続く表など）よりも前の行にする。
+        // 下から上へ読む列を、左から右へ読む行にする。行は本文のどの段・表（上端の外まで
+        // 縦罫線の続く表など）よりも前の行にし、上端はページの上端の上に置く（後の処理は上端の
+        // 上の行を柱とみる）。本文の上の余白に行全体が収まれば、行の残りはページの中に下ろす（行全体を
+        // 上端の上に置くと、本文の前の空きが柱の行の高さだけ広がる。官報 1059）。
+        let content_top = parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.page == page && !head(text) && char_count(text) > 0)
+            .map(|text| normalized_bounds(text.bounds).y1)
+            .chain(
+                parsed
+                    .graphics
+                    .iter()
+                    .filter(|graphic| graphic.page == page)
+                    .map(|graphic| normalized_bounds(graphic.bounds).y1),
+            )
+            .fold(f32::NEG_INFINITY, f32::max);
+        // 字の上端は列の横の位置の差だけずれる。どの字の上端もページの上端の上に出す。
+        let spread = texts
+            .iter()
+            .map(|text| normalized_bounds(text.bounds).x0 - left)
+            .fold(0.0f32, f32::max);
+        // 本文の前に柱の行と 1 行分の空きが残るときだけ下ろす（上端の印などに近づけない）。
+        let line_top = if content_top + 2.0 * size + spread <= height {
+            height + HEAD_ABOVE_PAGE_PT + spread
+        } else {
+            height + size
+        };
         for text in parsed.text_elements.iter_mut().filter(|text| head(text)) {
             let bounds = normalized_bounds(text.bounds);
-            let top = height + size - (bounds.x0 - left);
+            let top = line_top - (bounds.x0 - left);
             text.bounds = ParsedBounds {
                 x0: bounds.y0,
                 y0: top - text.font_size,
@@ -2008,6 +2207,8 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
 
 /// 横長のページの柱の縦罫線とみなす、ページの高さに対する長さの割合。
 const LANDSCAPE_HEAD_RULE_SPAN: f32 = 0.6;
+/// 横長のページの柱の行の上端を、ページの上端より上に出す高さ（pt）。
+const HEAD_ABOVE_PAGE_PT: f32 = 0.5;
 
 /// 横書き表を原本座標で確保し、残る縦書き本文を横向きの解析座標へ回す。
 pub(super) fn rotate(
@@ -2112,6 +2313,7 @@ pub(super) fn rotate(
         };
         if let (Some(region), Some(split)) = (region, &region_tiers) {
             full_height_regions.insert(page, region);
+            clip_tier_graphics(parsed, page, &region);
             // 全高の範囲の字・図形を段の外へ一時的に寄せ、行の文字片を段の中だけでつなぐ処理に、
             // 別の段として渡す。
             move_full_height(parsed, page, &region, REGION_OFFSET_PT);
@@ -2122,6 +2324,7 @@ pub(super) fn rotate(
         let pitches = Pitches::measure(parsed, page);
         align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
+        vertical_box_quotes::center_on_boxes(parsed, page);
         join_line_fragments(parsed, page, &tiers, &pitches);
         pad_row_gaps(parsed, page, &tiers, &pitches);
         vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
@@ -3098,15 +3301,27 @@ mod tests {
             stroke_width: 0.6,
             dashed: false,
         });
+        let mut full = parsed.clone();
         place_landscape_running_heads(&mut parsed);
         let head = &parsed.text_elements[..3];
         // 下から上へ読む列は、左から右へ読む上端近くの行になる。
         let first = normalized_bounds(head[0].bounds);
         assert_eq!((first.x0, first.x1), (87.5, 230.0));
-        // ページの上端より上の行（表示の高さは 595pt）。
+        // 本文の上の余白に収まるので、ページの上端（表示の高さは 595pt）から組む行
+        // （官報 1059: 上端の上に置くと柱の行の高さだけ本文が下がり、ページからあふれる）。
+        // 本文と罫線のどれよりも上にあり、どの字の上端もページの上端の上に出る（後の処理は
+        // 上端の上の字を柱とみる）。
+        assert!(head.iter().all(|text| {
+            let bounds = normalized_bounds(text.bounds);
+            bounds.y0 >= 557.5 && bounds.y1 > 595.0 && bounds.y1 <= 595.0 + 3.0
+        }));
+        // 本文がページの上端まで達するページでは、上端の上に置く。
+        full.text_elements[3].bounds.y1 = 594.0;
+        place_landscape_running_heads(&mut full);
         assert!(
-            head.iter()
-                .all(|text| normalized_bounds(text.bounds).y0 >= 590.0)
+            full.text_elements[..3]
+                .iter()
+                .all(|text| normalized_bounds(text.bounds).y0 >= 594.0 - 3.0)
         );
         let tops = head
             .iter()
@@ -3480,6 +3695,83 @@ mod tests {
         assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
     }
 
+    /// 段の区切りの罫線が、全高の表の枠の罫線の手前で止まるなら、段の高さの [`REGION_RULE_SPAN`]
+    /// に届かなくても全高の範囲の区切りとみる（官報 0052 の右の新旧対照表の枠の 3pt 手前で止まる、
+    /// ページの 44% の区切りの罫線）。枠の罫線が無いときや、罫線が枠に接するときはみない。
+    #[test]
+    fn a_short_separator_stopped_by_a_full_height_table_border_marks_a_region() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..4 {
+            let y = 330.0 + 20.0 * row as f32;
+            texts.push(text("全高の行", 100.0, y, 380.0, y + 8.0));
+            texts.push(text("全高の行", 440.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..8 {
+            let y = 60.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 440.0, y, 760.0, y + 8.0));
+            texts.push(text("下の段", 100.0, y, 380.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![rule(425.0, 46.0, 425.0, 307.0)];
+        assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+        // 枠に接する罫線は表の中の行の罫線（官報 1307 の新旧対照表の改正後と改正前の境）。
+        let mut joined = parsed.clone();
+        joined.graphics.push(rule(69.5, 307.0, 780.5, 307.0));
+        assert!(full_height_region(&joined, 0, 842.0, 595.0).is_none());
+        parsed.graphics.push(rule(69.5, 310.0, 780.5, 310.0));
+        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        assert_eq!((region.rule_x, region.rows), (425.0, (46.0, 307.0)));
+    }
+
+    /// 区切りの罫線の端を止めた枠の罫線は、行の範囲の余裕（[`REGION_SLACK_PT`]）の内側にあっても
+    /// 全高の範囲の表の枠として段の行に切り詰めず、全高の範囲と一緒に動かす。官報 0052 は対照表の
+    /// 左の枠（原本 x 310）が区切りの罫線の端（x 307）の 3pt 先にあり、切り詰めで上下が逆の矩形に
+    /// なって、両半分にまたがる備考の欄が表から落ちていた。
+    #[test]
+    fn the_frame_that_stops_the_separator_moves_with_the_full_height_region() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..4 {
+            let y = 330.0 + 20.0 * row as f32;
+            texts.push(text("全高の行", 100.0, y, 380.0, y + 8.0));
+            texts.push(text("全高の行", 440.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..8 {
+            let y = 60.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 440.0, y, 760.0, y + 8.0));
+            texts.push(text("下の段", 100.0, y, 380.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![
+            rule(425.0, 46.0, 425.0, 307.0),
+            // 表の枠と、枠の 18.6pt 先から始まる改正後と改正前の境の罫線（備考の欄はまたぐ）。
+            rule(69.5, 310.0, 780.5, 310.0),
+            rule(425.0, 328.6, 425.0, 536.6),
+            // 枠と同じ高さにある段の中の短い罫線は、枠ではない。
+            rule(500.0, 310.0, 530.0, 310.0),
+        ];
+        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        clip_tier_graphics(&mut parsed, 0, &region);
+        move_full_height(&mut parsed, 0, &region, 100.0);
+        let frame = parsed.graphics[1].bounds;
+        assert_eq!(
+            (frame.x0, frame.y0, frame.x1, frame.y1),
+            (169.5, 310.0, 880.5, 310.0)
+        );
+        assert_eq!(parsed.graphics[3].bounds.x0, 500.0);
+    }
+
     /// 区切りの罫線が無くても、片側の行だけが字の無い帯で上下の段に分かれ、残りの行が罫線を持つ表で
     /// 帯をまたげば、全高の範囲とみる（官報 0077）。全高の行に表の罫線が無ければみない。
     #[test]
@@ -3513,6 +3805,40 @@ mod tests {
         assert_eq!(region.rows, (45.0, 313.0));
         assert!(region.first);
         assert!(gap_region(&without_rules, 0, 842.0, 595.0).is_none());
+    }
+
+    /// 帯をまたぐ全高の行の罫線が帯の片側の段の中で終わるなら（官報 0681 の改正前の別表の見出しの
+    /// 罫線。帯は表の区分の欄と品名の欄の間の空き）、帯は一つの表の欄の間なので、全高の範囲とみない。
+    #[test]
+    fn a_rule_ending_inside_one_tier_blocks_a_gap_region() {
+        let line = |x0: f32, x1: f32, y: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0: y,
+                x1,
+                y1: y,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..14 {
+            let y = 45.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 100.0, y, 500.0, y + 8.0));
+            texts.push(text("下の段", 545.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..4 {
+            let y = 320.0 + 50.0 * row as f32;
+            texts.push(text("全高の表の行", 100.0, y, 760.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![
+            line(69.0, 780.0, 330.0),
+            line(69.0, 780.0, 470.0),
+            line(480.0, 780.0, 400.0),
+        ];
+        assert!(gap_region(&parsed, 0, 842.0, 595.0).is_none());
     }
 
     /// 最後の段が前の段に重なるページは、全高の範囲に入る改段で section を分け、後の section を
@@ -3751,6 +4077,27 @@ mod tests {
                 "大臣"
             ]
         );
+    }
+
+    /// 句点の後に半角に詰めた閉じ括弧が別の文字片で続く行は、括弧をその場でつなぐ（官報 0005 の
+    /// 座標）。句点を全角に戻した字の枠が括弧の終わりを越えると、括弧が行の終わりへ回る。
+    #[test]
+    fn a_squeezed_closing_bracket_after_a_period_stays_in_place() {
+        let mut parsed = document(vec![
+            piece("防災庁令 （告示を含む。 ", 269.3, 352.0, 231.8, 239.4),
+            piece("） ", 349.1, 356.0, 231.8, 239.4),
+            piece("・", 356.2, 360.0, 231.8, 236.5),
+            piece("主務省令」 に、 「内", 361.4, 420.6, 231.8, 239.4),
+        ]);
+        let tiers = vec![(0.0, 500.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["防災庁令（告示を含む。）・主務省令」に、「内"]);
     }
 
     /// ページの上端の横罫線より上の横組みの柱は本文から外し、語の間の広い空きは全角の空白で
@@ -4263,6 +4610,43 @@ mod tests {
         assert_eq!(SEPARATOR_CROSSING_CHECKS.with(|count| count.get()), 2);
     }
 
+    /// 段に分けた行の表の罫線は、全高の範囲へ伸びていても段の側で切る。官報 0756 は段を
+    /// またぐ表を clip で切って描き、上の段の罫線の見えない先が全高の範囲の見出しの下まで届く。
+    /// 切らないと段の表がその長さで組まれ、全高の範囲を次のページへ送る。
+    #[test]
+    fn tier_rules_stop_at_the_full_height_region() {
+        let line = |x: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut parsed = document(Vec::new());
+        parsed.graphics = vec![
+            line(70.0, 171.0, 372.0),
+            line(90.0, 300.0, 400.0),
+            line(120.0, 20.0, 180.0),
+        ];
+        let region = FullHeightRegion {
+            rule_x: 300.0,
+            rows: (222.0, 549.0),
+            first: false,
+            frame: None,
+        };
+        clip_tier_graphics(&mut parsed, 0, &region);
+        let spans = parsed
+            .graphics
+            .iter()
+            .map(|graphic| (graphic.bounds.y0, graphic.bounds.y1))
+            .collect::<Vec<_>>();
+        assert_eq!(spans, [(222.0, 372.0), (300.0, 400.0), (20.0, 180.0)]);
+    }
+
     /// 罫線の無い上下の小段の行は、行の多い方の行の位置にそろえる（官報 0156。行送りの違う
     /// 小段の行が交互に並ぶと、段の行の数が倍になる）。
     #[test]
@@ -4305,6 +4689,34 @@ mod tests {
         assert_eq!(ruled.text_elements, before);
     }
 
+    /// 半分以上の行の位置がそろっても、ずれた行が多ければ小段の行をそろえる（官報 0655 で、
+    /// ずれた行が交互に並んで段の行の数が増え、末尾の字が描画されない）。
+    #[test]
+    fn sub_tiers_with_many_offset_rows_are_aligned() {
+        let upper_rows = (0..4)
+            .map(|row| 500.0 - 12.0 * row as f32)
+            .chain((1..9).map(|row| 452.0 - 14.0 * row as f32))
+            .collect::<Vec<_>>();
+        let mut texts = upper_rows
+            .iter()
+            .map(|y| piece("上の小段の行", 0.0, 170.0, y - 4.0, y + 4.0))
+            .collect::<Vec<_>>();
+        for row in 0..13 {
+            let y = 500.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let upper = parsed.text_elements[..12]
+            .iter()
+            .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
+            .collect::<Vec<_>>();
+        let lower = (0..12)
+            .map(|row| 500.0 - 12.0 * row as f32)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, lower);
+    }
+
     /// 幅の異なる行で区切り位置の候補が複数あっても、段の行順は一度だけ求める。
     #[test]
     fn sub_tier_candidates_share_a_single_row_sort() {
@@ -4332,6 +4744,97 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
         assert_eq!(SUB_TIER_SORTS.with(|sorts| sorts.get()), 1);
+    }
+
+    /// テスト用の、回した座標で縦の細い罫線。
+    fn vertical_rule(x: f32, y0: f32, y1: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: x,
+                y0,
+                x1: x,
+                y1,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        }
+    }
+
+    /// 段の一部の行だけに引いた区切りの罫線（官報 0074 の上の段の y=241、x 123〜549）で上下に
+    /// 分けた小段も、行の多い方の行にそろえる。
+    #[test]
+    fn sub_tiers_split_by_a_partial_separator_rule_are_aligned() {
+        let mut texts = Vec::new();
+        for row in 0..5 {
+            let y = 500.0 - 14.0 * row as f32;
+            texts.push(piece("上の小段の行", 0.0, 170.0, y - 4.0, y + 4.0));
+        }
+        for row in 0..6 {
+            let y = 507.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics.push(vertical_rule(175.0, 123.0, 549.0));
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let upper = parsed.text_elements[..5]
+            .iter()
+            .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
+    }
+
+    /// 小段の区切りの罫線をまたぐ同じ行の文字片の間は、全角の空白で埋めて 1 行にする（官報
+    /// 0074）。同じ長さの罫線が並ぶ表の行の罫線の間は埋めない。
+    #[test]
+    fn gaps_across_a_partial_separator_rule_are_padded() {
+        let pieces = || {
+            vec![
+                piece("北緯二八度", 0.0, 40.0, 500.0, 508.0),
+                piece("在しないこと", 120.0, 168.0, 500.0, 508.0),
+            ]
+        };
+        let tiers = vec![(0.0, 360.0)];
+        let mut parsed = document(pieces());
+        parsed.graphics.push(vertical_rule(80.0, 123.0, 549.0));
+        let pitches = Pitches::measure(&parsed, 0);
+        pad_row_gaps(&mut parsed, 0, &tiers, &pitches);
+        assert_eq!(
+            parsed.text_elements[0].text,
+            format!("北緯二八度{}", "\u{3000}".repeat(10))
+        );
+        let mut table = document(pieces());
+        table.graphics.push(vertical_rule(80.0, 123.0, 549.0));
+        table.graphics.push(vertical_rule(100.0, 123.0, 549.0));
+        let pitches = Pitches::measure(&table, 0);
+        pad_row_gaps(&mut table, 0, &tiers, &pitches);
+        assert_eq!(table.text_elements[0].text, "北緯二八度");
+    }
+
+    /// 段の半分に満たない行だけを分ける区切りの罫線（官報 0062 の上の段の y=241、x 299〜549）も
+    /// 小段の区切り。
+    #[test]
+    fn a_separator_over_less_than_half_the_lines_is_a_sub_tier_separator() {
+        let mut parsed = document(Vec::new());
+        parsed.graphics.push(vertical_rule(241.0, 299.0, 549.0));
+        assert_eq!(sub_tier_separators(&parsed, 0).len(), 1);
+    }
+
+    /// 次の文字片の手前にその文字片のルビがあっても、ルビを越えて間を埋める（官報 0632 の表の
+    /// 最後の行の「四日」と、2 行目に送った「合」）。
+    #[test]
+    fn ruby_before_the_next_fragment_does_not_stop_padding() {
+        let mut ruby = piece("ごう", 504.4, 512.4, 54.5, 58.5);
+        ruby.font_size = 4.0;
+        let mut parsed = document(vec![
+            piece("四日", 436.0, 451.9, 51.0, 59.0),
+            ruby,
+            piece("合", 507.9, 515.9, 46.5, 54.5),
+        ]);
+        let tiers = vec![(429.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        pad_row_gaps(&mut parsed, 0, &tiers, &pitches);
+        assert!(parsed.text_elements[0].text.starts_with("四日\u{3000}"));
     }
 
     /// 表のマスの境目の罫線をまたいで空白で埋めない。

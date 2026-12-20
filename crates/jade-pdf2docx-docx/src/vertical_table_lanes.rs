@@ -166,24 +166,48 @@ fn assemble(
     ))
 }
 
+/// 行の終わりとセルの終わりの間に残す余り（pt）。セルにちょうど収まる字間では LibreOffice が
+/// 最後の字を次の行へ折り返す（`vertical_punctuation` の段の行と同じ 5 twips）。
+const FIT_SLACK: f32 = 0.25;
+
+/// 前の行の字の枠と次の行の字の枠の重なりの許容（pt）。字の大きさと同じ送りのベタ組みでは、
+/// 字の枠が丸めで僅かに重なる（官報 1321 の 7 ページの囲みの前の行で 0.14pt）。
+const SOLID_OVERLAP: f32 = 0.5;
+
 /// 同じ領域に入る本文行の字下げと送りを原本座標から求める。
 pub(super) fn prose(
+    cell: TableCell,
+    lines: &[&StructuredTextLine],
+    origin: f32,
+    bottom: f32,
+) -> Option<(TableCell, f32)> {
+    prose_within(cell, lines, origin, f32::INFINITY, bottom)
+}
+
+/// [`prose`] と同じく行を組み、行の向きのセルの終わり `end`（原本座標）を越える行を字間で詰める。
+/// 原本で約物を半角に詰めて収めた行は、全角で送るとセルの終わりを越えて折り返し、セルの最後の
+/// 行を外へ押し出す（官報 1323 の「…同項中「保険者」」）。
+pub(super) fn prose_within(
     mut cell: TableCell,
     lines: &[&StructuredTextLine],
     origin: f32,
+    end: f32,
     mut bottom: f32,
 ) -> Option<(TableCell, f32)> {
     for line in lines {
-        if line.top_y > bottom {
+        if line.top_y > bottom + SOLID_OVERLAP {
             return None;
         }
         let before = pdf_vertical_blank_gap_between_y(bottom, line.top_y).unwrap_or(0);
         let size = structured_line_max_font_size(line);
         let mut line = (*line).clone();
         line.alignment = ParagraphAlignment::Left;
+        if let Some(runs) = native_table_text::condensed_beyond(&line, end, -FIT_SLACK) {
+            line.runs = runs;
+        }
         let spacing = native_line_pitch::spacing(size, before, 0)?;
         let paragraph =
-            position_structured_paragraph(structured_line_runs(&line), &line, origin, None, None)
+            position_structured_paragraph(vertical_line_runs(&line), &line, origin, None, None)
                 .line_spacing(spacing);
         cell = cell.add_paragraph(paragraph);
         bottom = line.top_y - size;
@@ -210,4 +234,57 @@ pub(super) fn gap(twips: u32) -> Paragraph {
             .line(i32::try_from(twips.max(1)).unwrap_or(i32::MAX))
             .line_rule(docx_rs::LineSpacingType::Exact),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docx_rs::BuildXML;
+
+    /// 原本座標 `left_x`〜`right_x` に組まれた 8pt の縦書きの行。
+    fn line(text: &str, left_x: f32, right_x: f32) -> StructuredTextLine {
+        StructuredTextLine {
+            top_y: 300.0,
+            left_x,
+            right_x,
+            alignment: ParagraphAlignment::Left,
+            runs: vec![StructuredTextRun {
+                text: text.into(),
+                style: StructuredTextStyle {
+                    font_size: 8.0,
+                    ..StructuredTextStyle::default()
+                },
+            }],
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.into(),
+        }
+    }
+
+    /// セルの XML の文字列。
+    fn xml(cell: TableCell) -> String {
+        String::from_utf8(cell.build()).unwrap()
+    }
+
+    /// 官報 1323 の対照表の段の行（「。）」を詰めて 44 字を 338.75pt に組む）は、約物の連なりの詰め
+    /// （一字 4 twips）だけではセルの終わりを 1.75pt 越えて折り返すので、原本の長さまで字間で詰める。
+    #[test]
+    fn lines_beyond_the_cell_end_are_condensed_to_the_source_length() {
+        let text = "合併、分割又は解散が行われた日とする。）における加入者の数、前期高齢者である加入者の数、";
+        let source = line(text, 83.5, 422.25);
+        let (cell, _) = prose_within(TableCell::new(), &[&source], 57.0, 424.95, 310.0).unwrap();
+        assert!(xml(cell).contains(r#"<w:spacing w:val="-7" />"#));
+    }
+
+    /// セルの終わりを示さない行と、全角で送ってもセルに収まる行は詰めない。
+    #[test]
+    fn lines_within_the_cell_keep_full_width() {
+        let text = "合併、分割又は解散が行われた日とする。）における加入者の数、前期高齢者である加入者の数、";
+        let source = line(text, 83.5, 422.25);
+        let (open, _) = prose(TableCell::new(), &[&source], 57.0, 310.0).unwrap();
+        assert!(!xml(open).contains("w:spacing w:val"));
+        let (roomy, _) = prose_within(TableCell::new(), &[&source], 57.0, 440.0, 310.0).unwrap();
+        assert!(!xml(roomy).contains("w:spacing w:val"));
+    }
 }

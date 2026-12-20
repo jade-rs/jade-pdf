@@ -260,3 +260,44 @@ fn form_image_without_crop_still_uses_floating_placement() {
         "Form image must preserve positioned placement"
     );
 }
+
+/// ページの本文で切り抜いた画像は、切り抜きの範囲だけを画像として残す（kanpo-parser の
+/// `uniform-clipped-background160`、コーパスの 1010。紙全体の画像を 80×30pt に切り抜いて
+/// 描くので、紙全体の大きさで置くと本文の後ろにもう一ページを使う）。
+#[test]
+fn page_clip_limits_the_image_to_the_visible_area() {
+    let pdf = fixture(
+        "q 120 100 80 30 re W n q 300 0 0 300 0 0 cm /Unused Do Q Q",
+        "",
+        "",
+    );
+    let parsed = parse_pdf_bytes("owned-page-clip.pdf", &pdf).unwrap();
+    let [image] = parsed.image_elements.as_slice() else {
+        panic!("{:?}", parsed.image_elements.len());
+    };
+    assert_eq!(
+        image.bounds,
+        ParsedBounds {
+            x0: 120.,
+            y0: 100.,
+            x1: 200.,
+            y1: 130.
+        }
+    );
+}
+
+/// 画像の枠をなぞるだけの切り抜き（0202 の回したページの 8.04×65.04pt の画像を 8×65pt で
+/// 切り抜く）は、切り抜きとみなさず、画像の範囲と向きをそのまま保つ。
+#[test]
+fn a_clip_tracing_the_image_frame_keeps_the_image() {
+    let pdf = fixture(
+        "q 100 200 8 -65 re W n q 0 -65.04 8.04 0 100 200 cm /Unused Do Q Q",
+        "",
+        "",
+    );
+    let parsed = parse_pdf_bytes("owned-frame-clip.pdf", &pdf).unwrap();
+    let [image] = parsed.image_elements.as_slice() else {
+        panic!("{:?}", parsed.image_elements.len());
+    };
+    assert_eq!(image.rotation_degrees, 270);
+}

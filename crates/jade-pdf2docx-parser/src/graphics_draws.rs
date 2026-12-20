@@ -379,8 +379,18 @@ pub(super) fn append(
         |_| false,
         || false,
         |_, _| None,
-        false,
+        PageFrame::Upright(None),
     )
+}
+
+/// clip で隠れた罫線の先を切り詰める規則を選ぶ、ページの向きと大きさ。
+#[derive(Clone, Copy)]
+pub(crate) enum PageFrame {
+    /// 横に倒して刷った横長のページ。一つの表を二つの clip で同じ位置から並べて見せたときと、
+    /// 隠れた先が他の罫線をまたぐときだけ切り詰める。
+    Rotated,
+    /// 正立のページ。値は content 座標でのページの矩形（x0, y0, x1, y1）。分からなければ `None`。
+    Upright(Option<[f32; 4]>),
 }
 
 /// 白の描画候補だけで所属ページの合成・色変換を遅延検証する。
@@ -394,7 +404,7 @@ pub(super) fn append_filtered(
     mut confirmed_white: impl FnMut(usize) -> bool,
     mut may_define_stroke: impl FnMut() -> bool,
     mut resolve_stroke: impl FnMut(usize, &[u8]) -> Option<StrokeUpdate>,
-    trim_hidden: bool,
+    frame: PageFrame,
 ) -> Option<()> {
     if budget.is_stopped() {
         return None;
@@ -684,18 +694,85 @@ pub(super) fn append_filtered(
         dash_operand = None;
         name_operand = None;
     }
-    if trim_hidden {
-        apply_crossing_trims(output, first_output, &trims);
-    } else {
-        apply_parallel_trims(output, &mut trims);
+    match frame {
+        PageFrame::Rotated => {
+            // 一つの表を二つの clip で同じ位置から並べて見せたのでなければ、またぐ先だけ切り詰める。
+            if !apply_parallel_trims(output, &mut trims) {
+                apply_crossing_trims(output, first_output, &trims, false);
+            }
+        }
+        PageFrame::Upright(page_box) => {
+            if !apply_parallel_trims(output, &mut trims) {
+                // 二つの欄に流した表の clip（隠れた先が次の欄に続く）でなければ、外枠と、隠れた先が
+                // 届く隣の罫線で切り詰める。
+                apply_closing_border_trims(output, first_output, &mut trims);
+                apply_crossing_trims(output, first_output, &trims, true);
+                if let Some(page_box) = page_box {
+                    apply_off_page_trims(output, &trims, page_box);
+                }
+            }
+        }
     }
     Some(())
+}
+
+/// 隠れた先がページの外まで伸びた罫線を、見える範囲に切り詰める。
+///
+/// ページより大きく組んだ表を clip で欄の分だけ見せたもので、隠れた先はこのページの表の一部では
+/// ない。残すと表の範囲が隠れた先にある隣の本文に重なる。
+fn apply_off_page_trims(output: &mut [ParsedGraphicElement], trims: &[Trim], page_box: [f32; 4]) {
+    let [px0, py0, px1, py1] = page_box;
+    for trim in trims {
+        let (Some(visible), Some(rule)) = (trim.visible, output.get_mut(trim.index)) else {
+            continue;
+        };
+        let r = normalized_bounds(rule.bounds);
+        if r.x0 < px0 - CLIP_SLACK_PT
+            || r.x1 > px1 + CLIP_SLACK_PT
+            || r.y0 < py0 - CLIP_SLACK_PT
+            || r.y1 > py1 + CLIP_SLACK_PT
+        {
+            rule.bounds = visible;
+        }
+    }
 }
 
 /// clip で見えない部分が、このstreamの他の罫線をまたぐ（別の表の中まで伸びて隠された）罫線だけを
 /// 見える範囲に切り詰める。何もまたがない見えない部分（ページの余白へ伸びた表の縦罫線など）は
 /// 元の長さのまま残す。
-fn apply_crossing_trims(output: &mut Vec<ParsedGraphicElement>, first: usize, trims: &[Trim]) {
+///
+/// 正立のページ（`upright`）では、隠れた先に端を置く罫線（T 字の交点）もまたぐ罫線とみなし、
+/// 見える部分が 2 本以上の直交する罫線と交わる（それだけで格子をなす）罫線に限る。見える部分に
+/// 格子の無い罫線は、二つの欄に流した表の続きを隠れた先に持つことがある（官報 0200）。
+fn apply_crossing_trims(
+    output: &mut Vec<ParsedGraphicElement>,
+    first: usize,
+    trims: &[Trim],
+    upright: bool,
+) {
+    let touches =
+        |from: f32, to: f32, at: f32| from <= at + CROSS_SLACK_PT && to >= at - CROSS_SLACK_PT;
+    let reaches = |from: f32, to: f32, at: f32| {
+        if upright {
+            touches(from, to, at)
+        } else {
+            from < at - CROSS_SLACK_PT && to > at + CROSS_SLACK_PT
+        }
+    };
+    let gridded = |index: usize, visible: Option<ParsedBounds>| {
+        let Some(v) = visible else { return false };
+        let rule = normalized_bounds(output[index].bounds);
+        let vertical = rule.x0 == rule.x1;
+        let crossings = output[first..].iter().filter(|other| {
+            let o = normalized_bounds(other.bounds);
+            if vertical {
+                o.y0 == o.y1 && (v.y0..=v.y1).contains(&o.y0) && touches(o.x0, o.x1, rule.x0)
+            } else {
+                o.x0 == o.x1 && (v.x0..=v.x1).contains(&o.x0) && touches(o.y0, o.y1, rule.y0)
+            }
+        });
+        crossings.count() >= 2
+    };
     let crosses_hidden_part = |index: usize, visible: Option<ParsedBounds>| {
         let rule = normalized_bounds(output[index].bounds);
         let vertical = (rule.x0 - rule.x1).abs() < f32::EPSILON;
@@ -722,21 +799,23 @@ fn apply_crossing_trims(output: &mut Vec<ParsedGraphicElement>, first: usize, tr
                     && o.y0 > start
                     && o.y0 < end
                     && hidden(o.y0)
-                    && o.x0 < rule.x0 - CROSS_SLACK_PT
-                    && o.x1 > rule.x0 + CROSS_SLACK_PT
+                    && reaches(o.x0, o.x1, rule.x0)
             } else {
                 (o.x0 - o.x1).abs() < f32::EPSILON
                     && o.x0 > start
                     && o.x0 < end
                     && hidden(o.x0)
-                    && o.y0 < rule.y0 - CROSS_SLACK_PT
-                    && o.y1 > rule.y0 + CROSS_SLACK_PT
+                    && reaches(o.y0, o.y1, rule.y0)
             }
         })
     };
     let decisions = trims
         .iter()
-        .filter(|trim| trim.index < output.len() && crosses_hidden_part(trim.index, trim.visible))
+        .filter(|trim| {
+            trim.index < output.len()
+                && (!upright || gridded(trim.index, trim.visible))
+                && crosses_hidden_part(trim.index, trim.visible)
+        })
         .copied()
         .collect::<Vec<_>>();
     let mut removed = Vec::new();
@@ -751,6 +830,96 @@ fn apply_crossing_trims(output: &mut Vec<ParsedGraphicElement>, first: usize, tr
         output.remove(index);
     }
 }
+
+/// clip の端に置いた表の外枠の罫線より外へ伸ばして隠した平行な罫線を、外枠で切り詰める。
+///
+/// 外枠は、同じ clip の端（[`CLIP_SLACK_PT`] と [`CROSS_SLACK_PT`] のゆとり）にある垂直な罫線で、
+/// 隠れた側の [`MIN_CLOSED_RULES`] 本以上の平行な罫線に接するもの。外枠より外の隠れた部分は
+/// 表の一部ではなく、残すと表の範囲が隣の本文に重なる。切り詰めた罫線は `trims` から除く。
+fn apply_closing_border_trims(
+    output: &mut [ParsedGraphicElement],
+    first: usize,
+    trims: &mut Vec<Trim>,
+) {
+    // 隠れた側の見える端（clip の端）と、その端で罫線に接する垂直な罫線の位置。
+    let closing = |trim: &Trim| -> Option<(bool, usize)> {
+        let rule = output.get(trim.index)?;
+        let visible = trim.visible?;
+        if rule.dashed {
+            return None;
+        }
+        let r = normalized_bounds(rule.bounds);
+        let vertical = r.x0 == r.x1;
+        if !vertical && r.y0 != r.y1 {
+            return None;
+        }
+        let (start, end, at) = if vertical {
+            (r.y0, r.y1, r.x0)
+        } else {
+            (r.x0, r.x1, r.y0)
+        };
+        let (from, to) = if vertical {
+            (visible.y0, visible.y1)
+        } else {
+            (visible.x0, visible.x1)
+        };
+        // 片側だけが隠れた罫線に限る。
+        let hidden_start = from > start + CLIP_SLACK_PT;
+        let hidden_end = to < end - CLIP_SLACK_PT;
+        if hidden_start == hidden_end {
+            return None;
+        }
+        let edge = if hidden_start {
+            from + CLIP_SLACK_PT
+        } else {
+            to - CLIP_SLACK_PT
+        };
+        let border = output[first..].iter().position(|other| {
+            let o = normalized_bounds(other.bounds);
+            let (o_at, o_from, o_to, perpendicular) = if vertical {
+                (o.y0, o.x0, o.x1, o.y0 == o.y1)
+            } else {
+                (o.x0, o.y0, o.y1, o.x0 == o.x1)
+            };
+            perpendicular
+                && (o_at - edge).abs() <= CLIP_SLACK_PT + CROSS_SLACK_PT
+                && o_from <= at + CROSS_SLACK_PT
+                && o_to >= at - CROSS_SLACK_PT
+        })?;
+        Some((hidden_start, first + border))
+    };
+    let decisions = trims.iter().map(|trim| closing(trim)).collect::<Vec<_>>();
+    let closed = |key: &Option<(bool, usize)>| {
+        key.is_some() && decisions.iter().filter(|other| *other == key).count() >= MIN_CLOSED_RULES
+    };
+    let mut kept = Vec::with_capacity(trims.len());
+    for (trim, key) in trims.iter().zip(&decisions) {
+        let (Some(visible), true) = (trim.visible, closed(key)) else {
+            kept.push(*trim);
+            continue;
+        };
+        let rule = &mut output[trim.index];
+        let r = normalized_bounds(rule.bounds);
+        let hidden_start = key.is_some_and(|(start, _)| start);
+        rule.bounds = if r.x0 == r.x1 {
+            ParsedBounds {
+                y0: if hidden_start { visible.y0 } else { r.y0 },
+                y1: if hidden_start { r.y1 } else { visible.y1 },
+                ..r
+            }
+        } else {
+            ParsedBounds {
+                x0: if hidden_start { visible.x0 } else { r.x0 },
+                x1: if hidden_start { r.x1 } else { visible.x1 },
+                ..r
+            }
+        };
+    }
+    *trims = kept;
+}
+
+/// 外枠で切り詰めるのに要る、同じ外枠に接して隠れた平行な罫線の数。
+const MIN_CLOSED_RULES: usize = 3;
 
 /// 同じ矩形、向き、原本区間、表示区間を持つ罫線をひとまとめにするキー。
 type ParallelClipSpan = ([u32; 4], bool, [u32; 4]);
@@ -824,10 +993,11 @@ fn paired_clip_spans(first: ParallelClipSpan, second: ParallelClipSpan) -> bool 
         )
 }
 
-/// 別々の欄に三本以上の罫線があり、両欄で表の端を確認できたときだけ切り詰める。
-fn apply_parallel_trims(output: &mut [ParsedGraphicElement], trims: &mut [Trim]) {
+/// 別々の欄に三本以上の罫線があり、両欄で表の端を確認できたときだけ切り詰める。切り詰めたか
+/// を返す。
+fn apply_parallel_trims(output: &mut [ParsedGraphicElement], trims: &mut [Trim]) -> bool {
     if trims.len() < 6 {
-        return;
+        return false;
     }
     trims.sort_unstable_by_key(|trim| parallel_clip_key(output, trim));
     let mut spans = [None, None];
@@ -847,20 +1017,21 @@ fn apply_parallel_trims(output: &mut [ParsedGraphicElement], trims: &mut [Trim])
         } else if let Some(slot) = spans.iter_mut().find(|slot| slot.is_none()) {
             *slot = parallel_clip_key(output, &group[0]).map(|(span, _)| span);
         } else {
-            return;
+            return false;
         }
     }
     let [Some(first), Some(second)] = spans else {
-        return;
+        return false;
     };
     if !paired_clip_spans(first, second) {
-        return;
+        return false;
     }
     for trim in trims {
         if let Some(bounds) = trim.visible {
             output[trim.index].bounds = bounds;
         }
     }
+    true
 }
 
 /// 隠れた部分が他の罫線をまたぐとみなす、交点の罫線の端からのゆとり（pt）。

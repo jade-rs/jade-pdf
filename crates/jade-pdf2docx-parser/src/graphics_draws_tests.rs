@@ -59,7 +59,7 @@ fn filled_rectangles_keep_their_color() {
         |_| false,
         || false,
         |_, _| None,
-        false,
+        PageFrame::Upright(None),
     )
     .expect("append");
     assert_eq!(fills.len(), 1);
@@ -107,7 +107,11 @@ fn hidden_rule_ends_are_trimmed_only_where_they_cross_other_rules() {
             |_| false,
             || false,
             |_, _| None,
-            trim,
+            if trim {
+                PageFrame::Rotated
+            } else {
+                PageFrame::Upright(None)
+            },
         )
         .expect("append");
         output
@@ -155,7 +159,7 @@ fn horizontal_extents(content: &[u8]) -> Vec<(f32, f32)> {
         |_| false,
         || false,
         |_, _| None,
-        false,
+        PageFrame::Upright(None),
     )
     .expect("append");
     output
@@ -216,6 +220,182 @@ fn repeated_paint_at_one_position_does_not_establish_a_shared_span() {
             (90., 260.),
             (90., 260.),
             (90., 260.),
+        ]
+    );
+}
+
+/// 表の外枠の縦罫線（x=332）を clip の端に置き、横罫線をその外（x=296）まで伸ばして隠した表は、
+/// 外枠で横罫線を切り詰める（官報 0199 の上の小段の座標の表。隠れた先は隣の告示の行に重なり、
+/// 残すと表がその行を取り込む）。外枠の無い端で隠れた罫線は元の長さのまま。
+#[test]
+fn hidden_rule_ends_beyond_a_closing_border_are_trimmed() {
+    let table = b"q 332 61 138 176 re W n 0.36 w \
+                  296 69.5 m 458.6 69.5 l S 296 92.5 m 458.6 92.5 l S \
+                  296 160.5 m 458.6 160.5 l S 296 228.5 m 458.6 228.5 l S \
+                  332.2 69.5 m 332.2 228.5 l S Q";
+    assert_eq!(
+        horizontal_extents(table)
+            .into_iter()
+            .filter(|(x0, x1)| x0 != x1)
+            .collect::<Vec<_>>(),
+        [(331.5, 458.6); 4]
+    );
+    let open = b"q 332 61 138 176 re W n 0.36 w \
+                 296 69.5 m 458.6 69.5 l S 296 92.5 m 458.6 92.5 l S \
+                 296 160.5 m 458.6 160.5 l S 296 228.5 m 458.6 228.5 l S Q";
+    assert_eq!(horizontal_extents(open), [(296., 458.6); 4]);
+}
+
+/// 原本のページ（幅 595pt）より外まで伸ばした横罫線を、clip で表の欄（x≦460.75）だけ見せる表は、
+/// 外枠が無くても見える範囲に切り詰める（官報 0201 の右上の小段の座標の表の 11〜13 の行。
+/// 隠れた先は x=700.9 まで伸び、隣の告示の行に重なる。残すと表がその行の後半を取り込み、
+/// 告示の冒頭が表の前後に 2 回出る）。ページの中で止まる隠れた先は元の長さのまま。
+#[test]
+fn hidden_rule_ends_running_off_the_page_are_trimmed() {
+    let run = |content: &[u8]| {
+        let budget = DecodeBudget::new(&ParseLimits::default());
+        let mut output = Vec::new();
+        append_filtered(
+            &budget,
+            0,
+            content,
+            &mut output,
+            &mut Vec::new(),
+            |_| false,
+            || false,
+            |_, _| None,
+            PageFrame::Upright(Some([0., 0., 595., 842.])),
+        )
+        .expect("append");
+        output
+            .iter()
+            .filter(|rule| rule.bounds.y0 == rule.bounds.y1)
+            .map(|rule| (rule.bounds.x0, rule.bounds.x1))
+            .collect::<Vec<_>>()
+    };
+    let off_page = b"q 392.8 245 67.95 176 re W n 0.36 w \
+                     403.8 253.5 m 700.9 253.5 l S 403.8 276.5 m 700.9 276.5 l S \
+                     403.8 344.5 m 700.9 344.5 l S 403.8 412.5 m 700.9 412.5 l S Q \
+                     403.8 253.5 m 403.8 412.5 l S";
+    assert_eq!(run(off_page), [(403.8, 461.25); 4]);
+    let on_page = b"q 392.8 245 67.95 176 re W n 0.36 w \
+                    403.8 253.5 m 560 253.5 l S 403.8 276.5 m 560 276.5 l S \
+                    403.8 344.5 m 560 344.5 l S 403.8 412.5 m 560 412.5 l S Q";
+    assert_eq!(run(on_page), [(403.8, 560.); 4]);
+}
+
+/// 横に倒したページの横罫線を描き、両端の範囲を描画順に読む。
+fn rotated_horizontal_extents(content: &[u8]) -> Vec<(f32, f32)> {
+    let budget = DecodeBudget::new(&ParseLimits::default());
+    let mut output = Vec::new();
+    append_filtered(
+        &budget,
+        0,
+        content,
+        &mut output,
+        &mut Vec::new(),
+        |_| false,
+        || false,
+        |_, _| None,
+        PageFrame::Rotated,
+    )
+    .expect("append");
+    output
+        .iter()
+        .map(|rule| (rule.bounds.x0, rule.bounds.x1))
+        .collect()
+}
+
+/// 横に倒したページで、1 回描いた表を二つの clip で同じ位置（x=46 から）に並べて見せるときは、
+/// 両方の罫線を見える範囲に切り詰める（官報 0324 のキャッシュ・フロー計算書。左の半分は表の後ろ、
+/// 右の半分は表の前を見せ、罫線の隠れた先は x=-116 と x=335.857 まで伸びる。残すと隠れた先が
+/// 表の行を原本の約 1.4 倍に広げ、本体の行が 2 ページ目へ出る）。
+#[test]
+fn a_rotated_table_shown_twice_side_by_side_is_trimmed_to_each_clip() {
+    let content = b"q 219 781 -173 -360 re W n 0.36 w \
+                    -116 772.5 m 173.857 772.5 l S -116 500.5 m 173.857 500.5 l S \
+                    -116 429.5 m 173.857 429.5 l S Q \
+                    q 207.75 413 -172.75 -360 re W n 0.36 w \
+                    46 404.5 m 335.857 404.5 l S 46 132.5 m 335.857 132.5 l S \
+                    46 61.5 m 335.857 61.5 l S Q";
+    assert_eq!(
+        rotated_horizontal_extents(content),
+        [
+            (45.5, 173.857),
+            (45.5, 173.857),
+            (45.5, 173.857),
+            (46., 208.25),
+            (46., 208.25),
+            (46., 208.25),
+        ]
+    );
+}
+
+/// 横に倒したページで、表の前と後ろを別々の位置（x=46 からと x=369.5 から）に流して見せる clip は、
+/// 罫線の長さを変えない（官報 0194。切り詰めると表の欄の見出しが表から外れ、表が 2 ページ目へ出る）。
+#[test]
+fn a_rotated_table_continued_further_along_keeps_its_rules() {
+    let content = b"q 46 421 151.5 360 re W n 0.36 w \
+                    -133.4 772.5 m 186.5 772.5 l S -133.4 601 m 186.5 601 l S \
+                    -133.4 429.5 m 186.5 429.5 l S Q \
+                    q 358.5 53 190.2 360 re W n 0.36 w \
+                    369.5 404.5 m 689.5 404.5 l S 369.5 233 m 689.5 233 l S \
+                    369.5 61.5 m 689.5 61.5 l S Q";
+    assert_eq!(
+        rotated_horizontal_extents(content),
+        [
+            (-133.4, 186.5),
+            (-133.4, 186.5),
+            (-133.4, 186.5),
+            (369.5, 689.5),
+            (369.5, 689.5),
+            (369.5, 689.5),
+        ]
+    );
+}
+
+/// 正立のページで、見える部分が縦罫線の格子をなす表の行の罫線を clip の外（隣の囲み）まで伸ばして
+/// 隠し、隠れた先が囲みの縦罫線をまたぐか、その端に接するときは、見える範囲に切り詰める（官報 0371
+/// の下の段の座標の表の 6〜20。行の罫線は x=459.4 まで伸び、x=433・458 の囲みの罫線に届く。残すと
+/// 下端の罫線が囲みの下辺とつながり、表が罫線を失って字の行になる）。見える部分に縦罫線の無い罫線
+/// （官報 0200 の二つの欄に流した改正表）は元の長さのまま。
+#[test]
+fn upright_hidden_rule_ends_reaching_another_box_are_trimmed() {
+    let rows = b"q 231 53 108.8 176 re W n 0.36 w \
+                 242 61.5 m 459.4 61.5 l S 242 129.5 m 459.4 129.5 l S \
+                 242 197.5 m 459.4 197.5 l S 242 220.5 m 459.4 220.5 l S Q \
+                 0.36 w 433 61.5 m 433 404.5 l S 458 61.5 m 458 404.5 l S \
+                 433 61.5 m 549 61.5 l S ";
+    let rounded = |content: &[u8]| {
+        horizontal_extents(content)
+            .into_iter()
+            .filter(|(x0, x1)| x0 != x1)
+            .map(|(x0, x1)| ((x0 * 10.).round() / 10., (x1 * 10.).round() / 10.))
+            .collect::<Vec<_>>()
+    };
+    let gridded = [
+        rows.as_slice(),
+        b"242 61.5 m 242 220.5 l S 320.6 61.5 m 320.6 220.5 l S",
+    ]
+    .concat();
+    assert_eq!(
+        rounded(&gridded),
+        [
+            (242., 340.3),
+            (242., 340.3),
+            (242., 340.3),
+            (242., 340.3),
+            (433., 549.)
+        ]
+    );
+    assert_eq!(
+        rounded(rows),
+        [
+            (242., 459.4),
+            (242., 459.4),
+            (242., 459.4),
+            (242., 459.4),
+            (433., 549.)
         ]
     );
 }

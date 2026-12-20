@@ -264,11 +264,17 @@ fn insertion_index(
     size: f32,
 ) -> Option<usize> {
     let font = structured_line_max_font_size(line);
-    let final_run = line.runs.last()?;
-    if !punctuation(&final_run.text)
+    let at = line.runs.iter().position(|run| {
+        run.style
+            .source_rect
+            .is_some_and(|rect| rect.x0 >= bounds.x1 - 0.25 * font)
+    })?;
+    if !closing_punctuation(&line.runs[at].text)
         || (line.top_y - bounds.y1).abs() > 0.3 * font
         || !(0.65 * font..=1.25 * font).contains(&size)
-        || (line.right_x - bounds.x1).abs() > 1.1 * font
+        || line.runs[at..]
+            .iter()
+            .any(|run| !closing_punctuation(&run.text))
         || line
             .runs
             .iter()
@@ -276,7 +282,6 @@ fn insertion_index(
     {
         return None;
     }
-    let at = line.runs.len() - 1;
     if at == 0 && (line.left_x - bounds.x1).abs() > 0.25 * font {
         return None;
     }
@@ -302,6 +307,14 @@ fn insertion_index(
         touches_right |= (b.x0 - bounds.x1).abs() <= 0.25 * font && punctuation(&text.text);
     }
     ((at == 0 || touches_left) && touches_right).then_some(at)
+}
+
+/// 閉じ括弧・句読点で始まる断片（「）⒞」など）を識別する。
+fn closing_punctuation(text: &str) -> bool {
+    text.trim()
+        .chars()
+        .next()
+        .is_some_and(|first| punctuation(&first.to_string()))
 }
 
 /// 画像の直後に置く句読点・閉じ括弧を識別する。

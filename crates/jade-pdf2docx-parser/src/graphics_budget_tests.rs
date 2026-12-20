@@ -150,7 +150,7 @@ fn graphics_resolves_alternating_stroke_resources_once_each() {
             lookups.push(name.to_vec());
             None
         },
-        false,
+        graphics_draws::PageFrame::Upright(None),
     )
     .unwrap();
     assert_eq!(lookups, [b"A", b"B"]);

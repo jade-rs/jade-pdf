@@ -18,6 +18,18 @@ pub(super) fn allow_nested_rows_to_grow(row: &mut TableRow) {
     }
 }
 
+/// 縦書きのページの表か（子表のセルも見る）。縦書きのページの表は原本の 1 ページに収まるので、
+/// 親行がページで分かれても子表の行を伸ばす必要が無い。
+pub(super) fn on_vertical_page(table: &PositionedTable) -> bool {
+    table
+        .native_cells
+        .iter()
+        .flatten()
+        .flatten()
+        .any(|cell| cell.on_vertical_page)
+        || table.nested_tables.iter().any(on_vertical_page)
+}
+
 /// 原本の行境界から、Wordの行boxとは別に描画される上下罫線の厚みを引く。
 pub(super) fn minimums(
     table: &PositionedTable,

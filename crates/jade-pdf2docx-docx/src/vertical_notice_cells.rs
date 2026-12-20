@@ -394,17 +394,17 @@ fn band_of_notices(
         })
 }
 
-/// 公告の字片が縦書きの字か（一字か、縦に長い字片）。半角の括弧と数字の二字（「（１」）は、
-/// 縦書きでもほぼ正方形の字片になる（官報 0695）。
+/// 公告の字片が縦書きの字か（一字か、縦に長い字片）。半角の括弧と数字の二字（「（１」）や、
+/// 左右の半分を重ねた括弧付きの番号（「(15)」）は、縦書きでもほぼ正方形の 1 字の枠の字片に
+/// なる（官報 0695）。
 fn vertical_fragment(text: &ParsedTextElement) -> bool {
     let b = normalized_bounds(text.bounds);
-    let count = text.text.trim().chars().count();
-    count < 2
+    text.text.trim().chars().count() < 2
         || b.y1 - b.y0 >= b.x1 - b.x0
-        || (count == 2 && b.x1 - b.x0 <= SHORT_FRAGMENT_ASPECT * (b.y1 - b.y0))
+        || b.x1 - b.x0 <= SHORT_FRAGMENT_ASPECT * (b.y1 - b.y0)
 }
 
-/// 二字の字片を縦書きの字とみる、横幅の高さに対する上限。
+/// ほぼ正方形の字片を縦書きの字とみる、横幅の高さに対する上限。
 const SHORT_FRAGMENT_ASPECT: f32 = 1.25;
 
 /// 柱とみる、用紙の高さに対する下端の割合（この高さより上の字）。
@@ -570,6 +570,26 @@ pub(super) fn notice_table(
         tier_cut_edges: [None; 2],
         vertical_notice: Some(Box::new(table)),
     })
+}
+
+/// 縦書きの公告のセルを組んだ下端の PDF y 座標。セルの行は原本の字の範囲より字の余裕の分だけ
+/// 下へ延びる（[`notice_table`]）。外側の表（[`side_by_side_tables`]）は、子の公告のセルの
+/// うち最も低い下端。公告のセルを持たない表は `None`。
+pub(super) fn cell_bottom(table: &PositionedTable) -> Option<f32> {
+    if table.vertical_notice.is_some() {
+        let height: f32 = table.row_heights_twips.iter().sum();
+        return Some(normalized_bounds(table.bounds).y1 - height / 20.0);
+    }
+    table
+        .nested_tables
+        .iter()
+        .filter_map(cell_bottom)
+        .reduce(f32::min)
+}
+
+/// 表を組んだ下端の PDF y 座標（原本の下端 `bottom` と、公告のセルの下端の低い方）。
+pub(super) fn rendered_bottom(table: &PositionedTable, bottom: f32) -> f32 {
+    cell_bottom(table).map_or(bottom, |cell| cell.min(bottom))
 }
 
 /// 回した範囲の字を横書きの本文として組み、原本の字形の向きに合う縦書きセルに入れる。
@@ -938,6 +958,47 @@ mod clear_area_tests {
         assert!(!clear_of_other_text(&parsed, 0, notice, &members));
     }
 
+    /// 官報 0695：縦書きの「（１」はほぼ正方形の字片でも縦書きの字とみる。横に長い見出しは除く。
+    #[test]
+    fn a_nearly_square_two_character_fragment_counts_as_vertical() {
+        assert!(vertical_fragment(&text("（１", 282.7, 661., 291.0, 669.)));
+        assert!(!vertical_fragment(&text(
+            "決算公告",
+            200.,
+            661.,
+            232.,
+            669.
+        )));
+        assert!(!vertical_fragment(&text("（１", 280., 661., 296., 669.)));
+        // 左右の半分を重ねて 1 字の枠に組んだ番号（「(15)」）も同じ 1 字の枠の字片。
+        assert!(vertical_fragment(&text("(15)", 282.7, 661., 291.0, 669.)));
+    }
+
+    /// 官報 0197：公告のすぐ上の柱（日付と号数の行）は、公告の範囲の字とみなさない。
+    #[test]
+    fn the_running_head_above_a_vertical_notice_does_not_block_it() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.pages[0].width = 595.;
+        parsed.pages[0].height = 842.;
+        parsed.text_elements = vec![
+            text("一覧", 500., 600., 508., 780.),
+            text("令和", 88., 789.5, 106., 798.7),
+        ];
+        let members = BTreeSet::from([0]);
+        let notice = ParsedBounds {
+            x0: 45.,
+            y0: 445.,
+            x1: 548.,
+            y1: 781.,
+        };
+        assert!(clear_of_other_text(&parsed, 0, notice, &members));
+        // 柱より下にある本文の字は、従来どおり公告の範囲の字とみる。
+        parsed
+            .text_elements
+            .push(text("本文", 100., 782., 116., 788.));
+        assert!(!clear_of_other_text(&parsed, 0, notice, &members));
+    }
+
     /// 官報 1271：段の区切りの無いページでは、署名の脇の印を描いた細かな線分を罫線とみなさない。
     /// 段のあるページでは、従来どおりすべての線分を数える。
     #[test]
@@ -1001,44 +1062,5 @@ mod clear_area_tests {
             (b(111., 650., 164., 750.), vec![1]),
         ];
         assert_eq!(merge_split_notices(&parsed, 0, notices, &[]).len(), 2);
-    }
-
-    /// 官報 0695：縦書きの「（１」はほぼ正方形の字片でも縦書きの字とみる。横に長い見出しは除く。
-    #[test]
-    fn a_nearly_square_two_character_fragment_counts_as_vertical() {
-        assert!(vertical_fragment(&text("（１", 282.7, 661., 291.0, 669.)));
-        assert!(!vertical_fragment(&text(
-            "決算公告",
-            200.,
-            661.,
-            232.,
-            669.
-        )));
-        assert!(!vertical_fragment(&text("（１", 280., 661., 296., 669.)));
-    }
-
-    /// 官報 0197：公告のすぐ上の柱（日付と号数の行）は、公告の範囲の字とみなさない。
-    #[test]
-    fn the_running_head_above_a_vertical_notice_does_not_block_it() {
-        let mut parsed = source_grid_selection_tests::source();
-        parsed.pages[0].width = 595.;
-        parsed.pages[0].height = 842.;
-        parsed.text_elements = vec![
-            text("一覧", 500., 600., 508., 780.),
-            text("令和", 88., 789.5, 106., 798.7),
-        ];
-        let members = BTreeSet::from([0]);
-        let notice = ParsedBounds {
-            x0: 45.,
-            y0: 445.,
-            x1: 548.,
-            y1: 781.,
-        };
-        assert!(clear_of_other_text(&parsed, 0, notice, &members));
-        // 柱より下にある本文の字は、従来どおり公告の範囲の字とみる。
-        parsed
-            .text_elements
-            .push(text("本文", 100., 782., 116., 788.));
-        assert!(!clear_of_other_text(&parsed, 0, notice, &members));
     }
 }
