@@ -34,6 +34,8 @@ struct DrawStarts {
     chars: u32,
     /// 描画の始まりの字の位置と、表示座標の左端。最初の描画を含む。
     starts: Vec<(u32, f32)>,
+    /// 描画ごとの表示座標の矩形（`starts` と同じ順と数）。分からない要素は空。
+    boxes: Vec<crate::ParsedBounds>,
 }
 
 /// 描画の始まりを照合するキー。
@@ -229,17 +231,30 @@ impl SourceCharacterSpacing {
         .then_some(entry.starts.as_slice())
     }
 
+    /// [`Self::draw_starts`] と同じ要素の、描画ごとの表示座標の矩形（描画の始まりと同じ順）を返す。
+    /// 描画の矩形が分かる要素（pure parser の最初の描画の矩形を記録した要素と、Pdfium の字の矩形から
+    /// 描画を分けた要素）だけ。
+    pub fn draw_boxes(&self, element: &ParsedTextElement) -> Option<&[crate::ParsedBounds]> {
+        let starts = self.draw_starts(element)?;
+        let key = draw_key(element);
+        let index = self.draw_starts.partition_point(|entry| entry.key < key);
+        let boxes = &self.draw_starts.get(index)?.boxes;
+        (boxes.len() == starts.len()).then_some(boxes.as_slice())
+    }
+
     /// 正規化後の要素へ描画ごとの始まりを記録する。
     pub(crate) fn push_draw_starts(
         &mut self,
         budget: &DecodeBudget,
         element: &ParsedTextElement,
         starts: Vec<(u32, f32)>,
+        boxes: Vec<crate::ParsedBounds>,
     ) -> Option<()> {
         let entry = DrawStarts {
             key: draw_key(element),
             chars: u32::try_from(element.text.chars().count()).ok()?,
             starts,
+            boxes,
         };
         crate::metadata_workspace::try_push(budget, &mut self.draw_starts, entry)
     }
@@ -347,8 +362,12 @@ pub(crate) struct Pending {
     pub(crate) entries: Vec<(usize, i32)>,
     /// 確認したTJの空きを持つ右側spanの、正規化前の要素番号。
     pub(crate) chart_breaks: Vec<usize>,
-    /// 一つの要素へつないだ二つ目以降の描画の、正規化前の要素番号・字の位置・矩形。
-    pub(crate) draws: Vec<(usize, u32, crate::ParsedBounds)>,
+    /// 一つの要素へつないだ二つ目以降の描画の、正規化前の要素番号・字の位置・矩形・字面の矩形
+    /// （字間を空けた描画の字は、字送りの矩形と字の幅だけの矩形）。
+    pub(crate) draws: Vec<(usize, u32, crate::ParsedBounds, crate::ParsedBounds)>,
+    /// 二つ目の描画をつないだ要素の、正規化前の要素番号と最初の描画（字間を空けた描画は最初の字）の
+    /// 字面の矩形。要素番号の順。
+    pub(crate) first_draws: Vec<(usize, crate::ParsedBounds)>,
 }
 
 impl Pending {

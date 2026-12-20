@@ -301,12 +301,13 @@ pub(crate) fn parse_pdf_with_source_spacing(
         }
         normalize_native_page_text(&viewports, page_number, &mut elements, &mut boxes);
         for (element, boxes) in elements.iter().zip(&boxes) {
-            if let Some(starts) = boxes
-                .as_deref()
-                .and_then(|boxes| draw_starts::spaced_starts(element, boxes))
-                && spacing
-                    .push_draw_starts(decode_budget, element, starts)
-                    .is_none()
+            if let Some((starts, boxes)) = boxes.as_deref().and_then(|boxes| {
+                let starts = draw_starts::spaced_starts(element, boxes)?;
+                let boxes = draw_starts::draw_boxes(element, &starts, boxes);
+                Some((starts, boxes))
+            }) && spacing
+                .push_draw_starts(decode_budget, element, starts, boxes)
+                .is_none()
             {
                 decode_budget.check()?;
                 return Err(pdfium_error(path, "draw start aggregation failed"));
