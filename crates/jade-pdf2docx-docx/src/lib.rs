@@ -38,6 +38,7 @@ mod numeric_row_tabs;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
+mod signed_amount_tab;
 mod source_cell_background;
 mod source_cell_diagonals;
 mod source_cell_rule_widths;
