@@ -249,6 +249,6 @@ fn prose_cell(
     let cell = TableCell::new()
         .width(width, WidthType::Dxa)
         .text_direction(TextDirectionType::TbRlV);
-    let (cell, _) = vertical_table_lanes::prose(cell, &lines, top, first)?;
+    let (cell, _) = vertical_table_lanes::prose_within(cell, &lines, top, bottom, first)?;
     Some((left, width, cell))
 }

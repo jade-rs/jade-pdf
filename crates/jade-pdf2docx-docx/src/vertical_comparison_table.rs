@@ -550,7 +550,8 @@ fn prose_tier(
         .width(width, WidthType::Dxa)
         .text_direction(TextDirectionType::TbRlV);
     // 段を送るための空きは表の外にあり、セル内の最後の段落に足さない。
-    let (cell, bottom) = vertical_table_lanes::prose(cell, &lines, origin, offset + right)?;
+    let (cell, bottom) =
+        vertical_table_lanes::prose_within(cell, &lines, origin, limit, offset + right)?;
     if bottom < offset + left {
         return None;
     }

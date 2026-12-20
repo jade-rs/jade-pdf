@@ -177,8 +177,8 @@ fn assemble(
     }
     let cell = |width| TableCell::new().width(width, WidthType::Dxa);
     let cells = vec![
-        vertical_table_lanes::prose(cell(widths[0]), &left, origin, top)?.0,
-        vertical_table_lanes::prose(cell(widths[1]), &right, cut, top)?.0,
+        vertical_table_lanes::prose_within(cell(widths[0]), &left, origin, cut, top)?.0,
+        vertical_table_lanes::prose_within(cell(widths[1]), &right, cut, far, top)?.0,
     ];
     Some(Plan {
         last,
