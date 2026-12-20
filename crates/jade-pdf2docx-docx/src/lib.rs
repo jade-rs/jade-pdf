@@ -9105,14 +9105,19 @@ fn docx_table_from_model_with_row_height_and_nested(
                             ParagraphAlignment::Right => paragraph.align(AlignmentType::Right),
                         }
                     };
-                    // 位置を確かめられなかった金額は、原本の右端にそろえて組む。
+                    // 位置を確かめられなかった金額と、セルの端までを埋める金額は、原本の右端に
+                    // そろえて組む。
                     let overflowing_amount = native_cell
-                        .filter(|_| source_indent.is_none())
                         .filter(|native| {
                             native_table_text::single_line_text(native)
                                 .is_some_and(|line| line.trim() == text.trim())
                         })
-                        .and_then(native_table_text::unplaced_amount_paragraph);
+                        .and_then(|native| {
+                            native_table_text::spanning_amount::paragraph(
+                                native,
+                                source_indent.is_some(),
+                            )
+                        });
                     let has_overflowing_amount = overflowing_amount.is_some();
                     if let Some(amount) = overflowing_amount {
                         paragraph = amount;
