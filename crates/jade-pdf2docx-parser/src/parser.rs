@@ -842,7 +842,14 @@ fn normalize_elements_to_page_viewports(
     }
     // つないだ描画の矩形も要素と同じく表示座標へ移す（要素番号は正規化前のまま）。
     let mut draws = pending.draws;
-    draws.retain_mut(|(index, _, bounds)| {
+    draws.retain_mut(|(index, _, bounds, glyph)| {
+        text_elements.get(*index).is_some_and(|text| {
+            normalize_bounds_for_page(text.page, bounds, viewports)
+                && normalize_bounds_for_page(text.page, glyph, viewports)
+        })
+    });
+    let mut first_draws = pending.first_draws;
+    first_draws.retain_mut(|(index, bounds)| {
         text_elements
             .get(*index)
             .is_some_and(|text| normalize_bounds_for_page(text.page, bounds, viewports))
@@ -881,7 +888,7 @@ fn normalize_elements_to_page_viewports(
         });
         spacing.keep_unique(budget, text_elements);
     }
-    if !draws.is_empty() && kept.len() >= draws.iter().map(|(i, _, _)| i + 1).max().unwrap_or(0) {
+    if !draws.is_empty() && kept.len() >= draws.iter().map(|(i, ..)| i + 1).max().unwrap_or(0) {
         // 正規化前の要素番号から、残った要素の番号へ。
         let mut renumber = Vec::with_capacity(kept.len());
         let mut next = 0usize;
@@ -905,9 +912,22 @@ fn normalize_elements_to_page_viewports(
                 starts.extend(
                     draws[position..end]
                         .iter()
-                        .map(|(_, offset, bounds)| (*offset, bounds.x0.min(bounds.x1))),
+                        .map(|(_, offset, bounds, _)| (*offset, bounds.x0.min(bounds.x1))),
                 );
-                if spacing.push_draw_starts(budget, text, starts).is_none() {
+                // 描画ごとの矩形は、最初の描画の矩形が分かるときだけ添える。
+                let boxes = first_draws
+                    .binary_search_by_key(&index, |(first, _)| *first)
+                    .ok()
+                    .map(|found| {
+                        std::iter::once(first_draws[found].1)
+                            .chain(draws[position..end].iter().map(|(.., glyph)| *glyph))
+                            .collect::<Vec<_>>()
+                    })
+                    .unwrap_or_default();
+                if spacing
+                    .push_draw_starts(budget, text, starts, boxes)
+                    .is_none()
+                {
                     break;
                 }
             }
@@ -3704,6 +3724,32 @@ fn extract_text_elements_with_matrices<'clip>(
                     .map_or(1.0, |ch| if ch.is_ascii() { 0.5 } else { 1.0 })
                     * font_size
             });
+            // 字間を空けた描画の、字ごとの字面の矩形（字の始まりから字の幅だけ。最初の字を含む）。
+            let [a, b, ..] = page_matrix.unwrap_or([1., 0., 0., 1., 0., 0.]);
+            let glyphs = spaced_chars.map_or_else(Vec::new, |count| {
+                text.chars()
+                    .enumerate()
+                    .map(|(char_index, ch)| {
+                        let glyph = if ch.is_ascii() { 0.5 } else { 1.0 } * font_size;
+                        let along = |low: f32, high: f32, forward: bool| {
+                            let pitch = ((high - low) - last_glyph).max(0.) / (count - 1) as f32;
+                            let start = pitch * char_index as f32;
+                            if forward {
+                                (low + start, (low + start + glyph).min(high))
+                            } else {
+                                ((high - start - glyph).max(low), high - start)
+                            }
+                        };
+                        if a.abs() >= b.abs() {
+                            let (x0, x1) = along(bounds.x0, bounds.x1, a > 0.);
+                            crate::ParsedBounds { x0, x1, ..bounds }
+                        } else {
+                            let (y0, y1) = along(bounds.y0, bounds.y1, b > 0.);
+                            crate::ParsedBounds { y0, y1, ..bounds }
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            });
             let mut draw_base: u32 = 0;
             if merge && let Some(previous) = elements.last_mut() {
                 if separator
@@ -3716,6 +3762,17 @@ fn extract_text_elements_with_matrices<'clip>(
                     && let Some(index) =
                         last_element.and_then(|last| pending.offset.checked_add(last))
                 {
+                    // 最初の描画の矩形（まだ次の描画で広げていない要素の矩形）。
+                    if pending.first_draws.last().map(|(first, _)| *first) != Some(index)
+                        && crate::metadata_workspace::try_push(
+                            budget,
+                            &mut pending.first_draws,
+                            (index, previous.bounds),
+                        )
+                        .is_none()
+                    {
+                        return 0.;
+                    }
                     let (bytes, chars) = merged_draw_offset;
                     let offset = chars + previous.text[bytes..].chars().count();
                     merged_draw_offset = (previous.text.len(), offset);
@@ -3723,7 +3780,12 @@ fn extract_text_elements_with_matrices<'clip>(
                         let _ = crate::metadata_workspace::try_push(
                             budget,
                             &mut pending.draws,
-                            (index, offset, bounds),
+                            (
+                                index,
+                                offset,
+                                bounds,
+                                glyphs.first().copied().unwrap_or(bounds),
+                            ),
                         );
                         draw_base = offset;
                     }
@@ -3772,7 +3834,18 @@ fn extract_text_elements_with_matrices<'clip>(
                     .checked_sub(1)
                     .and_then(|last| pending.offset.checked_add(last))
             {
-                let [a, b, ..] = page_matrix.unwrap_or([1., 0., 0., 1., 0., 0.]);
+                // 字間を空けた描画で始まる要素の、最初の字の字面。
+                if !merge
+                    && let Some(&first) = glyphs.first()
+                    && crate::metadata_workspace::try_push(
+                        budget,
+                        &mut pending.first_draws,
+                        (index, first),
+                    )
+                    .is_none()
+                {
+                    return 0.;
+                }
                 for char_index in 1..count {
                     // 字送り（最後の字の幅を除いた長さを、字の間の数で等分する）。
                     let along = |low: f32, high: f32, forward: bool| {
@@ -3797,7 +3870,12 @@ fn extract_text_elements_with_matrices<'clip>(
                     if crate::metadata_workspace::try_push(
                         budget,
                         &mut pending.draws,
-                        (index, draw_base + offset, part),
+                        (
+                            index,
+                            draw_base + offset,
+                            part,
+                            glyphs.get(char_index).copied().unwrap_or(part),
+                        ),
                     )
                     .is_none()
                     {

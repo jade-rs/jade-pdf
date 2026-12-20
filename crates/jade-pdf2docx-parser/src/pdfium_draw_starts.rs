@@ -43,6 +43,38 @@ pub(super) fn spaced_starts(
     (starts.len() > 1).then_some(starts)
 }
 
+/// [`spaced_starts`] の描画ごとの、表示座標の矩形（字の矩形を合わせた範囲。縦は文字片の範囲）。
+/// 字の矩形の無い描画があれば空。
+pub(super) fn draw_boxes(
+    element: &ParsedTextElement,
+    starts: &[(u32, f32)],
+    boxes: &[(u32, ParsedBounds)],
+) -> Vec<ParsedBounds> {
+    let (y0, y1) = (
+        element.bounds.y0.min(element.bounds.y1),
+        element.bounds.y0.max(element.bounds.y1),
+    );
+    let mut out = Vec::with_capacity(starts.len());
+    for (index, &(from, x)) in starts.iter().enumerate() {
+        let to = starts.get(index + 1).map_or(u32::MAX, |next| next.0);
+        let right = boxes
+            .iter()
+            .filter(|(offset, _)| (from..to).contains(offset))
+            .map(|(_, bounds)| bounds.x0.max(bounds.x1))
+            .reduce(f32::max);
+        let Some(right) = right else {
+            return Vec::new();
+        };
+        out.push(ParsedBounds {
+            x0: x,
+            y0,
+            x1: right,
+            y1,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -89,6 +121,19 @@ mod tests {
         assert_eq!(
             spaced_starts(&text, &boxes),
             Some(vec![(0, 263.75), (1, 272.75), (4, 289.75)])
+        );
+    }
+
+    /// 描画ごとの矩形は、描画の字の矩形を合わせた範囲（縦は文字片の範囲）。官報 0000 の 2 行の
+    /// 期間の大きな括弧の下半分（左右の半分の間に「至令和８年３月31日」を描く）。
+    #[test]
+    fn draw_boxes_cover_the_characters_of_each_draw() {
+        let text = element("\u{EAEE}\u{EAF0}", 617.0, 713.0);
+        let boxes = [(0, rect(617.0, 625.0)), (1, rect(705.0, 713.0))];
+        let starts = spaced_starts(&text, &boxes).unwrap();
+        assert_eq!(
+            draw_boxes(&text, &starts, &boxes),
+            vec![rect(617.0, 625.0), rect(705.0, 713.0)]
         );
     }
 

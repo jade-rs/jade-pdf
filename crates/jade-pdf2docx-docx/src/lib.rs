@@ -36,6 +36,7 @@ mod divider_reach;
 mod half_em_digits;
 mod half_line_offsets;
 mod illustrated_forms;
+mod inner_text_gaps;
 mod numeric_row_tabs;
 mod open_side_headings;
 mod prepared_docx;
@@ -49,6 +50,7 @@ mod source_cell_tab_stops;
 mod source_chart_labels;
 mod source_chart_package;
 mod source_widget_tabs;
+mod spaced_separator;
 mod text_column_crossings;
 mod upright_table_frames;
 mod vertical_prose;
@@ -1938,21 +1940,16 @@ mod draw_start_tests {
     }
 }
 
+/// 文字片と、描画ごとの始まり（字の位置と表示座標の左端。分からなければ `None`）。
+type WithDrawStarts = (ParsedTextElement, Option<Vec<(u32, f32)>>);
+
 /// 描画ごとの始まりの分かる文字片に、その始まりを添える。同じ行で字の枠の重なる二つの文字片が
 /// 数字の途中で切れていれば（原本が金額の途中から次の描画を始める「医業収益1」「,145,595医業
 /// 費用1」「,127,693」）、一つにつなぎ、描画の始まりもつなぐ。
-fn joined_at_cut_numbers(
-    texts: Vec<ParsedTextElement>,
-    spacing: &SourceCharacterSpacing,
-    skip: &BTreeSet<usize>,
-) -> Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> {
+fn joined_at_cut_numbers(texts: Vec<WithDrawStarts>) -> Vec<WithDrawStarts> {
     let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}');
-    let mut out: Vec<(ParsedTextElement, Option<Vec<(u32, f32)>>)> =
-        Vec::with_capacity(texts.len());
-    for text in texts {
-        let starts = (!skip.contains(&text.page))
-            .then(|| spacing.draw_starts(&text).map(<[_]>::to_vec))
-            .flatten();
+    let mut out: Vec<WithDrawStarts> = Vec::with_capacity(texts.len());
+    for (text, starts) in texts {
         if let Some((left, left_starts)) = out.last_mut() {
             let joins = left_starts.is_some()
                 && starts.is_some()
@@ -2046,7 +2043,26 @@ fn split_at_rules(
                 });
         }
     }
+    if rules_by_page.is_empty() && !draws_only {
+        return;
+    }
+    let texts = std::mem::take(&mut parsed.text_elements)
+        .into_iter()
+        .map(|text| {
+            let starts = (!skip.contains(&text.page))
+                .then(|| spacing.draw_starts(&text).map(<[_]>::to_vec))
+                .flatten();
+            (text, starts)
+        })
+        .collect::<Vec<_>>();
+    // 描画の間の空きに別の字が描かれた文字片は、その空きで分ける（罫線で分ける前に）。
+    let texts = if draws_only {
+        inner_text_gaps::split(texts, spacing)
+    } else {
+        texts
+    };
     if rules_by_page.is_empty() {
+        parsed.text_elements = texts.into_iter().map(|(text, _)| text).collect();
         return;
     }
     let vertical = parsed
@@ -2056,9 +2072,7 @@ fn split_at_rules(
         .map(|page| page.page_number)
         .collect::<BTreeSet<_>>();
     let mut output = Vec::with_capacity(parsed.text_elements.len());
-    for (text, starts) in
-        joined_at_cut_numbers(std::mem::take(&mut parsed.text_elements), spacing, skip)
-    {
+    for (text, starts) in joined_at_cut_numbers(texts) {
         let Some(rules) = rules_by_page
             .get(&text.page)
             .filter(|_| !skip.contains(&text.page))
@@ -6841,6 +6855,15 @@ fn vertical_line_runs(line: &StructuredTextLine) -> Paragraph {
 /// 本文行のrunを直列化する。`accounting_times` なら会計用の数字をTimesで組む。
 fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
     line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
+        // 足した空白の後ろの、原本の字間を持つ run は、空白を別の run にして字間を保つ。
+        let (paragraph, run) = match spaced_separator::split(run) {
+            Some((separator, body)) => (
+                paragraph.add_run(docx_run_from_structured_run(&separator)),
+                std::borrow::Cow::Owned(body),
+            ),
+            None => (paragraph, std::borrow::Cow::Borrowed(run)),
+        };
+        let run = run.as_ref();
         let mut docx_run = docx_run_from_structured_run(run);
         if accounting_times && native_table_text::has_times_compatible_amount_advance(run) {
             docx_run = docx_run.fonts(run_fonts("Times New Roman"));
