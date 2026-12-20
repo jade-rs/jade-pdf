@@ -1293,7 +1293,9 @@ pub(super) fn table_cell(
             && cell.logical_row_right_anchor.is_none()
             && cell.source_tabs.is_none()
             && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor))
-            && signed_amount_tab::paragraph(&cell.lines[0], cell.left, cell.right).is_none())
+            && cell.lines.first().is_none_or(|line| {
+                signed_amount_tab::paragraph(line, cell.left, cell.right).is_none()
+            }))
     {
         return None;
     }

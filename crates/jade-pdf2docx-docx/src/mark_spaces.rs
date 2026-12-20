@@ -17,6 +17,11 @@ pub(super) fn without_spaces_at_marks(paragraph: &str) -> Option<String> {
     let mut from = 0;
     while let Some(offset) = super::find_element(&paragraph[from..], "w:t") {
         let start = from + offset;
+        // 改行やタブを挟む字は隣り合っていないので、間に和文でない字を置いて分ける。
+        let between = &paragraph[from..start];
+        if between.contains("<w:br") || between.contains("<w:tab") {
+            chars.push((start, 'x'));
+        }
         let close = start + paragraph[start..].find('>')?;
         if paragraph.as_bytes()[close - 1] == b'/' {
             from = close + 1;
@@ -126,5 +131,18 @@ mod tests {
             paragraph(&["。 ）"])
         );
         assert_eq!(without_spaces_at_marks(&ruby), None);
+    }
+
+    /// 改行やタブを挟んだ空白は、約物に続く空白ではないので変えない。
+    #[test]
+    fn spaces_across_a_break_or_a_tab_are_kept() {
+        for between in ["<w:r><w:br /></w:r>", "<w:r><w:tab /></w:r>"] {
+            let source = format!(
+                "<w:p>{}{between}{}</w:p>",
+                paragraph(&["含む。"]),
+                paragraph(&[" （注）"])
+            );
+            assert_eq!(without_spaces_at_marks(&source), None, "{between}");
+        }
     }
 }

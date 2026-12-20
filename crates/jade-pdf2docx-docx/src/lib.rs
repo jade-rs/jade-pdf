@@ -1674,6 +1674,9 @@ fn split_at_draw_starts(
     starts: &[(u32, f32)],
     crossing: &[f32],
 ) -> Option<Vec<ParsedTextElement>> {
+    if starts.is_empty() {
+        return None;
+    }
     let chars = text.text.chars().collect::<Vec<_>>();
     let mut cuts: Vec<usize> = Vec::with_capacity(crossing.len());
     let mut rules: Vec<f32> = Vec::with_capacity(crossing.len());
