@@ -1487,6 +1487,13 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
                 (base.bounds.x1, candidate.bounds.x0),
                 (base.bounds.y0, base.bounds.y1),
             )
+            || center_crosses_cell_rule(
+                parsed,
+                page,
+                &separators,
+                &base.bounds,
+                candidate.bounds.x0,
+            )
         {
             continue;
         }
@@ -1497,6 +1504,48 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
         text.text = format!("{}{}", text.text.trim_end(), "\u{3000}".repeat(count));
         text.bounds.x1 = end;
     }
+}
+
+/// 文字片 `base` を次の文字片の始まり `end` まで空白で埋めると、文字片の中央が、間にある
+/// 表のマスの境の罫線の先へ出るか。
+///
+/// 小段の区切りの罫線 `separators` のうち、端で横切る罫線に突き当たるもの（官報 0050 の改正後と
+/// 改正前の境のように、表の枠の中に引いたもの）は表のマスの境でもある。表のセルは文字片の中央で
+/// 選ぶので、罫線の手前の短い文字片（行の終わりの縦中横「MHz」）を罫線の先まで埋めると、隣の
+/// マスの字になり、行から外れる。端が何にも突き当たらない小段の区切り（官報 0074・0153 の
+/// 二つの公告の間）は、これまでどおり埋めて 1 行にする。
+fn center_crosses_cell_rule(
+    parsed: &ParsedDocument,
+    page: usize,
+    separators: &[ParsedBounds],
+    base: &ParsedBounds,
+    end: f32,
+) -> bool {
+    let center = (base.x0 + end) / 2.0;
+    separators.iter().any(|separator| {
+        let x = (separator.x0 + separator.x1) / 2.0;
+        let crossed_at_end = || {
+            parsed
+                .graphics
+                .iter()
+                .filter(|graphic| graphic.page == page)
+                .map(|graphic| normalized_bounds(graphic.bounds))
+                .any(|rule| {
+                    let y = (rule.y0 + rule.y1) / 2.0;
+                    rule.y1 - rule.y0 <= MAX_SEPARATOR_THICKNESS
+                        && rule.x0 < x - CROSSING_PT
+                        && rule.x1 > x + CROSSING_PT
+                        && ((y - separator.y0).abs() <= CROSSING_PT
+                            || (y - separator.y1).abs() <= CROSSING_PT)
+                })
+        };
+        x > base.x1
+            && x < end
+            && center > x
+            && separator.y0 <= base.y1
+            && separator.y1 >= base.y0
+            && crossed_at_end()
+    })
 }
 
 /// 文字片を組んだときの長さ（全角の字は 1 字、ほかの字は半角とみなす）。
@@ -4853,6 +4902,40 @@ mod tests {
         let pitches = Pitches::measure(&table, 0);
         pad_row_gaps(&mut table, 0, &tiers, &pitches);
         assert_eq!(table.text_elements[0].text, "北緯二八度");
+    }
+
+    /// 表の枠の中の区切りの罫線の手前の短い文字片（官報 0050 の行の終わりの縦中横「MHz」）は、
+    /// 埋めると文字片の中央が罫線の先へ出て、表の隣のマスの字になる。埋めずに原本の位置に残す。
+    #[test]
+    fn a_short_piece_before_a_cell_rule_is_not_padded_past_it() {
+        let mut parsed = document(vec![
+            piece("以上二、四八三・五", 0.0, 70.3, 500.0, 508.0),
+            piece("\u{fdd0}MHz\u{fdd1}", 72.3, 80.3, 500.0, 508.0),
+            piece("十九条の十四", 131.1, 179.1, 500.0, 508.0),
+        ]);
+        parsed.graphics.push(vertical_rule(85.0, 123.0, 549.0));
+        let mut open = parsed.clone();
+        // 表の枠の内の線（区切りの罫線の端を横切る）。
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 0.0,
+                y0: 123.0,
+                x1: 360.0,
+                y1: 123.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        let tiers = vec![(0.0, 360.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        pad_row_gaps(&mut parsed, 0, &tiers, &pitches);
+        let unit = &parsed.text_elements[1];
+        assert_eq!(unit.text, "\u{fdd0}MHz\u{fdd1}");
+        assert_eq!(unit.bounds.x1, 80.3);
+        // 端の開いた小段の区切り（二つの公告の間）は埋めて 1 行にする。
+        pad_row_gaps(&mut open, 0, &tiers, &pitches);
+        assert!(open.text_elements[1].text.ends_with('\u{3000}'));
     }
 
     /// 段の半分に満たない行だけを分ける区切りの罫線（官報 0062 の上の段の y=241、x 299〜549）も
