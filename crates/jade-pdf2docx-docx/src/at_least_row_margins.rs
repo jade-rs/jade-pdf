@@ -205,6 +205,8 @@ impl Scan {
                     });
                 }
             }
+            // 縦書きのセルでは段落の前の空きが横の向きに働くので、上の余白の代わりにならない。
+            (b"w:textDirection", Some(b"w:tcPr")) => self.unmovable(),
             (b"w:tcMar", Some(b"w:tcPr")) if self.in_cell(depth.wrapping_sub(2)) => {
                 let inside = if empty {
                     format!("<w:tcMar>{ZERO_TOP}</w:tcMar>")
@@ -395,7 +397,8 @@ impl Scan {
     }
 
     /// 最初の段落の `w:spacing` の前の空きに余白を足した開始タグへ置き換える。
-    /// 行数での指定（`w:beforeLines`）は Word で `w:before` に優先するので、行を変えない。
+    /// 行数での指定（`w:beforeLines`）と自動の前の空き（`w:beforeAutospacing`）は Word で
+    /// `w:before` に優先するので、行を変えない。
     fn spacing(
         &mut self,
         tag: &BytesStart,
@@ -417,7 +420,7 @@ impl Scan {
             let key = std::str::from_utf8(attribute.key.as_ref()).map_err(error)?;
             let raw = std::str::from_utf8(&attribute.value).map_err(error)?;
             let value = match key {
-                "w:beforeLines" => {
+                "w:beforeLines" | "w:beforeAutospacing" => {
                     self.unmovable();
                     return Ok(());
                 }
@@ -516,7 +519,9 @@ mod tests {
         String::from_utf8(bytes).unwrap()
     }
 
+    /// 上の余白を持たない、前の空き 20 の段落で始まるセル。
     const CELL: &str = r#"<w:tc><w:tcPr><w:tcW w:w="100" w:type="dxa" /><w:tcMar><w:left w:w="0" w:type="dxa" /></w:tcMar><w:vAlign w:val="center" /></w:tcPr><w:p w14:paraId="1"><w:pPr><w:keepNext /><w:spacing w:before="20" w:after="0" w:line="160" w:lineRule="exact" /></w:pPr><w:r><w:t>改</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="0" /></w:pPr></w:p></w:tc>"#;
+    /// [`CELL`] の上の余白を 0 にし、表の上の余白 60 を段落の前の空きへ足したセル。
     const MOVED: &str = r#"<w:tc><w:tcPr><w:tcW w:w="100" w:type="dxa" /><w:tcMar><w:top w:w="0" w:type="dxa" /><w:left w:w="0" w:type="dxa" /></w:tcMar><w:vAlign w:val="center" /></w:tcPr><w:p w14:paraId="1"><w:pPr><w:keepNext /><w:spacing w:before="80" w:after="0" w:line="160" w:lineRule="exact" /></w:pPr><w:r><w:t>改</w:t></w:r></w:p><w:p><w:pPr><w:spacing w:before="0" /></w:pPr></w:p></w:tc>"#;
 
     /// 余白を 0 にし、最初の段落の前の空きに足す。後の段落はそのまま。
@@ -593,6 +598,19 @@ mod tests {
         let own = r#"<w:tc><w:tcPr><w:tcMar><w:top w:w="10" w:type="dxa" /></w:tcMar></w:tcPr><w:p /></w:tc>"#;
         let lines = r#"<w:tc><w:p><w:pPr><w:spacing w:beforeLines="50" /></w:pPr></w:p></w:tc>"#;
         for cell in [own, lines] {
+            let document = table(60, "atLeast", &[CELL, cell]);
+            assert_eq!(applied(&document), document);
+        }
+    }
+
+    /// 縦書きのセルでは段落の前の空きが横の向きに働き、上の余白の代わりにならないので、
+    /// 縦書きのセルを持つ行は変えない。自動の前の空き（`w:beforeAutospacing`）も `w:before` に優先する。
+    #[test]
+    fn rows_with_vertical_cells_or_automatic_spacing_are_left_alone() {
+        let vertical = r#"<w:tc><w:tcPr><w:textDirection w:val="tbRl" /></w:tcPr><w:p /></w:tc>"#;
+        let automatic =
+            r#"<w:tc><w:p><w:pPr><w:spacing w:beforeAutospacing="1" /></w:pPr></w:p></w:tc>"#;
+        for cell in [vertical, automatic] {
             let document = table(60, "atLeast", &[CELL, cell]);
             assert_eq!(applied(&document), document);
         }

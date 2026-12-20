@@ -124,16 +124,19 @@ mod tests {
             .column_widths_twips
     }
 
+    /// 行ごとに一つの見出しが開いた端の先にあれば、見出しの列として表に入れる（官報 0463）。
     #[test]
     fn the_heading_of_each_multi_line_row_becomes_a_column() {
         assert_eq!(column_widths(true), vec![560, 2240]);
     }
 
+    /// 字の無い帯は表の外のまま。
     #[test]
     fn an_empty_strip_past_the_last_rule_stays_outside() {
         assert_eq!(column_widths(false), vec![2240]);
     }
 
+    /// 見出しは、行ごとに一つ、その行の一番上の字の行の高さにあるときだけ認める。
     #[test]
     fn only_one_heading_at_the_top_line_of_each_row_heads_it() {
         let ys = [641, 682, 731];

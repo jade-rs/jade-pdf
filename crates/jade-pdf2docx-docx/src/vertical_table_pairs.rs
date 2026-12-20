@@ -190,6 +190,7 @@ mod tests {
         ]
     }
 
+    /// 上の端が開いた表の範囲（回した座標）。
     const TABLE: ParsedBounds = ParsedBounds {
         x0: 69.,
         y0: 641.,
@@ -197,6 +198,7 @@ mod tests {
         y1: 731.,
     };
 
+    /// 両外側の行の罫線がそこで終わる、罫線の無い端は原本の端とみる（官報 0463）。
     #[test]
     fn an_open_edge_where_both_outer_row_rules_end_is_a_source_end() {
         let rules = open_top_rules();
@@ -204,6 +206,7 @@ mod tests {
         assert!(has_source_ends(&rules, TABLE));
     }
 
+    /// 外側の行の罫線の片方が手前で止まる端は、原本の端とみない。
     #[test]
     fn an_open_edge_past_one_outer_row_rule_is_not_a_source_end() {
         let mut rules = open_top_rules();
