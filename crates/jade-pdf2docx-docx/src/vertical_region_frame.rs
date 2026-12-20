@@ -7,7 +7,7 @@ use super::*;
 
 /// 区切りの罫線 `separator`（回した座標の縦の線）の端から [`TOUCH_PT`] より遠く
 /// [`REGION_SLACK_PT`] 以内の先で、区切りの罫線の位置を横切る、ページの行の
-/// [`SEPARATOR_SPAN`] 以上の長さの枠の罫線（回した座標の横の線）の y。
+/// [`SEPARATOR_SPAN`] 以上の長さの枠の罫線（回した座標の横の線）。
 ///
 /// 同じ行の罫線が枠から続く表（官報 0077 の改正後と改正前の境が区切りの罫線の延長にある表）の
 /// 枠も、段をまたぐ表の枠として返す。
@@ -15,7 +15,7 @@ pub(super) fn spanning_frame(
     rules: &[ParsedBounds],
     separator: &ParsedBounds,
     width: f32,
-) -> Option<f32> {
+) -> Option<ParsedBounds> {
     let x = (separator.x0 + separator.x1) / 2.0;
     rules.iter().find_map(|border| {
         let y = (border.y0 + border.y1) / 2.0;
@@ -32,7 +32,7 @@ pub(super) fn spanning_frame(
             && border.x0 < x - CROSSING_PT
             && border.x1 > x + CROSSING_PT
             && border.x1 - border.x0 >= SEPARATOR_SPAN * width;
-        frame.then_some(y)
+        frame.then_some(*border)
     })
 }
 
@@ -54,12 +54,12 @@ mod tests {
         let row_past_the_column = rule(425.0, 328.6, 425.0, 536.6);
         assert_eq!(
             spanning_frame(&[separator, frame, row_past_the_column], &separator, 842.0),
-            Some(310.0)
+            Some(frame)
         );
         let row_from_the_frame = rule(425.0, 310.0, 425.0, 434.5);
         assert_eq!(
             spanning_frame(&[separator, frame, row_from_the_frame], &separator, 842.0),
-            Some(310.0)
+            Some(frame)
         );
         let touching = rule(69.5, 307.5, 780.5, 307.5);
         assert_eq!(
@@ -72,7 +72,7 @@ mod tests {
         let above = rule(69.5, 43.0, 780.5, 43.0);
         assert_eq!(
             spanning_frame(&[separator, above], &separator, 842.0),
-            Some(43.0)
+            Some(above)
         );
     }
 }

@@ -1575,8 +1575,8 @@ pub(super) struct FullHeightRegion {
     pub(super) rows: (f32, f32),
     /// 全高の範囲を段より先に読むか（罫線の行より上、原本では右側にある）。
     pub(super) first: bool,
-    /// 区切りの罫線の端を止めた、段をまたぐ表の枠の罫線の y（[`region_frame::spanning_frame`]）。
-    pub(super) frame: Option<f32>,
+    /// 区切りの罫線の端を止めた、段をまたぐ表の枠の罫線（[`region_frame::spanning_frame`]）。
+    pub(super) frame: Option<ParsedBounds>,
 }
 
 impl FullHeightRegion {
@@ -1593,8 +1593,16 @@ impl FullHeightRegion {
     /// 行の範囲の余裕の内側にあっても全高の範囲の表の枠。
     fn is_full_height(&self, bounds: &ParsedBounds) -> bool {
         let y = (bounds.y0 + bounds.y1) / 2.0;
+        // 枠と同じ高さにある段の中の短い罫線は枠ではないので、枠そのもの（同じ位置と長さ）だけをみる。
         let frame = self.frame.is_some_and(|frame| {
-            bounds.y1 - bounds.y0 <= THIN_RULE_PT && (y - frame).abs() <= TOUCH_PT
+            [
+                bounds.x0 - frame.x0,
+                bounds.y0 - frame.y0,
+                bounds.x1 - frame.x1,
+                bounds.y1 - frame.y1,
+            ]
+            .iter()
+            .all(|gap| gap.abs() <= TOUCH_PT)
         });
         frame || y < self.rows.0 - REGION_SLACK_PT || y > self.rows.1 + REGION_SLACK_PT
     }
@@ -3750,6 +3758,8 @@ mod tests {
             // 表の枠と、枠の 18.6pt 先から始まる改正後と改正前の境の罫線（備考の欄はまたぐ）。
             rule(69.5, 310.0, 780.5, 310.0),
             rule(425.0, 328.6, 425.0, 536.6),
+            // 枠と同じ高さにある段の中の短い罫線は、枠ではない。
+            rule(500.0, 310.0, 530.0, 310.0),
         ];
         let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
         clip_tier_graphics(&mut parsed, 0, &region);
@@ -3759,6 +3769,7 @@ mod tests {
             (frame.x0, frame.y0, frame.x1, frame.y1),
             (169.5, 310.0, 880.5, 310.0)
         );
+        assert_eq!(parsed.graphics[3].bounds.x0, 500.0);
     }
 
     /// 区切りの罫線が無くても、片側の行だけが字の無い帯で上下の段に分かれ、残りの行が罫線を持つ表で
