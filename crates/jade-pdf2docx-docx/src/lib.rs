@@ -166,6 +166,7 @@ mod page_end;
 mod page_ocr;
 mod page_ocr_budget;
 mod page_table_bottom;
+mod page_top_lines;
 mod positioned_ocr;
 mod region_ocr;
 mod ruby_package;
@@ -4274,14 +4275,24 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
+    let page_height = parsed
+        .pages
+        .iter()
+        .find(|parsed_page| parsed_page.page_number == page.page)
+        .map_or(f32::INFINITY, |source| {
+            parsed_page_display_size_points(source).1
+        });
     let mut blocks = ordered_lines
         .iter()
         .enumerate()
-        .map(|(flow_index, line)| StructuredBlock::Paragraph {
-            top_y: line.top_y,
-            flow_index,
-            line: line.clone(),
-            tabs: None,
+        .map(|(flow_index, line)| {
+            let line = page_top_lines::from_page_top(line.clone(), page_height);
+            StructuredBlock::Paragraph {
+                top_y: line.top_y,
+                flow_index,
+                line,
+                tabs: None,
+            }
         })
         .collect::<Vec<_>>();
     for table in positioned_tables.iter().filter(|table| {
