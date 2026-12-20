@@ -511,6 +511,8 @@ fn convert_pdf_file_with_check(
     word_page_fit::assess(&mut parsed, options.strict)?;
     check(Stage::Parsed)?;
     rule_glyphs::convert_to_graphics(&mut parsed);
+    // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
+    let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
@@ -525,7 +527,7 @@ fn convert_pdf_file_with_check(
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
-    vertical_pages::place_landscape_running_heads(&mut parsed);
+    vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,
@@ -669,6 +671,8 @@ fn convert_pdf_bytes_with_check(
     word_page_fit::assess(&mut parsed, options.strict)?;
     check(Stage::Parsed)?;
     rule_glyphs::convert_to_graphics(&mut parsed);
+    // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
+    let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     vertical_pages::close_hatched_frames(&mut parsed);
@@ -680,7 +684,7 @@ fn convert_pdf_bytes_with_check(
     recover_angle_marks(&mut parsed);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
-    vertical_pages::place_landscape_running_heads(&mut parsed);
+    vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,

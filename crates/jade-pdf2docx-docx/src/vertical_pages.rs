@@ -16,6 +16,8 @@
 use super::*;
 use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
+#[path = "landscape_glyph_frames.rs"]
+pub(crate) mod glyph_frames;
 #[path = "vertical_region_frame.rs"]
 mod region_frame;
 
@@ -2108,10 +2110,14 @@ const MIN_SUB_TIER_ROWS: usize = 4;
 /// ページの上端近くの横組みの 1 行の座標に移す（横書きのページの柱と同じく、本文の先頭の行に
 /// なる）。
 ///
-/// 柱は、左端近くのページの高さの大半にわたる縦罫線より左にある文字片で、どれも縦長の 1 列の
-/// ものとする。移さないと、柱の字が左の段の本文に混ざり、段の高さを狂わせる。header にすると、
-/// 上の余白の無いページでは本文が header の高さだけ下がり、ページからあふれる。
-pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
+/// 柱は、左端近くのページの高さの大半にわたる縦罫線（罫線用フォントの字で描いた枠の左の辺
+/// `glyph_frames` を含む）より左にある文字片で、どれも縦長の 1 列のものとする。移さないと、
+/// 柱の字が左の段の本文に混ざり、段の高さを狂わせる。header にすると、上の余白の無いページでは
+/// 本文が header の高さだけ下がり、ページからあふれる。
+pub(super) fn place_landscape_running_heads(
+    parsed: &mut ParsedDocument,
+    glyph_frames: &glyph_frames::GlyphFrameEdges,
+) {
     let pages = parsed
         .pages
         .iter()
@@ -2130,6 +2136,7 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
                     && bounds.x1 <= RUNNING_HEAD_ZONE * width
             })
             .map(|bounds| bounds.x0)
+            .chain(glyph_frames.get(&page).copied())
             .reduce(f32::min)
         else {
             continue;
@@ -3302,7 +3309,7 @@ mod tests {
             dashed: false,
         });
         let mut full = parsed.clone();
-        place_landscape_running_heads(&mut parsed);
+        place_landscape_running_heads(&mut parsed, &Default::default());
         let head = &parsed.text_elements[..3];
         // 下から上へ読む列は、左から右へ読む上端近くの行になる。
         let first = normalized_bounds(head[0].bounds);
@@ -3317,7 +3324,7 @@ mod tests {
         }));
         // 本文がページの上端まで達するページでは、上端の上に置く。
         full.text_elements[3].bounds.y1 = 594.0;
-        place_landscape_running_heads(&mut full);
+        place_landscape_running_heads(&mut full, &Default::default());
         assert!(
             full.text_elements[..3]
                 .iter()
@@ -3333,6 +3340,43 @@ mod tests {
         );
         // 本文の字は動かさない。
         assert_eq!(normalized_bounds(parsed.text_elements[3].bounds).x0, 73.0);
+    }
+
+    /// 枠を罫線用フォントの字で描いた横長のページ（官報 0029 の座標）でも、枠の左の辺より左に
+    /// 縦に組んだ柱は、上端近くの横の行にする。枠の字は柱を探す前に除かれる。
+    #[test]
+    fn a_landscape_running_head_left_of_a_glyph_frame_becomes_a_line_at_the_top() {
+        let mut parsed = document(vec![
+            text("令和 ", 43.3, 87.9, 52.5, 106.7),
+            text("年 ", 43.4, 122.5, 53.8, 132.5),
+            text("官", 41.3, 267.5, 53.9, 279.5),
+            text("報", 41.4, 315.5, 53.9, 327.5),
+            text("号) ", 43.3, 463.0, 52.5, 475.4),
+            text("◇高等学校の定時制教育", 64.9, 480.0, 233.0, 488.0),
+        ]);
+        parsed.pages[0].rotation = 270;
+        let frame = (0..62).map(|step| {
+            let y0 = 46.0 + 8.0 * step as f32;
+            ParsedTextElement {
+                font_name: Some("MFHSLine-W3".into()),
+                ..text("\u{e0a8}", 54.0, y0, 61.0, y0 + 8.0)
+            }
+        });
+        parsed.text_elements.extend(frame);
+        let edges = glyph_frames::find(&parsed);
+        assert_eq!(edges.get(&0), Some(&54.0));
+        parsed.text_elements.retain(|text| !is_rule_font(text));
+        place_landscape_running_heads(&mut parsed, &edges);
+        let head = &parsed.text_elements[..5];
+        assert!(
+            head.iter()
+                .all(|text| normalized_bounds(text.bounds).y1 > 595.0),
+            "{head:?}"
+        );
+        let first = normalized_bounds(head[0].bounds);
+        assert_eq!((first.x0, first.x1), (87.9, 106.7));
+        // 本文の字は動かさない。
+        assert_eq!(normalized_bounds(parsed.text_elements[5].bounds).x0, 64.9);
     }
 
     /// 回していないページや、余白に横組みの字があるページの左端の字は外さない。
@@ -3355,7 +3399,7 @@ mod tests {
         ]);
         upright.graphics.push(rule.clone());
         let before = upright.text_elements.clone();
-        place_landscape_running_heads(&mut upright);
+        place_landscape_running_heads(&mut upright, &Default::default());
         assert_eq!(upright.text_elements, before);
         let mut across = document(vec![
             text("令和８年７月17日金曜日", 10.0, 87.5, 50.0, 95.5),
@@ -3364,7 +3408,7 @@ mod tests {
         across.pages[0].rotation = 270;
         across.graphics.push(rule);
         let before = across.text_elements.clone();
-        place_landscape_running_heads(&mut across);
+        place_landscape_running_heads(&mut across, &Default::default());
         assert_eq!(across.text_elements, before);
     }
 
