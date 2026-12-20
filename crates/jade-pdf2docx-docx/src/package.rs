@@ -54,6 +54,7 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
         &mut package.document,
         &physical_table_sections,
     );
+    crate::at_least_row_margins::apply(&mut package.document)?;
     preserve_source_script_spacing(&mut package.styles)?;
     Ok(package)
 }
