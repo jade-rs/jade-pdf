@@ -35,6 +35,7 @@ mod divider_reach;
 mod half_em_digits;
 mod illustrated_forms;
 mod numeric_row_tabs;
+mod open_side_headings;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
@@ -46,6 +47,7 @@ mod source_cell_tab_stops;
 mod source_chart_labels;
 mod source_chart_package;
 mod source_widget_tabs;
+mod text_column_crossings;
 mod upright_table_frames;
 mod vertical_prose;
 mod visible_source_content;
@@ -10806,9 +10808,10 @@ fn columns_past_open_sides(
     let filled = |x0: f32, x1: f32| {
         let strip = lines_with_text(x0, x1);
         !table_lines.is_empty()
-            && table_lines
+            && (table_lines
                 .iter()
                 .all(|y| strip.iter().any(|other| (other - y).abs() <= SAME_LINE_PT))
+                || open_side_headings::head_every_row(ys, &table_lines, &strip))
     };
     let mut xs = xs.to_vec();
     if let Some(left) = reach(|rule| rule.x0)
@@ -11141,6 +11144,9 @@ fn infer_positioned_table_from_graphics_with_table_text(
         ys = rows_past_open_ends(&xs, &ys, &vertical, table_text, page);
         xs = columns_past_open_sides(&xs, &ys, &horizontal, table_text, page);
         xs = without_empty_frame_gaps(&xs, &ys, table_text, page);
+    } else if !horizontal_only && !stepped {
+        // 内側の縦罫線の無い一列の表も、罫線の無い外側の見出しの欄を持つことがある（官報 0463）。
+        xs = columns_past_open_sides(&xs, &ys, &horizontal, table_text, page);
     }
     let rows = ys.len() - 1;
     let cols = xs.len() - 1;
@@ -12145,7 +12151,15 @@ fn augment_xs_from_text_columns(
     let mut augmented = Vec::with_capacity(anchors.len() + 1);
     augmented.push(xs[0]);
     for pair in anchors.windows(2) {
-        augmented.push(((pair[0] + pair[1]) / 2.0).round() as i32);
+        let boundary = (pair[0] + pair[1]) / 2.0;
+        if text_column_crossings::separates_some_row(
+            table_text.nonempty_texts(page),
+            boundary,
+            xs,
+            ys,
+        ) {
+            augmented.push(boundary.round() as i32);
+        }
     }
     augmented.push(*xs.last()?);
     augmented.sort();
