@@ -26,6 +26,7 @@ pub use jade_pdf2docx_ocr::{
 pub use jade_pdf2docx_parser::{ParseCancellation, ParseError, ParseOptions};
 
 mod adjacent_tables;
+mod at_least_row_margins;
 mod column_flow;
 mod column_frame;
 #[cfg(test)]
@@ -160,6 +161,7 @@ mod tier_cut_boxes;
 #[cfg(not(target_arch = "wasm32"))]
 pub use output::validate_distinct_paths;
 use package::pack_docx_to_bytes;
+mod open_bottom_rows;
 #[cfg(test)]
 mod page_body_layout_tests;
 #[cfg(test)]
@@ -11272,10 +11274,22 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let physical_grid = (!horizontal_only && !text_augmented_columns)
         .then(|| fractional_table_rules::physical_grid(&parsed.graphics, &xs, &ys, Some(page)))
         .flatten();
-    let source_row_heights_twips = physical_grid
-        .as_ref()
-        .filter(|_| !has_side_framed_rows)
-        .and_then(|grid| grid.heights(0.0));
+    // ページの下端で切れた表は、下端のほかの境界を原本の罫線で測る。縦書きのページの段の下端で
+    // 切れた表は対象外（行が伸びて段からあふれる。官報 1241）。
+    let source_row_heights_twips = if cut_bottom.is_some()
+        && !horizontal_only
+        && !parsed
+            .pages
+            .iter()
+            .any(|source| source.page_number == page && vertical_pages::is_vertical(source))
+    {
+        open_bottom_rows::heights(&parsed.graphics, &xs, &ys, Some(page))
+    } else {
+        physical_grid
+            .as_ref()
+            .filter(|_| !has_side_framed_rows)
+            .and_then(|grid| grid.heights(0.0))
+    };
     let mut geometry = physical_grid.filter(|grid| grid.differs_from_projection(&xs, &ys));
     let model = docx_table
         .clone()
