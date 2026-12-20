@@ -7,7 +7,11 @@ mod font_weights;
 
 #[path = "pdfium_text_centers.rs"]
 pub(crate) mod centers;
+
+#[path = "pdfium_text_char_boxes.rs"]
+mod char_boxes;
 use centers::PageCenters;
+pub(crate) use char_boxes::char_boxes;
 
 #[cfg(test)]
 #[path = "pdfium_text_budget_tests.rs"]

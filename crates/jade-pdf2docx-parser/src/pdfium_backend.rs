@@ -36,6 +36,9 @@ use reconciliation::reconcile as reconcile_pdfium_characters;
 #[path = "pdfium_chart_labels.rs"]
 mod chart_labels;
 
+#[path = "pdfium_draw_starts.rs"]
+mod draw_starts;
+
 use crate::{
     decode::DecodeBudget,
     limits::{ParseLimits, check_limit},
@@ -176,6 +179,7 @@ pub(crate) fn parse_pdf_with_source_spacing(
             &spacing.type3_rules,
             &mut excluded,
         )?;
+        let centers = crate::pdfium_text::centers::PageCenters::new(&characters);
         let preview_prefix_length = text_preview.len();
         let (mut preview, mut elements) =
             if crate::pdfium_visible_text::has_hidden(&characters, &tags)
@@ -212,7 +216,6 @@ pub(crate) fn parse_pdf_with_source_spacing(
                 )?;
                 append_text_preview(decode_budget, &mut text_preview, &preview);
                 decode_budget.check()?;
-                let centers = crate::pdfium_text::centers::PageCenters::new(&characters);
                 let mut elements = crate::pdfium_text::extract_tagged(
                     decode_budget,
                     path,
@@ -275,14 +278,47 @@ pub(crate) fn parse_pdf_with_source_spacing(
         decode_budget.check()?;
         // Unicode の対応が無く Pdfium が文字コードをそのまま返した字は、文字矩形と同じユーザー空間の
         // うちに私用面へ移す。
+        // 字ごとの矩形は、私用面へ移す前の本文（Pdfium の字と同じ）で照合する。
+        let (mut boxes, before) = if decode_budget.capture_character_spacing {
+            (
+                elements
+                    .iter()
+                    .map(|element| crate::pdfium_text::char_boxes(element, &characters, &centers))
+                    .collect::<Vec<_>>(),
+                elements
+                    .iter()
+                    .map(|element| element.text.chars().count())
+                    .collect::<Vec<_>>(),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
         crate::pdfium_raw_cid::tag_elements(&raw_cids, &mut elements);
-        normalize_native_page_text(&viewports, page_number, &mut elements);
+        for ((element, count), boxes) in elements.iter().zip(before).zip(boxes.iter_mut()) {
+            if element.text.chars().count() != count {
+                *boxes = None;
+            }
+        }
+        normalize_native_page_text(&viewports, page_number, &mut elements, &mut boxes);
+        for (element, boxes) in elements.iter().zip(&boxes) {
+            if let Some(starts) = boxes
+                .as_deref()
+                .and_then(|boxes| draw_starts::spaced_starts(element, boxes))
+                && spacing
+                    .push_draw_starts(decode_budget, element, starts)
+                    .is_none()
+            {
+                decode_budget.check()?;
+                return Err(pdfium_error(path, "draw start aggregation failed"));
+            }
+        }
         if text_elements.push(decode_budget, elements).is_none() {
             decode_budget.check()?;
             return Err(pdfium_error(path, "text aggregation failed"));
         }
     }
 
+    spacing.sort_draw_starts();
     let collected = text_elements.finish(decode_budget);
     decode_budget.check()?;
     let collected = collected.ok_or_else(|| pdfium_error(path, "text aggregation failed"))?;
