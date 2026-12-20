@@ -22,6 +22,15 @@ const MAX_CENTER_SHIFT_RATIO: f32 = 0.4;
 /// 割注の中の字どうしの間の上限（字の大きさ比）。字間を空けた省名（「厚　生　省、」）は約 1 字空く。
 const SPACED_GAP_RATIO: f32 = 1.5;
 
+/// 割注の片側の中心から、外側の隣の行の中心までの下限（字の大きさ比）。表のセルの中で行間を空けずに
+/// 続く行は、字の大きさの送り（1.0）で並ぶ。
+const SOLID_PITCH_RATIO: f32 = 1.1;
+
+/// 行の初めの割注に続く行の字とみる、字面の行の幅の向きの大きさの下限（字の大きさ比）。続く字は
+/// 「告示第一号」「に、」などの和字で、字面は約 0.9 以上。座標の表の全角の欧字（「Ｃ」）は約 0.8 で、
+/// 2 行に組んだ見出し（「変更前／後別」）の後の表の字（官報 0551）。
+const FOLLOWER_BOX_RATIO: f32 = 0.85;
+
 /// 字の枠を全部占める文字片 `base` と `candidate`（字の大きさ `size`）の中心が、行の幅の向き
 /// （回した座標の y）に半行ほどずれていて、同じ行の字とみなせないか。どちらかが約物のような
 /// 小さな文字片なら判定しない（false）。
@@ -37,33 +46,33 @@ fn full(bounds: &ParsedBounds, size: f32) -> bool {
     bounds.y1 - bounds.y0 >= FULL_BOX_RATIO * size
 }
 
-/// 行の字 `base` の直後に 2 行に割って組んだ字（割注・連名の省名）があれば、その文字片を読む順に
-/// 返す。`candidates` は `base` の後に始まり、行の幅から字の大きさ 1 つ分までの所に中心がある文字片。
+/// 行の字 `host`（外接矩形と字の大きさ）の直後に 2 行に割って組んだ字（割注・連名の省名）があれば、
+/// その文字片を読む順に返す。`candidates` は `host` の後に始まり、行の幅から字の大きさ 1 つ分までの所に
+/// 中心がある文字片。
 ///
-/// 割注は行の中央の字（`base` と中心のそろう字）が次に始まる所までの、半行ずれた文字片で、
+/// 割注は行の中央の字（`host` と中心のそろう字）が次に始まる所までの、半行ずれた文字片で、
 /// 行の両側（回した座標の y の上下）に字があり、後に行の中央の字が続く。原本の右の行（回した座標の y の大きい側）を
 /// 先に、行の中は字の順に読む。片側にしか字が無いもの（2 行にまたがる「前」など）は割注では
 /// ないので None。字間を空けて組んだ側（「総　務　省」）は、反対側の長さに合わせて並ぶ。
-/// `max_gap` は `base` と割注の始まり、割注の字どうしの間の上限。
+/// `max_gap` は `host` と割注の始まり、割注の字どうしの間の上限。
 pub(crate) fn split_note(
     elements: &[ParsedTextElement],
-    base: usize,
+    (host_bounds, font_size): (ParsedBounds, f32),
     candidates: &[usize],
     max_gap: f32,
 ) -> Option<Vec<usize>> {
-    let host = &elements[base];
-    let size = host.font_size.max(1.0);
+    let size = font_size.max(1.0);
     let bounds = |index: usize| elements[index].bounds;
     let center = |index: usize| (bounds(index).y0 + bounds(index).y1) / 2.0;
-    let host_center = (host.bounds.y0 + host.bounds.y1) / 2.0;
+    let host_center = (host_bounds.y0 + host_bounds.y1) / 2.0;
     // 約物や縦書きの長音記号（「サイバー」の「ー」）は字の枠を占めないので、割注の終わりを
     // 決めない。
     let end = candidates
         .iter()
         .filter(|&&index| {
             full(&bounds(index), size)
-                && !off_line(&host.bounds, &bounds(index), size)
-                && (host.bounds.y0..=host.bounds.y1).contains(&center(index))
+                && !off_line(&host_bounds, &bounds(index), size)
+                && (host_bounds.y0..=host_bounds.y1).contains(&center(index))
         })
         .map(|&index| bounds(index).x0)
         .fold(f32::INFINITY, f32::min);
@@ -73,20 +82,20 @@ pub(crate) fn split_note(
         return None;
     }
     let usable = |index: usize| {
-        bounds(index).x0 < end && (elements[index].font_size - host.font_size).abs() <= 0.25
+        bounds(index).x0 < end && (elements[index].font_size - font_size).abs() <= 0.25
     };
     let mut off = candidates
         .iter()
         .copied()
         .filter(|&index| {
             usable(index)
-                && off_line(&host.bounds, &bounds(index), size)
+                && off_line(&host_bounds, &bounds(index), size)
                 && (center(index) - host_center).abs() <= 0.6 * size
         })
         .collect::<Vec<_>>();
     off.sort_by(|&a, &b| bounds(a).x0.total_cmp(&bounds(b).x0));
     // 割注の始まりは行の字に続く。割注の中の字は、反対側の長さに合わせて字間を空けることがある。
-    let mut reach = host.bounds.x1;
+    let mut reach = host_bounds.x1;
     let mut note = Vec::new();
     for index in off {
         let limit = if note.is_empty() {
@@ -121,7 +130,7 @@ pub(crate) fn split_note(
             let (x0, x1) = if right(&index) { upper } else { lower };
             usable(index)
                 && !full(&bounds(index), size)
-                && !(host.bounds.y0..=host.bounds.y1).contains(&center(index))
+                && !(host_bounds.y0..=host_bounds.y1).contains(&center(index))
                 && bounds(index).x0 >= x0
                 && bounds(index).x1 <= x1
         })
@@ -133,6 +142,106 @@ pub(crate) fn split_note(
             .then(bounds(*a).x0.total_cmp(&bounds(*b).x0))
     });
     Some(note)
+}
+
+/// 行の初めに割注（連名の省名を含む）があるとき、その右の行の最初の文字片 `base` から、割注の文字片を
+/// 読む順に並べたものと、割注の後に続く行の中央の字を返す。`pool` は `base` と同じ段でまだつないで
+/// いない文字片。
+///
+/// 回した座標の y の大きい字から順につなぐので、割注の右の行は、前にある行の字（「〇」など）や
+/// 割注の後の行の字より先に来る。右の行の字から見ると、行の字は半行ずれていて続きにならず、
+/// 割注の左の行の字は行の初めが同じで続きにならない。行の字の中心を行の幅とする仮の行の字を
+/// 右の行の始まりに置き、[`split_note`] で割注を読む。
+///
+/// 次のものは割注ではないので None。割注の後の字が割注の終わりから `max_gap` 以内に始まらないもの
+/// （表の上下の行と、その先の別のセルの字）。割注の外側に、字の大きさの送りで隣の行が続くもの
+/// （行間を空けずに組んだ表のセルの 2 行、官報 0067）。後に続く字が字面の小さい欧字のもの（[`FOLLOWER_BOX_RATIO`]）。
+pub(crate) fn leading_note(
+    elements: &[ParsedTextElement],
+    base: usize,
+    pool: &[usize],
+    max_gap: f32,
+) -> Option<(Vec<usize>, usize)> {
+    let first = &elements[base];
+    let size = first.font_size.max(1.0);
+    let center = |bounds: &ParsedBounds| (bounds.y0 + bounds.y1) / 2.0;
+    let same_size = |index: usize| (elements[index].font_size - first.font_size).abs() <= 0.25;
+    if !full(&first.bounds, size) {
+        return None;
+    }
+    // 割注の後の行の字は、右の行の字より半行左（回した座標の y の小さい側）に中心がある。
+    let follower = pool
+        .iter()
+        .copied()
+        .filter(|&index| {
+            let bounds = &elements[index].bounds;
+            index != base
+                && same_size(index)
+                && bounds.y1 - bounds.y0 >= FOLLOWER_BOX_RATIO * size
+                && bounds.x0 > first.bounds.x0
+                && off_line(&first.bounds, bounds, size)
+                && center(&first.bounds) > center(bounds)
+                && center(&first.bounds) - center(bounds) <= 0.6 * size
+        })
+        .min_by(|&a, &b| elements[a].bounds.x0.total_cmp(&elements[b].bounds.x0))?;
+    let line = elements[follower].bounds;
+    let host = ParsedBounds {
+        x0: first.bounds.x0,
+        x1: first.bounds.x0,
+        ..line
+    };
+    let candidates = pool
+        .iter()
+        .copied()
+        .filter(|&index| {
+            let bounds = &elements[index].bounds;
+            let middle = center(bounds);
+            bounds.x0 >= host.x1 - 0.75 * size
+                && bounds.x1 > host.x1
+                && middle >= line.y0 - size
+                && middle <= line.y1 + size
+                && bounds.y1 - bounds.y0 <= line.y1 - line.y0 + 0.3 * size
+        })
+        .collect::<Vec<_>>();
+    let note = split_note(elements, (host, first.font_size), &candidates, max_gap)?;
+    let (start, end) = note
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), &index| {
+            (
+                x0.min(elements[index].bounds.x0),
+                x1.max(elements[index].bounds.x1),
+            )
+        });
+    // 割注の両側の外は行間を空けて隣の行が来る。字の大きさの送りで行が続くもの（表のセルの 2 行と、
+    // 隣のセルの半行ずれた行、官報 0067）は割注ではない。
+    let (lowest, highest) =
+        note.iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(y0, y1), &index| {
+                let middle = center(&elements[index].bounds);
+                (y0.min(middle), y1.max(middle))
+            });
+    let outside = pool
+        .iter()
+        .copied()
+        .filter(|&index| {
+            let bounds = &elements[index].bounds;
+            !note.contains(&index) && full(bounds, size) && bounds.x0 < end && bounds.x1 > start
+        })
+        .map(|index| {
+            let middle = center(&elements[index].bounds);
+            if middle < lowest {
+                lowest - middle
+            } else if middle > highest {
+                middle - highest
+            } else {
+                f32::INFINITY
+            }
+        })
+        .fold(f32::INFINITY, f32::min);
+    (note.contains(&base)
+        && outside > SOLID_PITCH_RATIO * size
+        && (-0.75 * size..max_gap).contains(&(line.x0 - end)))
+    .then_some((note, follower))
 }
 
 #[cfg(test)]

@@ -1220,13 +1220,60 @@ fn join_line_fragments(
                 .filter(|&other| near(other, 1.0))
                 .collect::<Vec<_>>();
             let max_gap = JOIN_GAP_EM * pitches.near(base);
-            // 「〇」で始まる告示の見出しに続く連名の省名は、これまでどおり近い方の片側から順に
-            // つなぐ。省名を割注として読む順に並べると、官報 0761 では見出しの後の段の表と本文の
-            // 組み方が変わり、表の行が崩れる（原因は未特定）。
+            let tier = nearest_tier(tiers, base.bounds.x0, base.bounds.x1);
+            let pool = indices
+                .iter()
+                .copied()
+                .filter(|&other| {
+                    let candidate = &parsed.text_elements[other];
+                    !remove.contains(&other)
+                        && nearest_tier(tiers, candidate.bounds.x0, candidate.bounds.x1) == tier
+                })
+                .collect::<Vec<_>>();
+            if let Some((note, line)) =
+                half_line_offsets::leading_note(&parsed.text_elements, current, &pool, max_gap)
+                    .map(|(note, follower)| (note, parsed.text_elements[follower].bounds))
+                    .filter(|(note, line)| {
+                        let end = note
+                            .iter()
+                            .map(|&index| parsed.text_elements[index].bounds.x1)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        !rule_between(parsed, page, (end, line.x0), (line.y0, line.y1))
+                    })
+            {
+                // 割注を行の中央の字として、行の字の幅に置く。前の「〇」や後の字はこの文字片に続く。
+                let mut text = String::new();
+                let mut bounds = ParsedBounds {
+                    x0: f32::INFINITY,
+                    x1: f32::NEG_INFINITY,
+                    ..line
+                };
+                for &index in &note {
+                    let piece = &parsed.text_elements[index];
+                    text.push_str(piece.text.trim());
+                    bounds.x0 = bounds.x0.min(piece.bounds.x0);
+                    bounds.x1 = bounds.x1.max(piece.bounds.x1);
+                    if index != current {
+                        remove.insert(index);
+                    }
+                }
+                let base = &mut parsed.text_elements[current];
+                base.text = text;
+                base.bounds = bounds;
+                continue;
+            }
+            // 「〇」で始まる文字片は、これまでどおり半行ずれた字も近い方からつなぐ。告示の見出しの
+            // 連名の省名は、右の省名の文字片から leading_note が先に読むのでここには来ない。来るのは
+            // 表の数字（官報 0652・1240 の「〇七」と「一〇」）で、そのつなぎ方を変えない。
             let mark = base.text.trim_start().starts_with('〇');
             if let Some(note) = (!mark)
                 .then(|| {
-                    half_line_offsets::split_note(&parsed.text_elements, current, &around, max_gap)
+                    half_line_offsets::split_note(
+                        &parsed.text_elements,
+                        (base.bounds, base.font_size),
+                        &around,
+                        max_gap,
+                    )
                 })
                 .flatten()
                 .filter(|note| {
@@ -4201,6 +4248,125 @@ mod tests {
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["（昭和五十五年厚生省、運輸省、令第一号）"]);
+    }
+
+    /// 行の初めに割注があり、前に行の字が無いもの（官報 1321 の「五）／第二十五条の十五の三）」」の
+    /// 後に「に、…」が続く行）も、右の行・左の行の順に読み、行の字へ続ける。
+    #[test]
+    fn a_split_note_at_the_start_of_a_line_joins_the_line() {
+        let mut parsed = document(vec![
+            piece("第二十五条の十五の三）", 429.2, 516.0, 202.4, 210.1),
+            piece("」", 513.1, 520.0, 202.4, 210.1),
+            piece("五）", 429.6, 444.0, 210.4, 218.1),
+            piece("に、「第四十四条の三」を", 517.8, 604.3, 206.4, 214.1),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec!["五）第二十五条の十五の三）」に、「第四十四条の三」を"]
+        );
+    }
+
+    /// 告示の見出しの連名の省名（官報 0422 の「金融庁／総務省」）は、行の初めの割注と同じく右の行・
+    /// 左の行の順に読み、「告示第一号」へ続ける。前に「〇」があっても同じ。
+    #[test]
+    fn stacked_ministry_names_read_right_name_first() {
+        let mut parsed = document(vec![
+            piece("〇", 61.4, 68.4, 537.0, 544.5),
+            piece("総務省", 69.3, 92.5, 533.0, 540.7),
+            piece("金融庁", 69.2, 92.6, 541.0, 548.7),
+            piece("告示第一号", 93.3, 132.6, 537.0, 544.6),
+            piece("総務省", 389.3, 412.6, 533.0, 540.7),
+            piece("金融庁", 389.4, 412.6, 541.1, 548.6),
+            piece("告示第一号（郵政民営化法）", 413.3, 520.0, 536.9, 544.7),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![
+                "〇金融庁総務省告示第一号",
+                "金融庁総務省告示第一号（郵政民営化法）"
+            ]
+        );
+    }
+
+    /// 行間を空けずに組んだ表のセルの行（官報 0067。送りは字の大きさ）は、隣のセルの行が半行
+    /// ずれて続いても割注ではない。セルの行どうしも、隣のセルの行ともつながない。
+    #[test]
+    fn solid_cell_lines_beside_a_half_line_column_are_not_a_split_note() {
+        let mut parsed = document(vec![
+            piece("鹿児島県曽於市、", 73.0, 401.0, 54.2, 62.7),
+            piece("佐賀県嬉野市、", 73.0, 401.0, 62.2, 70.6),
+            piece("熊本県球磨村、", 405.0, 461.0, 62.2, 70.6),
+            piece("島根県奥出雲町、", 73.0, 401.0, 70.2, 78.7),
+            piece("佐賀県鹿島市、", 405.0, 461.0, 70.2, 78.7),
+            piece("告示別表第一の", 464.5, 780.5, 74.2, 82.6),
+            piece("０１９０２１３の項", 464.5, 776.5, 66.2, 74.9),
+            piece("０１９０１８５の項", 464.5, 776.5, 58.2, 66.9),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![
+                "鹿児島県曽於市、",
+                "佐賀県嬉野市、熊本県球磨村、",
+                "島根県奥出雲町、佐賀県鹿島市、",
+                "告示別表第一の",
+                "０１９０２１３の項",
+                "０１９０１８５の項"
+            ]
+        );
+    }
+
+    /// 割注の後の字は割注の終わりの後に始まる。2 行の見出しのセル（官報 0551 の「道路の種類／
+    /// 道路の区域」）の途中に始まる字があっても、見出しを割注として読まない。
+    #[test]
+    fn a_line_starting_inside_two_stacked_lines_does_not_follow_them() {
+        let mut parsed = document(vec![
+            piece("道路の種類", 100.0, 140.0, 108.0, 116.0),
+            piece("道路の区域", 100.0, 140.0, 100.0, 108.0),
+            piece("路", 120.0, 128.0, 104.0, 112.0),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        assert_eq!(parsed.text_elements.len(), 3);
+    }
+
+    /// 2 行に組んだ見出し（官報 0551 の「変更前／後別」）の後に、字面の小さい全角の欧字（座標の
+    /// 表の「Ｃ」）が半行ずれて続いても、行の中央の字とみない。
+    #[test]
+    fn a_small_latin_letter_does_not_follow_a_two_line_label() {
+        let mut parsed = document(vec![
+            piece("後別", 181.3, 196.6, 190.0, 197.7),
+            piece("変更前", 181.3, 204.6, 198.1, 205.7),
+            piece("Ｃ", 203.8, 210.0, 193.9, 200.4),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        assert_eq!(parsed.text_elements.len(), 3);
     }
 
     /// 2 行にまたがる字（座標の表の「前」）は、上下の行の間に置かれる。その字に続く字を、上の行・
