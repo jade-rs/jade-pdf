@@ -99,8 +99,6 @@ const SAME_ROW_EM: f32 = 0.3;
 const JOIN_OFFSET_PT: f32 = 0.3;
 /// 線の字の並びを 1 本につなぐ、途切れの長さ（pt）。
 const JOIN_GAP_PT: f32 = 1.0;
-/// 文字片をその中で分ける線の端の、文字片の端からの最小の距離（字の大きさ比）。
-const EDGE_MARGIN_EM: f32 = 0.3;
 /// 1 字の矩形を正方形とみなす縦横の差（pt）。
 const SQUARE_PT: f32 = 0.5;
 
@@ -128,7 +126,38 @@ struct GlyphLine {
 /// 字で引いた下線・傍線を、添えた字の `underline` にし、線の字を本文から除く。
 ///
 /// 隣に字の無い線の字（区切りの点線・枠など）は残し、これまでどおり後の処理に任せる。
-pub(super) fn attach(parsed: &mut ParsedDocument) {
+pub(super) fn attach(parsed: &mut ParsedDocument, spacing: &SourceCharacterSpacing) {
+    attach_with(parsed, &|text| draws_of(spacing, text));
+}
+
+/// 描画ごとの最初の字の位置と、表示座標の横の範囲。
+type Draws = Vec<(usize, (f32, f32))>;
+
+/// 原本の描画の始まりの記録から、文字片の描画ごとの範囲を得る。
+///
+/// 描画の矩形が無ければ、描画の範囲は次の描画の始まり（最後は文字片の右端）まで。
+fn draws_of(spacing: &SourceCharacterSpacing, text: &ParsedTextElement) -> Option<Draws> {
+    let starts = spacing.draw_starts(text)?;
+    let boxes = spacing.draw_boxes(text);
+    let end = normalized_bounds(text.bounds).x1;
+    starts
+        .iter()
+        .enumerate()
+        .map(|(index, &(from, x))| {
+            let range = match boxes.and_then(|boxes| boxes.get(index)) {
+                Some(&bounds) => {
+                    let bounds = normalized_bounds(bounds);
+                    (bounds.x0, bounds.x1)
+                }
+                None => (x, starts.get(index + 1).map_or(end, |next| next.1)),
+            };
+            Some((usize::try_from(from).ok()?, range))
+        })
+        .collect()
+}
+
+/// [`attach`] の本体。`draws` は文字片の描画ごとの範囲（分からなければ None）。
+fn attach_with(parsed: &mut ParsedDocument, draws: &dyn Fn(&ParsedTextElement) -> Option<Draws>) {
     let lines = joined(
         parsed
             .text_elements
@@ -174,7 +203,12 @@ pub(super) fn attach(parsed: &mut ParsedDocument) {
             continue;
         }
         match by_text.get(&index) {
-            Some(spans) => parsed.text_elements.extend(underlined_pieces(text, spans)),
+            Some(spans) => {
+                let draws = draws(&text);
+                parsed
+                    .text_elements
+                    .extend(underlined_pieces(text, spans, draws));
+            }
             None => parsed.text_elements.push(text),
         }
     }
@@ -351,6 +385,7 @@ fn is_body_text(text: &ParsedTextElement) -> bool {
 fn underlined_pieces(
     text: ParsedTextElement,
     spans: &[((f32, f32), bool, TextUnderline)],
+    draws: Option<Draws>,
 ) -> Vec<ParsedTextElement> {
     let Some(&(_, horizontal, _)) = spans.first() else {
         return vec![text];
@@ -395,21 +430,19 @@ fn underlined_pieces(
         .collect::<Vec<_>>();
     let flow = to_flow(bounds);
     let chars = text.text.chars().collect::<Vec<_>>();
-    let edges = char_edges(&chars, (flow.x0, flow.x1));
-    // 文字片の中にある線の範囲の端で、その端に最も近い字の境で分ける。端の外の線（文字片を
-    // 覆う線）では分けない。
-    let margin = EDGE_MARGIN_EM * text.font_size.max(1.0);
+    // 描画ごとの範囲は横書きの文字片の表示座標なので、横の線に添う字だけに使う。
+    let drawn = draws
+        .filter(|_| horizontal)
+        .and_then(|draws| drawn_cells(&chars, (flow.x0, flow.x1), &draws));
+    // 描画の範囲が分からなければ、文字片の長さを字の幅の比で分ける。
+    let cells = drawn.unwrap_or_else(|| spread(&chars, (flow.x0, flow.x1)));
+    // 文字片の中にある線の範囲の端で、その端に最も近い字の境で分ける。文字片の端に最も近い
+    // 端（文字片を覆う線）では分けない。
     let mut cuts = spans
         .iter()
         .flat_map(|((start, end), _)| [*start, *end])
-        .filter(|boundary| *boundary > flow.x0 + margin && *boundary < flow.x1 - margin)
-        .filter_map(|boundary| {
-            (1..chars.len()).min_by(|&a, &b| {
-                (edges[a] - boundary)
-                    .abs()
-                    .total_cmp(&(edges[b] - boundary).abs())
-            })
-        })
+        .map(|boundary| nearest_boundary(&cells, boundary))
+        .filter(|cut| (1..chars.len()).contains(cut))
         // 数字・欧字の語（「0.15」）の中では分けず、近い方の語の端で分ける。
         .map(|cut| {
             let in_word = |at: usize| {
@@ -447,14 +480,30 @@ fn underlined_pieces(
     }) {
         cuts.remove(position);
     }
+    let last = cuts.len().saturating_sub(2);
     cuts.windows(2)
-        .map(|pair| {
+        .enumerate()
+        .map(|(piece, pair)| {
             let (from, to) = (pair[0], pair[1]);
-            let (x0, x1) = (edges[from], edges[to]);
-            // 片の半分以上を覆う線の、本数の多い方。
+            // 片は分けた字の始まりで接して並べ、元の文字片の範囲を隙間なく分ける（片の間を
+            // 空けると、横組みの行の組み立てが離れた片を別の行にする。官報 1218）。
+            let boundary = |at: usize| cells[at].0.clamp(flow.x0, flow.x1);
+            let x0 = if piece == 0 { flow.x0 } else { boundary(from) };
+            let x1 = if piece == last {
+                flow.x1
+            } else {
+                boundary(to).max(x0)
+            };
+            // 片の字の半分以上を覆う線の、本数の多い方。
             let underline = spans
                 .iter()
-                .filter(|((start, end), _)| x1.min(*end) - x0.max(*start) >= 0.5 * (x1 - x0))
+                .filter(|((start, end), _)| {
+                    let covered = cells[from..to]
+                        .iter()
+                        .filter(|(a, b)| b.min(*end) - a.max(*start) >= 0.5 * (b - a))
+                        .count();
+                    2 * covered >= to - from
+                })
                 .map(|(_, underline)| *underline)
                 .max();
             ParsedTextElement {
@@ -463,6 +512,74 @@ fn underlined_pieces(
                 underline: underline.max(text.underline),
                 ..text.clone()
             }
+        })
+        .collect()
+}
+
+/// 字の境のうち、線の端に最も近いもの（0 は最初の字の前、字数は最後の字の後）。字の間が空いて
+/// いれば、その空きの中の線の端はその境に最も近い。
+fn nearest_boundary(cells: &[(f32, f32)], at: f32) -> usize {
+    let distance = |index: usize| {
+        let low = if index == 0 {
+            cells[0].0
+        } else {
+            cells[index - 1].1
+        };
+        let high = cells.get(index).map_or(low, |cell| cell.0);
+        let (low, high) = (low.min(high), low.max(high));
+        (low - at).max(at - high).max(0.0)
+    };
+    (0..=cells.len())
+        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        .unwrap_or(0)
+}
+
+/// 描画ごとの範囲（表の行の見出しと金額の間の空き）を描画の字で分けた、字ごとの範囲。
+/// 描画の字の位置が文字片の字と合わなければ None。
+fn drawn_cells(
+    chars: &[char],
+    (start, end): (f32, f32),
+    draws: &[(usize, (f32, f32))],
+) -> Option<Vec<(f32, f32)>> {
+    let valid = draws.first().is_some_and(|draw| draw.0 == 0)
+        && draws.windows(2).all(|pair| pair[0].0 < pair[1].0)
+        && draws.last().is_some_and(|draw| draw.0 < chars.len());
+    valid.then(|| {
+        draws
+            .iter()
+            .enumerate()
+            .flat_map(|(index, &(from, (x0, x1)))| {
+                let to = draws.get(index + 1).map_or(chars.len(), |next| next.0);
+                spread(&chars[from..to], (x0.max(start), x1.min(end)))
+            })
+            .collect()
+    })
+}
+
+/// 範囲を字の幅の比で分けた、字ごとの範囲。字の位置は分からないので、全角を 1 em、半角の空白を
+/// 0.3 em、ほかの半角の字を 0.55 em とする。
+fn spread(chars: &[char], (start, end): (f32, f32)) -> Vec<(f32, f32)> {
+    let widths = chars
+        .iter()
+        .map(|&ch| {
+            if ch == ' ' {
+                0.3
+            } else if ch.is_ascii() || ('\u{FF61}'..='\u{FF9F}').contains(&ch) {
+                0.55
+            } else {
+                1.0
+            }
+        })
+        .collect::<Vec<f32>>();
+    let total = widths.iter().sum::<f32>().max(f32::EPSILON);
+    let scale = (end - start) / total;
+    let mut x = start;
+    widths
+        .iter()
+        .map(|width| {
+            let cell = (x, x + width * scale);
+            x = cell.1;
+            cell
         })
         .collect()
 }
@@ -491,7 +608,10 @@ fn is_mark(ch: char) -> bool {
 
 /// 数字・欧字の語の字か（「1,120」「0.15」の桁区切り・小数点を含む）。
 fn is_word(ch: char) -> bool {
-    ch.is_ascii_alphanumeric() || matches!(ch, '.' | ',')
+    ch.is_ascii_alphanumeric()
+        || matches!(ch, '.' | ',')
+        // 字に戻す前の DynaFont の小数点・桁区切り（U+EA74・U+EA75）。
+        || dynafont_private_use_glyph(ch).is_some_and(|glyph| glyph == "." || glyph == ",")
 }
 
 /// 前の字に付く閉じの約物か。
@@ -523,36 +643,6 @@ fn is_opening(ch: char) -> bool {
         ch,
         '「' | '『' | '（' | '［' | '｛' | '〔' | '〈' | '《' | '【' | '(' | '['
     )
-}
-
-/// 字の境の位置（字数 + 1 個、両端は文字片の端）。字の位置は分からないので、全角を 1 em、
-/// 半角の空白を 0.3 em、ほかの字を 0.55 em とした比で文字片の長さを分ける。
-fn char_edges(chars: &[char], (start, end): (f32, f32)) -> Vec<f32> {
-    let widths = chars
-        .iter()
-        .map(|&ch| {
-            if ch == ' ' {
-                0.3
-            } else if ch.is_ascii() || ('\u{FF61}'..='\u{FF9F}').contains(&ch) {
-                0.55
-            } else {
-                1.0
-            }
-        })
-        .collect::<Vec<f32>>();
-    let total = widths.iter().sum::<f32>().max(f32::EPSILON);
-    let scale = (end - start) / total;
-    let mut edges = Vec::with_capacity(chars.len() + 1);
-    let mut x = start;
-    edges.push(x);
-    for width in &widths {
-        x += width * scale;
-        edges.push(x);
-    }
-    if let Some(last) = edges.last_mut() {
-        *last = end;
-    }
-    edges
 }
 
 #[cfg(test)]

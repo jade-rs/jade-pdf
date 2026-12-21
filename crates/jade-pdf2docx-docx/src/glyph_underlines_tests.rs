@@ -42,6 +42,11 @@ fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
     }
 }
 
+/// 描画の分かれ目の分からない文書で線を字に添える。
+fn attach(parsed: &mut ParsedDocument) {
+    attach_with(parsed, &|_| None);
+}
+
 const LINE_FONT: &str = "LACAIM+MFHSLine-W3";
 const BODY_FONT: &str = "DFHSMinchoRPro6N-W3";
 
@@ -276,6 +281,78 @@ fn numbers_are_not_split() {
         vec![
             ("同上の数".to_string(), None),
             ("0.15".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
+
+/// 表の行の見出しと金額を一つの文字片につないだ行（官報 1122「４級地（旧６級地であつた地域）1.029」。
+/// 見出しと金額は別の描画で、間が 70pt 空く）は、金額の描画の始まりで分け、金額全体を下線にする。
+#[test]
+fn amount_drawn_apart_from_its_label_is_underlined_whole() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "４級地（旧６級地であつた地域）1\u{EA74}029",
+            (564.73, 515.19, 772.73, 523.19),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{E005}".repeat(3),
+            (754.73, 509.52, 772.73, 517.52),
+        ),
+    ]);
+    let draws = vec![
+        (0, (564.73, 684.73)),
+        (15, (754.73, 758.73)),
+        (16, (755.73, 763.73)),
+        (17, (760.73, 772.73)),
+    ];
+    attach_with(&mut parsed, &|_| Some(draws.clone()));
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("４級地（旧６級地であつた地域）".to_string(), None),
+            ("1\u{EA74}029".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+    // 金額の片は金額の描画から始まり、見出しの片はそこまで隙間なく続く。
+    assert_eq!(parsed.text_elements[0].bounds.x1, 754.73);
+    assert_eq!(parsed.text_elements[1].bounds.x0, 754.73);
+}
+
+/// 桁ごとに分けて描いた金額（官報 1143「利息の受取額7,688,231」）も、桁区切りの位置では分けず
+/// 金額の最初の描画で分ける。線は欄の幅（金額より長い）。
+#[test]
+fn amount_drawn_digit_group_by_group_is_underlined_whole() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "利息の受取額7\u{EA75}688\u{EA75}231",
+            (97.0, 212.62, 409.0, 220.62),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{E005}".repeat(8),
+            (353.0, 206.96, 409.0, 214.96),
+        ),
+    ]);
+    let draws = vec![
+        (0, (97.0, 145.0)),
+        (6, (377.0, 381.0)),
+        (7, (378.0, 386.0)),
+        (8, (383.0, 395.0)),
+        (11, (392.0, 400.0)),
+        (12, (397.0, 409.0)),
+    ];
+    attach_with(&mut parsed, &|_| Some(draws.clone()));
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("利息の受取額".to_string(), None),
+            (
+                "7\u{EA75}688\u{EA75}231".to_string(),
+                Some(TextUnderline::Single)
+            ),
         ]
     );
 }

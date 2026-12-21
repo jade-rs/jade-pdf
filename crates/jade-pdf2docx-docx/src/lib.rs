@@ -524,7 +524,7 @@ fn convert_pdf_file_with_check(
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
     split_text_at_draw_starts(&mut parsed, &character_spacing);
     // 字で引いた下線・傍線は、線の字が除かれる前に添えた字の下線にする。
-    glyph_underlines::attach(&mut parsed);
+    glyph_underlines::attach(&mut parsed, &character_spacing);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
@@ -688,7 +688,7 @@ fn convert_pdf_bytes_with_check(
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
     split_text_at_draw_starts(&mut parsed, &character_spacing);
     // 字で引いた下線・傍線は、線の字が除かれる前に添えた字の下線にする。
-    glyph_underlines::attach(&mut parsed);
+    glyph_underlines::attach(&mut parsed, &character_spacing);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
