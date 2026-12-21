@@ -99,6 +99,8 @@ const SAME_ROW_EM: f32 = 0.3;
 const JOIN_OFFSET_PT: f32 = 0.3;
 /// 線の字の並びを 1 本につなぐ、途切れの長さ（pt）。
 const JOIN_GAP_PT: f32 = 1.0;
+/// 字の送りで位置を推定する、文字片の長さの送りの和に対する最小の比。
+const NOMINAL_FIT_RATIO: f32 = 0.8;
 /// 1 字の矩形を正方形とみなす縦横の差（pt）。
 const SQUARE_PT: f32 = 0.5;
 
@@ -434,8 +436,13 @@ fn underlined_pieces(
     let drawn = draws
         .filter(|_| horizontal)
         .and_then(|draws| drawn_cells(&chars, (flow.x0, flow.x1), &draws));
-    // 描画の範囲が分からなければ、文字片の長さを字の幅の比で分ける。
-    let cells = drawn.unwrap_or_else(|| spread(&chars, (flow.x0, flow.x1)));
+    // 片を置く位置は、描画の範囲が分かれば字の位置、ほかは文字片の長さを字の幅の比で分けた位置
+    // （字の送りは字の大きさと座標の縮尺がずれる文字片があり、行の始まりを動かす。官報 0057）。
+    let placed = drawn
+        .clone()
+        .unwrap_or_else(|| spread(&chars, (flow.x0, flow.x1)));
+    let cells =
+        drawn.unwrap_or_else(|| char_cells(&chars, (flow.x0, flow.x1), text.font_size.max(1.0)));
     // 文字片の中にある線の範囲の端で、その端に最も近い字の境で分ける。文字片の端に最も近い
     // 端（文字片を覆う線）では分けない。
     let mut cuts = spans
@@ -457,13 +464,10 @@ fn underlined_pieces(
                 .unwrap_or(chars.len());
             if cut - start <= end - cut { start } else { end }
         })
-        // 閉じの約物（、。」）など）は前の字に、開きの約物（「（など）は後の字に付ける。
+        // 閉じの約物（、。」）など）・空白は前の字に付ける。
         .map(|mut cut| {
             while cut < chars.len() && (is_closing(chars[cut]) || chars[cut].is_whitespace()) {
                 cut += 1;
-            }
-            while cut > 0 && is_opening(chars[cut - 1]) {
-                cut -= 1;
             }
             cut
         })
@@ -472,10 +476,14 @@ fn underlined_pieces(
     cuts.sort_unstable();
     cuts.dedup();
     // 約物・空白だけの片は作らない（縦組みで詰めた「」、」の位置は字数から推定できず、
-    // 約物だけの片が行の後ろへ回る）。その境では分けず、前の片に付ける。
+    // 約物だけの片が行の後ろへ回る）。その境では分けず、前の片に付ける。ただし文字片の頭の
+    // 開きの括弧だけの片（傍線の始まる前の「（」）は、次の片の前に置かれるので残す（頭の
+    // 「、」だけの片は行の後ろへ回る。官報 0497）。
     while let Some(position) = (1..cuts.len().saturating_sub(1)).find(|&position| {
         let marks_only = |from: usize, to: usize| chars[from..to].iter().all(|&ch| is_mark(ch));
-        marks_only(cuts[position - 1], cuts[position])
+        let leading_opening =
+            cuts[position - 1] == 0 && chars[..cuts[position]].iter().all(|&ch| is_opening(ch));
+        (marks_only(cuts[position - 1], cuts[position]) && !leading_opening)
             || marks_only(cuts[position], cuts[position + 1])
     }) {
         cuts.remove(position);
@@ -487,7 +495,7 @@ fn underlined_pieces(
             let (from, to) = (pair[0], pair[1]);
             // 片は分けた字の始まりで接して並べ、元の文字片の範囲を隙間なく分ける（片の間を
             // 空けると、横組みの行の組み立てが離れた片を別の行にする。官報 1218）。
-            let boundary = |at: usize| cells[at].0.clamp(flow.x0, flow.x1);
+            let boundary = |at: usize| placed[at].0.clamp(flow.x0, flow.x1);
             let x0 = if piece == 0 { flow.x0 } else { boundary(from) };
             let x1 = if piece == last {
                 flow.x1
@@ -554,6 +562,87 @@ fn drawn_cells(
             })
             .collect()
     })
+}
+
+/// 描画の分からない文字片の、字ごとの流れの向きの範囲の推定。
+///
+/// - 片方の端の字が約物なら、もう片方の端から字の送り（[`advances_em`]）で並べる。約物の字の
+///   矩形は字の形だけで送りより短く、詰めて組んだ約物（「、「」）は 1 em に満たない。
+/// - ほかは文字片の長さを字の幅の比で分ける。
+fn char_cells(chars: &[char], (start, end): (f32, f32), size: f32) -> Vec<(f32, f32)> {
+    if chars.is_empty() {
+        return Vec::new();
+    }
+    // 空白は送りに数えず、端の字の判定にも使わない（抽出が字の重なりに補った空白）。
+    let loose = |ch: Option<&char>| ch.is_some_and(|&ch| is_mark(ch));
+    let first = chars.iter().find(|ch| !ch.is_whitespace());
+    let last = chars.iter().rev().find(|ch| !ch.is_whitespace());
+    let advances = advances_em(chars)
+        .into_iter()
+        .map(|em| em * size)
+        .collect::<Vec<_>>();
+    let nominal = advances.iter().sum::<f32>();
+    // 送りの和が文字片の長さと合わない文字片（縦中横の数字・字間を空けた字）は比で分ける。
+    let fits = end - start >= NOMINAL_FIT_RATIO * nominal && end - start <= nominal + 0.5 * size;
+    match (loose(first), loose(last)) {
+        (false, true) if fits => {
+            let mut x = start;
+            advances
+                .iter()
+                .map(|advance| {
+                    let cell = (x, x + advance);
+                    x = cell.1;
+                    cell
+                })
+                .collect()
+        }
+        (true, false) if fits => {
+            let mut x = end;
+            let mut cells = advances
+                .iter()
+                .rev()
+                .map(|advance| {
+                    let cell = (x - advance, x);
+                    x = cell.0;
+                    cell
+                })
+                .collect::<Vec<_>>();
+            cells.reverse();
+            cells
+        }
+        _ => spread(chars, (start, end)),
+    }
+}
+
+/// 字ごとの送り（em）。全角 1、半角 0.5、空白 0。続けて組んだ約物（「」、「」「）、（」）は
+/// 詰めて組まれるので、空白を除いて 2 字以上続く約物はそれぞれ 0.5。
+fn advances_em(chars: &[char]) -> Vec<f32> {
+    let printed = chars
+        .iter()
+        .enumerate()
+        .filter(|(_, ch)| !ch.is_whitespace())
+        .map(|(index, _)| index)
+        .collect::<Vec<_>>();
+    let mut advances = chars
+        .iter()
+        .map(|&ch| {
+            if ch.is_whitespace() {
+                0.0
+            } else if ch.is_ascii() || ('\u{FF61}'..='\u{FF9F}').contains(&ch) {
+                0.5
+            } else {
+                1.0
+            }
+        })
+        .collect::<Vec<f32>>();
+    for pair in printed.windows(2) {
+        if is_mark(chars[pair[0]]) && is_mark(chars[pair[1]]) {
+            for &index in pair {
+                advances[index] = advances[index].min(0.5);
+            }
+        }
+    }
+    advances
 }
 
 /// 範囲を字の幅の比で分けた、字ごとの範囲。字の位置は分からないので、全角を 1 em、半角の空白を

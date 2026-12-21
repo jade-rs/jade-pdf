@@ -356,3 +356,119 @@ fn amount_drawn_digit_group_by_group_is_underlined_whole() {
         ]
     );
 }
+
+/// 傍線が開きの括弧の次の字から始まる（官報 0449「、「十二月二十」。行の終わりの 5 字だけに傍線。
+/// 「、「」は詰めて組まれ、字数からの位置は 1 字ずれる）ときは、括弧を傍線に含めない。
+#[test]
+fn side_line_starting_after_an_opening_bracket_leaves_the_bracket() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "「十月十五日」とあるのは、 「十二月二十",
+            (235.59, 435.74, 243.28, 573.38),
+        ),
+        text(
+            LINE_FONT,
+            &format!("{} ", "\u{F5A23}".repeat(6)),
+            (241.09, 435.28, 245.33, 475.38),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("「十月十五日」とあるのは、 「".to_string(), None),
+            ("十二月二十".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
+
+/// 列の頭の開きの括弧（官報 1095「（哺乳類に係るもの」。括弧の字の矩形は字の形だけで、送りより短い）
+/// の次の字から始まる傍線は、括弧を傍線に含めない。
+#[test]
+fn side_line_after_a_leading_bracket_leaves_the_bracket() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "（哺乳類に係るもの",
+            (482.77, 535.69, 490.39, 601.01),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(9),
+            (488.26, 534.74, 492.50, 598.87),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("（".to_string(), None),
+            ("哺乳類に係るもの".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
+
+/// 詰めて組んだ「、「」の開きの括弧から始まる傍線（官報 0497「、「高山交」。傍線は括弧の半角の
+/// 送りの頭から）でも、頭の「、」だけの片は作らない（行の後ろへ回る）。括弧は傍線に含める。
+#[test]
+fn side_line_starting_at_a_compressed_bracket_keeps_the_leading_comma() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "、 「高山交", (249.07, 531.08, 256.73, 562.29)),
+        text(
+            LINE_FONT,
+            &format!("{} ", "\u{F5A23}".repeat(4)),
+            (254.57, 530.82, 258.81, 558.88),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![("、 「高山交".to_string(), Some(TextUnderline::Single))]
+    );
+}
+
+/// 縦の行の中に横に組んだ数字（官報 0077「1221」。矩形は行の向きに 6pt しかない）を覆う傍線は、
+/// 字の送りで位置を推定せず、数字全体を下線にする。
+#[test]
+fn side_line_over_an_upright_number_marks_it_whole() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "1221 ", (293.13, 584.28, 307.56, 590.22)),
+        text(LINE_FONT, "\u{F5A23}", (305.85, 583.02, 310.09, 591.15)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![("1221 ".to_string(), Some(TextUnderline::Single))]
+    );
+}
+
+/// 字の送りで分ける位置を決めた文字片（官報 0057「（各地方公共団体に交付すべき個人住民税」。座標の
+/// 字送りは 7.68pt で字の大きさ 8pt より狭い）も、片の境は文字片の長さを字数の比で分けた位置に
+/// 置く（字の送りの位置に置くと、括弧で始まる行の始まりが原本より上へ動く）。
+#[test]
+fn pieces_split_by_advances_are_placed_by_proportion() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "（各地方公共団体に交付すべき個人住民税",
+            (272.93, 607.17, 280.62, 753.01),
+        ),
+        text(
+            LINE_FONT,
+            &format!("{} ", "\u{F5A23}".repeat(6)),
+            (278.42, 606.78, 282.66, 646.87),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("（各地方公共団体に交付すべき".to_string(), None),
+            ("個人住民税".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+    let boundary = 753.01 - 14.0 * (753.01 - 607.17) / 19.0;
+    assert!((parsed.text_elements[0].bounds.y0 - boundary).abs() < 0.01);
+    assert!((parsed.text_elements[1].bounds.y1 - boundary).abs() < 0.01);
+}
