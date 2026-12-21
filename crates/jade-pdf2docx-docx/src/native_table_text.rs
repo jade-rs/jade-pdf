@@ -772,7 +772,8 @@ pub(super) fn legacy_runs<'a>(
             runs.push(separator);
             run.text = element.text.trim().to_string();
         }
-        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text);
+        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text)
+            .or(run.style.source_stretch);
         record_source_accounting_width(&mut run, element);
         runs.push(run);
     }
@@ -1166,7 +1167,8 @@ fn source_line(
     line.runs.last_mut()?.text.push_str(suffix);
     if line.runs.len() == segment.texts.len() {
         for (run, source) in line.runs.iter_mut().zip(segment.texts) {
-            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text);
+            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text)
+                .or(run.style.source_stretch);
             record_source_accounting_width(run, source);
         }
     }
