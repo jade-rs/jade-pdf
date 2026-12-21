@@ -11,6 +11,7 @@ fn packaged(name: &str, selection: Option<u16>) -> String {
     )
     .unwrap();
     parsed.text_elements = vec![ParsedTextElement {
+        underline: None,
         source_background: None,
         fill_stroke_width: None,
         font_weight: None,

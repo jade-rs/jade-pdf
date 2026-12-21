@@ -69,6 +69,7 @@ fn banded_source_with(
         for row in 0..6 {
             let y = 505. + row as f32 * 9.;
             parsed.text_elements.push(ParsedTextElement {
+                underline: None,
                 baseline_y: Some(y),
                 page: 0,
                 bounds: ParsedBounds {
@@ -89,6 +90,7 @@ fn banded_source_with(
     }
     if full_width_below {
         parsed.text_elements.push(ParsedTextElement {
+            underline: None,
             baseline_y: Some(120.),
             page: 0,
             bounds: ParsedBounds {
@@ -145,6 +147,7 @@ fn labels_beside_a_table_do_not_repeat_the_table_height_before_body_text() {
         ("FORM INSTRUCTIONS", 52., 475.),
     ] {
         parsed.text_elements.push(ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -270,6 +273,7 @@ fn a_floating_picture_keeps_its_page_anchor_outside_the_bands() {
 fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
     let (mut parsed, mut tables) = banded_source(false);
     parsed.text_elements.push(ParsedTextElement {
+        underline: None,
         baseline_y: Some(600.),
         page: 0,
         bounds: ParsedBounds {
@@ -287,6 +291,7 @@ fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
         font_weight: None,
     });
     parsed.text_elements.push(ParsedTextElement {
+        underline: None,
         baseline_y: Some(450.),
         page: 0,
         bounds: ParsedBounds {
@@ -337,6 +342,7 @@ fn fragments_at_an_unused_partial_rule_stay_in_the_same_paragraph() {
     /// 原本の行に短い文字片を置く。
     fn text(body: String, x0: f32, x1: f32, y: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: Some(y),
             page: 0,
             bounds: ParsedBounds {
@@ -934,6 +940,7 @@ fn text_below_a_vertical_notice_cell_is_spaced_from_the_cell_bottom() {
     ])));
     notice.row_heights_twips = vec![1500.];
     parsed.text_elements.push(ParsedTextElement {
+        underline: None,
         baseline_y: None,
         page: 0,
         bounds: ParsedBounds {

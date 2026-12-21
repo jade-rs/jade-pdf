@@ -70,6 +70,7 @@ pub(super) fn restore(
         if let Some((_, group)) = replacements.next_if(|&(at, _)| at == index) {
             for label in groups[group].labels {
                 output.push(ParsedTextElement {
+                    underline: None,
                     source_background: span.source_background,
                     fill_stroke_width: span.fill_stroke_width,
                     font_weight: span.font_weight,
@@ -132,6 +133,7 @@ mod tests {
     /// 同じ基線で文字間を独立に記録した、所有のsource spanを作る。
     fn span(text: &str, left: f32, right: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: Some(700),

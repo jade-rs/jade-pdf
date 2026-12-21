@@ -110,6 +110,7 @@ pub(super) fn source() -> ParsedDocument {
                 y1: baseline + 10.,
             };
             texts.push(ParsedTextElement {
+                underline: None,
                 source_background: None,
                 fill_stroke_width: None,
                 font_weight: Some(400),

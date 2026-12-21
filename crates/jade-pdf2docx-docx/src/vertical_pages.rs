@@ -16,8 +16,12 @@
 use super::*;
 use docx_rs::{Pic, RelativeFromHType, RelativeFromVType};
 
+#[path = "landscape_glyph_frames.rs"]
+pub(crate) mod glyph_frames;
 #[path = "vertical_region_frame.rs"]
 mod region_frame;
+#[path = "vertical_tier_frame.rs"]
+pub(super) mod tier_frame;
 
 /// 縦書きのページの印（回転角に足す。360 の倍数なので回転角としての意味は変えない）。
 /// 印の後ろに段の数 × 360 を足して、段の数も持たせる。
@@ -1193,12 +1197,13 @@ fn join_line_fragments(
             let size = base.font_size.max(1.0);
             // 次に続く字（行の幅の中に中心がある字のうち、最も近いもの）。約物の外接矩形は
             // 字の枠の隅に寄るので、行の幅の中に収まるかで同じ行とみなす。
-            let follows = |other: usize| {
+            // `reach` は行の幅の外へ中心が出てよい量（字の大きさ比）。
+            let near = |other: usize, reach: f32| {
                 let candidate = &parsed.text_elements[other];
                 let center = (candidate.bounds.y0 + candidate.bounds.y1) / 2.0;
                 other != current
                     && !remove.contains(&other)
-                    && (center - base.bounds.y0).min(base.bounds.y1 - center) >= -0.1 * size
+                    && (center - base.bounds.y0).min(base.bounds.y1 - center) >= -reach * size
                     && candidate.bounds.y1 - candidate.bounds.y0
                         <= base.bounds.y1 - base.bounds.y0 + 0.3 * size
                     // 約物や縦書きの長音記号の枠は、前の字の枠に重なることがある
@@ -1207,10 +1212,113 @@ fn join_line_fragments(
                     && nearest_tier(tiers, candidate.bounds.x0, candidate.bounds.x1)
                         == nearest_tier(tiers, base.bounds.x0, base.bounds.x1)
             };
-            let next = indices
+            let candidates = indices
                 .iter()
                 .copied()
-                .filter(|&other| follows(other))
+                .filter(|&other| near(other, 0.1))
+                .collect::<Vec<_>>();
+            // 割注の片側の小さな字（長音記号など）は、中心が行の幅の外に出る。
+            let around = indices
+                .iter()
+                .copied()
+                .filter(|&other| near(other, 1.0))
+                .collect::<Vec<_>>();
+            let max_gap = JOIN_GAP_EM * pitches.near(base);
+            let tier = nearest_tier(tiers, base.bounds.x0, base.bounds.x1);
+            let pool = indices
+                .iter()
+                .copied()
+                .filter(|&other| {
+                    let candidate = &parsed.text_elements[other];
+                    !remove.contains(&other)
+                        && nearest_tier(tiers, candidate.bounds.x0, candidate.bounds.x1) == tier
+                })
+                .collect::<Vec<_>>();
+            if let Some((note, line)) =
+                half_line_offsets::leading_note(&parsed.text_elements, current, &pool, max_gap)
+                    .map(|(note, follower)| (note, parsed.text_elements[follower].bounds))
+                    .filter(|(note, line)| {
+                        let end = note
+                            .iter()
+                            .map(|&index| parsed.text_elements[index].bounds.x1)
+                            .fold(f32::NEG_INFINITY, f32::max);
+                        !rule_between(parsed, page, (end, line.x0), (line.y0, line.y1))
+                            && !rule_inside_note(parsed, page, note, (line.y0 + line.y1) / 2.0)
+                    })
+            {
+                // 割注を行の中央の字として、行の字の幅に置く。前の「〇」や後の字はこの文字片に続く。
+                let mut text = String::new();
+                let mut bounds = ParsedBounds {
+                    x0: f32::INFINITY,
+                    x1: f32::NEG_INFINITY,
+                    ..line
+                };
+                for &index in &note {
+                    let piece = &parsed.text_elements[index];
+                    text.push_str(piece.text.trim());
+                    bounds.x0 = bounds.x0.min(piece.bounds.x0);
+                    bounds.x1 = bounds.x1.max(piece.bounds.x1);
+                    if index != current {
+                        remove.insert(index);
+                    }
+                }
+                let base = &mut parsed.text_elements[current];
+                base.text = text;
+                base.bounds = bounds;
+                continue;
+            }
+            // 「〇」で始まる文字片は、これまでどおり半行ずれた字も近い方からつなぐ。告示の見出しの
+            // 連名の省名は、右の省名の文字片から leading_note が先に読むのでここには来ない。来るのは
+            // 表の数字（官報 0652・1240 の「〇七」と「一〇」）で、そのつなぎ方を変えない。
+            let mark = base.text.trim_start().starts_with('〇');
+            if let Some(note) = (!mark)
+                .then(|| {
+                    half_line_offsets::split_note(
+                        &parsed.text_elements,
+                        (base.bounds, base),
+                        &around,
+                        max_gap,
+                    )
+                })
+                .flatten()
+                .filter(|note| {
+                    let start = parsed.text_elements[note[0]].bounds.x0;
+                    !rule_between(
+                        parsed,
+                        page,
+                        (base.bounds.x1, start),
+                        (base.bounds.y0, base.bounds.y1),
+                    ) && !rule_inside_note(
+                        parsed,
+                        page,
+                        note,
+                        (base.bounds.y0 + base.bounds.y1) / 2.0,
+                    )
+                })
+            {
+                // 割注は行の幅を広げない。広げると、割注の前の行の字（「対内直接投資等に関する命令」）が
+                // 行の高さの違いで割注を含む文字片を続きとみなくなる（官報 0787）。
+                let mut text = parsed.text_elements[current].text.trim_end().to_string();
+                let mut x1 = parsed.text_elements[current].bounds.x1;
+                for &index in &note {
+                    text.push_str(parsed.text_elements[index].text.trim());
+                    x1 = x1.max(parsed.text_elements[index].bounds.x1);
+                    remove.insert(index);
+                }
+                let base = &mut parsed.text_elements[current];
+                base.text = text;
+                base.bounds.x1 = x1;
+                continue;
+            }
+            let next = candidates
+                .into_iter()
+                .filter(|&other| {
+                    mark || !half_line_offsets::off_line(
+                        &base.bounds,
+                        &parsed.text_elements[other].bounds,
+                        size,
+                    )
+                })
                 .min_by(|&a, &b| {
                     parsed.text_elements[a]
                         .bounds
@@ -1222,7 +1330,9 @@ fn join_line_fragments(
                     candidate.font_name == base.font_name
                         && (candidate.font_size - base.font_size).abs() <= 0.25
                         && candidate.fill_color == base.fill_color
-                        && candidate.bounds.x0 - base.bounds.x1 < JOIN_GAP_EM * pitches.near(base)
+                        // 傍線を引いた字と引いていない字は、run を分けるためにつながない。
+                        && candidate.underline == base.underline
+                        && candidate.bounds.x0 - base.bounds.x1 < max_gap
                         // 表のマスの境の縦罫線を挟む文字片は別のマスの字。
                         && !rule_between(
                             parsed,
@@ -1298,6 +1408,27 @@ fn rule_between(
                 && bounds.y0 <= y0
                 && bounds.y1 >= y1
         })
+}
+
+/// 割注の文字片 `note` の同じ側（回した座標の y が行の中央 `center` より大きい側と小さい側）で
+/// 続く二つの字の間に、表のマスの境の縦罫線があるか（[`rule_between`]）。あれば別のマスの字。
+fn rule_inside_note(parsed: &ParsedDocument, page: usize, note: &[usize], center: f32) -> bool {
+    [true, false].into_iter().any(|upper| {
+        let mut side = note
+            .iter()
+            .map(|&index| parsed.text_elements[index].bounds)
+            .filter(|bounds| ((bounds.y0 + bounds.y1) / 2.0 > center) == upper)
+            .collect::<Vec<_>>();
+        side.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        side.windows(2).any(|pair| {
+            rule_between(
+                parsed,
+                page,
+                (pair[0].x1, pair[1].x0),
+                (pair[0].y0, pair[0].y1),
+            )
+        })
+    })
 }
 
 /// 文字片の間 `(x0, x1)` の行の高さ `(y0, y1)` の範囲に、罫線・塗り・地紋があるか。
@@ -1485,6 +1616,13 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
                 (base.bounds.x1, candidate.bounds.x0),
                 (base.bounds.y0, base.bounds.y1),
             )
+            || center_crosses_cell_rule(
+                parsed,
+                page,
+                &separators,
+                &base.bounds,
+                candidate.bounds.x0,
+            )
         {
             continue;
         }
@@ -1495,6 +1633,48 @@ fn pad_row_gaps(parsed: &mut ParsedDocument, page: usize, tiers: &[(f32, f32)], 
         text.text = format!("{}{}", text.text.trim_end(), "\u{3000}".repeat(count));
         text.bounds.x1 = end;
     }
+}
+
+/// 文字片 `base` を次の文字片の始まり `end` まで空白で埋めると、文字片の中央が、間にある
+/// 表のマスの境の罫線の先へ出るか。
+///
+/// 小段の区切りの罫線 `separators` のうち、端で横切る罫線に突き当たるもの（官報 0050 の改正後と
+/// 改正前の境のように、表の枠の中に引いたもの）は表のマスの境でもある。表のセルは文字片の中央で
+/// 選ぶので、罫線の手前の短い文字片（行の終わりの縦中横「MHz」）を罫線の先まで埋めると、隣の
+/// マスの字になり、行から外れる。端が何にも突き当たらない小段の区切り（官報 0074・0153 の
+/// 二つの公告の間）は、これまでどおり埋めて 1 行にする。
+fn center_crosses_cell_rule(
+    parsed: &ParsedDocument,
+    page: usize,
+    separators: &[ParsedBounds],
+    base: &ParsedBounds,
+    end: f32,
+) -> bool {
+    let center = (base.x0 + end) / 2.0;
+    separators.iter().any(|separator| {
+        let x = (separator.x0 + separator.x1) / 2.0;
+        let crossed_at_end = || {
+            parsed
+                .graphics
+                .iter()
+                .filter(|graphic| graphic.page == page)
+                .map(|graphic| normalized_bounds(graphic.bounds))
+                .any(|rule| {
+                    let y = (rule.y0 + rule.y1) / 2.0;
+                    rule.y1 - rule.y0 <= MAX_SEPARATOR_THICKNESS
+                        && rule.x0 < x - CROSSING_PT
+                        && rule.x1 > x + CROSSING_PT
+                        && ((y - separator.y0).abs() <= CROSSING_PT
+                            || (y - separator.y1).abs() <= CROSSING_PT)
+                })
+        };
+        x > base.x1
+            && x < end
+            && center > x
+            && separator.y0 <= base.y1
+            && separator.y1 >= base.y0
+            && crossed_at_end()
+    })
 }
 
 /// 文字片を組んだときの長さ（全角の字は 1 字、ほかの字は半角とみなす）。
@@ -1577,6 +1757,8 @@ pub(super) struct FullHeightRegion {
     pub(super) first: bool,
     /// 区切りの罫線の端を止めた、段をまたぐ表の枠の罫線（[`region_frame::spanning_frame`]）。
     pub(super) frame: Option<ParsedBounds>,
+    /// 区切りの罫線を真ん中の行の罫線に持ち、上下の段を囲む表の枠（[`tier_frame::tier_frame`]）。
+    pub(super) tier_frame: Option<tier_frame::TierFrame>,
 }
 
 impl FullHeightRegion {
@@ -1724,6 +1906,7 @@ fn gap_region(
                                 rows: (rows0, rows1),
                                 first: tiered_first,
                                 frame: None,
+                                tier_frame: None,
                             },
                         ));
                     }
@@ -1747,11 +1930,15 @@ const GAP_REGION_MIN_TEXTS: usize = 10;
 /// 全高の範囲を見つける。区切りの罫線は段の高さの [`REGION_RULE_SPAN`] 以上で、何にも横切られず、
 /// その行の範囲の中の字は罫線をまたがない。範囲の外は段の後に読む側だけで、罫線の位置の両側に字が
 /// [`MIN_REGION_CROSSINGS`] 以上ずつある。
+///
+/// `framed` のときは、区切りの罫線を真ん中の行の罫線に持ち上下の段を囲む表の枠
+/// （[`tier_frame::tier_frame`]）の見出しの欄の罫線が区切りの罫線を横切ってもよい。
 fn full_height_region(
     parsed: &ParsedDocument,
     page: usize,
     width: f32,
     height: f32,
+    framed: bool,
 ) -> Option<FullHeightRegion> {
     let rules = parsed
         .graphics
@@ -1797,17 +1984,22 @@ fn full_height_region(
             let x = (rule.x0 + rule.x1) / 2.0;
             let crosses =
                 |bounds: &ParsedBounds| bounds.x0 < x - CROSSING_PT && bounds.x1 > x + CROSSING_PT;
+            let tier_frame = framed
+                .then(|| tier_frame::tier_frame(&rules, &texts, rule))
+                .flatten();
             let crossed = rules.iter().any(|other| {
                 other.y1 - other.y0 <= MAX_SEPARATOR_THICKNESS
                     && crosses(other)
                     && other.y0 > rule.y0
                     && other.y0 < rule.y1
+                    && !tier_frame.is_some_and(|frame| frame.spans(other))
             });
             let mut region = FullHeightRegion {
                 rule_x: x,
                 rows: (rule.y0, rule.y1),
                 first: false,
                 frame: region_frame::spanning_frame(&rules, rule, width),
+                tier_frame,
             };
             // 表の行の罫線は、同じ範囲に並ぶほかの罫線がある（段の区切りの罫線は 1 本だけ）。
             let parallel = rules.iter().any(|other| {
@@ -1841,9 +2033,12 @@ fn full_height_region(
                 // 全高の範囲は片側だけ。先に読む側は、表の行の罫線でないこと（多くの表は右から
                 // 始まり、罫線の行の上に表の続きの行がある）。
                 && before != after
-                && !(after && parallel)
+                && !(after && parallel && tier_frame.is_none())
                 && outside_width >= MIN_REGION_WIDTH_PT
-                && sides.into_iter().all(|count| count >= MIN_REGION_CROSSINGS))
+                // 段を囲む枠が区切りの罫線を裏付けるので、全高の範囲の字は両側に一つずつあればよい。
+                && sides.into_iter().all(|count| {
+                    count >= if tier_frame.is_some() { 1 } else { MIN_REGION_CROSSINGS }
+                }))
             .then(|| {
                 region.first = after;
                 region
@@ -1855,6 +2050,9 @@ fn full_height_region(
 /// clip で切って描かれ、見えない罫線の先が全高の範囲まで伸びる（官報 0756）。段の行の図形は
 /// 区切りの罫線の行の外に出ない。
 fn clip_tier_graphics(parsed: &mut ParsedDocument, page: usize, region: &FullHeightRegion) {
+    if let Some(frame) = region.tier_frame {
+        tier_frame::split_heading_rules(parsed, page, region, frame);
+    }
     for graphic in parsed
         .graphics
         .iter_mut()
@@ -2108,10 +2306,14 @@ const MIN_SUB_TIER_ROWS: usize = 4;
 /// ページの上端近くの横組みの 1 行の座標に移す（横書きのページの柱と同じく、本文の先頭の行に
 /// なる）。
 ///
-/// 柱は、左端近くのページの高さの大半にわたる縦罫線より左にある文字片で、どれも縦長の 1 列の
-/// ものとする。移さないと、柱の字が左の段の本文に混ざり、段の高さを狂わせる。header にすると、
-/// 上の余白の無いページでは本文が header の高さだけ下がり、ページからあふれる。
-pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
+/// 柱は、左端近くのページの高さの大半にわたる縦罫線（罫線用フォントの字で描いた枠の左の辺
+/// `glyph_frames` を含む）より左にある文字片で、どれも縦長の 1 列のものとする。移さないと、
+/// 柱の字が左の段の本文に混ざり、段の高さを狂わせる。header にすると、上の余白の無いページでは
+/// 本文が header の高さだけ下がり、ページからあふれる。
+pub(super) fn place_landscape_running_heads(
+    parsed: &mut ParsedDocument,
+    glyph_frames: &glyph_frames::GlyphFrameEdges,
+) {
     let pages = parsed
         .pages
         .iter()
@@ -2130,6 +2332,7 @@ pub(super) fn place_landscape_running_heads(parsed: &mut ParsedDocument) {
                     && bounds.x1 <= RUNNING_HEAD_ZONE * width
             })
             .map(|bounds| bounds.x0)
+            .chain(glyph_frames.get(&page).copied())
             .reduce(f32::min)
         else {
             continue;
@@ -2285,8 +2488,15 @@ pub(super) fn rotate(
         // ページ（官報 0410）は、区切りの罫線の行だけを段に分け、外の行は段の後の全高の範囲に組む。
         let region = (tiers.len() == 1)
             .then(|| {
-                full_height_region(parsed, page, display_height, display_width)
-                    .or_else(|| gap_region(parsed, page, display_height, display_width))
+                full_height_region(parsed, page, display_height, display_width, false).or_else(
+                    || {
+                        gap_region(parsed, page, display_height, display_width).map(|gap| {
+                            full_height_region(parsed, page, display_height, display_width, true)
+                                .filter(|framed| tier_frame::cut_by(framed, &gap))
+                                .unwrap_or(gap)
+                        })
+                    },
+                )
             })
             .flatten();
         let region_tiers = region.map(|region| {
@@ -2404,6 +2614,18 @@ pub(super) fn rotate(
             }
             shift(&mut image.bounds);
         }
+        if let (
+            Some(
+                region @ FullHeightRegion {
+                    tier_frame: Some(_),
+                    ..
+                },
+            ),
+            Some(split),
+        ) = (region, &split_tiers)
+        {
+            tier_frame::copy_separator(parsed, page, &region, split, display_width);
+        }
         let moved_closures = close_cut_tables(parsed, page, display_width, count);
         if !moved_closures.is_empty() {
             tier_closures.insert(page, moved_closures);
@@ -2477,6 +2699,15 @@ impl Restored {
                 }
             }
             self.mark_tier_closed_cells(&mut table.nested_tables);
+        }
+    }
+
+    /// 段を囲む枠（[`tier_frame::tier_frame`]）の表の、原本で開いた辺の罫線を引かない。
+    pub(super) fn open_tier_frame_sides(&self, tables: &mut [PositionedTable]) {
+        for (page, region) in &self.full_height_regions {
+            let start = tables.partition_point(|table| table.page < *page);
+            let end = tables.partition_point(|table| table.page <= *page);
+            tier_frame::open_sides(region, &mut tables[start..end]);
         }
     }
 
@@ -3184,8 +3415,9 @@ mod tests {
     }
 
     /// テスト用の文字片。
-    fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
+    pub(super) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
@@ -3200,7 +3432,7 @@ mod tests {
     }
 
     /// テスト用の解析結果（A4 縦 1 ページ）。
-    fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
+    pub(super) fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
         ParsedDocument {
             quality: QualityReport::default(),
             path: std::path::PathBuf::new(),
@@ -3302,7 +3534,7 @@ mod tests {
             dashed: false,
         });
         let mut full = parsed.clone();
-        place_landscape_running_heads(&mut parsed);
+        place_landscape_running_heads(&mut parsed, &Default::default());
         let head = &parsed.text_elements[..3];
         // 下から上へ読む列は、左から右へ読む上端近くの行になる。
         let first = normalized_bounds(head[0].bounds);
@@ -3317,7 +3549,7 @@ mod tests {
         }));
         // 本文がページの上端まで達するページでは、上端の上に置く。
         full.text_elements[3].bounds.y1 = 594.0;
-        place_landscape_running_heads(&mut full);
+        place_landscape_running_heads(&mut full, &Default::default());
         assert!(
             full.text_elements[..3]
                 .iter()
@@ -3333,6 +3565,43 @@ mod tests {
         );
         // 本文の字は動かさない。
         assert_eq!(normalized_bounds(parsed.text_elements[3].bounds).x0, 73.0);
+    }
+
+    /// 枠を罫線用フォントの字で描いた横長のページ（官報 0029 の座標）でも、枠の左の辺より左に
+    /// 縦に組んだ柱は、上端近くの横の行にする。枠の字は柱を探す前に除かれる。
+    #[test]
+    fn a_landscape_running_head_left_of_a_glyph_frame_becomes_a_line_at_the_top() {
+        let mut parsed = document(vec![
+            text("令和 ", 43.3, 87.9, 52.5, 106.7),
+            text("年 ", 43.4, 122.5, 53.8, 132.5),
+            text("官", 41.3, 267.5, 53.9, 279.5),
+            text("報", 41.4, 315.5, 53.9, 327.5),
+            text("号) ", 43.3, 463.0, 52.5, 475.4),
+            text("◇高等学校の定時制教育", 64.9, 480.0, 233.0, 488.0),
+        ]);
+        parsed.pages[0].rotation = 270;
+        let frame = (0..62).map(|step| {
+            let y0 = 46.0 + 8.0 * step as f32;
+            ParsedTextElement {
+                font_name: Some("MFHSLine-W3".into()),
+                ..text("\u{e0a8}", 54.0, y0, 61.0, y0 + 8.0)
+            }
+        });
+        parsed.text_elements.extend(frame);
+        let edges = glyph_frames::find(&parsed);
+        assert_eq!(edges.get(&0), Some(&54.0));
+        parsed.text_elements.retain(|text| !is_rule_font(text));
+        place_landscape_running_heads(&mut parsed, &edges);
+        let head = &parsed.text_elements[..5];
+        assert!(
+            head.iter()
+                .all(|text| normalized_bounds(text.bounds).y1 > 595.0),
+            "{head:?}"
+        );
+        let first = normalized_bounds(head[0].bounds);
+        assert_eq!((first.x0, first.x1), (87.9, 106.7));
+        // 本文の字は動かさない。
+        assert_eq!(normalized_bounds(parsed.text_elements[5].bounds).x0, 64.9);
     }
 
     /// 回していないページや、余白に横組みの字があるページの左端の字は外さない。
@@ -3355,7 +3624,7 @@ mod tests {
         ]);
         upright.graphics.push(rule.clone());
         let before = upright.text_elements.clone();
-        place_landscape_running_heads(&mut upright);
+        place_landscape_running_heads(&mut upright, &Default::default());
         assert_eq!(upright.text_elements, before);
         let mut across = document(vec![
             text("令和８年７月17日金曜日", 10.0, 87.5, 50.0, 95.5),
@@ -3364,7 +3633,7 @@ mod tests {
         across.pages[0].rotation = 270;
         across.graphics.push(rule);
         let before = across.text_elements.clone();
-        place_landscape_running_heads(&mut across);
+        place_landscape_running_heads(&mut across, &Default::default());
         assert_eq!(across.text_elements, before);
     }
 
@@ -3681,18 +3950,18 @@ mod tests {
         }
         let mut parsed = document(texts);
         parsed.graphics = vec![rule(425.0, 167.0, 549.0)];
-        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        let region = full_height_region(&parsed, 0, 842.0, 595.0, false).unwrap();
         assert_eq!((region.rule_x, region.rows), (425.0, (167.0, 549.0)));
         let mut narrow = parsed.clone();
         for text in &mut narrow.text_elements[..8] {
             text.bounds.y0 = 128.0;
             text.bounds.y1 = 136.0;
         }
-        assert!(full_height_region(&narrow, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&narrow, 0, 842.0, 595.0, false).is_none());
         parsed
             .text_elements
             .push(text("罫線をまたぐ", 300.0, 300.0, 500.0, 308.0));
-        assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&parsed, 0, 842.0, 595.0, false).is_none());
     }
 
     /// 段の区切りの罫線が、全高の表の枠の罫線の手前で止まるなら、段の高さの [`REGION_RULE_SPAN`]
@@ -3719,13 +3988,13 @@ mod tests {
         }
         let mut parsed = document(texts);
         parsed.graphics = vec![rule(425.0, 46.0, 425.0, 307.0)];
-        assert!(full_height_region(&parsed, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&parsed, 0, 842.0, 595.0, false).is_none());
         // 枠に接する罫線は表の中の行の罫線（官報 1307 の新旧対照表の改正後と改正前の境）。
         let mut joined = parsed.clone();
         joined.graphics.push(rule(69.5, 307.0, 780.5, 307.0));
-        assert!(full_height_region(&joined, 0, 842.0, 595.0).is_none());
+        assert!(full_height_region(&joined, 0, 842.0, 595.0, false).is_none());
         parsed.graphics.push(rule(69.5, 310.0, 780.5, 310.0));
-        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        let region = full_height_region(&parsed, 0, 842.0, 595.0, false).unwrap();
         assert_eq!((region.rule_x, region.rows), (425.0, (46.0, 307.0)));
     }
 
@@ -3761,7 +4030,7 @@ mod tests {
             // 枠と同じ高さにある段の中の短い罫線は、枠ではない。
             rule(500.0, 310.0, 530.0, 310.0),
         ];
-        let region = full_height_region(&parsed, 0, 842.0, 595.0).unwrap();
+        let region = full_height_region(&parsed, 0, 842.0, 595.0, false).unwrap();
         clip_tier_graphics(&mut parsed, 0, &region);
         move_full_height(&mut parsed, 0, &region, 100.0);
         let frame = parsed.graphics[1].bounds;
@@ -4077,6 +4346,337 @@ mod tests {
                 "大臣"
             ]
         );
+    }
+
+    /// 傍線を引いた字（官報 1298「八千三百」）は、続く傍線の無い字とつながず別の文字片に残す。
+    #[test]
+    fn side_lined_fragment_does_not_join_unlined_text() {
+        let mut lined = piece("八千三百", 0.0, 32.0, 100.0, 108.0);
+        lined.underline = Some(TextUnderline::Single);
+        let mut parsed = document(vec![
+            lined,
+            piece("を二十一で除した", 32.0, 96.0, 100.0, 108.0),
+        ]);
+        let tiers = vec![(0.0, 200.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| (text.text.as_str(), text.underline))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![
+                ("八千三百", Some(TextUnderline::Single)),
+                ("を二十一で除した", None)
+            ]
+        );
+    }
+
+    /// 行の中に 2 行で割って組んだ字（割注の「金融庁／農林水産省」、官報 1235）は、行の幅の半分ずつ
+    /// 左右へずれて並ぶ。右の行（回した座標の y の大きい側）、左の行の順に行の字の後へつなぎ、
+    /// 割注の後の行の字を割注の片側の字につながない。
+    #[test]
+    fn a_split_note_joins_the_line_right_half_first() {
+        let mut parsed = document(vec![
+            piece("農林中央金庫法（令和五年", 0.0, 96.0, 100.0, 108.0),
+            piece("金融庁", 97.0, 136.0, 104.0, 112.0),
+            piece("農林水産省", 97.0, 136.0, 96.0, 104.0),
+            piece("告示第一号）", 137.0, 184.0, 100.0, 108.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec!["農林中央金庫法（令和五年金融庁農林水産省告示第一号）"]
+        );
+    }
+
+    /// 割注の右の行と左の行は割注の始まりからそろって始まる。行の字の下に字の大きさの送りで続く行が
+    /// 行の途中から始まり、その後に半行ずれた字が続いても、下の行を行の字の割注として読まない。
+    #[test]
+    fn a_solid_line_starting_later_under_a_line_is_not_a_leading_note() {
+        let mut parsed = document(vec![
+            piece("甲乙", 0.0, 16.0, 100.0, 108.0),
+            piece("丙丁", 17.0, 33.0, 100.0, 108.0),
+            piece("戊", 17.0, 25.0, 92.0, 100.0),
+            piece("己", 34.0, 42.0, 96.0, 104.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["甲乙丙丁", "戊", "己"]);
+    }
+
+    /// 割注の片側が別の書体・色の字なら割注ではない（行の字のつなぎと同じ）。書体名の前の
+    /// subset の印（「ABCDEF+」）の違いは同じ書体。
+    #[test]
+    fn a_split_note_takes_only_pieces_of_the_line_typeface() {
+        let join = |lower_font: &str| {
+            let font = |mut piece: ParsedTextElement, name: &str| {
+                piece.font_name = Some(name.to_string());
+                piece
+            };
+            let mut parsed = document(vec![
+                font(
+                    piece("農林中央金庫法（令和五年", 0.0, 96.0, 100.0, 108.0),
+                    "ABCDEF+Mincho",
+                ),
+                font(piece("金融庁", 97.0, 136.0, 104.0, 112.0), "ABCDEF+Mincho"),
+                font(piece("農林水産省", 97.0, 136.0, 96.0, 104.0), lower_font),
+                font(
+                    piece("告示第一号）", 137.0, 184.0, 100.0, 108.0),
+                    "ABCDEF+Mincho",
+                ),
+            ]);
+            let tiers = vec![(0.0, 300.0)];
+            let pitches = Pitches::measure(&parsed, 0);
+            join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+            parsed
+                .text_elements
+                .iter()
+                .map(|text| text.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            join("GHIJKL+Mincho"),
+            vec!["農林中央金庫法（令和五年金融庁農林水産省告示第一号）"]
+        );
+        assert!(join("ABCDEF+Gothic").contains(&"農林水産省".to_string()));
+    }
+
+    /// 割注の同じ側で続く字の間に表のマスの境の罫線があれば、別のマスの字なので割注ではない。
+    #[test]
+    fn a_rule_between_pieces_of_one_side_breaks_a_split_note() {
+        let mut parsed = document(vec![
+            piece("金融庁", 97.0, 121.0, 104.0, 112.0),
+            piece("農林", 97.0, 113.0, 96.0, 104.0),
+            piece("水産省", 117.0, 141.0, 96.0, 104.0),
+            piece("告示第一号）", 142.0, 189.0, 100.0, 108.0),
+        ]);
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 115.0,
+                y0: 90.0,
+                x1: 115.0,
+                y1: 106.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .all(|text| !(text.text.contains("農林") && text.text.contains("水産省")))
+        );
+    }
+
+    /// 割注の片側の長音記号（「サイバー」の「ー」、官報 1320）は字の枠を占めず、行の中央の字と
+    /// みなすと割注がそこで切れる。行の幅の外に中心があれば割注の字として読む。
+    #[test]
+    fn a_small_mark_in_a_split_note_stays_with_its_side() {
+        let mut parsed = document(vec![
+            piece("を", 0.0, 8.0, 100.0, 108.0),
+            piece("「カジノ委員", 9.0, 57.0, 104.0, 112.0),
+            piece("サイバ", 9.0, 33.0, 96.0, 104.0),
+            piece("ー", 34.0, 40.0, 96.0, 100.6),
+            piece("通信", 41.0, 57.0, 96.0, 104.0),
+            piece("」に改める。", 58.0, 106.0, 100.0, 108.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["を「カジノ委員サイバー通信」に改める。"]);
+    }
+
+    /// 割注の片側は、反対側の長さに合わせて字間を空けて組むことがある（「（昭和五十五年［厚　生　省、
+    /// ／運　輸　省、］令第一号）」、官報 0785）。空けた字も割注の字として右の行から読む。
+    #[test]
+    fn a_spaced_half_of_a_split_note_is_read_with_its_side() {
+        let mut parsed = document(vec![
+            piece("（昭和五十五年", 0.0, 50.0, 100.0, 107.6),
+            piece("運", 51.0, 58.0, 96.0, 103.8),
+            piece("輸", 67.0, 74.0, 96.0, 103.8),
+            piece("省、", 83.0, 98.0, 96.0, 103.8),
+            piece("厚", 51.0, 58.3, 104.0, 111.7),
+            piece("生", 67.0, 74.3, 104.0, 111.7),
+            piece("省、", 83.0, 98.3, 104.0, 111.7),
+            piece("令第一号）", 99.0, 138.0, 100.0, 107.6),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["（昭和五十五年厚生省、運輸省、令第一号）"]);
+    }
+
+    /// 行の初めに割注があり、前に行の字が無いもの（官報 1321 の「五）／第二十五条の十五の三）」」の
+    /// 後に「に、…」が続く行）も、右の行・左の行の順に読み、行の字へ続ける。
+    #[test]
+    fn a_split_note_at_the_start_of_a_line_joins_the_line() {
+        let mut parsed = document(vec![
+            piece("第二十五条の十五の三）", 429.2, 516.0, 202.4, 210.1),
+            piece("」", 513.1, 520.0, 202.4, 210.1),
+            piece("五）", 429.6, 444.0, 210.4, 218.1),
+            piece("に、「第四十四条の三」を", 517.8, 604.3, 206.4, 214.1),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec!["五）第二十五条の十五の三）」に、「第四十四条の三」を"]
+        );
+    }
+
+    /// 告示の見出しの連名の省名（官報 0422 の「金融庁／総務省」）は、行の初めの割注と同じく右の行・
+    /// 左の行の順に読み、「告示第一号」へ続ける。前に「〇」があっても同じ。
+    #[test]
+    fn stacked_ministry_names_read_right_name_first() {
+        let mut parsed = document(vec![
+            piece("〇", 61.4, 68.4, 537.0, 544.5),
+            piece("総務省", 69.3, 92.5, 533.0, 540.7),
+            piece("金融庁", 69.2, 92.6, 541.0, 548.7),
+            piece("告示第一号", 93.3, 132.6, 537.0, 544.6),
+            piece("総務省", 389.3, 412.6, 533.0, 540.7),
+            piece("金融庁", 389.4, 412.6, 541.1, 548.6),
+            piece("告示第一号（郵政民営化法）", 413.3, 520.0, 536.9, 544.7),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![
+                "〇金融庁総務省告示第一号",
+                "金融庁総務省告示第一号（郵政民営化法）"
+            ]
+        );
+    }
+
+    /// 行間を空けずに組んだ表のセルの行（官報 0067。送りは字の大きさ）は、隣のセルの行が半行
+    /// ずれて続いても割注ではない。セルの行どうしも、隣のセルの行ともつながない。
+    #[test]
+    fn solid_cell_lines_beside_a_half_line_column_are_not_a_split_note() {
+        let mut parsed = document(vec![
+            piece("鹿児島県曽於市、", 73.0, 401.0, 54.2, 62.7),
+            piece("佐賀県嬉野市、", 73.0, 401.0, 62.2, 70.6),
+            piece("熊本県球磨村、", 405.0, 461.0, 62.2, 70.6),
+            piece("島根県奥出雲町、", 73.0, 401.0, 70.2, 78.7),
+            piece("佐賀県鹿島市、", 405.0, 461.0, 70.2, 78.7),
+            piece("告示別表第一の", 464.5, 780.5, 74.2, 82.6),
+            piece("０１９０２１３の項", 464.5, 776.5, 66.2, 74.9),
+            piece("０１９０１８５の項", 464.5, 776.5, 58.2, 66.9),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![
+                "鹿児島県曽於市、",
+                "佐賀県嬉野市、熊本県球磨村、",
+                "島根県奥出雲町、佐賀県鹿島市、",
+                "告示別表第一の",
+                "０１９０２１３の項",
+                "０１９０１８５の項"
+            ]
+        );
+    }
+
+    /// 割注の後の字は割注の終わりの後に始まる。2 行の見出しのセル（官報 0551 の「道路の種類／
+    /// 道路の区域」）の途中に始まる字があっても、見出しを割注として読まない。
+    #[test]
+    fn a_line_starting_inside_two_stacked_lines_does_not_follow_them() {
+        let mut parsed = document(vec![
+            piece("道路の種類", 100.0, 140.0, 108.0, 116.0),
+            piece("道路の区域", 100.0, 140.0, 100.0, 108.0),
+            piece("路", 120.0, 128.0, 104.0, 112.0),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        assert_eq!(parsed.text_elements.len(), 3);
+    }
+
+    /// 2 行に組んだ見出し（官報 0551 の「変更前／後別」）の後に、字面の小さい全角の欧字（座標の
+    /// 表の「Ｃ」）が半行ずれて続いても、行の中央の字とみない。
+    #[test]
+    fn a_small_latin_letter_does_not_follow_a_two_line_label() {
+        let mut parsed = document(vec![
+            piece("後別", 181.3, 196.6, 190.0, 197.7),
+            piece("変更前", 181.3, 204.6, 198.1, 205.7),
+            piece("Ｃ", 203.8, 210.0, 193.9, 200.4),
+        ]);
+        let tiers = vec![(0.0, 800.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        assert_eq!(parsed.text_elements.len(), 3);
+    }
+
+    /// 2 行にまたがる字（座標の表の「前」）は、上下の行の間に置かれる。その字に続く字を、上の行・
+    /// 下の行のどちらからも取らない（官報 0551 の「前ＢＡＤ三〇・七〇〜」）。
+    #[test]
+    fn a_label_between_two_lines_takes_no_piece_of_either() {
+        let mut parsed = document(vec![
+            piece("前", 0.0, 7.6, 104.0, 111.6),
+            piece("Ａ", 9.0, 16.0, 108.0, 115.6),
+            piece("三〇", 17.0, 31.0, 108.0, 115.6),
+            piece("Ｂ", 9.0, 15.5, 100.0, 107.6),
+            piece("一五", 17.0, 31.0, 100.0, 107.6),
+            // 「前」の行の幅の中に中心がある小さな記号（官報 0339 の点）は、割注の終わりにならない。
+            piece("・", 32.0, 36.0, 105.0, 109.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["前", "Ａ三〇", "Ｂ一五・"]);
     }
 
     /// 句点の後に半角に詰めた閉じ括弧が別の文字片で続く行は、括弧をその場でつなぐ（官報 0005 の
@@ -4637,6 +5237,7 @@ mod tests {
             rows: (222.0, 549.0),
             first: false,
             frame: None,
+            tier_frame: None,
         };
         clip_tier_graphics(&mut parsed, 0, &region);
         let spans = parsed
@@ -4809,6 +5410,40 @@ mod tests {
         let pitches = Pitches::measure(&table, 0);
         pad_row_gaps(&mut table, 0, &tiers, &pitches);
         assert_eq!(table.text_elements[0].text, "北緯二八度");
+    }
+
+    /// 表の枠の中の区切りの罫線の手前の短い文字片（官報 0050 の行の終わりの縦中横「MHz」）は、
+    /// 埋めると文字片の中央が罫線の先へ出て、表の隣のマスの字になる。埋めずに原本の位置に残す。
+    #[test]
+    fn a_short_piece_before_a_cell_rule_is_not_padded_past_it() {
+        let mut parsed = document(vec![
+            piece("以上二、四八三・五", 0.0, 70.3, 500.0, 508.0),
+            piece("\u{fdd0}MHz\u{fdd1}", 72.3, 80.3, 500.0, 508.0),
+            piece("十九条の十四", 131.1, 179.1, 500.0, 508.0),
+        ]);
+        parsed.graphics.push(vertical_rule(85.0, 123.0, 549.0));
+        let mut open = parsed.clone();
+        // 表の枠の内の線（区切りの罫線の端を横切る）。
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 0.0,
+                y0: 123.0,
+                x1: 360.0,
+                y1: 123.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        let tiers = vec![(0.0, 360.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        pad_row_gaps(&mut parsed, 0, &tiers, &pitches);
+        let unit = &parsed.text_elements[1];
+        assert_eq!(unit.text, "\u{fdd0}MHz\u{fdd1}");
+        assert_eq!(unit.bounds.x1, 80.3);
+        // 端の開いた小段の区切り（二つの公告の間）は埋めて 1 行にする。
+        pad_row_gaps(&mut open, 0, &tiers, &pitches);
+        assert!(open.text_elements[1].text.ends_with('\u{3000}'));
     }
 
     /// 段の半分に満たない行だけを分ける区切りの罫線（官報 0062 の上の段の y=241、x 299〜549）も

@@ -2,12 +2,13 @@
 //!
 //! 原本が約物を半角に詰めて前の字に重ねて組んだ所（「。」の後の「）」、「）」の後の「（」）では、
 //! PDF の文字抽出が文字片を分け、間に半角空白を生成する（官報 0516 の「含む。 ） （製造加工設」）。
-//! 和文の約物は字の枠の中に空きを持つので、終わりの約物の後と始め括弧の前の半角空白は組版上の
-//! 意味を持たない。残すと約物の連なりが切れて詰められず、空白の幅の分も行が長くなって
-//! セルの中で折り返す。全角空白（U+3000）は原本の空きなので残す。
+//! 和文の約物は字の枠の中に空きを持つので、約物どうしの間の半角空白は組版上の意味を持たない。
+//! 残すと約物の連なりが切れて詰められず、空白の幅の分も行が長くなってセルの中で折り返す。
+//! 約物と本文の字の間の空白は、原本が半 em 空けた所のことがある（官報 0745）ので残す。
+//! 全角空白（U+3000）は原本の空きなので残す。
 
-/// 段落 XML の `w:t` の中から、終わりの約物の後か始め括弧の前で和文の字に挟まれた半角空白を
-/// 除く。除く空白が無ければ None。ルビを持つ段落は扱わない。
+/// 段落 XML の `w:t` の中から、約物どうしに挟まれた半角空白（終わりの約物の後か始め括弧の前）を
+/// 除く。約物と本文の字の間の空白は原本の空きのことがあるので残す。除く空白が無ければ None。ルビを持つ段落は扱わない。
 pub(super) fn without_spaces_at_marks(paragraph: &str) -> Option<String> {
     if paragraph.contains("<w:ruby>") {
         return None;
@@ -56,8 +57,8 @@ pub(super) fn without_spaces_at_marks(paragraph: &str) -> Option<String> {
         let before = position.checked_sub(1).map(|index| chars[index].1);
         let after = chars.get(run_end).map(|(_, ch)| *ch);
         if let (Some(before), Some(after)) = (before, after)
-            && is_wide(before)
-            && is_wide(after)
+            && is_mark(before)
+            && is_mark(after)
             && (super::is_closing(before) || super::is_opening(after))
         {
             removed.extend(chars[position..run_end].iter().map(|(index, _)| *index));
@@ -77,9 +78,9 @@ pub(super) fn without_spaces_at_marks(paragraph: &str) -> Option<String> {
     Some(out)
 }
 
-/// 和文の字（全角の約物・かな・漢字・全角英数字）。
-fn is_wide(ch: char) -> bool {
-    u32::from(ch) >= 0x3000 && ch != '\u{3000}'
+/// 始め括弧・終わり括弧・句読点。
+fn is_mark(ch: char) -> bool {
+    super::is_opening(ch) || super::is_closing(ch)
 }
 
 #[cfg(test)]
@@ -106,7 +107,7 @@ mod tests {
         let expected = paragraph(&["野菜作農業", "（きのこ類の栽培を含む。", "）（製造加工設"]);
         assert_eq!(without_spaces_at_marks(&source), Some(expected));
         let source = paragraph(&["以下同じ。 ", "） ", "をもって生"]);
-        let expected = paragraph(&["以下同じ。", "）", "をもって生"]);
+        let expected = paragraph(&["以下同じ。", "） ", "をもって生"]);
         assert_eq!(without_spaces_at_marks(&source), Some(expected));
     }
 
@@ -131,6 +132,19 @@ mod tests {
             paragraph(&["。 ）"])
         );
         assert_eq!(without_spaces_at_marks(&ruby), None);
+    }
+
+    /// 約物と本文の字の間の空白は、原本の空きのことがあるので残す（官報 0745 の
+    /// 「（17－０－２） 株式会社タクイ」は半 em 空いている）。
+    #[test]
+    fn spaces_between_a_mark_and_a_letter_are_kept() {
+        for texts in [&["（17－０－２） ", "株式会社"][..], &["合計 ", "（注）"]] {
+            assert_eq!(
+                without_spaces_at_marks(&paragraph(texts)),
+                None,
+                "{texts:?}"
+            );
+        }
     }
 
     /// 改行やタブを挟んだ空白は、約物に続く空白ではないので変えない。

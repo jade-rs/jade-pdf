@@ -216,6 +216,7 @@ mod tests {
     /// 一つの縦書き注記に属する文字片を作る。
     fn fragment(value: &str, x: f32, y: f32, height: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             page: 0,
             bounds: ParsedBounds {
                 x0: x,

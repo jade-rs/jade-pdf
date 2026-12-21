@@ -292,6 +292,7 @@ fn extract_mode(
             break;
         };
         let element = ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: tags.weight(&name),

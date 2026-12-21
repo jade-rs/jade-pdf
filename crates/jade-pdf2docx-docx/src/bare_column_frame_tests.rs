@@ -24,6 +24,7 @@ fn rule(x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedGraphicElement {
 /// テスト用の原本の字を作る。
 fn text(value: &str, x0: f32, x1: f32, y0: f32) -> ParsedTextElement {
     ParsedTextElement {
+        underline: None,
         source_background: None,
         fill_stroke_width: None,
         font_weight: None,

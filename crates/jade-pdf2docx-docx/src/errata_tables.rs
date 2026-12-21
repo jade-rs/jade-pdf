@@ -564,6 +564,7 @@ mod tests {
     /// 回した座標の文字片（字の大きさ 8pt）。
     fn text(body: &str, x0: f32, x1: f32, y0: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

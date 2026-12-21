@@ -85,6 +85,7 @@ mod tests {
     /// テスト用の文字片。
     fn text(font: &str, body: &str, bounds: (f32, f32, f32, f32)) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

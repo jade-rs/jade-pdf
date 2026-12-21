@@ -28,6 +28,7 @@ mod tests {
     /// 下端 `y0` の 8pt の文字片。
     fn text(body: String, y0: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: Some(y0),
             page: 0,
             bounds: ParsedBounds {

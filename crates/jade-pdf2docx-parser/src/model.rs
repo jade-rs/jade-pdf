@@ -120,6 +120,17 @@ pub struct ParsedTextElement {
     pub fill_color: Option<String>,
     /// 抽出した Unicode テキスト。
     pub text: String,
+    /// 原本で字に添えて引いた下線（縦書きでは右の傍線）。確認できなければNone。
+    pub underline: Option<TextUnderline>,
+}
+
+/// 字に添えた下線・傍線の線の本数。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TextUnderline {
+    /// 一重の線。
+    Single,
+    /// 二重の線。
+    Double,
 }
 
 /// 原本文字の背後にある、未遮蔽の不透明なDevice色矩形。

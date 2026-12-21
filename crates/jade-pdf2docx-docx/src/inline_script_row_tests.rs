@@ -9,6 +9,7 @@ fn column_source(local_formula: bool) -> ParsedDocument {
     parsed.text_elements.clear();
     let mut add = |text: &str, left: f32, right: f32, y: f32, size: f32| {
         parsed.text_elements.push(ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,
@@ -104,6 +105,7 @@ fn raised_combining_mark_keeps_its_math_row() {
         (")", 200., 203., 700., 12.),
     ] {
         parsed.text_elements.push(ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,

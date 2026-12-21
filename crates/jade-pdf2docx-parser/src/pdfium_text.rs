@@ -7,7 +7,11 @@ mod font_weights;
 
 #[path = "pdfium_text_centers.rs"]
 pub(crate) mod centers;
+
+#[path = "pdfium_text_char_boxes.rs"]
+mod char_boxes;
 use centers::PageCenters;
+pub(crate) use char_boxes::char_boxes;
 
 #[cfg(test)]
 #[path = "pdfium_text_budget_tests.rs"]
@@ -97,6 +101,7 @@ pub(crate) fn extract_tagged(
                     budget,
                     &mut elements,
                     ParsedTextElement {
+                        underline: None,
                         baseline_y: piece.baseline_y,
                         page: page_number,
                         bounds: piece.bounds,
@@ -133,6 +138,7 @@ pub(crate) fn extract_tagged(
             budget,
             &mut elements,
             ParsedTextElement {
+                underline: None,
                 source_background: None,
                 fill_stroke_width: None,
                 font_weight: weights.weight(budget, segment.bounds())?,
@@ -337,6 +343,7 @@ pub(crate) fn split_recovered_at_wide_gaps(
                     .filter_map(|piece| {
                         let text = piece.text.trim().to_string();
                         (!text.is_empty()).then(|| ParsedTextElement {
+                            underline: None,
                             baseline_y: piece.baseline_y,
                             page: element.page,
                             bounds: piece.bounds,
@@ -357,6 +364,7 @@ pub(crate) fn split_recovered_at_wide_gaps(
             Some(pieces) => out.extend(pieces.into_iter().filter_map(|piece| {
                 let text = piece.text.trim().to_string();
                 (!text.is_empty()).then(|| ParsedTextElement {
+                    underline: None,
                     baseline_y: piece.baseline_y,
                     page: element.page,
                     bounds: piece.bounds,

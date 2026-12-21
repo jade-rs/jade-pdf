@@ -9,6 +9,7 @@ fn source() -> (
 ) {
     let texts = vec![
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,
@@ -26,6 +27,7 @@ fn source() -> (
             },
         },
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,
@@ -107,7 +109,7 @@ fn restart_cell_retains_all_source_rows_and_run_styles() {
         [13., 9.]
     );
     assert!(result[1][0].is_none());
-    let paragraph = table_cell(root, None, TablePlacement::Inline, true)
+    let paragraph = table_cell(root, None, true)
         .expect("the original two line boxes fit the merged source height");
     use docx_rs::BuildXML;
     let xml = String::from_utf8(paragraph.build()).unwrap();

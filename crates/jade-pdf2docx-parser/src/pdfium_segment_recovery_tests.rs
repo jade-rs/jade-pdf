@@ -117,6 +117,7 @@ fn native_rotated_preview_covers_the_source_page() {
 #[test]
 fn preview_comparison_preserves_repetition_unicode_and_stopped_budget() {
     let mut element = ParsedTextElement {
+        underline: None,
         source_background: None,
         fill_stroke_width: None,
         font_weight: None,

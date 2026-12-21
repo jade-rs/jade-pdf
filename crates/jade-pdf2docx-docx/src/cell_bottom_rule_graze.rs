@@ -71,7 +71,7 @@ mod tests {
     #[test]
     fn ruled_bottom_keeps_the_grazing_line_apart() {
         let cell = grazing_cell();
-        let output = table_cell(&cell, None, TablePlacement::Inline, true).unwrap();
+        let output = table_cell(&cell, None, true).unwrap();
         assert_eq!(output.children.len(), 3);
     }
 
@@ -79,6 +79,6 @@ mod tests {
     #[test]
     fn open_bottom_leaves_the_overhanging_line_to_the_fallback() {
         let cell = grazing_cell();
-        assert!(table_cell(&cell, None, TablePlacement::Inline, false).is_none());
+        assert!(table_cell(&cell, None, false).is_none());
     }
 }

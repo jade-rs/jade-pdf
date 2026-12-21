@@ -99,10 +99,37 @@ pub(super) fn without_borders(cells: Vec<TableCell>, widths: Vec<usize>, indent:
 }
 
 /// 回転前の上端と下端を、推定の表枠とは別に原本の罫線で確認する。
+///
+/// 端の罫線の無い側（前のページから続く表の上端。官報 0463 の上の囲み 1）は、表の両外側の行の
+/// 罫線がそろってそこで終わることで確認する。
 pub(super) fn has_source_ends(rules: &[&ParsedGraphicElement], bounds: ParsedBounds) -> bool {
     [bounds.x0, bounds.x1]
         .into_iter()
-        .all(|edge| covered_edge(rules, bounds, edge))
+        .all(|edge| covered_edge(rules, bounds, edge) || ends_outer_row_rules(rules, bounds, edge))
+}
+
+/// 表の外側の二本の行の罫線（`bounds` の y0 と y1）が、どちらも `edge` で終わり表の内側へ伸びるか。
+fn ends_outer_row_rules(rules: &[&ParsedGraphicElement], bounds: ParsedBounds, edge: f32) -> bool {
+    let inward = if (edge - bounds.x0).abs() <= 1.0 {
+        bounds.x1
+    } else {
+        bounds.x0
+    };
+    let ends_at = |y: f32| {
+        rules.iter().any(|rule| {
+            let line = normalized_bounds(rule.bounds);
+            let (near, far) = if inward > edge {
+                (line.x0, line.x1)
+            } else {
+                (line.x1, line.x0)
+            };
+            line.y1 - line.y0 <= 0.25
+                && (line.y0 - y).abs() <= 1.0
+                && (near - edge).abs() <= 1.0
+                && (far - inward).abs() <= 1.0
+        })
+    };
+    ends_at(bounds.y0) && ends_at(bounds.y1)
 }
 
 /// 原本で別々に描かれた縦線を、実際につながる端だけで連結する。
@@ -135,4 +162,56 @@ fn covered_edge(rules: &[&ParsedGraphicElement], bounds: ParsedBounds, edge: f32
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// テスト用の原本の罫線を作る（回した座標）。
+    fn rule(x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        }
+    }
+
+    /// 前のページから続く表（官報 0463 の上の囲み 1 を回した形）。行の罫線 3 本が x 69 から
+    /// x 209 まで伸び、x 69 の側には縦罫線が無い。
+    fn open_top_rules() -> Vec<ParsedGraphicElement> {
+        vec![
+            rule(69., 641., 209., 641.),
+            rule(69., 682., 209., 682.),
+            rule(69., 731., 209., 731.),
+            rule(97., 641., 97., 731.),
+            rule(209., 641., 209., 731.),
+        ]
+    }
+
+    /// 上の端が開いた表の範囲（回した座標）。
+    const TABLE: ParsedBounds = ParsedBounds {
+        x0: 69.,
+        y0: 641.,
+        x1: 209.,
+        y1: 731.,
+    };
+
+    /// 両外側の行の罫線がそこで終わる、罫線の無い端は原本の端とみる（官報 0463）。
+    #[test]
+    fn an_open_edge_where_both_outer_row_rules_end_is_a_source_end() {
+        let rules = open_top_rules();
+        let rules = rules.iter().collect::<Vec<_>>();
+        assert!(has_source_ends(&rules, TABLE));
+    }
+
+    /// 外側の行の罫線の片方が手前で止まる端は、原本の端とみない。
+    #[test]
+    fn an_open_edge_past_one_outer_row_rule_is_not_a_source_end() {
+        let mut rules = open_top_rules();
+        rules[2] = rule(97., 731., 209., 731.);
+        let rules = rules.iter().collect::<Vec<_>>();
+        assert!(!has_source_ends(&rules, TABLE));
+    }
 }

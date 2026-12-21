@@ -136,6 +136,7 @@ mod tests {
         }];
         let texts = (0..32)
             .map(|page| ParsedTextElement {
+                underline: None,
                 source_background: None,
                 fill_stroke_width: None,
                 font_weight: None,
@@ -164,7 +165,7 @@ mod tests {
             fn family_is_collision_free(count in 0usize..40,unembedded in 0usize..40,upper in any::<bool>()) {
                 let prefix=if upper {"JADELAYOUTSPACE-"} else {"JadeLayoutSpace-"};
                 let fonts = (0..count).map(|i| ParsedEmbeddedFont { font_name: format!("{prefix}{i}"), bytes: Vec::new() }).collect::<Vec<_>>();
-                let texts=(count..count+unembedded).map(|i|ParsedTextElement {
+                let texts=(count..count+unembedded).map(|i|ParsedTextElement { underline: None,
             source_background: None,
             fill_stroke_width: None,
     font_weight: None,

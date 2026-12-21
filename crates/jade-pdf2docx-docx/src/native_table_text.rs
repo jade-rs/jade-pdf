@@ -9,6 +9,8 @@ mod bottom_rule_graze;
 pub(super) mod captions;
 #[path = "nested_table_side_by_side.rs"]
 pub(super) mod side_by_side;
+#[path = "cell_spanning_amount.rs"]
+pub(super) mod spanning_amount;
 #[path = "nested_table_stacked.rs"]
 pub(super) mod stacked;
 
@@ -275,7 +277,11 @@ fn positioned_caption_paragraphs(
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            let before = gap(origin, line.top_y)?;
+            let mut before = gap(origin, line.top_y)?;
+            // 読みの行は Word・LibreOffice が行を広げるので、その分を原本の行間から引く。
+            if index > 0 {
+                before = ruby::reuse_source_space_before(before, &line.runs);
+            }
             let height = structured_line_max_font_size(line);
             origin = line.top_y - height;
             let after = if index + 1 == lines.len() {
@@ -762,15 +768,16 @@ pub(super) fn legacy_runs<'a>(
         });
         // 旧本文へ補った区切り空白は、原本の字面にだけある下線を延長しない。
         let gap = run.text.len() - element.text.trim().len();
-        if run.style.underlined && gap > 0 {
+        if run.style.underline.is_some() && gap > 0 {
             let mut separator = run.clone();
             separator.text = run.text[..gap].to_string();
-            separator.style.underlined = false;
+            separator.style.underline = None;
             separator.style.baseline_offset = None;
             runs.push(separator);
             run.text = element.text.trim().to_string();
         }
-        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text);
+        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text)
+            .or(run.style.source_stretch);
         record_source_accounting_width(&mut run, element);
         runs.push(run);
     }
@@ -942,7 +949,12 @@ pub(super) fn unplaced_amount_paragraph(cell: &Cell) -> Option<Paragraph> {
         return None;
     }
     let right_indent = pdf_points_to_twips(cell.right - right)?;
-    let paragraph = accounting_number_runs(&line.runs, percent);
+    // 右にそろえる行の末尾の空白は、その幅だけ金額を原本の右端から左へずらす。
+    let mut runs = line.runs.clone();
+    if let Some(last) = runs.last_mut() {
+        last.text.truncate(last.text.trim_end().len());
+    }
+    let paragraph = accounting_number_runs(&runs, percent);
     let spacing = native_line_pitch::spacing(size, 0, 0)?;
     Some(
         paragraph
@@ -1077,7 +1089,7 @@ fn numeric_right_indent(line: &StructuredTextLine, left: f32, right: f32) -> Opt
 fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Option<(i32, i32)> {
     let text = line_text(line);
     let words = without_outer_parentheses(text.trim())
-        .split(' ')
+        .split(LABEL_SPACES)
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>();
     if words.len() < 2
@@ -1097,12 +1109,15 @@ fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Opti
     ))
 }
 
+/// 均等割りの見出しの字の間の空き。縦書きのページの見出しは全角の空白で持つ（官報 0141）。
+const LABEL_SPACES: [char; 2] = [' ', '\u{3000}'];
+
 /// 均等割りで組む見出しの、空白を落とした run。
 fn without_spaces(runs: &[StructuredTextRun]) -> Vec<StructuredTextRun> {
     runs.iter()
         .map(|run| {
             let mut run = run.clone();
-            run.text = run.text.replace(' ', "");
+            run.text = run.text.replace(LABEL_SPACES, "");
             run
         })
         .filter(|run| !run.text.is_empty())
@@ -1159,7 +1174,8 @@ fn source_line(
     line.runs.last_mut()?.text.push_str(suffix);
     if line.runs.len() == segment.texts.len() {
         for (run, source) in line.runs.iter_mut().zip(segment.texts) {
-            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text);
+            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text)
+                .or(run.style.source_stretch);
             record_source_accounting_width(run, source);
         }
     }
@@ -1285,7 +1301,6 @@ fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
 pub(super) fn table_cell(
     cell: &Cell,
     row_anchor: Option<&Cell>,
-    placement: TablePlacement,
     bottom_rule: bool,
 ) -> Option<TableCell> {
     if cell.lines.is_empty()
@@ -1300,9 +1315,8 @@ pub(super) fn table_cell(
         return None;
     }
     let spacings = line_spacings(cell)?;
-    positioned_cell(cell, spacings, placement).or_else(|| {
-        tight_cell_spacings(cell, bottom_rule)
-            .and_then(|spacings| positioned_cell(cell, spacings, placement))
+    positioned_cell(cell, spacings).or_else(|| {
+        tight_cell_spacings(cell, bottom_rule).and_then(|spacings| positioned_cell(cell, spacings))
     })
 }
 
@@ -1318,7 +1332,7 @@ pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[Struct
     {
         return None;
     }
-    let output = table_cell(cell, None, TablePlacement::Inline, false)?;
+    let output = table_cell(cell, None, false)?;
     if output.children.len() != cell.lines.len()
         || output.children.iter().zip(&cell.lines).any(|(paragraph, line)| {
             !matches!(paragraph, docx_rs::TableCellContent::Paragraph(p) if p.children.len() == line.runs.len())
@@ -1421,7 +1435,6 @@ const CONDENSE_MAX_EM: f32 = 0.3;
 fn positioned_cell(
     cell: &Cell,
     spacings: impl Iterator<Item = Option<(u32, i32)>>,
-    placement: TablePlacement,
 ) -> Option<TableCell> {
     let mut out = TableCell::new().vertical_align(VAlignType::Top);
     out.property = out
@@ -1438,7 +1451,7 @@ fn positioned_cell(
         });
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let (mut before, height) = spacing?;
-        if index > 0 && placement.is_inline() {
+        if index > 0 {
             before = ruby::reuse_source_space_before(before, &line.runs);
         }
         let spacing = native_line_pitch::spacing_twips(height, before, 0)?;
@@ -1873,7 +1886,7 @@ mod unplaced_amount_tests {
         signed.lines[0].runs.push(amount);
         signed.lines[0].text = "△839,236,580".into();
         signed.lines[0].left_x = 281.0;
-        let out = table_cell(&signed, None, TablePlacement::Inline, false).unwrap();
+        let out = table_cell(&signed, None, false).unwrap();
         let xml = String::from_utf8(docx_rs::BuildXML::build(&out)).unwrap();
         assert!(
             xml.contains(r#"<w:tab w:val="right" w:pos="1130" />"#),
@@ -1921,13 +1934,9 @@ mod unplaced_amount_tests {
             let mut source = cell(100.0, 150.0, 153.0, text);
             source.closes_at_tier_edge = closes_at_tier_edge;
             String::from_utf8(
-                positioned_cell(
-                    &source,
-                    [Some((0, 160))].into_iter(),
-                    TablePlacement::Inline,
-                )
-                .unwrap()
-                .build(),
+                positioned_cell(&source, [Some((0, 160))].into_iter())
+                    .unwrap()
+                    .build(),
             )
             .unwrap()
         };
@@ -2620,7 +2629,8 @@ mod cell_line_alignment_tests {
         }
     }
 
-    /// 原本に読み一行分の空きがあるときだけ、ルビが占める高さを段落前余白から引く。
+    /// 原本に読み一行分の空きがあるときだけ、ルビが占める高さを段落前余白から引く。子表や
+    /// 浮かせた表のセルも同じ（官報 0894 の子表の「小葉の鋸歯」）。
     #[test]
     fn positioned_ruby_reuses_the_space_above_its_source_line() {
         let annotated = format!(
@@ -2655,28 +2665,56 @@ mod cell_line_alignment_tests {
             closes_at_tier_edge: false,
             on_vertical_page: false,
         };
-        for (placement, ruby_before) in [
-            (TablePlacement::Inline, 20),
-            (TablePlacement::Nested, 100),
-            (TablePlacement::Floating, 100),
-        ] {
-            let native = table_cell(&cell, None, placement, true).unwrap();
-            let table = Table::new(vec![TableRow::new(vec![native])]);
-            let bytes = pack_docx_to_bytes(Docx::new().add_table(table), &[]).unwrap();
-            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-            let mut xml = String::new();
-            zip.by_name("word/document.xml")
-                .unwrap()
-                .read_to_string(&mut xml)
-                .unwrap();
-            for (before, rule) in [(ruby_before, "atLeast"), (40, "atLeast"), (100, "exact")] {
-                let spacing = format!(
-                    r#"<w:spacing w:before="{before}" w:after="0" w:line="160" w:lineRule="{rule}""#
-                );
-                assert!(xml.contains(&spacing), "missing {spacing}: {xml}");
-            }
-            assert_eq!(xml.matches("<w:ruby>").count(), 2);
+        let native = table_cell(&cell, None, true).unwrap();
+        let table = Table::new(vec![TableRow::new(vec![native])]);
+        let bytes = pack_docx_to_bytes(Docx::new().add_table(table), &[]).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        for (before, rule) in [(20, "atLeast"), (40, "atLeast"), (100, "exact")] {
+            let spacing = format!(
+                r#"<w:spacing w:before="{before}" w:after="0" w:line="160" w:lineRule="{rule}""#
+            );
+            assert!(xml.contains(&spacing), "missing {spacing}: {xml}");
         }
+        assert_eq!(xml.matches("<w:ruby>").count(), 2);
+    }
+
+    /// 子表の前後に原本の位置で置く行も、読みの行の高さを原本の行間から引く（官報 0420 の
+    /// 「組換え帯状疱疹ワクチン」）。引かないと読みの分だけ行が下がり、枠が用紙の下へ出る。
+    #[test]
+    fn caption_ruby_reuses_the_space_above_its_source_line() {
+        let annotated = format!(
+            "{}疱疹{}ほうしん{}",
+            ruby::ANCHOR,
+            ruby::SEPARATOR,
+            ruby::TERMINATOR
+        );
+        let at = |text: &str, top_y| {
+            let mut line = line(text, 15.0, 50.0);
+            line.top_y = top_y;
+            line.runs[0].style.font_size = 8.0;
+            line
+        };
+        let lines = [at("（略）", 100.0), at(&annotated, 85.0)];
+        let refs = lines.iter().collect::<Vec<_>>();
+        let paragraphs = positioned_caption_paragraphs(&refs, 10.0, 100.0, None).unwrap();
+        let docx = paragraphs
+            .into_iter()
+            .fold(Docx::new(), |docx, paragraph| docx.add_paragraph(paragraph));
+        let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        // 原本の行間 7pt（140 twip）から読みの 4pt（80 twip）を引く。
+        assert!(xml.contains(r#"<w:spacing w:before="60""#), "{xml}");
+        assert!(!xml.contains(r#"<w:spacing w:before="140""#), "{xml}");
     }
 
     /// 右に寄った金額は、原本の右の余白で右寄せにする（官報 0769 の「259」）。左に寄った
@@ -2742,6 +2780,15 @@ mod cell_line_alignment_tests {
         );
         let runs = without_spaces(&label.runs);
         assert_eq!(runs[0].text, "流動資産");
+    }
+
+    /// 縦書きのページの対照表の見出しは、字の間の空きを全角の空白で持つ（官報 0141 の
+    /// 「改　正　後」）。半角の空白と同じく、空白を落として原本の範囲に均等割りで組む。
+    #[test]
+    fn ideographic_spaced_labels_are_distributed_over_their_source_extent() {
+        let label = line("改\u{3000}正\u{3000}後", 227.6, 266.9);
+        assert_eq!(distributed_indents(&label, 70.0, 425.0), Some((3152, 3162)));
+        assert_eq!(without_spaces(&label.runs)[0].text, "改正後");
     }
 }
 
