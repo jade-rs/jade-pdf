@@ -1088,7 +1088,7 @@ fn numeric_right_indent(line: &StructuredTextLine, left: f32, right: f32) -> Opt
 fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Option<(i32, i32)> {
     let text = line_text(line);
     let words = without_outer_parentheses(text.trim())
-        .split(' ')
+        .split(LABEL_SPACES)
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>();
     if words.len() < 2
@@ -1108,12 +1108,15 @@ fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Opti
     ))
 }
 
+/// 均等割りの見出しの字の間の空き。縦書きのページの見出しは全角の空白で持つ（官報 0141）。
+const LABEL_SPACES: [char; 2] = [' ', '\u{3000}'];
+
 /// 均等割りで組む見出しの、空白を落とした run。
 fn without_spaces(runs: &[StructuredTextRun]) -> Vec<StructuredTextRun> {
     runs.iter()
         .map(|run| {
             let mut run = run.clone();
-            run.text = run.text.replace(' ', "");
+            run.text = run.text.replace(LABEL_SPACES, "");
             run
         })
         .filter(|run| !run.text.is_empty())
@@ -2775,6 +2778,15 @@ mod cell_line_alignment_tests {
         );
         let runs = without_spaces(&label.runs);
         assert_eq!(runs[0].text, "流動資産");
+    }
+
+    /// 縦書きのページの対照表の見出しは、字の間の空きを全角の空白で持つ（官報 0141 の
+    /// 「改　正　後」）。半角の空白と同じく、空白を落として原本の範囲に均等割りで組む。
+    #[test]
+    fn ideographic_spaced_labels_are_distributed_over_their_source_extent() {
+        let label = line("改\u{3000}正\u{3000}後", 227.6, 266.9);
+        assert_eq!(distributed_indents(&label, 70.0, 425.0), Some((3152, 3162)));
+        assert_eq!(without_spaces(&label.runs)[0].text, "改正後");
     }
 }
 
