@@ -16,8 +16,8 @@ use docx_rs::{
 use jade_pdf2docx_parser::{
     ParseLimits, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
     ParsedImageElement, ParsedPage, ParsedTextElement, QualityReport, SourceCharacterSpacing,
-    SourceWidgetAlignment, SourceWidgetAnchor, parse_pdf_bytes_for_word_with_spacing,
-    parse_pdf_for_word_with_spacing, parse_pdf_with_options,
+    SourceWidgetAlignment, SourceWidgetAnchor, TextUnderline,
+    parse_pdf_bytes_for_word_with_spacing, parse_pdf_for_word_with_spacing, parse_pdf_with_options,
 };
 
 pub use jade_pdf2docx_ocr::{
@@ -193,6 +193,7 @@ mod output_path;
 pub use output_path::resolve_output_parent;
 mod column_bands;
 mod crossed_boundaries;
+mod glyph_underlines;
 mod landscape_clipped_grids;
 mod landscape_column_form;
 mod landscape_forms;
@@ -522,6 +523,8 @@ fn convert_pdf_file_with_check(
     vertical_pages::close_hatched_frames(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
     split_text_at_draw_starts(&mut parsed, &character_spacing);
+    // 字で引いた下線・傍線は、線の字が除かれる前に添えた字の下線にする。
+    glyph_underlines::attach(&mut parsed);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
@@ -684,6 +687,8 @@ fn convert_pdf_bytes_with_check(
     vertical_pages::close_hatched_frames(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
     split_text_at_draw_starts(&mut parsed, &character_spacing);
+    // 字で引いた下線・傍線は、線の字が除かれる前に添えた字の下線にする。
+    glyph_underlines::attach(&mut parsed);
     map_known_private_use_glyphs(&mut parsed);
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
@@ -1787,6 +1792,7 @@ mod draw_start_tests {
 
     fn row(text: &str) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -7148,7 +7154,10 @@ fn structured_text_runs_with_guides(
                 font_embedded: false,
                 embedded_face: None,
                 fill_color: text.fill_color.clone(),
-                underlined: parsed_text_has_underline(text, page_graphics),
+                underline: text
+                    .underline
+                    .or(parsed_text_has_underline(text, page_graphics)
+                        .then_some(TextUnderline::Single)),
                 half_em_digit_spacing,
                 source_bounds: text
                     .baseline_y
@@ -7358,8 +7367,10 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     }) {
         run = run.bold();
     }
-    if structured_run.style.underlined {
-        run = run.underline("single");
+    match structured_run.style.underline {
+        Some(TextUnderline::Single) => run = run.underline("single"),
+        Some(TextUnderline::Double) => run = run.underline("double"),
+        None => {}
     }
     run
 }
@@ -8107,8 +8118,8 @@ struct StructuredTextStyle {
     embedded_face: Option<embedded_face::Face>,
     /// RGB hex fill color。
     fill_color: Option<String>,
-    /// PDF の短い水平線から推定した下線。
-    underlined: bool,
+    /// 下線（原本の字の下の短い水平線、または字で引いた下線・傍線）。
+    underline: Option<TextUnderline>,
     /// 半em送りの原本の数字をヒラギノ明朝で組むときに、run全体の長さを原本にそろえる字間（twips）。
     half_em_digit_spacing: Option<i32>,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
@@ -8143,7 +8154,7 @@ impl Default for StructuredTextStyle {
             font_embedded: false,
             embedded_face: None,
             fill_color: None,
-            underlined: false,
+            underline: None,
             half_em_digit_spacing: None,
             source_bounds: None,
             source_rect: None,
@@ -10417,7 +10428,7 @@ fn positioned_table_with_cell_underlines(
             .get_mut(row)
             .and_then(|row| row.get_mut(col))
             && !*cell
-            && parsed_text_has_underline(text, graphics)
+            && (text.underline.is_some() || parsed_text_has_underline(text, graphics))
         {
             *cell = true;
         }
@@ -11263,7 +11274,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
             append_cell_fragment(&mut cells[row][col], text.text.trim());
         }
         source_texts.push(text.clone());
-        cell_underlines[row][col] |= parsed_text_has_underline(text, &underline_graphics);
+        cell_underlines[row][col] |=
+            text.underline.is_some() || parsed_text_has_underline(text, &underline_graphics);
         let bounds = normalized_bounds(text.bounds);
         cell_text_bounds[row][col] = Some(match cell_text_bounds[row][col] {
             Some(existing) => ParsedBounds {
@@ -13075,6 +13087,7 @@ mod tests {
     #[test]
     fn private_use_dot_between_digits_becomes_decimal_point() {
         let text = |x0: f32, y0: f32, x1: f32, y1: f32, body: &str| ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
@@ -13120,6 +13133,7 @@ mod tests {
     #[test]
     fn private_use_angle_marks_become_degree_minute_second() {
         let text = |x0: f32, x1: f32, y0: f32, body: &str| ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -13174,6 +13188,7 @@ mod tests {
     #[test]
     fn raised_angle_mark_fragments_are_learned() {
         let text = |x0: f32, y0: f32, x1: f32, y1: f32, body: &str| ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
@@ -13224,6 +13239,7 @@ mod tests {
     #[test]
     fn known_dynafont_private_use_glyphs_are_mapped() {
         let text = |font: &str, body: &str| ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -13330,6 +13346,7 @@ mod tests {
     #[test]
     fn overlaid_circled_number_halves_join_across_fragments() {
         let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -13381,6 +13398,7 @@ mod tests {
     #[test]
     fn overlaid_ordinal_halves_join_into_one_em() {
         let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -13459,6 +13477,7 @@ mod tests {
     #[test]
     fn rule_glyphs_are_dropped() {
         let text = |x0: f32, y0: f32, x1: f32, y1: f32, body: &str| ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
@@ -13724,6 +13743,7 @@ mod band_split_cut_tests {
 
     fn text(body: &str, x0: f32, x1: f32, y: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: Some(y),
             page: 0,
             bounds: ParsedBounds {

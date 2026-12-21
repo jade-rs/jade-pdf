@@ -60,6 +60,7 @@ mod tests {
     /// セルの字（下から上への座標）。
     fn text(body: &str, x0: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

@@ -1,0 +1,281 @@
+use super::*;
+
+/// テスト用の文字片（8pt）。
+fn text(font: &str, body: &str, bounds: (f32, f32, f32, f32)) -> ParsedTextElement {
+    ParsedTextElement {
+        baseline_y: None,
+        page: 0,
+        bounds: ParsedBounds {
+            x0: bounds.0,
+            y0: bounds.1,
+            x1: bounds.2,
+            y1: bounds.3,
+        },
+        font_size: 8.0,
+        font_name: Some(font.to_string()),
+        fill_color: None,
+        text: body.to_string(),
+        source_background: None,
+        fill_stroke_width: None,
+        font_weight: None,
+        underline: None,
+    }
+}
+
+/// 字の並びだけの文書。
+fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
+    ParsedDocument {
+        quality: QualityReport::default(),
+        path: std::path::PathBuf::new(),
+        byte_len: 0,
+        header: "%PDF-1.4".into(),
+        version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 4 },
+        page_count: 1,
+        pages: Vec::new(),
+        graphics: Vec::new(),
+        fills: Vec::new(),
+        image_elements: Vec::new(),
+        embedded_fonts: Vec::new(),
+        text_preview: String::new(),
+        text_elements,
+        source_diagonals: Vec::new(),
+    }
+}
+
+const LINE_FONT: &str = "LACAIM+MFHSLine-W3";
+const BODY_FONT: &str = "DFHSMinchoRPro6N-W3";
+
+/// 文字片ごとの本文と下線。
+fn styled(parsed: &ParsedDocument) -> Vec<(String, Option<TextUnderline>)> {
+    parsed
+        .text_elements
+        .iter()
+        .map(|text| (text.text.clone(), text.underline))
+        .collect()
+}
+
+/// 横組みの行の末尾の語だけに引いた一重の下線（官報 1179「機構委託金」）は、その語だけを分けて
+/// 下線にし、線の字は除く。
+#[test]
+fn horizontal_glyph_underline_marks_only_the_covered_words() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "未収金、前渡金、機構委託金",
+            (139.2, 497.9, 243.2, 506.3),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{E005}".repeat(5),
+            (203.2, 493.05, 243.2, 500.05),
+        ),
+        text(
+            BODY_FONT,
+            "立替金、仮払金、未収収益",
+            (139.2, 485.3, 235.2, 493.7),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("未収金、前渡金、".to_string(), None),
+            ("機構委託金".to_string(), Some(TextUnderline::Single)),
+            ("立替金、仮払金、未収収益".to_string(), None),
+        ]
+    );
+}
+
+/// 二重の下線の字（U+E02D）は二重の下線になる（官報 1179 の題）。並びの終わりに重ねた 1 字
+/// （矩形 8×7pt）も同じ線の一部とし、縦の線の候補にしない。
+#[test]
+fn double_glyph_underline_becomes_double() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "財務諸表目次", (167.2, 523.2, 215.2, 531.8)),
+        text(
+            LINE_FONT,
+            &"\u{E02D}".repeat(6),
+            (167.2, 517.77, 215.2, 524.77),
+        ),
+        text(LINE_FONT, "\u{E02D}", (207.24, 517.77, 215.27, 524.77)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![("財務諸表目次".to_string(), Some(TextUnderline::Double))]
+    );
+}
+
+/// 縦書きの列の右の傍線（U+F5A23。線は字の矩形の右端）は、その左の列の覆う字だけを下線にし、
+/// 右の列には付けない（官報 1298）。
+#[test]
+fn vertical_side_line_marks_the_column_on_its_left() {
+    let mut parsed = document(vec![
+        // 上から 8 字の列。傍線は上の 4 字（y 560–592）だけ。
+        text(BODY_FONT, "額の上限を百円と", (440.3, 528.0, 447.9, 592.0)),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(4),
+            (445.75, 560.0, 449.99, 592.0),
+        ),
+        text(BODY_FONT, "右の列の字です", (452.6, 536.0, 460.2, 592.0)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("額の上限".to_string(), Some(TextUnderline::Single)),
+            ("を百円と".to_string(), None),
+            ("右の列の字です".to_string(), None),
+        ]
+    );
+}
+
+/// 列の最後の 1 字だけの傍線（官報 1323「…場合には、医」）は、空白の位置ではなくその字の前で
+/// 分け、分けた片は隙間なく続く（間に空白を補わせない）。
+#[test]
+fn side_line_on_the_last_character_splits_before_it() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "） の提供を求められた場合には、医",
+            (398.71, 423.17, 406.42, 546.69),
+        ),
+        text(LINE_FONT, "\u{F5A23}", (404.21, 422.74, 408.45, 430.87)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("） の提供を求められた場合には、".to_string(), None),
+            ("医".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+    let (upper, lower) = (
+        parsed.text_elements[0].bounds,
+        parsed.text_elements[1].bounds,
+    );
+    assert_eq!((upper.y1, lower.y0), (546.69, 423.17));
+    assert_eq!(upper.y0, lower.y1);
+}
+
+/// 隣に字の無い線の字（区切りの点線など）はそのまま残す。
+#[test]
+fn glyph_line_without_text_stays() {
+    let mut parsed = document(vec![
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(50),
+            (156.0, 213.0, 160.24, 621.1),
+        ),
+        text(BODY_FONT, "離れた列", (100.0, 500.0, 108.0, 532.0)),
+    ]);
+    let before = parsed.text_elements.clone();
+    attach(&mut parsed);
+    assert_eq!(parsed.text_elements, before);
+}
+
+/// 文字片を覆う線（縦中横の番号「(120)」の横の傍線。線は字の矩形より少し長い）では分けない。
+#[test]
+fn covering_line_does_not_split_the_text() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "(120)", (527.72, 383.14, 544.36, 390.47)),
+        text(LINE_FONT, "\u{F5A23}", (542.04, 382.74, 546.28, 390.87)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![("(120)".to_string(), Some(TextUnderline::Single))]
+    );
+}
+
+/// 線の端が詰めた約物の手前にあっても、約物だけの片は作らず前の片に付ける（官報 0497
+/// 「「知多交通圏」、」の読点が行の後ろへ回った）。
+#[test]
+fn punctuation_is_not_split_off_alone() {
+    let mut parsed = document(vec![
+        // 上から「知多交通圏」、尾張」。線は「知多交通圏」（7 字、56pt）まで。
+        text(
+            BODY_FONT,
+            "「知多交通圏」、尾張",
+            (440.0, 520.0, 448.0, 600.0),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(7),
+            (445.75, 541.0, 449.99, 600.0),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("「知多交通圏」、".to_string(), Some(TextUnderline::Single)),
+            ("尾張".to_string(), None),
+        ]
+    );
+}
+
+/// 縦の行の横倒しの単位（官報 0831「MHz」、矩形は行の幅の 2 倍）の外に引いた傍線は、同じ行の
+/// 字（行の中心が同じ）すべてに付ける。
+#[test]
+fn side_line_clearing_a_sideways_unit_marks_its_whole_line() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "八〇〇", (51.52, 679.55, 59.15, 702.07)),
+        text("IPJEMO+MFRoman", "MHz", (46.51, 671.82, 64.67, 677.75)),
+        text(BODY_FONT, "三次元測位", (51.52, 631.0, 59.21, 670.02)),
+        text(BODY_FONT, "第四節", (70.0, 678.0, 78.0, 702.0)),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(10),
+            (62.52, 622.74, 66.76, 702.88),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("八〇〇".to_string(), Some(TextUnderline::Single)),
+            ("MHz".to_string(), Some(TextUnderline::Single)),
+            ("三次元測位".to_string(), Some(TextUnderline::Single)),
+            ("第四節".to_string(), None),
+        ]
+    );
+}
+
+/// 字に戻す前の DynaFont の私用領域の字（U+E7D2 は「②」）にも下線を付ける（官報 0297）。
+#[test]
+fn underline_reaches_dynafont_private_use_characters() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "\u{E7D2}", (123.2, 59.0, 131.2, 67.0)),
+        text(LINE_FONT, "\u{E005}", (123.2, 54.1, 131.3, 61.1)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![("\u{E7D2}".to_string(), Some(TextUnderline::Single))]
+    );
+}
+
+/// 線の端の推定が数字の途中に来ても、数字（「0.15」）を分けず、近い方の数字の端で分ける
+/// （官報 1119）。
+#[test]
+fn numbers_are_not_split() {
+    let mut parsed = document(vec![
+        // 「同上640人まで」（8 字）と「0.15」。線は「0.15」の上の推定の位置から。
+        text(BODY_FONT, "同上の数0.15", (100.0, 500.0, 154.0, 508.0)),
+        text(
+            LINE_FONT,
+            &"\u{E005}".repeat(2),
+            (138.0, 495.1, 154.0, 502.1),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("同上の数".to_string(), None),
+            ("0.15".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}

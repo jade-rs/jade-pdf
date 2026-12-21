@@ -4,6 +4,7 @@ use super::*;
 /// 原本の座標（表示の向き）に置いた字。
 fn text(body: &str, size: f32, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
     ParsedTextElement {
+        underline: None,
         source_background: None,
         fill_stroke_width: None,
         font_weight: None,

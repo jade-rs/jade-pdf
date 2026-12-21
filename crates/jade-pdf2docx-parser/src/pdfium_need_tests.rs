@@ -18,6 +18,7 @@ fn parsed(preview: String, texts: Vec<String>) -> ParsedDocument {
     parsed.text_elements = texts
         .into_iter()
         .map(|text| ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,

@@ -58,6 +58,7 @@ mod tests {
 
     fn text(body: &str, width: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             page: 0,

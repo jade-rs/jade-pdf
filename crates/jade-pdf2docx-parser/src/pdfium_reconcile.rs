@@ -310,6 +310,7 @@ fn copy_element(
     text: bool,
 ) -> Option<ParsedTextElement> {
     Some(ParsedTextElement {
+        underline: None,
         source_background: element.source_background,
         fill_stroke_width: element.fill_stroke_width,
         font_weight: element.font_weight,
@@ -375,6 +376,7 @@ mod source_weight_tests {
     #[test]
     fn budgeted_copy_preserves_source_font_weight() {
         let source = ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: Some(700),

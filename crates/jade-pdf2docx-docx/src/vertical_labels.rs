@@ -269,6 +269,7 @@ mod tests {
 
     fn glyph(text: &str, x0: f32, y0: f32, height: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

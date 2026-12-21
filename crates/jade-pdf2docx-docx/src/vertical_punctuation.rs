@@ -998,6 +998,7 @@ mod tests {
 
     fn element(text: &str, x0: f32, x1: f32) -> jade_pdf2docx_parser::ParsedTextElement {
         jade_pdf2docx_parser::ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: jade_pdf2docx_parser::ParsedBounds {

@@ -229,6 +229,7 @@ mod tests {
         parsed.text_elements = runs
             .into_iter()
             .map(|r| ParsedTextElement {
+                underline: None,
                 source_background: None,
                 fill_stroke_width: None,
                 font_weight: None,
@@ -243,6 +244,7 @@ mod tests {
             .collect();
         parsed.embedded_fonts = vec![font];
         parsed.text_elements.push(ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,

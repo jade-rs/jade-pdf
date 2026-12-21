@@ -9,6 +9,7 @@ fn source() -> (
 ) {
     let texts = vec![
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,
@@ -26,6 +27,7 @@ fn source() -> (
             },
         },
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,

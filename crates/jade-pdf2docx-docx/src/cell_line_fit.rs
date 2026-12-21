@@ -50,6 +50,7 @@ mod tests {
     /// 回した座標の 8pt の文字片。
     fn text(body: &str, x0: f32, y: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

@@ -1330,6 +1330,8 @@ fn join_line_fragments(
                     candidate.font_name == base.font_name
                         && (candidate.font_size - base.font_size).abs() <= 0.25
                         && candidate.fill_color == base.fill_color
+                        // 傍線を引いた字と引いていない字は、run を分けるためにつながない。
+                        && candidate.underline == base.underline
                         && candidate.bounds.x0 - base.bounds.x1 < max_gap
                         // 表のマスの境の縦罫線を挟む文字片は別のマスの字。
                         && !rule_between(
@@ -3415,6 +3417,7 @@ mod tests {
     /// テスト用の文字片。
     pub(super) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
@@ -4341,6 +4344,32 @@ mod tests {
                 "平均である〇・五九",
                 "令和八年\u{3000}\u{3000}\u{3000}\u{3000}\u{3000}",
                 "大臣"
+            ]
+        );
+    }
+
+    /// 傍線を引いた字（官報 1298「八千三百」）は、続く傍線の無い字とつながず別の文字片に残す。
+    #[test]
+    fn side_lined_fragment_does_not_join_unlined_text() {
+        let mut lined = piece("八千三百", 0.0, 32.0, 100.0, 108.0);
+        lined.underline = Some(TextUnderline::Single);
+        let mut parsed = document(vec![
+            lined,
+            piece("を二十一で除した", 32.0, 96.0, 100.0, 108.0),
+        ]);
+        let tiers = vec![(0.0, 200.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| (text.text.as_str(), text.underline))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            vec![
+                ("八千三百", Some(TextUnderline::Single)),
+                ("を二十一で除した", None)
             ]
         );
     }

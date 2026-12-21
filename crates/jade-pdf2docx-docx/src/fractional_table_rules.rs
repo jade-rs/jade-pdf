@@ -185,6 +185,7 @@ mod tests {
             });
         }
         let text = |value: &str, x, y| ParsedTextElement {
+            underline: None,
             page: 0,
             text: value.into(),
             font_name: Some("Helvetica".into()),

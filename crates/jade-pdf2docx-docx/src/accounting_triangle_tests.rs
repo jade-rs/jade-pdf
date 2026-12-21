@@ -20,6 +20,7 @@ fn fixture(sign_baseline_offset: f32, flag_heading: bool, embed_amounts: bool) -
     .collect();
     let mut add = |text: &str, x: f32, y: f32, font: &str, width: f32| {
         parsed.text_elements.push(ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             page: 0,

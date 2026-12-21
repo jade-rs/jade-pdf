@@ -41,7 +41,7 @@ mod tests {
             text: text.into(),
             style: StructuredTextStyle {
                 font_size: 12.0,
-                underlined: true,
+                underline: Some(jade_pdf2docx_parser::TextUnderline::Single),
                 source_spacing: spacing,
                 synthetic_separator: separator,
                 ..Default::default()
@@ -56,11 +56,11 @@ mod tests {
         assert_eq!((separator.text.as_str(), body.text.as_str()), (" ", "官報"));
         assert_eq!(separator.style.source_spacing, None);
         assert!(separator.style.synthetic_separator);
-        assert!(!separator.style.underlined);
+        assert!(separator.style.underline.is_none());
         assert_eq!(separator.style.font_size, 12.0);
         assert_eq!(body.style.source_spacing, Some(720));
         assert!(!body.style.synthetic_separator);
-        assert!(body.style.underlined);
+        assert!(body.style.underline.is_some());
     }
 
     /// 字間の無い run、空白を足していない run は分けない。

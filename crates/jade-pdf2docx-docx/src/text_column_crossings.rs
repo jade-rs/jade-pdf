@@ -56,6 +56,7 @@ mod tests {
     /// 左端 `x0` から `x1` までの、下端 `y0` の 8pt の字の行を作る。
     fn line(value: &str, x0: f32, x1: f32, y0: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,

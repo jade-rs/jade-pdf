@@ -289,6 +289,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(i, text)| ParsedTextElement {
+                    underline: None,
                     source_background: None,
                     fill_stroke_width: None,
                     page: 0,
@@ -391,8 +392,13 @@ mod tests {
             .unwrap();
             let cell = &table.source_cell_runs[0][0];
             assert_eq!(cell.runs[0].text, "R0C0");
-            assert_eq!(cell.runs[0].style.underlined, page == 1);
-            assert!(!table.source_cell_runs[0][1].runs[0].style.underlined);
+            assert_eq!(cell.runs[0].style.underline.is_some(), page == 1);
+            assert!(
+                table.source_cell_runs[0][1].runs[0]
+                    .style
+                    .underline
+                    .is_none()
+            );
         }
     }
 }

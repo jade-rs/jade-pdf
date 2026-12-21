@@ -135,6 +135,7 @@ mod tests {
     /// `x0` の列の、`y0..y1` を占める 8pt の縦の文字片。
     fn piece(text: &str, x0: f32, y0: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

@@ -91,6 +91,7 @@ mod tests {
     /// 行 `y0..y1` の、`x0..x1` を占める字の行。
     fn line(text: &str, x0: f32, x1: f32, y0: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

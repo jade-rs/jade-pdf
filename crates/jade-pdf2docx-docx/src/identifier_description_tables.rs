@@ -236,6 +236,7 @@ mod tests {
                 (format!("Original description {index}"), 234.0, 450.0),
             ] {
                 parsed.text_elements.push(ParsedTextElement {
+                    underline: None,
                     source_background: None,
                     fill_stroke_width: None,
                     page: 0,

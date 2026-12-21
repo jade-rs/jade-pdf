@@ -3685,6 +3685,7 @@ fn extract_text_elements_with_matrices<'clip>(
                         budget,
                         &mut elements,
                         ParsedTextElement {
+                            underline: None,
                             source_background: None,
                             fill_stroke_width: None,
                             font_weight: None,
@@ -3811,6 +3812,7 @@ fn extract_text_elements_with_matrices<'clip>(
                     budget,
                     &mut elements,
                     ParsedTextElement {
+                        underline: None,
                         source_background,
                         fill_stroke_width,
                         font_weight,

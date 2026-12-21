@@ -30,6 +30,7 @@ fn rectangle(b: ParsedBounds, stroke_width: f32) -> Vec<ParsedGraphicElement> {
 /// 横書きの字片（表のセルの字）。
 fn text(x: f32, y: f32, label: String) -> ParsedTextElement {
     ParsedTextElement {
+        underline: None,
         source_background: None,
         baseline_y: Some(y),
         page: 0,

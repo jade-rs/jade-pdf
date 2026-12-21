@@ -94,6 +94,7 @@ mod tests {
     /// 位置と大きさを持つ横書きの文字片。
     fn span(text: &str, x0: f32, x1: f32, y0: f32, y1: f32, size: f32) -> ParsedTextElement {
         ParsedTextElement {
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             text: text.into(),

@@ -768,10 +768,10 @@ pub(super) fn legacy_runs<'a>(
         });
         // 旧本文へ補った区切り空白は、原本の字面にだけある下線を延長しない。
         let gap = run.text.len() - element.text.trim().len();
-        if run.style.underlined && gap > 0 {
+        if run.style.underline.is_some() && gap > 0 {
             let mut separator = run.clone();
             separator.text = run.text[..gap].to_string();
-            separator.style.underlined = false;
+            separator.style.underline = None;
             separator.style.baseline_offset = None;
             runs.push(separator);
             run.text = element.text.trim().to_string();
