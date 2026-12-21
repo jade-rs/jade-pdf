@@ -3,6 +3,10 @@ use std::borrow::Cow;
 
 use super::*;
 
+/// 語を囲む 1 行の囲みとみなす枠の高さの上限（pt）。官報の本文の字（8～10.5pt）を 1 行囲む
+/// 高さで、子表の最も低いもの（官報 0659 の 29pt）より十分低い。
+const ONE_LINE_ENCLOSURE_MAX_HEIGHT_PT: f32 = 16.0;
+
 /// 原本文字を照合した表と四辺を確認し、本文の書式候補だけを絞る。
 pub(super) fn remove_outer_frames(
     graphics: &mut Vec<ParsedGraphicElement>,
@@ -253,6 +257,9 @@ fn is_caption_underline(
 /// 子表の上辺は子表の上の行の字の、下辺は子表の中の最後の行の字のすぐ下にあり、下線と同じ
 /// 位置に来る。枠の辺なので字の下線にしない（官報 0142・1087 の子表の上の見出し）。外の
 /// 成分は閉じていなくてよい（上が開いた、前のページから続く枠）。
+///
+/// 1 行の高さしかない枠は表ではなく語の囲み（官報 1179 の「支払基金委託金」の破線の囲み）で、
+/// 下の辺は囲んだ語の下にある囲みの印なので下線の候補に残し、上の辺だけを除く。
 fn nested_box_edges<'g>(
     frames: &[(usize, ParsedBounds, &'g Vec<ParsedGraphicElement>)],
     components: &[Vec<ParsedGraphicElement>],
@@ -271,8 +278,9 @@ fn nested_box_edges<'g>(
             })
         })
         .flat_map(|(page, child, component)| {
+            let encloses_one_line = child.y1 - child.y0 <= ONE_LINE_ENCLOSURE_MAX_HEIGHT_PT;
             component.iter().filter(move |graphic| {
-                horizontal_edge(graphic, *page, child, child.y0)
+                (!encloses_one_line && horizontal_edge(graphic, *page, child, child.y0))
                     || horizontal_edge(graphic, *page, child, child.y1)
             })
         })
@@ -507,6 +515,42 @@ mod tests {
         assert!(!underlines.contains(&boxed[1]));
         assert!(underlines.contains(&boxed[4]));
         assert!(underlines.contains(&underline[0]));
+    }
+
+    /// 枠の中で 1 行の語だけを囲む破線の囲みは、下の辺を囲んだ語の下線に残し、上の辺は上の
+    /// 行の字の下線にしない（官報 1179 の「支払基金委託金」の囲みと、その上の「［同左］」）。
+    #[test]
+    fn lower_edge_of_a_one_line_enclosure_stays_an_underline() {
+        let parent = frame(
+            0,
+            ParsedBounds {
+                x0: 439.,
+                y0: 141.,
+                x1: 767.,
+                y1: 221.,
+            },
+        );
+        let enclosure = frame(
+            0,
+            ParsedBounds {
+                x0: 478.5,
+                y0: 156.6,
+                x1: 538.5,
+                y1: 168.6,
+            },
+        )
+        .into_iter()
+        .map(|rule| ParsedGraphicElement {
+            dashed: true,
+            stroke_width: 0.24,
+            ..rule
+        })
+        .collect::<Vec<_>>();
+        let all = [parent.clone(), enclosure.clone()].concat();
+        let rules = TableRules::new(&all, &[parent, enclosure.clone()]);
+        let underlines = rules.page_underlines.as_ref();
+        assert!(underlines.contains(&enclosure[0]));
+        assert!(!underlines.contains(&enclosure[1]));
     }
 
     proptest! {
