@@ -111,7 +111,17 @@ impl<'a> TableRules<'a> {
                 }
             })
             .collect::<Vec<_>>();
-        let page_underlines = without_nested_grid_rules(all, &nested_frames);
+        let box_edges = nested_box_edges(&frames, components);
+        let page_underlines = match without_nested_grid_rules(all, &nested_frames) {
+            underlines if box_edges.is_empty() => underlines,
+            underlines => Cow::Owned(
+                underlines
+                    .iter()
+                    .filter(|graphic| !box_edges.contains(graphic))
+                    .cloned()
+                    .collect(),
+            ),
+        };
         Self {
             all,
             doubles: Default::default(),
@@ -236,6 +246,37 @@ fn is_caption_underline(
             && (above || text_bounds.y1 <= frame.bounds.y0)
             && parsed_text_has_underline(text, std::slice::from_ref(graphic))
     })
+}
+
+/// 別の成分の範囲の内側にある閉じた枠（子表）の上下の辺を返す。
+///
+/// 子表の上辺は子表の上の行の字の、下辺は子表の中の最後の行の字のすぐ下にあり、下線と同じ
+/// 位置に来る。枠の辺なので字の下線にしない（官報 0142・1087 の子表の上の見出し）。外の
+/// 成分は閉じていなくてよい（上が開いた、前のページから続く枠）。
+fn nested_box_edges<'g>(
+    frames: &[(usize, ParsedBounds, &'g Vec<ParsedGraphicElement>)],
+    components: &[Vec<ParsedGraphicElement>],
+) -> Vec<&'g ParsedGraphicElement> {
+    frames
+        .iter()
+        .filter(|(page, child, _)| {
+            components.iter().any(|component| {
+                component.first().is_some_and(|first| first.page == *page)
+                    && graphics_bounds(component).is_some_and(|parent| {
+                        parent.x0 < child.x0
+                            && child.x1 < parent.x1
+                            && parent.y0 < child.y0
+                            && child.y1 < parent.y1
+                    })
+            })
+        })
+        .flat_map(|(page, child, component)| {
+            component.iter().filter(move |graphic| {
+                horizontal_edge(graphic, *page, child, child.y0)
+                    || horizontal_edge(graphic, *page, child, child.y1)
+            })
+        })
+        .collect()
 }
 
 /// 原本の同じ線だけを除き、別に描かれた近接線は下線候補に残す。
@@ -431,6 +472,41 @@ mod tests {
                 assert!(!closed(0, b, &source));
             }
         }
+    }
+
+    /// 枠の中に置いた 1 欄の子表の上下の辺は、子表の上下の行の字の下線にしない（官報 0142 の
+    /// 「〔建築物に関する事項〕」の下の子表の上辺）。枠の中の独立した線は下線の候補に残す。
+    #[test]
+    fn edges_of_a_box_inside_another_frame_are_not_underlines() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            dashed: false,
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+        };
+        // 上の開いた（前のページから続く）2 欄の枠。
+        let parent = vec![
+            rule(70., 198., 70., 549.),
+            rule(425., 198., 425., 549.),
+            rule(781., 198., 781., 549.),
+            rule(70., 198., 781., 198.),
+        ];
+        let child = ParsedBounds {
+            x0: 83.,
+            y0: 310.,
+            x1: 411.,
+            y1: 367.,
+        };
+        let mut boxed = frame(0, child);
+        boxed.push(rule(83., 338., 411., 338.));
+        let underline = vec![rule(100., 420., 180., 420.)];
+        let all = [parent.clone(), boxed.clone(), underline.clone()].concat();
+        let rules = TableRules::new(&all, &[parent, boxed.clone(), underline.clone()]);
+        let underlines = rules.page_underlines.as_ref();
+        assert!(!underlines.contains(&boxed[0]));
+        assert!(!underlines.contains(&boxed[1]));
+        assert!(underlines.contains(&boxed[4]));
+        assert!(underlines.contains(&underline[0]));
     }
 
     proptest! {
