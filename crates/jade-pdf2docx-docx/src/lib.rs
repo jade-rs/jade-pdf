@@ -9201,7 +9201,8 @@ fn docx_table_from_model_with_row_height_and_nested(
                     let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
                     let bottom_rule = cell.borders.is_some_and(|borders| borders.bottom);
                     if let Some(native) = native_cell.and_then(|cell| {
-                        native_table_text::table_cell(cell, anchor, positioned?.1, bottom_rule)
+                        positioned?;
+                        native_table_text::table_cell(cell, anchor, bottom_rule)
                     }) {
                         table_cell = native;
                     }
