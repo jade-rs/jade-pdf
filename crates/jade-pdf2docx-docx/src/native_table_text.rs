@@ -277,7 +277,11 @@ fn positioned_caption_paragraphs(
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            let before = gap(origin, line.top_y)?;
+            let mut before = gap(origin, line.top_y)?;
+            // 読みの行は Word・LibreOffice が行を広げるので、その分を原本の行間から引く。
+            if index > 0 {
+                before = ruby::reuse_source_space_before(before, &line.runs);
+            }
             let height = structured_line_max_font_size(line);
             origin = line.top_y - height;
             let after = if index + 1 == lines.len() {
@@ -2684,6 +2688,40 @@ mod cell_line_alignment_tests {
             }
             assert_eq!(xml.matches("<w:ruby>").count(), 2);
         }
+    }
+
+    /// 子表の前後に原本の位置で置く行も、読みの行の高さを原本の行間から引く（官報 0420 の
+    /// 「組換え帯状疱疹ワクチン」）。引かないと読みの分だけ行が下がり、枠が用紙の下へ出る。
+    #[test]
+    fn caption_ruby_reuses_the_space_above_its_source_line() {
+        let annotated = format!(
+            "{}疱疹{}ほうしん{}",
+            ruby::ANCHOR,
+            ruby::SEPARATOR,
+            ruby::TERMINATOR
+        );
+        let at = |text: &str, top_y| {
+            let mut line = line(text, 15.0, 50.0);
+            line.top_y = top_y;
+            line.runs[0].style.font_size = 8.0;
+            line
+        };
+        let lines = [at("（略）", 100.0), at(&annotated, 85.0)];
+        let refs = lines.iter().collect::<Vec<_>>();
+        let paragraphs = positioned_caption_paragraphs(&refs, 10.0, 100.0, None).unwrap();
+        let docx = paragraphs
+            .into_iter()
+            .fold(Docx::new(), |docx, paragraph| docx.add_paragraph(paragraph));
+        let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        // 原本の行間 7pt（140 twip）から読みの 4pt（80 twip）を引く。
+        assert!(xml.contains(r#"<w:spacing w:before="60""#), "{xml}");
+        assert!(!xml.contains(r#"<w:spacing w:before="140""#), "{xml}");
     }
 
     /// 右に寄った金額は、原本の右の余白で右寄せにする（官報 0769 の「259」）。左に寄った
