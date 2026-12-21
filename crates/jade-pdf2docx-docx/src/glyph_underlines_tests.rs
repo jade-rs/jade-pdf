@@ -472,3 +472,27 @@ fn pieces_split_by_advances_are_placed_by_proportion() {
     assert!((parsed.text_elements[0].bounds.y0 - boundary).abs() < 0.01);
     assert!((parsed.text_elements[1].bounds.y1 - boundary).abs() < 0.01);
 }
+
+/// 文字片を覆う線の中に別の線の端があっても（官報 0350「（ラッフ」。前の列からの線が文字片を
+/// 覆い、次の線が括弧の後から始まる）、下線の同じ片には分けない。
+#[test]
+fn covered_text_is_not_split_at_another_line_end() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "（ラッフ", (100.0, 633.2, 108.0, 659.79)),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(16),
+            (105.5, 628.1, 109.74, 750.87),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(29),
+            (106.0, 422.79, 110.24, 657.66),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![("（ラッフ".to_string(), Some(TextUnderline::Single))]
+    );
+}

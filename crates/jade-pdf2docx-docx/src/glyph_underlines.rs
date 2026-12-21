@@ -488,6 +488,28 @@ fn underlined_pieces(
     }) {
         cuts.remove(position);
     }
+    // 片の字の半分以上を覆う線の、本数の多い方。
+    let underline_of = |from: usize, to: usize| {
+        spans
+            .iter()
+            .filter(|((start, end), _)| {
+                let covered = cells[from..to]
+                    .iter()
+                    .filter(|(a, b)| b.min(*end) - a.max(*start) >= 0.5 * (b - a))
+                    .count();
+                2 * covered >= to - from
+            })
+            .map(|(_, underline)| *underline)
+            .max()
+    };
+    // 下線の同じ片の境では分けない（文字片を覆う線の中で別の線の端が括弧の後に来る官報 0350
+    // 「（ラッフ」。分けた括弧だけの片は前に空きが補われる）。
+    while let Some(position) = (1..cuts.len().saturating_sub(1)).find(|&position| {
+        underline_of(cuts[position - 1], cuts[position])
+            == underline_of(cuts[position], cuts[position + 1])
+    }) {
+        cuts.remove(position);
+    }
     let last = cuts.len().saturating_sub(2);
     cuts.windows(2)
         .enumerate()
@@ -502,22 +524,10 @@ fn underlined_pieces(
             } else {
                 boundary(to).max(x0)
             };
-            // 片の字の半分以上を覆う線の、本数の多い方。
-            let underline = spans
-                .iter()
-                .filter(|((start, end), _)| {
-                    let covered = cells[from..to]
-                        .iter()
-                        .filter(|(a, b)| b.min(*end) - a.max(*start) >= 0.5 * (b - a))
-                        .count();
-                    2 * covered >= to - from
-                })
-                .map(|(_, underline)| *underline)
-                .max();
             ParsedTextElement {
                 bounds: from_flow(ParsedBounds { x0, x1, ..flow }),
                 text: chars[from..to].iter().collect(),
-                underline: underline.max(text.underline),
+                underline: underline_of(from, to).max(text.underline),
                 ..text.clone()
             }
         })
