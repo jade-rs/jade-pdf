@@ -23,28 +23,11 @@ pub(crate) fn split(
     // 「至令和…日」「（単位：千円）」）のため。
     let mut on_page = std::collections::BTreeMap::<usize, Vec<(usize, ParsedBounds)>>::new();
     for (index, (text, starts)) in texts.iter().enumerate() {
-        let drawn = on_page.entry(text.page).or_default();
-        let chars = text.text.chars().collect::<Vec<_>>();
-        match starts.as_deref().zip(spacing.draw_boxes(text)) {
-            Some((starts, boxes)) => {
-                for (draw, bounds) in boxes.iter().enumerate() {
-                    let from = starts[draw].0 as usize;
-                    let to = starts
-                        .get(draw + 1)
-                        .map_or(chars.len(), |next| next.0 as usize);
-                    if chars
-                        .get(from..to.min(chars.len()))
-                        .is_some_and(|body| body.iter().any(|ch| !ch.is_whitespace()))
-                    {
-                        drawn.push((index, normalized_bounds(*bounds)));
-                    }
-                }
-            }
-            None if !text.text.trim().is_empty() => {
-                drawn.push((index, normalized_bounds(text.bounds)));
-            }
-            None => {}
-        }
+        on_page.entry(text.page).or_default().extend(
+            drawn(text, starts.as_deref(), spacing.draw_boxes(text))
+                .into_iter()
+                .map(|bounds| (index, bounds)),
+        );
     }
     let mut output = Vec::with_capacity(texts.len());
     for (index, (text, starts)) in texts.into_iter().enumerate() {
@@ -66,15 +49,50 @@ pub(crate) fn split(
     output
 }
 
+/// 文字片 `text` の空白でない字を描いた矩形。描画の始まり `starts` と描画の矩形 `boxes` が分かり
+/// 数が合えば描画ごと、そうでなければ文字片の矩形。
+fn drawn(
+    text: &ParsedTextElement,
+    starts: Option<&[(u32, f32)]>,
+    boxes: Option<&[ParsedBounds]>,
+) -> Vec<ParsedBounds> {
+    let chars = text.text.chars().collect::<Vec<_>>();
+    match starts
+        .zip(boxes)
+        .filter(|(starts, boxes)| starts.len() == boxes.len())
+    {
+        Some((starts, boxes)) => boxes
+            .iter()
+            .enumerate()
+            .filter(|&(draw, _)| {
+                let from = starts[draw].0 as usize;
+                let to = starts
+                    .get(draw + 1)
+                    .map_or(chars.len(), |next| next.0 as usize);
+                chars
+                    .get(from..to.min(chars.len()))
+                    .is_some_and(|body| body.iter().any(|ch| !ch.is_whitespace()))
+            })
+            .map(|(_, bounds)| normalized_bounds(*bounds))
+            .collect(),
+        None if !text.text.trim().is_empty() => vec![normalized_bounds(text.bounds)],
+        None => Vec::new(),
+    }
+}
+
 /// 文字片 `text` を、描画の矩形 `boxes`（`starts` と同じ順）の間の空きに `others` のどれかが
-/// 収まる所で分ける。分けないときは `None`。
+/// 収まる所で分ける。分けないときは `None`。描画の始まりの字の位置が順に並ばないもの、描画の
+/// 矩形と数が合わないものは分けない。
 fn split_one(
     text: &ParsedTextElement,
     starts: &[(u32, f32)],
     boxes: &[ParsedBounds],
     others: &[ParsedBounds],
 ) -> Option<Vec<WithDrawStarts>> {
-    if starts.len() < 2 || boxes.len() != starts.len() {
+    if starts.len() < 2
+        || boxes.len() != starts.len()
+        || starts.windows(2).any(|pair| pair[0].0 >= pair[1].0)
+    {
         return None;
     }
     let whole = normalized_bounds(text.bounds);
@@ -270,6 +288,31 @@ mod tests {
         assert_eq!(texts(&pieces), ["\u{EAEE}", "\u{EAF0}"]);
         assert_eq!(pieces[1].0.bounds, boxes[1]);
         assert_eq!(pieces[1].1, None);
+    }
+
+    /// 描画の始まりと描画の矩形の数が合わない文字片は、文字片の矩形を描いた矩形とする。
+    #[test]
+    fn draws_without_a_start_each_fall_back_to_the_whole_piece() {
+        let piece = element("官報", bounds(0.0, 0.0, 20.0, 10.0), 10.);
+        let boxes = [bounds(0.0, 0.0, 10.0, 10.0), bounds(10.0, 0.0, 20.0, 10.0)];
+        assert_eq!(
+            drawn(&piece, Some(&[(0, 0.0)]), Some(&boxes)),
+            [bounds(0.0, 0.0, 20.0, 10.0)]
+        );
+    }
+
+    /// 描画の始まりの字の位置が前へ戻る（順に並ばない）文字片は分けない。
+    #[test]
+    fn draw_starts_out_of_order_do_not_split() {
+        let piece = element("令和8年官報号外", bounds(0.0, 0.0, 80.0, 10.0), 10.);
+        let starts = [(4, 0.0), (2, 20.0), (6, 60.0)];
+        let boxes = [
+            bounds(0.0, 0.0, 10.0, 10.0),
+            bounds(20.0, 0.0, 30.0, 10.0),
+            bounds(60.0, 0.0, 80.0, 10.0),
+        ];
+        let title = bounds(40.0, 0.0, 55.0, 10.0);
+        assert!(split_one(&piece, &starts, &boxes, &[title]).is_none());
     }
 
     /// 横長のページの柱は、表示座標で縦に並ぶ（官報 0914）。空きに「官報」があっても分けない。
