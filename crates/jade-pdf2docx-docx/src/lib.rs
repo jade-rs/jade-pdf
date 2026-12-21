@@ -11981,8 +11981,11 @@ fn page_cut_table_top(
         return None;
     }
     let (left, right) = (*xs.first()? as f32, *xs.last()? as f32);
-    // 段を分ける本文の枠（左右の段にまたがる幅のもの）は表ではない。
-    if note.is_none() && right - left > 0.6 * page_width {
+    // 段を分ける本文の枠（左右の段にまたがる幅のもの）は表ではない。ただし真ん中の縦罫線で
+    // 同じ幅の 2 欄に分けた枠は、前のページから続く新旧対照表（官報 0142）なので表にする。
+    let even_pair = matches!(xs, [_, middle, _]
+        if ((*middle as f32 - left) - (right - *middle as f32)).abs() <= 2.0);
+    if note.is_none() && right - left > 0.6 * page_width && !even_pair {
         return None;
     }
     let tolerance = TABLE_RULE_JOIN_TOLERANCE_PT as f32;
@@ -12954,17 +12957,21 @@ mod tests {
             .map(|&x| b(x as f32, 69.4, x as f32, 595.0))
             .collect::<Vec<_>>();
         assert_eq!(page_cut_table_top(&xs, &ys, &edge, &horizontal, page), None);
-        // 左右の段にまたがる本文の枠は表ではない。
-        let frame_xs = [70, 425, 781];
-        let frame_h = [b(69.5, 69.4, 780.5, 69.4)];
-        let frame_v = frame_xs
-            .iter()
-            .map(|&x| b(x as f32, 69.4, x as f32, 549.0))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            page_cut_table_top(&frame_xs, &ys, &frame_v, &frame_h, page),
-            None
-        );
+        // 左右の段にまたがる枠のうち、真ん中で同じ幅の 2 欄に分けた枠は、前のページから続く
+        // 新旧対照表（官報 0142 の「改正後｜改正前」）なので表にする。
+        let wide = |frame_xs: &[i32]| {
+            let frame_h = [b(69.5, 198.1, 780.5, 198.1)];
+            let frame_v = frame_xs
+                .iter()
+                .map(|&x| b(x as f32, 198.1, x as f32, 549.0))
+                .collect::<Vec<_>>();
+            page_cut_table_top(frame_xs, &[198], &frame_v, &frame_h, page)
+        };
+        assert_eq!(wide(&[70, 425, 781]), Some(549));
+        // 欄の幅がそろわない枠や欄の多い枠は、左右の段にまたがる本文の枠とみて表にしない
+        // （官報 0391 の財務表）。
+        assert_eq!(wide(&[70, 300, 781]), None);
+        assert_eq!(wide(&[70, 221, 301, 381, 781]), None);
     }
 
     /// 一つの欄に子表が上下に二つ重なる対照表（官報 1059）は、子表の縦罫線が同じ横位置で途切れる。
