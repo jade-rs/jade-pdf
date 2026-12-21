@@ -1956,7 +1956,7 @@ fn full_height_region(
             let crosses =
                 |bounds: &ParsedBounds| bounds.x0 < x - CROSSING_PT && bounds.x1 > x + CROSSING_PT;
             let tier_frame = framed
-                .then(|| tier_frame::tier_frame(&rules, rule))
+                .then(|| tier_frame::tier_frame(&rules, &texts, rule))
                 .flatten();
             let crossed = rules.iter().any(|other| {
                 other.y1 - other.y0 <= MAX_SEPARATOR_THICKNESS

@@ -27,9 +27,15 @@ impl TierFrame {
     }
 }
 
-/// 区切りの罫線 `separator` の両側に、同じ行の範囲を持つ罫線が一本ずつだけあり、区切りの罫線を
-/// その行の範囲の中で横切る罫線がすべて両端をその二本に接するとき（一本以上）、その枠を返す。
-pub(super) fn tier_frame(rules: &[ParsedBounds], separator: &ParsedBounds) -> Option<TierFrame> {
+/// 区切りの罫線 `separator` の両側に、同じ行の範囲を持つ罫線が一本ずつだけ等しい距離にあり（上下の
+/// 段が同じ高さ）、区切りの罫線をその行の範囲の中で横切る罫線が一本だけで両端をその二本に接し、
+/// 区切りの罫線の端から [`HEADING_BAND_SPAN`] 以内の見出しの欄を閉じ、その欄の両側に字（段ごとの
+/// 見出し）がある（`texts`）とき、その枠を返す。
+pub(super) fn tier_frame(
+    rules: &[ParsedBounds],
+    texts: &[ParsedBounds],
+    separator: &ParsedBounds,
+) -> Option<TierFrame> {
     let x = (separator.x0 + separator.x1) / 2.0;
     let thin = |rule: &&ParsedBounds| rule.x1 - rule.x0 <= MAX_SEPARATOR_THICKNESS;
     let parallel = rules
@@ -71,7 +77,7 @@ pub(super) fn tier_frame(rules: &[ParsedBounds], separator: &ParsedBounds) -> Op
         right,
         open: [!closed(separator.y0), !closed(separator.y1)],
     };
-    let mut crossing = rules
+    let crossing = rules
         .iter()
         .filter(|rule| {
             rule.y1 - rule.y0 <= MAX_SEPARATOR_THICKNESS
@@ -80,10 +86,33 @@ pub(super) fn tier_frame(rules: &[ParsedBounds], separator: &ParsedBounds) -> Op
                 && rule.y0 > separator.y0
                 && rule.y0 < separator.y1
         })
-        .peekable();
-    crossing.peek()?;
-    crossing.all(|rule| frame.spans(rule)).then_some(frame)
+        .collect::<Vec<_>>();
+    let [heading] = crossing[..] else {
+        return None;
+    };
+    let y = (heading.y0 + heading.y1) / 2.0;
+    // 見出しの欄は区切りの罫線の近い方の端と見出しの欄の罫線の間。
+    let band = if separator.y1 - y < y - separator.y0 {
+        (y, separator.y1)
+    } else {
+        (separator.y0, y)
+    };
+    let headed = |x0: f32, x1: f32| {
+        texts.iter().any(|text| {
+            let (cx, cy) = ((text.x0 + text.x1) / 2.0, (text.y0 + text.y1) / 2.0);
+            cx > x0 && cx < x1 && cy > band.0 && cy < band.1
+        })
+    };
+    (((x - left) - (right - x)).abs() <= CROSSING_PT
+        && band.1 - band.0 <= HEADING_BAND_SPAN * (separator.y1 - separator.y0)
+        && frame.spans(heading)
+        && headed(left, x)
+        && headed(x, right))
+    .then_some(frame)
 }
+
+/// 段を囲む枠の見出しの欄の、区切りの罫線の長さに対する最大の幅。官報の対照表は 0.04〜0.06。
+const HEADING_BAND_SPAN: f32 = 0.1;
 
 /// 字の無い帯で分けた全高の範囲 `gap` が、上下の段を囲む枠の区切りの罫線の行の範囲（`framed`）の
 /// 途中で終わり、枠の中の行（官報 0141 の見出しの欄）を全高の範囲へ切り離すか。そのときは枠の真ん中の
@@ -226,8 +255,13 @@ mod tests {
             rule(69.5, 459.8, 780.5, 459.8),
             rule(69.5, 481.5, 780.5, 481.5),
         ];
+        // 見出しの欄の「改正後」「改正前」。
+        let headings = [
+            rule(560.0, 466.0, 620.0, 474.0),
+            rule(200.0, 466.0, 260.0, 474.0),
+        ];
         assert_eq!(
-            tier_frame(&rules, &separator),
+            tier_frame(&rules, &headings, &separator),
             Some(TierFrame {
                 left: 69.5,
                 right: 780.5,
@@ -237,13 +271,51 @@ mod tests {
         // 枠の内側で止まる横切りの罫線は表の列の罫線。
         let mut column = rules.to_vec();
         column.push(rule(300.0, 200.0, 780.5, 200.0));
-        assert_eq!(tier_frame(&column, &separator), None);
+        assert_eq!(tier_frame(&column, &headings, &separator), None);
         // 横切る罫線が無ければ枠とみない（ほかの判定のまま）。
-        assert_eq!(tier_frame(&rules[..3], &separator), None);
+        assert_eq!(tier_frame(&rules[..3], &headings, &separator), None);
         // 同じ範囲の罫線が片側に二本あれば表の行の罫線。
         let mut rows = rules.to_vec();
         rows.push(rule(600.0, 46.0, 600.0, 481.5));
-        assert_eq!(tier_frame(&rows, &separator), None);
+        assert_eq!(tier_frame(&rows, &headings, &separator), None);
+    }
+
+    /// 枠で囲んだ普通の 2 列の表（区切りの罫線が列の罫線、横切る罫線が行の罫線）は段を囲む枠でない。
+    /// 対照表は、上下の段が同じ高さで区切りの罫線が枠の真ん中にあり、横切る罫線は区切りの罫線の端の
+    /// 細い見出しの欄を閉じる一本だけで、その欄に段ごとの見出しが一つずつある。
+    #[test]
+    fn a_plain_framed_two_column_table_is_not_a_tier_frame() {
+        let headings = [
+            rule(560.0, 466.0, 620.0, 474.0),
+            rule(200.0, 466.0, 260.0, 474.0),
+        ];
+        let frame = |separator: f32, row: f32| {
+            [
+                rule(separator, 46.0, separator, 481.5),
+                rule(69.5, 46.0, 69.5, 481.5),
+                rule(780.5, 46.0, 780.5, 481.5),
+                rule(69.5, row, 780.5, row),
+                rule(69.5, 481.5, 780.5, 481.5),
+            ]
+        };
+        // 列の幅が違う（区切りの罫線が枠の真ん中にない）。
+        let narrow = frame(300.0, 459.8);
+        let texts = [
+            rule(560.0, 466.0, 620.0, 474.0),
+            rule(120.0, 466.0, 180.0, 474.0),
+        ];
+        assert_eq!(tier_frame(&narrow, &texts, &narrow[0]), None);
+        // 行の罫線が表の途中にある（端の細い見出しの欄でない）。
+        let middle = frame(425.0, 260.0);
+        assert_eq!(tier_frame(&middle, &headings, &middle[0]), None);
+        // 端の欄の片側に字が無い（段ごとの見出しでない）。
+        let heading = frame(425.0, 459.8);
+        assert_eq!(tier_frame(&heading, &headings[..1], &heading[0]), None);
+        // 端の欄を閉じる罫線のほかに、枠から枠まで横切る罫線がある（行が二つ以上の表）。
+        let mut more = heading.to_vec();
+        more.push(rule(69.5, 260.0, 780.5, 260.0));
+        assert_eq!(tier_frame(&more, &headings, &heading[0]), None);
+        assert!(tier_frame(&heading, &headings, &heading[0]).is_some());
     }
 
     /// 官報 0141: 対照表の枠が上下の段の全体を囲み、区切りの罫線が枠の真ん中の行の罫線になる
