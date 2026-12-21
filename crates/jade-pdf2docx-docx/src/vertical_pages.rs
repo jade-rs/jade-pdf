@@ -1243,6 +1243,7 @@ fn join_line_fragments(
                             .map(|&index| parsed.text_elements[index].bounds.x1)
                             .fold(f32::NEG_INFINITY, f32::max);
                         !rule_between(parsed, page, (end, line.x0), (line.y0, line.y1))
+                            && !rule_inside_note(parsed, page, note, (line.y0 + line.y1) / 2.0)
                     })
             {
                 // 割注を行の中央の字として、行の字の幅に置く。前の「〇」や後の字はこの文字片に続く。
@@ -1274,7 +1275,7 @@ fn join_line_fragments(
                 .then(|| {
                     half_line_offsets::split_note(
                         &parsed.text_elements,
-                        (base.bounds, base.font_size),
+                        (base.bounds, base),
                         &around,
                         max_gap,
                     )
@@ -1287,6 +1288,11 @@ fn join_line_fragments(
                         page,
                         (base.bounds.x1, start),
                         (base.bounds.y0, base.bounds.y1),
+                    ) && !rule_inside_note(
+                        parsed,
+                        page,
+                        note,
+                        (base.bounds.y0 + base.bounds.y1) / 2.0,
                     )
                 })
             {
@@ -1400,6 +1406,27 @@ fn rule_between(
                 && bounds.y0 <= y0
                 && bounds.y1 >= y1
         })
+}
+
+/// 割注の文字片 `note` の同じ側（回した座標の y が行の中央 `center` より大きい側と小さい側）で
+/// 続く二つの字の間に、表のマスの境の縦罫線があるか（[`rule_between`]）。あれば別のマスの字。
+fn rule_inside_note(parsed: &ParsedDocument, page: usize, note: &[usize], center: f32) -> bool {
+    [true, false].into_iter().any(|upper| {
+        let mut side = note
+            .iter()
+            .map(|&index| parsed.text_elements[index].bounds)
+            .filter(|bounds| ((bounds.y0 + bounds.y1) / 2.0 > center) == upper)
+            .collect::<Vec<_>>();
+        side.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+        side.windows(2).any(|pair| {
+            rule_between(
+                parsed,
+                page,
+                (pair[0].x1, pair[1].x0),
+                (pair[0].y0, pair[0].y1),
+            )
+        })
+    })
 }
 
 /// 文字片の間 `(x0, x1)` の行の高さ `(y0, y1)` の範囲に、罫線・塗り・地紋があるか。
@@ -4340,6 +4367,95 @@ mod tests {
         assert_eq!(
             texts,
             vec!["農林中央金庫法（令和五年金融庁農林水産省告示第一号）"]
+        );
+    }
+
+    /// 割注の右の行と左の行は割注の始まりからそろって始まる。行の字の下に字の大きさの送りで続く行が
+    /// 行の途中から始まり、その後に半行ずれた字が続いても、下の行を行の字の割注として読まない。
+    #[test]
+    fn a_solid_line_starting_later_under_a_line_is_not_a_leading_note() {
+        let mut parsed = document(vec![
+            piece("甲乙", 0.0, 16.0, 100.0, 108.0),
+            piece("丙丁", 17.0, 33.0, 100.0, 108.0),
+            piece("戊", 17.0, 25.0, 92.0, 100.0),
+            piece("己", 34.0, 42.0, 96.0, 104.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(texts, vec!["甲乙丙丁", "戊", "己"]);
+    }
+
+    /// 割注の片側が別の書体・色の字なら割注ではない（行の字のつなぎと同じ）。書体名の前の
+    /// subset の印（「ABCDEF+」）の違いは同じ書体。
+    #[test]
+    fn a_split_note_takes_only_pieces_of_the_line_typeface() {
+        let join = |lower_font: &str| {
+            let font = |mut piece: ParsedTextElement, name: &str| {
+                piece.font_name = Some(name.to_string());
+                piece
+            };
+            let mut parsed = document(vec![
+                font(
+                    piece("農林中央金庫法（令和五年", 0.0, 96.0, 100.0, 108.0),
+                    "ABCDEF+Mincho",
+                ),
+                font(piece("金融庁", 97.0, 136.0, 104.0, 112.0), "ABCDEF+Mincho"),
+                font(piece("農林水産省", 97.0, 136.0, 96.0, 104.0), lower_font),
+                font(
+                    piece("告示第一号）", 137.0, 184.0, 100.0, 108.0),
+                    "ABCDEF+Mincho",
+                ),
+            ]);
+            let tiers = vec![(0.0, 300.0)];
+            let pitches = Pitches::measure(&parsed, 0);
+            join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+            parsed
+                .text_elements
+                .iter()
+                .map(|text| text.text.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            join("GHIJKL+Mincho"),
+            vec!["農林中央金庫法（令和五年金融庁農林水産省告示第一号）"]
+        );
+        assert!(join("ABCDEF+Gothic").contains(&"農林水産省".to_string()));
+    }
+
+    /// 割注の同じ側で続く字の間に表のマスの境の罫線があれば、別のマスの字なので割注ではない。
+    #[test]
+    fn a_rule_between_pieces_of_one_side_breaks_a_split_note() {
+        let mut parsed = document(vec![
+            piece("金融庁", 97.0, 121.0, 104.0, 112.0),
+            piece("農林", 97.0, 113.0, 96.0, 104.0),
+            piece("水産省", 117.0, 141.0, 96.0, 104.0),
+            piece("告示第一号）", 142.0, 189.0, 100.0, 108.0),
+        ]);
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 115.0,
+                y0: 90.0,
+                x1: 115.0,
+                y1: 106.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .all(|text| !(text.text.contains("農林") && text.text.contains("水産省")))
         );
     }
 
