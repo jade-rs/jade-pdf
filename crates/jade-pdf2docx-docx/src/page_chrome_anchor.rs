@@ -3,7 +3,7 @@ use super::{ParagraphAlignment, StructuredTextLine};
 use docx_rs::PageMargin;
 
 /// ページ内の原本座標を、実section余白からの符号つきindentへ変換する。
-/// 中央行の書き込み幅を保ち、左右の行は本文余白内へ押し込めない。
+/// 中央行の書き込み幅を保ち（本文の幅に収まらない行は広げ）、左右の行は本文余白内へ押し込めない。
 pub(super) fn indents(
     line: &StructuredTextLine,
     width_twips: u32,
@@ -35,9 +35,18 @@ pub(super) fn indents(
             (left.round() - body_left).min(0.),
             body_right - right.round(),
         ),
-        ParagraphAlignment::Center => {
+        ParagraphAlignment::Center if right - left <= body_right - body_left => {
             let shift = ((left + right - body_left - body_right) / 2.).round();
             (shift, -shift)
+        }
+        // 本文の幅に収まらない中央の行は、行の中央を保ったページの内側の最も広い幅で組む。
+        ParagraphAlignment::Center => {
+            let center = (left + right) / 2.;
+            let half = center.min(width - center);
+            (
+                (center - half).round() - body_left,
+                body_right - (center + half).round(),
+            )
         }
     };
     [indent_left, indent_right]
@@ -95,6 +104,16 @@ mod tests {
         assert_eq!(indents(&valid, 0, &zero), None);
     }
 
+    /// 本文の書き込み幅より広い中央の行（縦書きのページの柱。section の幅は縦の行の高さ）は、
+    /// 行の中央を保ったままページの内側の最も広い幅で組む。本文の幅のままだと折り返す
+    /// （官報 0895）。
+    #[test]
+    fn centered_line_wider_than_the_body_widens_about_its_center() {
+        let margin = PageMargin::new().left(0).right(6397);
+        let head = line(37.5, 477.5, ParagraphAlignment::Center);
+        assert_eq!(indents(&head, 11900, &margin), Some((0, -4797)));
+    }
+
     proptest! {
         /// Wordの実余白と符号つきindentから独立にanchorを復元する。
         #[test]
@@ -125,8 +144,16 @@ mod tests {
             prop_assert!((actual - expected).abs() <= 0.5001);
             prop_assert!(word_right > word_left);
             if alignment == ParagraphAlignment::Center {
-                prop_assert_eq!(word_right - word_left,
-                    f64::from(width) - f64::from(margin.left) - f64::from(margin.right));
+                let body = f64::from(width) - f64::from(margin.left) - f64::from(margin.right);
+                let span = f64::from(right - left) * 20.;
+                let center = f64::from(left + right) * 10.;
+                let expected = if span <= body {
+                    body
+                } else {
+                    2. * center.min(f64::from(width) - center)
+                };
+                prop_assert!((word_right - word_left - expected).abs() <= 1.0001);
+                prop_assert!(word_right - word_left >= span.min(body) - 1.0001);
             }
         }
     }
