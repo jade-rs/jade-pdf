@@ -207,6 +207,7 @@ mod raw_cid_glyphs;
 mod ruby;
 mod rule_glyphs;
 mod ruled_notice_strips;
+mod sideways_units;
 mod spaced_labels;
 mod stacked_vertical_pieces;
 #[cfg(not(target_arch = "wasm32"))]
@@ -530,6 +531,7 @@ fn convert_pdf_file_with_check(
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
+    sideways_units::lay_flat(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
@@ -688,6 +690,7 @@ fn convert_pdf_bytes_with_check(
     recover_angle_marks(&mut parsed);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
+    sideways_units::lay_flat(&mut parsed);
     vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
@@ -7118,6 +7121,13 @@ fn structured_text_runs_with_guides(
         let source_spacing = character_spacing
             .get(text)
             .filter(|_| synthetic_separator || value == text.text);
+        let sideways_stretch = (value.trim() == text.text.trim())
+            .then(|| sideways_units::stretch(text))
+            .flatten();
+        // 横倒しの単位の後ろの原本の空きは、描画側が欧文と和文の間に入れる空きが受け持つ。
+        if sideways_stretch.is_some() {
+            value.truncate(value.trim_end().len());
+        }
         let half_em_digit_spacing = (value == text.text)
             .then(|| half_em_digits::spacing(text))
             .flatten();
@@ -7163,7 +7173,7 @@ fn structured_text_runs_with_guides(
                     })
                     .map(Box::new),
                 synthetic_separator,
-                source_stretch: None,
+                source_stretch: sideways_stretch,
                 baseline_offset: baseline_offsets[index],
                 ruby: guides
                     .and_then(|guides| guides.get(&std::ptr::from_ref(*text)))
@@ -7281,6 +7291,13 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     let mut run = text_run(structured_run.text.as_str());
     if let Some(offset) = structured_run.style.baseline_offset {
         run = run.style(&inline_baseline::marker(offset));
+    }
+    // 横倒しの英数字を行に収めた run は、原本の行の中の長さまで横に縮める。
+    if let Some(stretch) = structured_run.style.source_stretch
+        && !structured_run.style.font_embedded
+        && structured_run.style.placement.is_none()
+    {
+        run = run.stretch(i32::from(stretch));
     }
     if let Some(placement) = structured_run.style.placement {
         run = run
@@ -8101,7 +8118,7 @@ struct StructuredTextStyle {
     source_anchor: Option<Box<StructuredSourceAnchor>>,
     /// 原本の断片間の空隙を補うため、先頭にASCII空白を追加したか。
     synthetic_separator: bool,
-    /// 原本と一致した等幅セルrunの水平倍率。
+    /// 原本の長さに合わせる水平倍率（原本と一致した等幅セルrun、行に収めた横倒しの英数字）。
     source_stretch: Option<u16>,
     /// 確認済みbaselineを持つ小さい文字の、通常行に対する符号付きhalf-point位置。
     baseline_offset: Option<i32>,
