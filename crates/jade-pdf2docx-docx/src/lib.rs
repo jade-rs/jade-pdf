@@ -2051,15 +2051,22 @@ fn split_at_rules(
     let texts = std::mem::take(&mut parsed.text_elements)
         .into_iter()
         .map(|text| {
-            let starts = (!skip.contains(&text.page))
+            let starts = (draws_only || !skip.contains(&text.page))
                 .then(|| spacing.draw_starts(&text).map(<[_]>::to_vec))
                 .flatten();
             (text, starts)
         })
         .collect::<Vec<_>>();
-    // 描画の間の空きに別の字が描かれた文字片は、その空きで分ける（罫線で分ける前に）。
+    // 描画の間の空きに別の字が描かれた文字片は、その空きで分ける（罫線で分ける前に。回して
+    // 組み直すページの柱も）。罫線では、回して組み直すページの文字片を分けない。
     let texts = if draws_only {
         inner_text_gaps::split(texts, spacing)
+            .into_iter()
+            .map(|(text, starts)| {
+                let starts = starts.filter(|_| !skip.contains(&text.page));
+                (text, starts)
+            })
+            .collect()
     } else {
         texts
     };

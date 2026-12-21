@@ -11,9 +11,7 @@ use super::{
 /// 描画の始まりの分かる文字片のうち、描画の間の空きに別の文字片がある文字片を、その空きで分ける。
 /// 分けた文字片の描画の始まりも、分けた片の字の位置に合わせて添える。
 ///
-/// 描画の始まりを添えない文字片（回して組み直す縦書きのページの文字片）は分けない。縦書きの
-/// ページの柱は全角の空白で語の間を埋めて header に組むので、分けると空白が増えて柱の行が
-/// 折り返す（官報 0895）。
+/// 描画の始まりを添えない文字片は分けない。
 pub(crate) fn split(
     texts: Vec<WithDrawStarts>,
     spacing: &SourceCharacterSpacing,
@@ -101,27 +99,29 @@ fn split_one(
         .copied()
         .map(normalized_bounds)
         .collect::<Vec<_>>();
-    // 縦に並ぶ文字片（横長のページの左の余白に縦に組んだ柱）は分けない。柱は後で横の 1 行に
-    // 組み直され、その字片の数が段の区切りの判定（`column_bands::band_edges` の両側の字片の数）を
-    // 変えて、本文の段の組み方が変わる（官報 0914・0670）。
-    if whole.x1 - whole.x0 < whole.y1 - whole.y0 {
-        return None;
-    }
+    // 縦に並ぶ文字片（横長のページの左の余白に下から上へ組んだ柱）は、x と y を入れ替えて
+    // 横の行と同じく調べる。
+    let along = if whole.x1 - whole.x0 < whole.y1 - whole.y0 {
+        transposed
+    } else {
+        std::convert::identity
+    };
+    let whole_along = along(whole);
     let slack = 0.25 * text.font_size.abs();
     let cuts = (1..boxes.len())
         .filter(|&k| {
-            let (left, right) = (boxes[k - 1], boxes[k]);
-            // 隣り合う描画の間の空き（左から右へ並ぶ描画だけ）。
+            let (left, right) = (along(boxes[k - 1]), along(boxes[k]));
+            // 隣り合う描画の間の空き（左から右へ、縦の列は下から上へ並ぶ描画だけ）。
             if right.x0 < left.x1 {
                 return false;
             }
             // 空きの中で始まる字（後ろの描画に重なって続く字も。描画を交互に重ねた 2 つの TJ）。
-            others.iter().any(|other| {
+            others.iter().map(|&other| along(other)).any(|other| {
                 let middle = (other.y0 + other.y1) / 2.;
                 other.x1 > other.x0
                     && other.x0 >= left.x1 - slack
                     && other.x0 <= right.x0 - slack
-                    && (whole.y0..=whole.y1).contains(&middle)
+                    && (whole_along.y0..=whole_along.y1).contains(&middle)
             })
         })
         .collect::<Vec<_>>();
@@ -172,6 +172,16 @@ fn split_one(
         first = end;
     }
     Some(pieces)
+}
+
+/// x と y を入れ替えた矩形（縦に並ぶ描画を横の行として調べる）。
+fn transposed(bounds: ParsedBounds) -> ParsedBounds {
+    ParsedBounds {
+        x0: bounds.y0,
+        y0: bounds.x0,
+        x1: bounds.y1,
+        y1: bounds.x1,
+    }
 }
 
 #[cfg(test)]
@@ -315,16 +325,49 @@ mod tests {
         assert!(split_one(&piece, &starts, &boxes, &[title]).is_none());
     }
 
-    /// 横長のページの柱は、表示座標で縦に並ぶ（官報 0914）。空きに「官報」があっても分けない。
+    /// 横長のページの柱は、表示座標で下から上へ描く（官報 0914）。「日」と「第」の間の空きに
+    /// 描いた「官報」で分ける。
     #[test]
-    fn vertical_run_stays_whole() {
-        let head = element("日水曜日第1771号", bounds(41.6, 87.5, 51.6, 240.0), 10.);
-        let starts = [(0, 41.6), (4, 41.6)];
-        let boxes = [
-            bounds(41.6, 200.0, 51.6, 240.0),
-            bounds(41.6, 87.5, 51.6, 127.5),
+    fn vertical_run_splits_where_the_title_is_drawn_into_its_gap() {
+        let head = element(
+            "令和8年8月19日水曜日第1771号",
+            bounds(41.6, 87.5, 51.6, 457.5),
+            10.,
+        );
+        let column = |y0: f32, y1: f32| bounds(41.6, y0, 51.6, y1);
+        let starts = [
+            (0, 41.6),
+            (2, 41.6),
+            (3, 41.6),
+            (4, 41.6),
+            (5, 41.6),
+            (6, 41.6),
+            (8, 41.6),
+            (9, 41.6),
+            (12, 41.6),
+            (13, 41.6),
+            (17, 41.6),
         ];
-        let title = bounds(40.0, 135.0, 52.6, 195.0);
-        assert!(split_one(&head, &starts, &boxes, &[title]).is_none());
+        let boxes = [
+            column(87.5, 107.5),
+            column(110.0, 120.0),
+            column(122.5, 132.5),
+            column(135.0, 145.0),
+            column(147.5, 157.5),
+            column(160.0, 180.0),
+            column(182.5, 192.5),
+            column(202.5, 232.5),
+            column(392.5, 402.5),
+            column(405.0, 445.0),
+            column(447.5, 457.5),
+        ];
+        let title = bounds(39.3, 267.5, 51.3, 327.5);
+        let pieces = split_one(&head, &starts, &boxes, &[title]).unwrap();
+        assert_eq!(texts(&pieces), ["令和8年8月19日水曜日", "第1771号"]);
+        assert_eq!(pieces[0].0.bounds, column(87.5, 232.5));
+        assert_eq!(pieces[1].0.bounds, column(392.5, 457.5));
+        // 列の外（本文の段）の字は空きの字ではない。
+        let body = bounds(61.0, 267.5, 237.0, 275.5);
+        assert!(split_one(&head, &starts, &boxes, &[body]).is_none());
     }
 }
