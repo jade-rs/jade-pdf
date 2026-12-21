@@ -26,8 +26,9 @@ fn signed(cell: &Cell) -> bool {
     single_line_text(cell).is_some_and(|text| text.trim_start().starts_with(['△', '▲']))
 }
 
-/// 一行だけのセルの行が、左右の罫線から [`MAX_EDGE_GAP_EM`] 未満の所まで届き、その長さを字そのもの
-/// （印は一em、数字は半em、区切りは四分em）で埋めるか。印を欄の左端に、金額を右端に離して描いた行
+/// 一行だけのセルの行が、印の後が金額（数字と区切りの `,`・`.`）だけで、左右の罫線から
+/// [`MAX_EDGE_GAP_EM`] 未満の所まで届き、その長さを字そのもの（印は一em、数字は半em、区切りは
+/// 四分em）で埋めるか。印を欄の左端に、金額を右端に離して描いた行
 /// （官報 0712 の「△　3,559」。[`signed_amount_tab`] の形）は、字の間の空きで届くので含めない。
 fn spans_cell(cell: &Cell) -> bool {
     let [line] = cell.lines.as_slice() else {
@@ -38,12 +39,19 @@ fn spans_cell(cell: &Cell) -> bool {
     };
     let text = line_text(line);
     let body = text.trim().trim_start_matches(['△', '▲']);
-    let nominal = size
-        * (1.0
-            + body
-                .bytes()
-                .map(|byte| if byte.is_ascii_digit() { 0.5 } else { 0.25 })
-                .sum::<f32>());
+    // 金額でない字（和字など）があれば、字そのものの長さを数えない。
+    let Some(ems) = body
+        .chars()
+        .map(|ch| match ch {
+            '0'..='9' => Some(0.5),
+            ',' | '.' => Some(0.25),
+            _ => None,
+        })
+        .sum::<Option<f32>>()
+    else {
+        return false;
+    };
+    let nominal = size * (1.0 + ems);
     let slack = MAX_EDGE_GAP_EM * size;
     let gaps = [line.left_x - cell.left, cell.right - line.right_x];
     size > 0.0
@@ -115,5 +123,13 @@ mod tests {
         let inside = cell(100.0, 160.0, 110.0, 152.0, "△81,304,372");
         assert!(paragraph(&inside, true).is_none());
         assert!(paragraph(&inside, false).is_some());
+    }
+
+    /// 印の後が金額（数字と区切り）でない行は、セルを埋めても金額の長さとみない。和字は一字で
+    /// 一em あり、UTF-8 の 3 byte を四分em ずつに数えると金額の長さに入ってしまう。
+    #[test]
+    fn a_signed_note_spanning_its_cell_is_not_an_amount() {
+        assert!(spans_cell(&cell(100.0, 125.0, 101.0, 124.0, "△81,304")));
+        assert!(!spans_cell(&cell(100.0, 125.0, 101.0, 124.0, "△印は")));
     }
 }
