@@ -19,6 +19,7 @@ fn text(body: &str, x0: f32, x1: f32, y0: f32) -> ParsedTextElement {
         fill_stroke_width: None,
         font_weight: None,
         underline: None,
+        horizontal_scale: None,
     }
 }
 
