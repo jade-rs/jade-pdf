@@ -3417,6 +3417,7 @@ mod tests {
     /// テスト用の文字片。
     pub(super) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -4397,6 +4398,29 @@ mod tests {
             texts,
             vec!["農林中央金庫法（令和五年金融庁農林水産省告示第一号）"]
         );
+    }
+
+    /// 割注の片側だけに傍線を引いた字（「金融庁」）は、傍線の無い行の字につないで傍線を失わない。
+    #[test]
+    fn a_side_lined_split_note_keeps_its_side_line() {
+        let mut lined = piece("金融庁", 97.0, 136.0, 104.0, 112.0);
+        lined.underline = Some(TextUnderline::Single);
+        let mut parsed = document(vec![
+            piece("農林中央金庫法（令和五年", 0.0, 96.0, 100.0, 108.0),
+            lined,
+            piece("農林水産省", 97.0, 136.0, 96.0, 104.0),
+            piece("告示第一号）", 137.0, 184.0, 100.0, 108.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let lined = parsed
+            .text_elements
+            .iter()
+            .filter(|text| text.underline == Some(TextUnderline::Single))
+            .map(|text| text.text.as_str())
+            .collect::<String>();
+        assert_eq!(lined, "金融庁");
     }
 
     /// 割注の右の行と左の行は割注の始まりからそろって始まる。行の字の下に字の大きさの送りで続く行が

@@ -21,6 +21,7 @@ fn text(x0: f32, x1: f32, y0: f32, size: f32, text: &str) -> ParsedTextElement {
         fill_color: None,
         fill_stroke_width: None,
         source_background: None,
+        horizontal_scale: None,
     }
 }
 

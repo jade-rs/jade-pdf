@@ -31,6 +31,7 @@ fn package(selection: u16, permission: u16, name: &str) -> Vec<u8> {
     )
     .unwrap();
     parsed.text_elements = vec![ParsedTextElement {
+        horizontal_scale: None,
         underline: None,
         source_background: None,
         fill_stroke_width: None,

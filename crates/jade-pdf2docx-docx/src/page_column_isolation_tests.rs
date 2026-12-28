@@ -74,6 +74,7 @@ fn source(page_count: usize, image_pages: &[usize]) -> ParsedDocument {
             for row in 0..2 {
                 let y = 695. - row as f32 * 25.;
                 parsed.text_elements.push(ParsedTextElement {
+                    horizontal_scale: None,
                     underline: None,
                     source_background: None,
                     fill_stroke_width: None,

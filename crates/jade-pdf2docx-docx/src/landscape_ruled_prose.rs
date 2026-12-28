@@ -123,6 +123,7 @@ mod tests {
     /// 行の分割を確認する幅と高さの文字片を作る。
     fn fragment(text: &str, x0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             page: 0,
             text: text.to_owned(),

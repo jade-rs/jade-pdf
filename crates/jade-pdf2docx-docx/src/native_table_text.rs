@@ -1635,15 +1635,15 @@ fn cell_run_with_font_fallback(source: &StructuredTextRun) -> Run {
     if has_times_compatible_accounting_advance(source) {
         return run.fonts(run_fonts("Times New Roman"));
     }
+    // 原本の横倍率（source_stretch）は docx_run_from_structured_run が付ける。
     if !source.style.font_embedded
         && source.style.placement.is_none()
-        && let Some(stretch) = source.style.source_stretch.map(i32::from).or_else(|| {
-            source
-                .style
-                .font_name
-                .as_deref()
-                .and_then(docx_font_stretch_from_pdf_font_name)
-        })
+        && source.style.source_stretch.is_none()
+        && let Some(stretch) = source
+            .style
+            .font_name
+            .as_deref()
+            .and_then(docx_font_stretch_from_pdf_font_name)
     {
         run = run.stretch(stretch);
     }

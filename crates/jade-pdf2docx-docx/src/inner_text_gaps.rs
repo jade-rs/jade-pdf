@@ -197,6 +197,7 @@ mod tests {
 
     fn element(text: &str, bounds: ParsedBounds, font_size: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
