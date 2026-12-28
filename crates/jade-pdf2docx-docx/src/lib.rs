@@ -1804,12 +1804,22 @@ fn split_at_draw_starts(
         } else {
             starts[first].1
         };
+        // 語の後の空白で終わる字片（官報 1120）は、右端を空白の前の字の終わりにし、空白も残す。
+        let spaced = (end < starts.len()
+            && digits_end(&chars, starts, end, text.font_size).is_none())
+        .then(|| spaced_end(&chars, starts, end, text.font_size))
+        .flatten();
         let x1 = if end < starts.len() {
             digits_end(&chars, starts, end, text.font_size)
-                .or_else(|| spaced_end(&chars, starts, end, text.font_size))
+                .or(spaced)
                 .map_or(crossing[piece], |ink| ink.min(crossing[piece]))
         } else {
             bounds.x1
+        };
+        let body = if spaced.is_some() {
+            body.trim_start()
+        } else {
+            body.trim()
         };
         if !body.trim().is_empty() {
             pieces.push(ParsedTextElement {
@@ -1819,7 +1829,7 @@ fn split_at_draw_starts(
                     x1: x1.max(x0).min(bounds.x1),
                     y1: bounds.y1,
                 },
-                text: body.trim().to_string(),
+                text: body.to_string(),
                 ..text.clone()
             });
         }
@@ -1902,8 +1912,9 @@ mod draw_start_tests {
     }
 
     /// 官報 1120：罫線（199.25）が語の後の空白の中を通る「道路の延長 普通態容補正」は、前の字片の
-    /// 右端を空白の前の字の終わり（157.25 + 5 字 × 8pt = 197.25）にし、次の描画の始まり（201.25）
-    /// との間に原本の空きを残す。
+    /// 官報 1120：右端を空白の前の字の終わり（157.25 + 5 字 × 8pt = 197.25）にし、次の描画の始まり
+    /// （201.25）との間に原本の空きを残す。原本の空白も字片の後ろに残し、同じ行に続けて組むときも
+    /// 語の間を空ける。
     #[test]
     fn a_piece_ending_in_a_space_ends_before_the_space() {
         let mut text = row("道路の延長 普通態容補正 ");
@@ -1911,7 +1922,12 @@ mod draw_start_tests {
         text.bounds.x1 = 249.25;
         let starts = [(0, 157.25), (6, 201.25)];
         let pieces = split_at_draw_starts(&text, &starts, &[199.25]).unwrap();
-        assert_eq!(pieces[0].text, "道路の延長");
+        assert_eq!(pieces[0].text, "道路の延長 ");
+        assert_eq!(pieces[1].text, "普通態容補正");
+        let fragments = pieces.iter().collect::<Vec<_>>();
+        let runs = structured_text_runs_from_row(&fragments, &[]);
+        let joined = runs.iter().map(|run| run.text.as_str()).collect::<String>();
+        assert_eq!(joined, "道路の延長 普通態容補正");
         assert!(
             (pieces[0].bounds.x1 - 197.25).abs() < 0.01,
             "{:?}",
