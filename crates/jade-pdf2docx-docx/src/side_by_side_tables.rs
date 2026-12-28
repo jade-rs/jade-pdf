@@ -190,7 +190,7 @@ fn labelled(
     let rx = rx.max(l.x1);
     table.bounds.x0 = table.bounds.x0.min(lx);
     table.table = OcrTable::new(vec![vec![lt, String::new(), rt, String::new()]]);
-    table.cell_underlines = vec![vec![false; 4]];
+    table.cell_underlines = vec![vec![None; 4]];
     table.cell_alignments = vec![vec![ParagraphAlignment::Left; 4]];
     table.column_widths_twips = [l.x0 - lx, rx - l.x0, r.x0 - rx, r.x1 - r.x0]
         .into_iter()
@@ -312,7 +312,7 @@ fn container(first: &PositionedTable, second: &PositionedTable) -> PositionedTab
     table.bounds = union(first.bounds, second.bounds);
     table.stroke_width = 0.0;
     table.table = OcrTable::new(vec![vec![String::new(), String::new()]]);
-    table.cell_underlines = vec![vec![false, false]];
+    table.cell_underlines = vec![vec![None, None]];
     table.cell_alignments = vec![vec![ParagraphAlignment::Left; 2]];
     table.source_row_heights_twips = None;
     table

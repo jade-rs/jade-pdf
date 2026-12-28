@@ -27,6 +27,7 @@ pub use jade_pdf2docx_parser::{ParseCancellation, ParseError, ParseOptions};
 
 mod adjacent_tables;
 mod at_least_row_margins;
+mod cell_underline;
 mod column_flow;
 mod column_frame;
 #[cfg(test)]
@@ -7371,12 +7372,16 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     }) {
         run = run.bold();
     }
-    match structured_run.style.underline {
-        Some(TextUnderline::Single) => run = run.underline("single"),
-        Some(TextUnderline::Double) => run = run.underline("double"),
-        None => {}
+    underlined_run(run, structured_run.style.underline)
+}
+
+/// 字に添えた線の本数を DOCX の下線（`w:u`）にする。
+fn underlined_run(run: Run, line: Option<TextUnderline>) -> Run {
+    match line {
+        Some(TextUnderline::Single) => run.underline("single"),
+        Some(TextUnderline::Double) => run.underline("double"),
+        None => run,
     }
-    run
 }
 
 /// 埋め込みfaceを先に使い、sourceの有効なdescriptor値を二値の太字へ対応させる。
@@ -8324,8 +8329,8 @@ struct PositionedTable {
     source_row_heights_twips: Option<Vec<f32>>,
     /// 表セル。
     table: OcrTable,
-    /// セル内テキストへ DOCX 下線を付けるか。
-    cell_underlines: Vec<Vec<bool>>,
+    /// セル内テキストへ付ける DOCX 下線の線の本数（下線の無いセルは None）。
+    cell_underlines: Vec<Vec<Option<TextUnderline>>>,
     /// PDF座標から推定したセル内テキストの水平配置。
     cell_alignments: Vec<Vec<ParagraphAlignment>>,
     /// 全辺を確認した、結合も欠損辺もない原本の罫線grid。
@@ -8367,8 +8372,8 @@ struct DocxTableModel {
 struct DocxTableCellModel {
     /// セルテキスト。
     text: String,
-    /// セルテキストへ下線を付ける。
-    underlined: bool,
+    /// セルテキストの下線。
+    underline: Option<cell_underline::CellUnderline>,
     /// セル段落の水平配置。
     alignment: ParagraphAlignment,
     /// 横方向の結合セル数。
@@ -8625,7 +8630,7 @@ fn docx_table_model_from_ocr_table(table: &OcrTable) -> DocxTableModel {
             if root.0 == row && root.1 == col {
                 modeled_row.push(DocxTableCellModel {
                     text: table.rows[row][col].clone(),
-                    underlined: false,
+                    underline: None,
                     alignment: ParagraphAlignment::Left,
                     grid_span: root_span.col_span,
                     vertical_merge: (root_span.row_span > 1).then_some(DocxVerticalMerge::Restart),
@@ -8635,7 +8640,7 @@ fn docx_table_model_from_ocr_table(table: &OcrTable) -> DocxTableModel {
             } else if root.1 == col {
                 modeled_row.push(DocxTableCellModel {
                     text: String::new(),
-                    underlined: false,
+                    underline: None,
                     alignment: ParagraphAlignment::Left,
                     grid_span: root_span.col_span,
                     vertical_merge: (root_span.row_span > 1).then_some(DocxVerticalMerge::Continue),
@@ -8749,7 +8754,7 @@ fn docx_table_model_with_column_widths(
 /// DOCX 表モデルへ PDF 由来のセル下線情報を割り当てる。
 fn docx_table_model_with_cell_underlines(
     model: &DocxTableModel,
-    cell_underlines: &[Vec<bool>],
+    cell_underlines: &[Vec<Option<TextUnderline>>],
 ) -> DocxTableModel {
     if cell_underlines.is_empty() {
         return model.clone();
@@ -8763,16 +8768,18 @@ fn docx_table_model_with_cell_underlines(
             row.iter()
                 .map(|cell| {
                     let span = cell.grid_span.max(1);
-                    let underlined = (column..column.saturating_add(span)).any(|col| {
-                        cell_underlines
-                            .get(row_index)
-                            .and_then(|row| row.get(col))
-                            .copied()
-                            .unwrap_or(false)
-                    });
+                    let line = (column..column.saturating_add(span))
+                        .filter_map(|col| {
+                            cell_underlines
+                                .get(row_index)
+                                .and_then(|row| row.get(col))
+                                .copied()
+                                .flatten()
+                        })
+                        .max();
                     column += span;
                     let mut cell = cell.clone();
-                    cell.underlined |= underlined;
+                    cell.underline = cell_underline::CellUnderline::widen(cell.underline, line);
                     cell
                 })
                 .collect::<Vec<_>>()
@@ -9087,32 +9094,34 @@ fn docx_table_from_model_with_row_height_and_nested(
                     } else {
                         String::new()
                     };
-                    let mut run = text_run(text.as_str());
-                    if let Some(font_name) = parent.and_then(|table| table.font_name.as_deref()) {
-                        let embedded = parent.is_some_and(|table| table.font_embedded);
-                        run = apply_pdf_font_name_to_run(
-                            run,
-                            font_name,
-                            embedded,
-                            parent.and_then(|table| table.embedded_face),
-                            None,
-                        );
-                        if !embedded
-                            && let Some(stretch) = docx_font_stretch_from_pdf_font_name(font_name)
+                    // セルの共通fontとsizeを付けたrun。
+                    let styled = |mut run: Run| {
+                        if let Some(font_name) = parent.and_then(|table| table.font_name.as_deref())
                         {
-                            run = run.stretch(stretch);
+                            let embedded = parent.is_some_and(|table| table.font_embedded);
+                            run = apply_pdf_font_name_to_run(
+                                run,
+                                font_name,
+                                embedded,
+                                parent.and_then(|table| table.embedded_face),
+                                None,
+                            );
+                            if !embedded
+                                && let Some(stretch) =
+                                    docx_font_stretch_from_pdf_font_name(font_name)
+                            {
+                                run = run.stretch(stretch);
+                            }
                         }
-                    }
-                    if let Some(size) = parent
-                        .and_then(|table| table.font_size)
-                        .and_then(pdf_font_size_to_half_points)
-                        .filter(|size| *size != DEFAULT_DOCX_FONT_SIZE_HALF_POINTS)
-                    {
-                        run = run.size(size);
-                    }
-                    if cell.underlined && !text.trim().is_empty() {
-                        run = run.underline("single");
-                    }
+                        if let Some(size) = parent
+                            .and_then(|table| table.font_size)
+                            .and_then(pdf_font_size_to_half_points)
+                            .filter(|size| *size != DEFAULT_DOCX_FONT_SIZE_HALF_POINTS)
+                        {
+                            run = run.size(size);
+                        }
+                        run
+                    };
                     let native_paragraph = native_cell
                         .and_then(native_table_text::single_line_paragraph)
                         .or_else(|| native_cell.and_then(native_table_text::fallback_paragraph))
@@ -9137,8 +9146,13 @@ fn docx_table_from_model_with_row_height_and_nested(
                         native_table_text::single_line_vertical_spacing(native_cell?, cell.borders?)
                     });
                     let has_source_line_spacing = source_line_spacing.is_some();
-                    let mut paragraph =
-                        native_paragraph.unwrap_or_else(|| Paragraph::new().add_run(run));
+                    let mut paragraph = native_paragraph.unwrap_or_else(|| {
+                        cell_underline::CellUnderline::pieces(cell.underline.as_ref(), &text)
+                            .into_iter()
+                            .fold(Paragraph::new(), |paragraph, (piece, line)| {
+                                paragraph.add_run(underlined_run(styled(text_run(piece)), line))
+                            })
+                    });
                     if let Some(spacing) = source_line_spacing {
                         paragraph = paragraph.line_spacing(spacing);
                     }
@@ -10373,7 +10387,7 @@ fn parent_container_table_from_component(table: &PositionedTable) -> PositionedT
             .as_ref()
             .map(|heights| vec![heights.iter().sum()]),
         table: OcrTable::new(vec![vec![String::new()]]),
-        cell_underlines: vec![vec![false]],
+        cell_underlines: vec![vec![None]],
         cell_alignments: vec![vec![ParagraphAlignment::Left]],
         plain_source_grid: false,
         row_heights_are_minimums: false,
@@ -10407,16 +10421,21 @@ fn positioned_table_with_cell_underlines(
     {
         table.cell_underlines.clone()
     } else {
-        vec![vec![false; col_count]; row_count]
+        vec![vec![None; col_count]; row_count]
     };
     let bounds = normalized_bounds(table.bounds);
-    let xs = (0..=col_count)
-        .map(|col| bounds.x0 + (bounds.x1 - bounds.x0) * col as f32 / col_count as f32)
+    let widths = table
+        .column_widths_twips
+        .iter()
+        .map(|width| *width as f32)
         .collect::<Vec<_>>();
-    let ys = (0..=row_count)
-        .map(|row| bounds.y0 + (bounds.y1 - bounds.y0) * row as f32 / row_count as f32)
+    let x_edges = float_edges_to_i32(&cell_edges(bounds.x0, bounds.x1, &widths, col_count));
+    // 行の高さは上から並ぶので、上端から下へ測った境を下から並べ直す。
+    let mut ys = cell_edges(-bounds.y1, -bounds.y0, &table.row_heights_twips, row_count)
+        .into_iter()
+        .map(|y| -y)
         .collect::<Vec<_>>();
-    let x_edges = float_edges_to_i32(&xs);
+    ys.reverse();
     let y_edges = float_edges_to_i32(&ys);
     for text in table_text.nonempty_texts(table.page) {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
@@ -10424,21 +10443,40 @@ fn positioned_table_with_cell_underlines(
         let Some(col) = column_index_for_x(center_x, &x_edges) else {
             continue;
         };
-        let Some(row_from_bottom) = row_index_for_y(center_y, &y_edges) else {
+        // `row_index_for_y` は上からの行の番号を返す。
+        let Some(row) = row_index_for_y(center_y, &y_edges) else {
             continue;
         };
-        let row = row_count.saturating_sub(1 + row_from_bottom);
         if let Some(cell) = cell_underlines
             .get_mut(row)
             .and_then(|row| row.get_mut(col))
-            && !*cell
-            && (text.underline.is_some() || parsed_text_has_underline(text, graphics))
         {
-            *cell = true;
+            let line = text
+                .underline
+                .or(parsed_text_has_underline(text, graphics).then_some(TextUnderline::Single));
+            *cell = (*cell).max(line);
         }
     }
     table.cell_underlines = cell_underlines;
     table
+}
+
+/// `start` から `end` までを `count` 個のセルに分ける境。セルの寸法（twips）の数が合えばその比で、
+/// 合わなければ等分で分ける。
+fn cell_edges(start: f32, end: f32, sizes_twips: &[f32], count: usize) -> Vec<f32> {
+    let total = sizes_twips.iter().sum::<f32>();
+    if sizes_twips.len() != count || !(total.is_finite() && total > 0.0) {
+        return (0..=count)
+            .map(|index| start + (end - start) * index as f32 / count as f32)
+            .collect();
+    }
+    let mut edges = vec![start];
+    let mut sum = 0.0;
+    for size in sizes_twips {
+        sum += size;
+        edges.push(start + (end - start) * sum / total);
+    }
+    edges
 }
 
 /// PDF 座標 edge を既存 grid helper 用に丸める。
@@ -11229,7 +11267,7 @@ fn infer_positioned_table_from_graphics_with_table_text(
     let cols = xs.len() - 1;
     let mut cells = vec![vec![String::new(); cols]; rows];
     let mut cell_source_texts = vec![vec![Vec::new(); cols]; rows];
-    let mut cell_underlines = vec![vec![false; cols]; rows];
+    let mut cell_underlines = vec![vec![None; cols]; rows];
     let mut cell_text_bounds = vec![vec![None::<ParsedBounds>; cols]; rows];
     let mut assigned_font_names = Vec::new();
     let mut assigned_font_sizes = Vec::new();
@@ -11278,8 +11316,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
             append_cell_fragment(&mut cells[row][col], text.text.trim());
         }
         source_texts.push(text.clone());
-        cell_underlines[row][col] |=
-            text.underline.is_some() || parsed_text_has_underline(text, &underline_graphics);
+        let line = text
+            .underline
+            .or(parsed_text_has_underline(text, &underline_graphics)
+                .then_some(TextUnderline::Single));
+        cell_underlines[row][col] = cell_underlines[row][col].max(line);
         let bounds = normalized_bounds(text.bounds);
         cell_text_bounds[row][col] = Some(match cell_text_bounds[row][col] {
             Some(existing) => ParsedBounds {
@@ -11477,7 +11518,7 @@ fn docx_table_model_from_grid(
     xs: &[i32],
     ys: &[i32],
     cells: &[Vec<String>],
-    cell_underlines: &[Vec<bool>],
+    cell_underlines: &[Vec<Option<TextUnderline>>],
 ) -> Option<DocxTableModel> {
     graphic_table_cells::model(
         graphics,
@@ -13558,7 +13599,7 @@ mod tests {
                 vec![
                     DocxTableCellModel {
                         text: "merged".to_string(),
-                        underlined: false,
+                        underline: None,
                         alignment: ParagraphAlignment::Left,
                         grid_span: 2,
                         vertical_merge: Some(DocxVerticalMerge::Restart),
@@ -13567,7 +13608,7 @@ mod tests {
                     },
                     DocxTableCellModel {
                         text: "right".to_string(),
-                        underlined: false,
+                        underline: None,
                         alignment: ParagraphAlignment::Left,
                         grid_span: 1,
                         vertical_merge: None,
@@ -13578,7 +13619,7 @@ mod tests {
                 vec![
                     DocxTableCellModel {
                         text: String::new(),
-                        underlined: false,
+                        underline: None,
                         alignment: ParagraphAlignment::Left,
                         grid_span: 1,
                         vertical_merge: Some(DocxVerticalMerge::Continue),
@@ -13587,7 +13628,7 @@ mod tests {
                     },
                     DocxTableCellModel {
                         text: "wide".to_string(),
-                        underlined: false,
+                        underline: None,
                         alignment: ParagraphAlignment::Left,
                         grid_span: 2,
                         vertical_merge: None,

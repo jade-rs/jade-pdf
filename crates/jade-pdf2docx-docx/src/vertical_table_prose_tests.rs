@@ -78,7 +78,7 @@ fn table(x0: f32, x1: f32, y0: f32, y1: f32) -> PositionedTable {
         legacy_source_grid_row_heights: None,
         source_row_heights_twips: None,
         table: OcrTable::new(vec![vec!["点".into(), "北緯".into()]; 2]),
-        cell_underlines: vec![vec![false; 2]; 2],
+        cell_underlines: vec![vec![None; 2]; 2],
         cell_alignments: vec![vec![ParagraphAlignment::Left; 2]; 2],
         plain_source_grid: false,
         row_heights_are_minimums: false,

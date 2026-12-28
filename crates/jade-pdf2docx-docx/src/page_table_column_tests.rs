@@ -37,7 +37,7 @@ fn positioned_table(page: usize) -> PositionedTable {
                 })
                 .collect(),
         ),
-        cell_underlines: vec![vec![false; 2]; 2],
+        cell_underlines: vec![vec![None; 2]; 2],
         cell_alignments: vec![vec![ParagraphAlignment::Left; 2]; 2],
         plain_source_grid: false,
         row_heights_are_minimums: false,

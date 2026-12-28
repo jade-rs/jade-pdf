@@ -289,7 +289,7 @@ mod tests {
                 "及びデジタル庁".into(),
                 "、デジタル庁及び復興庁".into(),
             ]]),
-            cell_underlines: vec![vec![false; 2]],
+            cell_underlines: vec![vec![None; 2]],
             cell_alignments: vec![vec![ParagraphAlignment::Left; 2]],
             plain_source_grid: false,
             row_heights_are_minimums: false,

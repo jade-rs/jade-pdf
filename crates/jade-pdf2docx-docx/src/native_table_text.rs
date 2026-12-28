@@ -2993,7 +2993,7 @@ mod vertical_nested_text_tests {
             legacy_source_grid_row_heights: None,
             source_row_heights_twips: None,
             table: OcrTable::new(vec![vec!["略".into(), "新設".into()]]),
-            cell_underlines: vec![vec![false; 2]],
+            cell_underlines: vec![vec![None; 2]],
             cell_alignments: vec![vec![ParagraphAlignment::Left; 2]],
             plain_source_grid: false,
             row_heights_are_minimums: false,

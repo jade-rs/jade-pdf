@@ -221,7 +221,7 @@ fn table_under(
     for ((title, lines), span) in titles.into_iter().zip(data).zip(&spans) {
         blocks.push(block(&xs, &span.2, title, lines)?);
     }
-    let table = table_model(&blocks, &xs);
+    let (table, underlines) = table_model(&blocks, &xs);
     let mut edges = vec![left];
     edges.extend(&xs);
     edges.push(right);
@@ -239,6 +239,7 @@ fn table_under(
         let mut col = 0;
         for cell in row {
             let end = col + cell.grid_span;
+            cell.underline = underlines[row_index][col].clone();
             cell.borders = Some(DocxCellBorders {
                 top: false,
                 left: !title_row && col > 0,
@@ -467,13 +468,16 @@ fn block<'a>(
     })
 }
 
+/// 字と、その字に添えた線。
+type MarkedChar = (char, Option<TextUnderline>);
+
 /// 行ごとに字を欄へ分ける（`dividers` の無い境の欄は左の欄へまとめ、行ごとに続ける）。
 fn merged_fields(
     xs: &[f32],
     lines: &[&Line],
     dividers: [bool; 4],
     range: std::ops::Range<usize>,
-) -> (Vec<String>, Vec<usize>) {
+) -> (Vec<Vec<MarkedChar>>, Vec<usize>) {
     let mut root = (0..FIELDS.len()).collect::<Vec<_>>();
     let mut spans = vec![1usize; FIELDS.len()];
     for divider in 0..FIELDS.len() - 1 {
@@ -483,7 +487,7 @@ fn merged_fields(
             spans[divider + 1] = 0;
         }
     }
-    let mut cells = vec![String::new(); FIELDS.len()];
+    let mut cells = vec![Vec::new(); FIELDS.len()];
     for line in lines {
         let mut previous: Option<&Glyph> = None;
         for glyph in &line.glyphs {
@@ -499,29 +503,40 @@ fn merged_fields(
                 && glyph.x0 - previous.x1 >= WORD_SPACE * glyph.size
                 && field_of(xs, previous) == field
             {
-                cell.push(' ');
+                // 線の続く語の間の空白にも線を引く。
+                let line = glyph
+                    .underline
+                    .filter(|_| previous.underline == glyph.underline);
+                cell.push((' ', line));
             }
-            cell.push(glyph.ch);
+            cell.push((glyph.ch, glyph.underline));
             previous = Some(glyph);
         }
     }
     (cells, spans)
 }
 
-/// 見出しの行・まとまりの題の行・記録の行を並べた表。
-fn table_model(blocks: &[Block<'_>], xs: &[f32]) -> OcrTable {
+/// 見出しの行・まとまりの題の行・記録の行を並べた表と、セルごとの字に添えた線。
+fn table_model(
+    blocks: &[Block<'_>],
+    xs: &[f32],
+) -> (OcrTable, Vec<Vec<Option<cell_underline::CellUnderline>>>) {
     let single = OcrCellSpan::single();
     let mut rows = vec![
         FIELDS
             .iter()
-            .map(|field| (*field).to_string())
+            .map(|field| field.chars().map(|ch| (ch, None)).collect::<Vec<_>>())
             .collect::<Vec<_>>(),
     ];
     let mut spans = vec![vec![single; FIELDS.len()]];
     for block in blocks {
         if !block.title.is_empty() {
-            let mut row = vec![String::new(); FIELDS.len()];
-            row[0] = block.title.iter().map(|line| squashed(line)).collect();
+            let mut row = vec![Vec::new(); FIELDS.len()];
+            row[0] = block
+                .title
+                .iter()
+                .flat_map(|line| line.glyphs.iter().map(|glyph| (glyph.ch, glyph.underline)))
+                .collect();
             rows.push(row);
             let mut span = vec![single; FIELDS.len()];
             span[0].col_span = FIELDS.len();
@@ -554,12 +569,29 @@ fn table_model(blocks: &[Block<'_>], xs: &[f32]) -> OcrTable {
             }
         }
     }
-    OcrTable::with_spans(rows, spans)
+    let underlines = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell_underline::CellUnderline::from_chars(cell))
+                .collect()
+        })
+        .collect();
+    let rows = rows
+        .into_iter()
+        .map(|row| {
+            row.into_iter()
+                .map(|cell| cell.into_iter().map(|(ch, _)| ch).collect())
+                .collect()
+        })
+        .collect();
+    (OcrTable::with_spans(rows, spans), underlines)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use docx_rs::BuildXML;
 
     /// 回した座標の文字片（字の大きさ 8pt）。
     fn text(body: &str, x0: f32, x1: f32, y0: f32) -> ParsedTextElement {
@@ -677,6 +709,67 @@ mod tests {
         assert_eq!(table.spans[1][0].col_span, 5);
         assert_eq!(table.spans[3][3].row_span, 2);
         assert_eq!(table.spans[3][4].row_span, 2);
+    }
+
+    /// 誤・正の欄の字に添えた傍線は、添えた字だけの下線として線の本数のまま表に出る
+    /// （官報 0233 の「、次のいずれか」は「、」を除いて傍線を引く）。
+    #[test]
+    fn side_lines_in_corrections_reach_their_characters() {
+        let underlined = |body, x0, x1, y0, line| ParsedTextElement {
+            underline: Some(line),
+            ..text(body, x0, x1, y0)
+        };
+        let texts = vec![
+            text("ページ", 614.0, 637.0, 204.0),
+            text("段", 640.0, 648.0, 204.0),
+            text("行", 658.0, 666.0, 204.0),
+            text("誤", 700.0, 708.0, 204.0),
+            text("正", 756.0, 764.0, 204.0),
+            text("一八九", 614.0, 637.0, 150.0),
+            text("下", 640.0, 648.0, 150.0),
+            text("三", 658.0, 666.0, 150.0),
+            text("、", 682.0, 690.0, 150.0),
+            underlined("旧", 690.0, 698.0, 150.0, TextUnderline::Single),
+            underlined("新", 740.0, 748.0, 150.0, TextUnderline::Double),
+        ];
+        let mut graphics = vec![rule(613.0, 237.0, 789.0, 237.0)];
+        graphics.extend(dividers(200.0, 216.0));
+        graphics.extend(dividers(140.0, 165.0));
+        let tables = infer(&document(texts, graphics), 0);
+        assert_eq!(tables.len(), 1);
+        let xml = String::from_utf8(
+            docx_table_from_structured_table(&tables[0], 613.0, TablePlacement::Inline).build(),
+        )
+        .unwrap();
+        assert_eq!(
+            runs(&xml)
+                .into_iter()
+                .filter(|(text, _)| ["、", "旧", "新"].contains(&text.as_str()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("、".to_string(), None),
+                ("旧".to_string(), Some("single".to_string())),
+                ("新".to_string(), Some("double".to_string())),
+            ]
+        );
+    }
+
+    /// 表の XML の run ごとの本文と下線の種類。
+    fn runs(xml: &str) -> Vec<(String, Option<String>)> {
+        xml.split("<w:r>")
+            .skip(1)
+            .filter_map(|run| {
+                let run = run.split("</w:r>").next()?;
+                let text = run.split("<w:t").nth(1)?.split_once('>')?.1;
+                let text = text.split("</w:t>").next()?.to_string();
+                let line = run
+                    .split("<w:u w:val=\"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next())
+                    .map(str::to_string);
+                Some((text, line))
+            })
+            .collect()
     }
 
     /// 欄の境の罫線の無い行（見出しの行の罫線が無い）は正誤表にしない。

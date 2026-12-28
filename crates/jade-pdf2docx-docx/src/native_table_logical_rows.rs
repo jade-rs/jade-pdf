@@ -105,7 +105,7 @@ fn refine_rows(mut table: PositionedTable, items_only: bool) -> PositionedTable 
     }
     let model = DocxTableModel { rows };
     let mut text = vec![vec![String::new(); cols]; model.rows.len()];
-    let mut underlines = vec![vec![false; cols]; model.rows.len()];
+    let mut underlines = vec![vec![None; cols]; model.rows.len()];
     let mut alignments = vec![vec![ParagraphAlignment::Left; cols]; model.rows.len()];
     for (index, row) in model.rows.iter().enumerate() {
         let mut col = 0;
@@ -114,7 +114,10 @@ fn refine_rows(mut table: PositionedTable, items_only: bool) -> PositionedTable 
                 return table;
             }
             text[index][col] = cell.text.clone();
-            underlines[index][col] = cell.underlined;
+            underlines[index][col] = cell
+                .underline
+                .as_ref()
+                .and_then(cell_underline::CellUnderline::line);
             alignments[index][col] = cell.alignment;
             col += cell.grid_span.max(1);
         }
@@ -296,7 +299,7 @@ fn split(
             }
             let mut model = DocxTableCellModel {
                 text: String::new(),
-                ..*model
+                ..model.clone()
             };
             if let Some(borders) = model.borders.as_mut() {
                 borders.top &= index == 0;
@@ -360,7 +363,7 @@ fn split(
                 model.text = line.text.clone();
                 Some(cell)
             } else {
-                model.underlined = false;
+                model.underline = None;
                 original
                     .as_ref()
                     .filter(|cell| cell.lines.is_empty())

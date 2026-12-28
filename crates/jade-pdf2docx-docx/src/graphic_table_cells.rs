@@ -74,7 +74,7 @@ pub(super) fn model(
     xs: &[i32],
     ys: &[i32],
     cells: &[Vec<String>],
-    underlines: &[Vec<bool>],
+    underlines: &[Vec<Option<TextUnderline>>],
     options: Options<'_>,
 ) -> Option<DocxTableModel> {
     let Options {
@@ -107,11 +107,11 @@ pub(super) fn model(
         while col < row.len() {
             let mut span = 1;
             let mut text = row[col].clone();
-            let mut underlined = underlines
+            let mut line = underlines
                 .get(ri)
                 .and_then(|r| r.get(col))
                 .copied()
-                .unwrap_or(false);
+                .flatten();
             while allow_horizontal_merges
                 && col + span < row.len()
                 && !rules.vertical(xs[col + span], bottom, top)
@@ -121,11 +121,13 @@ pub(super) fn model(
                 && uniform_horizontal(&rules, xs, top, col, span + 1)
                 && uniform_horizontal(&rules, xs, bottom, col, span + 1)
             {
-                underlined |= underlines
-                    .get(ri)
-                    .and_then(|r| r.get(col + span))
-                    .copied()
-                    .unwrap_or(false);
+                line = line.max(
+                    underlines
+                        .get(ri)
+                        .and_then(|r| r.get(col + span))
+                        .copied()
+                        .flatten(),
+                );
                 if !row[col + span].trim().is_empty() {
                     if !text.trim().is_empty() {
                         text.push(' ');
@@ -170,7 +172,7 @@ pub(super) fn model(
                 || borders.source_side_doubles.iter().any(Option::is_some);
             output.push(DocxTableCellModel {
                 text,
-                underlined,
+                underline: line.map(cell_underline::CellUnderline::Whole),
                 alignment: ParagraphAlignment::Left,
                 grid_span: span,
                 vertical_merge: None,
@@ -200,7 +202,7 @@ pub(super) fn model(
             });
             let owner = if let Some((root, cell)) = owner {
                 let text = std::mem::take(&mut rows[ri][ci].text);
-                let underlined = rows[ri][ci].underlined;
+                let underline = rows[ri][ci].underline.clone();
                 let continuation_borders = rows[ri][ci].borders.expect("source borders assigned");
                 rows[ri][ci].vertical_merge = Some(DocxVerticalMerge::Continue);
                 let restart = &mut rows[root][cell];
@@ -210,7 +212,12 @@ pub(super) fn model(
                     }
                     restart.text.push_str(&text);
                 }
-                restart.underlined |= underlined;
+                restart.underline = cell_underline::CellUnderline::widen(
+                    restart.underline.take(),
+                    underline
+                        .as_ref()
+                        .and_then(cell_underline::CellUnderline::line),
+                );
                 restart.vertical_merge = Some(DocxVerticalMerge::Restart);
                 let borders = restart.borders.as_mut().expect("source borders assigned");
                 borders.bottom = continuation_borders.bottom;

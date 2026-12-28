@@ -167,10 +167,13 @@ fn back_half_with_only_column_rules_becomes_a_table_with_open_top_and_bottom() {
         assert!(borders.iter().all(|b| b.left && b.right), "row {index}");
         assert!(borders.iter().all(|b| !b.top), "row {index} top");
         assert!(borders.iter().all(|b| !b.bottom), "row {index} bottom");
-        assert!(row.iter().all(|cell| !cell.underlined), "row {index}");
+        assert!(
+            row.iter().all(|cell| cell.underline.is_none()),
+            "row {index}"
+        );
     }
     assert!(
-        back.cell_underlines.iter().flatten().all(|u| !u),
+        back.cell_underlines.iter().flatten().all(Option::is_none),
         "{:?}",
         back.cell_underlines
     );
