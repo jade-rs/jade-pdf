@@ -1,4 +1,5 @@
-//! 表のセル本文に引く下線。字に添えた下線・傍線の線の本数（一重・二重）をセルの単位で持つ。
+//! 表のセル本文に引く下線。字に添えた下線・傍線の線の本数（一重・二重）を、セルの単位か
+//! 本文の片の単位で持つ。
 use super::*;
 
 /// セル本文の下線。
@@ -6,10 +7,27 @@ use super::*;
 pub(super) enum CellUnderline {
     /// 本文全体に同じ線を引く（原本の字をセルの単位でしか対応させていない表）。
     Whole(TextUnderline),
+    /// 本文を区切った片ごとの線。片をつなげた字の並びがセル本文と一致するときだけ使う。
+    Pieces(Vec<(String, Option<TextUnderline>)>),
 }
 
 impl CellUnderline {
-    /// セルの単位の線 `line` を加える。線が重なれば本数の多いほうにする。
+    /// 字ごとの線から片を作る。線のある字が無ければ None。
+    pub(super) fn from_chars(chars: &[(char, Option<TextUnderline>)]) -> Option<Self> {
+        if chars.iter().all(|(_, line)| line.is_none()) {
+            return None;
+        }
+        let mut pieces: Vec<(String, Option<TextUnderline>)> = Vec::new();
+        for &(ch, line) in chars {
+            match pieces.last_mut() {
+                Some((text, last)) if *last == line => text.push(ch),
+                _ => pieces.push((ch.to_string(), line)),
+            }
+        }
+        Some(Self::Pieces(pieces))
+    }
+
+    /// セルの単位の線 `line` を加える。線が重なれば本数の多いほうにし、片の線はセル全体の線にする。
     pub(super) fn widen(current: Option<Self>, line: Option<TextUnderline>) -> Option<Self> {
         let Some(line) = line else {
             return current;
@@ -22,14 +40,15 @@ impl CellUnderline {
         ))
     }
 
-    /// セル全体を代表する線。
+    /// セル全体を代表する線（片ごとの線では最も本数の多い線）。
     pub(super) fn line(&self) -> Option<TextUnderline> {
         match self {
             Self::Whole(line) => Some(*line),
+            Self::Pieces(pieces) => pieces.iter().filter_map(|(_, line)| *line).max(),
         }
     }
 
-    /// セル本文 `text` を線ごとの片に分ける。
+    /// セル本文 `text` を線ごとの片に分ける。片が本文と一致しなければ線を引かない。
     pub(super) fn pieces(
         underline: Option<&Self>,
         text: &str,
@@ -37,6 +56,15 @@ impl CellUnderline {
         match underline {
             Some(Self::Whole(line)) if !text.trim().is_empty() => {
                 vec![(text.to_string(), Some(*line))]
+            }
+            Some(Self::Pieces(pieces))
+                if pieces
+                    .iter()
+                    .map(|(piece, _)| piece.as_str())
+                    .collect::<String>()
+                    == text =>
+            {
+                pieces.clone()
             }
             _ => vec![(text.to_string(), None)],
         }
@@ -47,6 +75,24 @@ impl CellUnderline {
 mod tests {
     use super::*;
     use docx_rs::BuildXML;
+
+    /// 片の本文がセル本文と食い違えば（入れ子の表の字を除いたなど）、どの片にも線を引かない。
+    #[test]
+    fn pieces_that_no_longer_match_the_cell_text_draw_no_line() {
+        let underline =
+            CellUnderline::from_chars(&[('旧', Some(TextUnderline::Single)), ('字', None)]);
+        assert_eq!(
+            CellUnderline::pieces(underline.as_ref(), "旧字"),
+            vec![
+                ("旧".to_string(), Some(TextUnderline::Single)),
+                ("字".to_string(), None),
+            ]
+        );
+        assert_eq!(
+            CellUnderline::pieces(underline.as_ref(), "旧"),
+            vec![("旧".to_string(), None)]
+        );
+    }
 
     /// 原本の字と照合しないセル（セルの単位の下線）でも、二重の下線は二重のまま出る。
     #[test]
