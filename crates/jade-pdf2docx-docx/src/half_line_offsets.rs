@@ -152,9 +152,11 @@ pub(crate) fn split_note(
     Some(note)
 }
 
-/// 文字片 `piece` が `style` と同じ書体（subset の印「ABCDEF+」を除いた名前）・色か。
+/// 文字片 `piece` が `style` と同じ書体（subset の印「ABCDEF+」を除いた名前）・色・傍線か。
+/// 傍線の違う字は、run を分けるために一つの文字片へつながない。
 fn same_face(piece: &ParsedTextElement, style: &ParsedTextElement) -> bool {
     piece.fill_color == style.fill_color
+        && piece.underline == style.underline
         && piece.font_name.as_deref().map(inline_ruby::family)
             == style.font_name.as_deref().map(inline_ruby::family)
 }

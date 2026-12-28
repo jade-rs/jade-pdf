@@ -488,19 +488,22 @@ fn underlined_pieces(
     }) {
         cuts.remove(position);
     }
-    // 片の字の半分以上を覆う線の、本数の多い方。
+    // 片の字の半分以上を同じ本数の線（どの線でもよい）が覆う、本数の多い方。線ごとに数えると、
+    // 語ごとの線の下の片をまとめた片はどの線も半分に届かず、まとめた語の下線が消える。
     let underline_of = |from: usize, to: usize| {
-        spans
-            .iter()
-            .filter(|((start, end), _)| {
+        [TextUnderline::Double, TextUnderline::Single]
+            .into_iter()
+            .find(|&kind| {
                 let covered = cells[from..to]
                     .iter()
-                    .filter(|(a, b)| b.min(*end) - a.max(*start) >= 0.5 * (b - a))
+                    .filter(|(a, b)| {
+                        spans.iter().any(|((start, end), underline)| {
+                            *underline == kind && b.min(*end) - a.max(*start) >= 0.5 * (b - a)
+                        })
+                    })
                     .count();
                 2 * covered >= to - from
             })
-            .map(|(_, underline)| *underline)
-            .max()
     };
     // 下線の同じ片の境では分けない（文字片を覆う線の中で別の線の端が括弧の後に来る官報 0350
     // 「（ラッフ」。分けた括弧だけの片は前に空きが補われる）。
@@ -578,10 +581,15 @@ fn drawn_cells(
 ///
 /// - 片方の端の字が約物なら、もう片方の端から字の送り（[`advances_em`]）で並べる。約物の字の
 ///   矩形は字の形だけで送りより短く、詰めて組んだ約物（「、「」）は 1 em に満たない。
+/// - 見出しと金額を離して描いた文字片（送りの和より長く、数字の語で終わるもの）は、見出しを
+///   左の端から、金額を右の端から字の送りで並べる（間は描かれていない空き）。
 /// - ほかは文字片の長さを字の幅の比で分ける。
 fn char_cells(chars: &[char], (start, end): (f32, f32), size: f32) -> Vec<(f32, f32)> {
     if chars.is_empty() {
         return Vec::new();
+    }
+    if let Some(cells) = label_and_amount_cells(chars, (start, end), size) {
+        return cells;
     }
     // 空白は送りに数えず、端の字の判定にも使わない（抽出が字の重なりに補った空白）。
     let loose = |ch: Option<&char>| ch.is_some_and(|&ch| is_mark(ch));
@@ -622,6 +630,47 @@ fn char_cells(chars: &[char], (start, end): (f32, f32), size: f32) -> Vec<(f32, 
         }
         _ => spread(chars, (start, end)),
     }
+}
+
+/// 見出しと、離して右に描いた金額（「経常収益合計　　160,111,449,535」）の字ごとの範囲。
+///
+/// 文字片が見出しと数字の語（[`is_word`]、数字を含む）に分かれ、長さが送りの和より字の大きさの
+/// 1 字分を超えて長いときだけ。見出しは左の端から、金額は右の端から字の送りで並べる。数字と
+/// 桁区切りの送りは半角（0.5em）とする。
+fn label_and_amount_cells(
+    chars: &[char],
+    (start, end): (f32, f32),
+    size: f32,
+) -> Option<Vec<(f32, f32)>> {
+    let split = chars.iter().rposition(|&ch| !is_word(ch))? + 1;
+    let (label, amount) = chars.split_at(split);
+    if label.iter().all(|ch| ch.is_whitespace()) || !amount.iter().any(|ch| ch.is_ascii_digit()) {
+        return None;
+    }
+    let advances = advances_em(label)
+        .into_iter()
+        .chain(amount.iter().map(|_| 0.5))
+        .map(|em| em * size)
+        .collect::<Vec<_>>();
+    if end - start <= advances.iter().sum::<f32>() + size {
+        return None;
+    }
+    let mut x = start;
+    let mut cells = advances[..split]
+        .iter()
+        .map(|advance| {
+            let cell = (x, x + advance);
+            x = cell.1;
+            cell
+        })
+        .collect::<Vec<_>>();
+    let mut x = end - advances[split..].iter().sum::<f32>();
+    cells.extend(advances[split..].iter().map(|advance| {
+        let cell = (x, x + advance);
+        x = cell.1;
+        cell
+    }));
+    Some(cells)
 }
 
 /// 字ごとの送り（em）。全角 1、半角 0.5、空白 0。続けて組んだ約物（「」、「」「）、（」）は

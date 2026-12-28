@@ -3,6 +3,7 @@ use super::*;
 /// テスト用の文字片（8pt）。
 fn text(font: &str, body: &str, bounds: (f32, f32, f32, f32)) -> ParsedTextElement {
     ParsedTextElement {
+        horizontal_scale: None,
         baseline_y: None,
         page: 0,
         bounds: ParsedBounds {
@@ -495,4 +496,70 @@ fn covered_text_is_not_split_at_another_line_end() {
         styled(&parsed),
         vec![("（ラッフ".to_string(), Some(TextUnderline::Single))]
     );
+}
+
+/// 語ごとに別の線を引いた行（「甲乙　丙丁　戊己」の各語の下に 1 本ずつ）は、片をまとめても
+/// どの語の下線も消さない。まとめた片の字の半分以上を、同じ本数の線のどれかが覆っていれば下線。
+#[test]
+fn separate_lines_under_adjacent_words_keep_every_word_underlined() {
+    let line = |x0: f32, x1: f32| text(LINE_FONT, &"\u{E005}".repeat(2), (x0, 494.0, x1, 501.0));
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "甲乙\u{3000}丙丁\u{3000}戊己",
+            (100.0, 500.0, 164.0, 508.0),
+        ),
+        line(100.0, 116.0),
+        line(124.0, 140.0),
+        line(148.0, 164.0),
+    ]);
+    attach(&mut parsed);
+    let underlined = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.underline == Some(TextUnderline::Single))
+        .map(|text| text.text.as_str())
+        .collect::<String>();
+    assert_eq!(
+        underlined,
+        "甲乙\u{3000}丙丁\u{3000}戊己",
+        "{:?}",
+        styled(&parsed)
+    );
+}
+
+/// 見出しと金額を離して描き、描画の分かれ目の記録が無い行（官報 1051「経常収益合計160,111,449,535」、
+/// 1219「雑益9,690,239」）も、金額の下の線で金額を下線にする。字数の比で分けると金額の頭が見出しの
+/// 中に来て、どの片も線に半分覆われず、線の字だけが消えていた。
+#[test]
+fn amount_apart_from_its_label_without_draws_is_underlined() {
+    let cases = [
+        (
+            "経常収益合計",
+            "160\u{EA75}111\u{EA75}449\u{EA75}535",
+            (457.0, 229.7, 777.0, 237.7),
+            (721.0, 224.0, 777.0, 232.0),
+        ),
+        (
+            "雑益",
+            "9\u{EA75}690\u{EA75}239",
+            (89.0, 355.8, 337.0, 363.8),
+            (273.0, 350.1, 337.0, 358.1),
+        ),
+    ];
+    for (label, amount, body, line) in cases {
+        let glyphs = ((line.2 - line.0) / 8.0) as usize;
+        let mut parsed = document(vec![
+            text(BODY_FONT, &format!("{label}{amount}"), body),
+            text(LINE_FONT, &"\u{E005}".repeat(glyphs), line),
+        ]);
+        attach(&mut parsed);
+        assert_eq!(
+            styled(&parsed),
+            vec![
+                (label.to_string(), None),
+                (amount.to_string(), Some(TextUnderline::Single)),
+            ]
+        );
+    }
 }

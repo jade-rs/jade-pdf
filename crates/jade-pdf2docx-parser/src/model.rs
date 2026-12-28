@@ -122,6 +122,9 @@ pub struct ParsedTextElement {
     pub text: String,
     /// 原本で字に添えて引いた下線（縦書きでは右の傍線）。確認できなければNone。
     pub underline: Option<TextUnderline>,
+    /// 原本の行の中の長さに合わせる横倍率（百分率）。横倒しに組んだ英数字を行に収めた変換側だけが
+    /// 付け、解析ではNone。
+    pub horizontal_scale: Option<u16>,
 }
 
 /// 字に添えた下線・傍線の線の本数。
