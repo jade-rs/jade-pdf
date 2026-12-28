@@ -120,6 +120,7 @@ pub(super) fn stretch(text: &ParsedTextElement) -> Option<u16> {
 mod tests {
     use super::*;
 
+    /// テスト用の 8pt の文字片。
     fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
             underline: None,
@@ -136,6 +137,7 @@ mod tests {
         }
     }
 
+    /// /Rotate 270 の横長のページ 1 枚に字の並びだけを置いた文書。
     fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
         ParsedDocument {
             quality: QualityReport::default(),
