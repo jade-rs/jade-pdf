@@ -1384,6 +1384,8 @@ pub(super) fn condensed_beyond(
                 }
                 '\u{FDD1}' => inside = false,
                 _ if inside => {}
+                // 条や項の番号の後の全角の空白（原本の 1 字の空き）は全角 1 字を送る（官報 0349）。
+                '\u{3000}' => count += 1,
                 // 縦中横にしない欧文の字送りは、全角の字数から測れない。
                 _ if (ch as u32) < 0x2E80 || ch.is_whitespace() => return None,
                 _ => count += 1,

@@ -24,6 +24,9 @@ mod column_flow;
 #[path = "vertical_tier_alignment_tests.rs"]
 mod vertical_tier_alignment;
 
+#[path = "raster_band_tests.rs"]
+mod raster_bands;
+
 #[path = "inline_baseline_tests.rs"]
 mod inline_baselines;
 #[path = "inline_script_gutter_tests.rs"]
