@@ -70,6 +70,7 @@ fn boxed_source(
                 )
             };
             parsed.text_elements.push(ParsedTextElement {
+                horizontal_scale: None,
                 underline: None,
                 source_background: None,
                 fill_stroke_width: None,
@@ -89,6 +90,7 @@ fn boxed_source(
             });
         }
         parsed.text_elements.push(ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             source_background: None,
             fill_stroke_width: None,

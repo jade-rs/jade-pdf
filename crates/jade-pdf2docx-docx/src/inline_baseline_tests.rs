@@ -14,6 +14,7 @@ fn formula_source() -> ParsedDocument {
     ]
     .into_iter()
     .map(|(text, left, right, baseline, size)| ParsedTextElement {
+        horizontal_scale: None,
         underline: None,
         source_background: None,
         fill_stroke_width: None,

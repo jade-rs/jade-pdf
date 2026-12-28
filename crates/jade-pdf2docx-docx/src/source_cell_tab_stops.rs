@@ -262,6 +262,7 @@ mod tests {
     fn unmeasured() -> (Vec<ParsedTextElement>, StructuredTextLine) {
         let texts = [("A", 10.), ("B", 100.)]
             .map(|(text, x)| ParsedTextElement {
+                horizontal_scale: None,
                 underline: None,
                 source_background: None,
                 fill_stroke_width: None,
