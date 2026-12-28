@@ -148,6 +148,98 @@ mod tests {
         assert_eq!(line_of("附則").as_deref(), Some("single"));
     }
 
+    /// ページ全体の罫線で補うセルの下線は、字のある行（上から数え、行の高さの比で分けた行）の
+    /// セルに付く（等分した行を上下逆に数えると、下線の無い別の行のセルに線が付いた。官報 1087）。
+    #[test]
+    fn supplemented_underlines_land_in_the_row_of_their_text() {
+        let text = |body: &str, center_y: f32, underline| ParsedTextElement {
+            underline,
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 110.,
+                y0: center_y - 4.,
+                x1: 118.,
+                y1: center_y + 4.,
+            },
+            font_size: 8.,
+            font_name: None,
+            fill_color: None,
+            text: body.into(),
+        };
+        let parsed = ParsedDocument {
+            quality: Default::default(),
+            path: "rows.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".into(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: Vec::new(),
+            graphics: Vec::new(),
+            fills: Vec::new(),
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            // 行の高さは上から 10・20・30pt（境は y 550・530）。
+            text_elements: vec![
+                text("甲", 555., Some(TextUnderline::Single)),
+                text("乙", 535., Some(TextUnderline::Double)),
+                text("丙", 515., None),
+            ],
+            source_diagonals: Vec::new(),
+        };
+        let table = PositionedTable {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 100.,
+                y0: 500.,
+                x1: 200.,
+                y1: 560.,
+            },
+            stroke_width: 0.5,
+            font_name: None,
+            font_embedded: false,
+            embedded_face: None,
+            font_size: Some(8.),
+            column_widths_twips: vec![2000],
+            source_rule_grid: None,
+            row_heights_twips: vec![200., 400., 600.],
+            legacy_source_grid_row_heights: None,
+            source_row_heights_twips: None,
+            table: OcrTable::new(vec![
+                vec!["甲".into()],
+                vec!["乙".into()],
+                vec!["丙".into()],
+            ]),
+            cell_underlines: Vec::new(),
+            cell_alignments: Vec::new(),
+            plain_source_grid: false,
+            row_heights_are_minimums: false,
+            docx_table: None,
+            native_cells: Vec::new(),
+            source_cell_runs: Vec::new(),
+            nested_tables: Vec::new(),
+            tier_cut_edges: [None; 2],
+            vertical_notice: None,
+        };
+        let table = positioned_table_with_cell_underlines(
+            &native_table_text::TableTextSource::new(&parsed),
+            table,
+            &[],
+        );
+        assert_eq!(
+            table.cell_underlines,
+            vec![
+                vec![Some(TextUnderline::Single)],
+                vec![Some(TextUnderline::Double)],
+                vec![None],
+            ]
+        );
+    }
+
     /// セル全体の線を重ねると本数の多いほうになり、空白だけの本文には線を引かない。
     #[test]
     fn whole_lines_keep_the_double_line() {

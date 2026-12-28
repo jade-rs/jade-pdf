@@ -10420,13 +10420,18 @@ fn positioned_table_with_cell_underlines(
         vec![vec![None; col_count]; row_count]
     };
     let bounds = normalized_bounds(table.bounds);
-    let xs = (0..=col_count)
-        .map(|col| bounds.x0 + (bounds.x1 - bounds.x0) * col as f32 / col_count as f32)
+    let widths = table
+        .column_widths_twips
+        .iter()
+        .map(|width| *width as f32)
         .collect::<Vec<_>>();
-    let ys = (0..=row_count)
-        .map(|row| bounds.y0 + (bounds.y1 - bounds.y0) * row as f32 / row_count as f32)
+    let x_edges = float_edges_to_i32(&cell_edges(bounds.x0, bounds.x1, &widths, col_count));
+    // 行の高さは上から並ぶので、上端から下へ測った境を下から並べ直す。
+    let mut ys = cell_edges(-bounds.y1, -bounds.y0, &table.row_heights_twips, row_count)
+        .into_iter()
+        .map(|y| -y)
         .collect::<Vec<_>>();
-    let x_edges = float_edges_to_i32(&xs);
+    ys.reverse();
     let y_edges = float_edges_to_i32(&ys);
     for text in table_text.nonempty_texts(table.page) {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
@@ -10434,10 +10439,10 @@ fn positioned_table_with_cell_underlines(
         let Some(col) = column_index_for_x(center_x, &x_edges) else {
             continue;
         };
-        let Some(row_from_bottom) = row_index_for_y(center_y, &y_edges) else {
+        // `row_index_for_y` は上からの行の番号を返す。
+        let Some(row) = row_index_for_y(center_y, &y_edges) else {
             continue;
         };
-        let row = row_count.saturating_sub(1 + row_from_bottom);
         if let Some(cell) = cell_underlines
             .get_mut(row)
             .and_then(|row| row.get_mut(col))
@@ -10450,6 +10455,24 @@ fn positioned_table_with_cell_underlines(
     }
     table.cell_underlines = cell_underlines;
     table
+}
+
+/// `start` から `end` までを `count` 個のセルに分ける境。セルの寸法（twips）の数が合えばその比で、
+/// 合わなければ等分で分ける。
+fn cell_edges(start: f32, end: f32, sizes_twips: &[f32], count: usize) -> Vec<f32> {
+    let total = sizes_twips.iter().sum::<f32>();
+    if sizes_twips.len() != count || !(total.is_finite() && total > 0.0) {
+        return (0..=count)
+            .map(|index| start + (end - start) * index as f32 / count as f32)
+            .collect();
+    }
+    let mut edges = vec![start];
+    let mut sum = 0.0;
+    for size in sizes_twips {
+        sum += size;
+        edges.push(start + (end - start) * sum / total);
+    }
+    edges
 }
 
 /// PDF 座標 edge を既存 grid helper 用に丸める。
