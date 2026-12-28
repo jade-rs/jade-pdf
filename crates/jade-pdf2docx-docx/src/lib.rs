@@ -37,6 +37,9 @@ mod half_em_digits;
 mod half_line_offsets;
 mod illustrated_forms;
 mod inner_text_gaps;
+mod joined_rules;
+#[cfg(test)]
+mod joined_rules_tests;
 mod numeric_row_tabs;
 mod open_side_headings;
 mod prepared_docx;
@@ -11531,7 +11534,7 @@ fn append_cell_fragment(cell: &mut String, fragment: &str) {
     cell.push_str(fragment);
 }
 
-/// PDF text の直下にある短い水平線を文字下線として扱う。
+/// PDF text の直下にある短い水平線を文字下線として扱う。縦の線と接する表・枠の罫線は除く。
 fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphicElement]) -> bool {
     let text_bounds = normalized_bounds(text.bounds);
     let text_width = (text_bounds.x1 - text_bounds.x0).abs().max(1.0);
@@ -11561,6 +11564,7 @@ fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphic
             && text_center_x <= bounds.x1 + x_tolerance
             && bounds.x0 <= text_bounds.x1 + x_tolerance
             && bounds.x1 >= text_bounds.x0 - x_tolerance
+            && !joined_rules::is_joined(&bounds, text.page, graphics)
     })
 }
 
