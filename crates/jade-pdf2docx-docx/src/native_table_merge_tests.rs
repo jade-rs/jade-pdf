@@ -47,7 +47,7 @@ fn source() -> (
     ];
     let cell = |text: &str, merge| DocxTableCellModel {
         text: text.into(),
-        underlined: false,
+        underline: None,
         alignment: ParagraphAlignment::Left,
         grid_span: 1,
         vertical_merge: Some(merge),

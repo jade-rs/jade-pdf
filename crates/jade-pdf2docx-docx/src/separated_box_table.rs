@@ -153,7 +153,7 @@ pub(super) fn infer_with_table_text(
                         };
                         DocxTableCellModel {
                             text: text.clone(),
-                            underlined: false,
+                            underline: None,
                             alignment: ParagraphAlignment::Left,
                             grid_span: 1,
                             vertical_merge: None,
@@ -191,7 +191,7 @@ pub(super) fn infer_with_table_text(
         legacy_source_grid_row_heights: None,
         source_row_heights_twips: None,
         table: OcrTable::new(cells),
-        cell_underlines: vec![vec![false; width]; height],
+        cell_underlines: vec![vec![None; width]; height],
         cell_alignments: vec![vec![ParagraphAlignment::Left; width]; height],
         plain_source_grid: false,
         row_heights_are_minimums: false,
