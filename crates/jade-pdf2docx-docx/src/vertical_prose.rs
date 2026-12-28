@@ -310,6 +310,7 @@ mod tests {
     fn glyph(ch: &str, y0: f32, underline: Option<TextUnderline>) -> ParsedTextElement {
         ParsedTextElement {
             underline,
+            horizontal_scale: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,

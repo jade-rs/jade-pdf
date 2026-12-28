@@ -154,6 +154,7 @@ mod tests {
     fn supplemented_underlines_land_in_the_row_of_their_text() {
         let text = |body: &str, center_y: f32, underline| ParsedTextElement {
             underline,
+            horizontal_scale: None,
             source_background: None,
             fill_stroke_width: None,
             font_weight: None,
