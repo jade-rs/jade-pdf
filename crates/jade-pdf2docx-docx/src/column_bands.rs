@@ -16,6 +16,9 @@ const EDGE_MARGIN_RATIO: f32 = 0.05;
 const RULE_CLUSTER_PT: f32 = 25.0;
 /// 区切りの両側に必要な文字片の数。
 const MIN_TEXTS_PER_SIDE: usize = 5;
+/// ページ全体を覆う画像に本文を描いたページで、区切りの両側に必要な文字片の数（段の本文は画像で、
+/// 字は段の見出しだけのことがある。官報 0817）。
+const MIN_TEXTS_PER_SIDE_OVER_IMAGE: usize = 1;
 
 /// 段の区切りになる縦罫線（枠の間の溝を含む）。表の中の罫線は区切りにしない。
 fn edge_rules(
@@ -144,6 +147,8 @@ fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> V
         .find(|source| source.page_number == page)
         .filter(|source| matches!(source.rotation.rem_euclid(360), 90 | 270))
         .map(|source| parsed_page_display_size_points(source).1);
+    // 本文を画像で描いたページ（見出しだけが字）は、区切りの脇の字が少なくても段の区切り。
+    let raster_body = std::cell::OnceCell::new();
     let mut sorted = rules.to_vec();
     sorted.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     sorted
@@ -163,9 +168,24 @@ fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> V
                     right += 1;
                 }
             }
-            (left >= MIN_TEXTS_PER_SIDE && right >= MIN_TEXTS_PER_SIDE).then_some(edge)
+            let least = left.min(right);
+            (least >= MIN_TEXTS_PER_SIDE
+                || least >= MIN_TEXTS_PER_SIDE_OVER_IMAGE
+                    && *raster_body.get_or_init(|| inked_background(parsed, page)))
+            .then_some(edge)
         })
         .collect()
+}
+
+/// ページ全体を覆う、白だけではない画像（本文を画像で描いたページ）があるか。白いだけの画像を
+/// 敷いたページ（官報 0326・1218 の財務表）は、字で組んだページと同じに扱う。DOCX へ移して
+/// バイト列が空になった画像は、描いた画像（白いだけの画像は移す前に見分けて残す）。
+pub(super) fn inked_background(parsed: &ParsedDocument, page: usize) -> bool {
+    parsed.image_elements.iter().any(|image| {
+        image.page == page
+            && is_page_sized_image(parsed, image)
+            && !jade_pdf2docx_parser::png_is_blank_white(&image.png_bytes)
+    })
 }
 
 /// 近い区切り線（二重線など）をまとめた区切りの x 座標。横長のページで 1 本だけ際立って長い線が

@@ -993,11 +993,28 @@ fn build_structured_docx_with_drawings(
     character_spacing: &SourceCharacterSpacing,
     frame_drawings: vertical_pages::Restored,
 ) -> Result<PreparedDocx, ConvertError> {
+    // 白いだけのページ全体の画像は、組む間も中身を確かめられるよう解析結果にも残す
+    // （[`column_bands::inked_background`]。移した画像の空のバイト列は、描いた画像とみなす）。
+    let blank_backgrounds = parsed
+        .image_elements
+        .iter()
+        .map(|image| {
+            is_page_sized_image(parsed, image)
+                && jade_pdf2docx_parser::png_is_blank_white(&image.png_bytes)
+        })
+        .collect::<Vec<_>>();
     let mut images = Some(
         parsed
             .image_elements
             .iter_mut()
-            .map(|image| std::mem::take(&mut image.png_bytes))
+            .zip(blank_backgrounds)
+            .map(|(image, blank)| {
+                if blank {
+                    image.png_bytes.clone()
+                } else {
+                    std::mem::take(&mut image.png_bytes)
+                }
+            })
             .collect::<Vec<_>>(),
     );
     build_structured_docx_with_image_payloads(
@@ -2481,6 +2498,7 @@ fn build_structured_docx_with_image_payloads(
                             .copied(),
                         band: None,
                         preserve_band_overhang: false,
+                        band_top: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
                         ruled_strip_cell: false,
                         vertical_notice_cell: false,
@@ -3903,6 +3921,32 @@ fn add_band_columns<C: StructuredPageContainer>(
         .chain(&layout.below)
         .copied()
         .collect::<BTreeSet<_>>();
+    // ページ全体の白くない画像に本文を描いたページでは、段の字を画像の上の原本の位置に置く。段の
+    // セルの最初の行の空きは、段の上が全幅の行（横長のページの柱など）だけならその下端から、
+    // そうでなければどの段よりも上で始まる行の上端から測る（段の上の表の高さは DOCX で原本と
+    // 変わり、段の中の表の範囲は原本の罫線の外まで延びることがあるので使わない）。字で組んだページは、下で始まる段も詰めて組む（財務表の段では原本の位置
+    // まで下げると、原本より高く組まれた行がページからあふれる）。
+    let band_top = (has_background && column_bands::inked_background(parsed, page.page))
+        .then(|| {
+            // 柱はページの上端より上に置かれることがあるが、DOCX ではページの上端から組まれる。
+            let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
+            let bottoms = layout
+                .above
+                .iter()
+                .filter(|_| !has_table_in(&above_range))
+                .map(|&index| {
+                    let line = &page.lines[index];
+                    line.top_y.min(page_top) - structured_line_max_font_size(line)
+                });
+            let tops = page
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !taken.contains(index))
+                .map(|(_, line)| line.top_y);
+            bottoms.reduce(f32::min).or_else(|| tops.reduce(f32::max))
+        })
+        .flatten();
     let twips = |points: f32| (points * 20.0).round().max(0.0) as usize;
     let band_edges = bands
         .iter()
@@ -3993,6 +4037,7 @@ fn add_band_columns<C: StructuredPageContainer>(
                 band: Some(band),
                 preserve_band_overhang,
                 raster_text: &layout.raster_text,
+                band_top,
                 ..Default::default()
             },
             None,
@@ -5198,6 +5243,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             pdf_vertical_blank_gap_between_y(bottom_y, line.top_y)
                         })
                     })
+                    .or_else(|| {
+                        section_refs
+                            .band_top
+                            .filter(|_| block_index == 0)
+                            .and_then(|top| pdf_vertical_blank_gap_between_y(top, line.top_y))
+                    })
                     .unwrap_or(0);
                 // 縦書きの段の最初の行は、段の上端からの空きを置く。
                 let before = match vertical {
@@ -5623,6 +5674,7 @@ fn build_docx_with_page_sections(
                 full_height_region: full_height_regions.get(&page.page).copied(),
                 band: None,
                 preserve_band_overhang: false,
+                band_top: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
                 ruled_strip_cell: false,
                 vertical_notice_cell: false,
@@ -7893,6 +7945,10 @@ struct StructuredPageSectionRefs<'a> {
     band: Option<BandRange>,
     /// 子表の幅を確保して原点を動かした段で、原本の境界に掛かる見出しを左へ戻す。
     preserve_band_overhang: bool,
+    /// 段のセルの最初の行の段落前の空きを測る原本の y（段の上の全幅の行の下端、無ければどの段
+    /// よりも上で始まる段の行の上端）。本文を画像で描き、見出しだけが字のページで、段の字を表の
+    /// 上端に詰めて組まず、画像の上の原本の位置に置く。
+    band_top: Option<f32>,
     /// 横書きの囲みを復元したページで、縦書き本文の段を分ける原本罫線。
     mixed_divider: Option<ParsedBounds>,
     /// 原本の横長枠の内側では、ページ全体の段で表の挿入順を決めない。
