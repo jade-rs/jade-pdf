@@ -694,6 +694,7 @@ mod tests {
             graphics: Vec::new(),
             fills: Vec::new(),
             text_elements: vec![ParsedTextElement {
+                horizontal_scale: None,
                 underline: None,
                 source_background: None,
                 fill_stroke_width: None,
@@ -747,6 +748,7 @@ mod tests {
     /// テスト用の座標付き文字要素を作る。
     fn text_element(text: &str) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             source_background: None,
             fill_stroke_width: None,

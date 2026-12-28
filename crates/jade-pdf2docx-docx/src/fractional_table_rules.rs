@@ -185,6 +185,7 @@ mod tests {
             });
         }
         let text = |value: &str, x, y| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             page: 0,
             text: value.into(),

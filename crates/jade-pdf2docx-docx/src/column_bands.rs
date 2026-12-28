@@ -851,6 +851,7 @@ mod frame_gutter_tests {
 
     fn text(body: &str, x0: f32, y0: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -1116,6 +1117,7 @@ mod gutter_above_table_tests {
 
     fn text(body: &str, x0: f32, y0: f32, x1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             source_background: None,
             fill_stroke_width: None,
@@ -1183,8 +1185,10 @@ mod gutter_above_table_tests {
 mod landscape_head_tests {
     use super::*;
 
+    /// テスト用の 8pt の文字片（字の幅は 8pt、`x0`・`y0` から本文の字数分）。
     fn text(body: &str, x0: f32, y0: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,

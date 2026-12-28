@@ -56,6 +56,7 @@ mod tests {
         let texts = pieces
             .iter()
             .map(|&(text, x0, x1)| ParsedTextElement {
+                horizontal_scale: None,
                 underline: None,
                 source_background: None,
                 fill_stroke_width: None,

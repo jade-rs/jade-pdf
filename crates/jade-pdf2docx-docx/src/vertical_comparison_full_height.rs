@@ -110,7 +110,7 @@ pub(crate) fn region_plan(
             mixed_tier::Mode::Region,
         )
     };
-    let full_bottom = content_bottom(full)?;
+    let full_bottom = content_bottom(full, 1.0)?;
     let leading = if split_side == 0 { left } else { horizontal };
     let (upper_span, lower_span) = (content_span(upper)?, content_span(lower)?);
     let frame = split_frame::split_frame(
@@ -125,14 +125,16 @@ pub(crate) fn region_plan(
             content_bottom: lower_span.1,
         },
     );
-    // 枠が中身に 1pt まで食い込むときは、中身を切らないよう段の範囲を中身まで広げる。
+    // 枠が中身に 1pt まで食い込むときは、中身を切らないよう段の範囲を中身まで広げる。下の段は
+    // 行の終わりから字の大きさの半分までを残す（枠の下端ちょうどで終わる行は、exact の高さの
+    // 行で最後の字が折り返して隠れる。官報 1323 の 27 ページは 4 分の 1 でも折り返す）。
     let upper_top = frame
         .top
         .as_ref()
         .map_or(top, |crossing| crossing.row.min(upper_span.0));
     let lower_bottom = match &frame.bottom {
-        Some(crossing) => crossing.row.max(lower_span.1),
-        None => content_bottom(lower)?,
+        Some(crossing) => crossing.row.max(content_bottom(lower, FRAMED_END_ROOM_EM)?),
+        None => content_bottom(lower, 1.0)?,
     };
     let end = full_bottom.max(lower_bottom).checked_add(1)?;
     let height = end.checked_sub(top)?;
@@ -232,13 +234,17 @@ fn content_span(blocks: &[StructuredBlock]) -> Option<(u32, u32)> {
     Some((twips(top)?, twips(bottom)?))
 }
 
-/// 原本の末端と、縦書きセルで最後の字が折り返さないための一字分の送りを含む下端。
-fn content_bottom(blocks: &[StructuredBlock]) -> Option<u32> {
+/// 枠で閉じた下の段で、行の終わりから枠までに少なくとも残す空き（字の大きさ比）。
+const FRAMED_END_ROOM_EM: f32 = 0.5;
+
+/// 原本の末端と、縦書きセルで最後の字が折り返さないための送り（字の大きさの `room` 倍）を
+/// 含む下端。
+fn content_bottom(blocks: &[StructuredBlock], room: f32) -> Option<u32> {
     let mut bottom = 0.0_f32;
     for block in blocks {
         let right = match block {
             StructuredBlock::Paragraph { line, .. } => {
-                line.right_x + structured_line_max_font_size(line)
+                line.right_x + room * structured_line_max_font_size(line)
             }
             StructuredBlock::Table { table, .. } => positioned_table_layout_bounds(table).x1,
             StructuredBlock::Image { .. } => return None,

@@ -856,10 +856,14 @@ mod tests {
         assert!(xml.contains(r#"w:val="tbRlV""#));
     }
 
-    /// 全高の領域の横で上下の段を囲む原本の枠（上端・段の区切り・下端・境の縦の罫線）を、
-    /// 段の表のセルの罫線として原本の位置に引く。柱と欄外の罫線は枠にしない。
-    #[test]
-    fn a_region_draws_the_source_frame_around_the_split_tiers() {
+    /// 全高の領域の横で上下の段を原本の枠（上端は 61.5pt、下端は 784pt）が囲む対照表と、
+    /// 両段にまたがる本文。
+    fn framed_region_fixture() -> (
+        ParsedDocument,
+        Vec<StructuredBlock>,
+        PageMargin,
+        vertical_pages::FullHeightRegion,
+    ) {
         let (mut parsed, mut blocks) = comparison_fixture();
         parsed.pages[0].height = 1785.0;
         parsed.pages[0].rotation = vertical_pages::MARK + 1080;
@@ -930,7 +934,6 @@ mod tests {
             tabs: None,
         });
         let margin = PageMargin::new().top(1140).right(108).bottom(0).left(0);
-        let rules = table_rule_topology::PageRules::new(&parsed);
         let region = vertical_pages::FullHeightRegion {
             rule_x: 425.0,
             rows: (110.0, 549.0),
@@ -938,6 +941,73 @@ mod tests {
             frame: None,
             tier_frame: None,
         };
+        (parsed, blocks, margin, region)
+    }
+
+    /// 下の段の側の段の表（下の段の表）の行の高さ（twips）。
+    fn lower_tier_height(layout: &[(u32, Table)]) -> String {
+        let TableChild::TableRow(row) = &layout[0].1.rows[0];
+        let TableRowChild::TableCell(split) = &row.cells[1];
+        let lower = split
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                docx_rs::TableCellContent::Table(table) => Some(table.as_ref()),
+                _ => None,
+            })
+            .nth(1)
+            .expect("the split side keeps a lower tier");
+        let xml = String::from_utf8(lower.build()).unwrap();
+        let start = xml.find("<w:trHeight w:val=\"").unwrap() + 19;
+        xml[start..start + xml[start..].find('"').unwrap()].to_string()
+    }
+
+    /// 下の段の行が枠の下端ちょうどで終わるとき（官報 1323 の 27 ページ。行の終わり 781pt、枠
+    /// 780.5pt）は、最後の字が折り返さないよう、段を行の終わりから字の大きさの半分先まで
+    /// 広げる（下の罫線もそこに引く）。行の終わりが枠より半字以上手前なら枠の位置のまま。
+    #[test]
+    fn a_lower_line_ending_at_the_frame_keeps_room_for_its_last_character() {
+        let lower_line = |right_x: f32| StructuredBlock::Paragraph {
+            flow_index: 0,
+            top_y: 1170.0,
+            line: StructuredTextLine {
+                top_y: 1170.0,
+                left_x: 450.0,
+                right_x,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![StructuredTextRun {
+                    text: "下の段の行".into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.0,
+                        ..StructuredTextStyle::default()
+                    },
+                }],
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+                split_from_row: false,
+                text: "下の段の行".into(),
+            },
+            tabs: None,
+        };
+        let height = |right_x: f32| {
+            let (parsed, mut blocks, margin, region) = framed_region_fixture();
+            blocks.insert(1, lower_line(right_x));
+            let rules = table_rule_topology::PageRules::new(&parsed);
+            let layout = region_plan(&blocks, &parsed.pages[0], &margin, &rules, region)
+                .expect("the framed tiers fit beside the full-height prose");
+            lower_tier_height(&layout)
+        };
+        // 枠の下端は 784pt（15680）、段の区切りは 425pt（8500）。
+        assert_eq!(height(784.0), (15680 + 80 - 8500).to_string());
+        assert_eq!(height(776.0), (15680 - 8500).to_string());
+    }
+
+    /// 全高の領域の横で上下の段を囲む原本の枠（上端・段の区切り・下端・境の縦の罫線）を、
+    /// 段の表のセルの罫線として原本の位置に引く。柱と欄外の罫線は枠にしない。
+    #[test]
+    fn a_region_draws_the_source_frame_around_the_split_tiers() {
+        let (parsed, blocks, margin, region) = framed_region_fixture();
+        let rules = table_rule_topology::PageRules::new(&parsed);
         let layout = region_plan(&blocks, &parsed.pages[0], &margin, &rules, region)
             .expect("the framed tiers fit beside the full-height prose");
         let TableChild::TableRow(row) = &layout[0].1.rows[0];

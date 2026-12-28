@@ -292,6 +292,7 @@ fn extract_mode(
             break;
         };
         let element = ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             source_background: None,
             fill_stroke_width: None,

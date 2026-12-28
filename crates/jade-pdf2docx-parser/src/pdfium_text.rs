@@ -101,6 +101,7 @@ pub(crate) fn extract_tagged(
                     budget,
                     &mut elements,
                     ParsedTextElement {
+                        horizontal_scale: None,
                         underline: None,
                         baseline_y: piece.baseline_y,
                         page: page_number,
@@ -138,6 +139,7 @@ pub(crate) fn extract_tagged(
             budget,
             &mut elements,
             ParsedTextElement {
+                horizontal_scale: None,
                 underline: None,
                 source_background: None,
                 fill_stroke_width: None,
@@ -343,6 +345,7 @@ pub(crate) fn split_recovered_at_wide_gaps(
                     .filter_map(|piece| {
                         let text = piece.text.trim().to_string();
                         (!text.is_empty()).then(|| ParsedTextElement {
+                            horizontal_scale: None,
                             underline: None,
                             baseline_y: piece.baseline_y,
                             page: element.page,
@@ -364,6 +367,7 @@ pub(crate) fn split_recovered_at_wide_gaps(
             Some(pieces) => out.extend(pieces.into_iter().filter_map(|piece| {
                 let text = piece.text.trim().to_string();
                 (!text.is_empty()).then(|| ParsedTextElement {
+                    horizontal_scale: None,
                     underline: None,
                     baseline_y: piece.baseline_y,
                     page: element.page,
