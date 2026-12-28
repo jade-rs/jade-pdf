@@ -3948,7 +3948,9 @@ fn add_band_columns<C: StructuredPageContainer>(
     // まで下げると、原本より高く組まれた行がページからあふれる）。
     let band_top = (has_background && column_bands::inked_background(parsed, page.page))
         .then(|| {
-            // 柱はページの上端より上に置かれることがあるが、DOCX ではページの上端から組まれる。
+            // 横長のページの柱は、本文の上に 1 行分の空きがあればページの上端の少し上（字の並びの
+            // ずれの分まで）に、無ければ 1 行分上に置かれる（vertical_pages）。段の無いページの行の
+            // 空きと同じく前者の位置から測り、後者はページの上端から組まれる位置から測る。
             let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
             let bottoms = layout
                 .above
@@ -3956,7 +3958,13 @@ fn add_band_columns<C: StructuredPageContainer>(
                 .filter(|_| !has_table_in(&above_range))
                 .map(|&index| {
                     let line = &page.lines[index];
-                    line.top_y.min(page_top) - structured_line_max_font_size(line)
+                    let size = structured_line_max_font_size(line);
+                    let top = if line.top_y > page_top + size / 2.0 {
+                        page_top
+                    } else {
+                        line.top_y
+                    };
+                    top - size
                 });
             let tops = page
                 .lines

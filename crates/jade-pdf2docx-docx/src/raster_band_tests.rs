@@ -185,3 +185,36 @@ fn a_heading_low_in_its_column_keeps_its_source_height() {
         "{top}"
     );
 }
+
+/// 段の上に全幅の柱を `top`（表示座標の上端）に置いたページ。
+fn with_head(top: f32) -> ParsedDocument {
+    let mut parsed = source(Some([0; 3]));
+    parsed.text_elements.push(text(
+        60.,
+        780.,
+        top - 12.,
+        12.,
+        "令和８年８月２６日　水曜日　官報　第１７７６号",
+    ));
+    parsed
+}
+
+/// 段のセルの最初の行の空きは、段の上の柱の下端から測る。柱がページの上端の少し上にあれば
+/// その位置から（段の無いページの行の空きと同じ）、1 行分上にあればページの上端から組まれる
+/// 位置から測る。
+#[test]
+fn a_band_below_a_running_head_starts_below_the_head() {
+    let before = |top: f32| {
+        let xml = packaged(with_head(top));
+        let at = xml.find("特別清算開始").unwrap();
+        let paragraph = &xml[xml[..at].rfind("<w:p ").unwrap()..at];
+        let value = paragraph.split("w:before=\"").nth(1).unwrap_or("0\"");
+        value[..value.find('"').unwrap()].parse::<u32>().unwrap()
+    };
+    // 柱の下端 585.5 から見出しの上端 545.3 まで 40.2pt。
+    let near = before(597.5);
+    assert!((790..=810).contains(&near), "{near}");
+    // 柱の下端はページの上端 595 から 12pt の 583 で、見出しまで 37.7pt。
+    let above = before(607.);
+    assert!((745..=760).contains(&above), "{above}");
+}
