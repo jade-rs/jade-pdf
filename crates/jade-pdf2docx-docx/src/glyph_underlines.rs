@@ -488,19 +488,22 @@ fn underlined_pieces(
     }) {
         cuts.remove(position);
     }
-    // 片の字の半分以上を覆う線の、本数の多い方。
+    // 片の字の半分以上を同じ本数の線（どの線でもよい）が覆う、本数の多い方。線ごとに数えると、
+    // 語ごとの線の下の片をまとめた片はどの線も半分に届かず、まとめた語の下線が消える。
     let underline_of = |from: usize, to: usize| {
-        spans
-            .iter()
-            .filter(|((start, end), _)| {
+        [TextUnderline::Double, TextUnderline::Single]
+            .into_iter()
+            .find(|&kind| {
                 let covered = cells[from..to]
                     .iter()
-                    .filter(|(a, b)| b.min(*end) - a.max(*start) >= 0.5 * (b - a))
+                    .filter(|(a, b)| {
+                        spans.iter().any(|((start, end), underline)| {
+                            *underline == kind && b.min(*end) - a.max(*start) >= 0.5 * (b - a)
+                        })
+                    })
                     .count();
                 2 * covered >= to - from
             })
-            .map(|(_, underline)| *underline)
-            .max()
     };
     // 下線の同じ片の境では分けない（文字片を覆う線の中で別の線の端が括弧の後に来る官報 0350
     // 「（ラッフ」。分けた括弧だけの片は前に空きが補われる）。

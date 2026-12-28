@@ -496,3 +496,33 @@ fn covered_text_is_not_split_at_another_line_end() {
         vec![("（ラッフ".to_string(), Some(TextUnderline::Single))]
     );
 }
+
+/// 語ごとに別の線を引いた行（「甲乙　丙丁　戊己」の各語の下に 1 本ずつ）は、片をまとめても
+/// どの語の下線も消さない。まとめた片の字の半分以上を、同じ本数の線のどれかが覆っていれば下線。
+#[test]
+fn separate_lines_under_adjacent_words_keep_every_word_underlined() {
+    let line = |x0: f32, x1: f32| text(LINE_FONT, &"\u{E005}".repeat(2), (x0, 494.0, x1, 501.0));
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "甲乙\u{3000}丙丁\u{3000}戊己",
+            (100.0, 500.0, 164.0, 508.0),
+        ),
+        line(100.0, 116.0),
+        line(124.0, 140.0),
+        line(148.0, 164.0),
+    ]);
+    attach(&mut parsed);
+    let underlined = parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.underline == Some(TextUnderline::Single))
+        .map(|text| text.text.as_str())
+        .collect::<String>();
+    assert_eq!(
+        underlined,
+        "甲乙\u{3000}丙丁\u{3000}戊己",
+        "{:?}",
+        styled(&parsed)
+    );
+}
