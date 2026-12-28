@@ -1689,6 +1689,27 @@ fn digits_end(chars: &[char], starts: &[(u32, f32)], end: usize, font_size: f32)
         .then(|| x + 0.5 * font_size * digits.len() as f32)
 }
 
+/// 罫線の手前で分けた字片の最後の描画が空白で終わるとき、空白の前の字の終わりの x（全角の字
+/// だけの描画は字の大きさの送りで測る）。原本の罫線は字の後の空白の中を通る（官報 1120 の
+/// 「道路の延長 普通態容補正」）。字片の右端を罫線まで広げると、分けた二つの字片の間の原本の空きが
+/// 消え、同じ行に組み直したときに語の間の空白を置けない。
+fn spaced_end(chars: &[char], starts: &[(u32, f32)], end: usize, font_size: f32) -> Option<f32> {
+    let (from, x) = starts[end.checked_sub(1)?];
+    let to = usize::try_from(starts[end].0).ok()?;
+    let drawn = chars.get(usize::try_from(from).ok()?..to)?;
+    if !drawn.last()?.is_whitespace() {
+        return None;
+    }
+    let Some(ink) = drawn.iter().rposition(|ch| !ch.is_whitespace()) else {
+        // 空白だけの描画は、その始まりが前の字の終わり。
+        return Some(x);
+    };
+    drawn[..=ink]
+        .iter()
+        .all(|ch| matches!(ch, '\u{3001}'..='\u{9fff}' | '\u{ff01}'..='\u{ffef}'))
+        .then(|| x + font_size * (ink + 1) as f32)
+}
+
 fn split_at_draw_starts(
     text: &ParsedTextElement,
     starts: &[(u32, f32)],
@@ -1765,7 +1786,8 @@ fn split_at_draw_starts(
         };
         let x1 = if end < starts.len() {
             digits_end(&chars, starts, end, text.font_size)
-                .map_or(crossing[piece], |digits| digits.min(crossing[piece]))
+                .or_else(|| spaced_end(&chars, starts, end, text.font_size))
+                .map_or(crossing[piece], |ink| ink.min(crossing[piece]))
         } else {
             bounds.x1
         };
@@ -1856,6 +1878,30 @@ mod draw_start_tests {
         let starts = [(0, 457.5), (4, 585.0), (9, 620.0), (13, 745.0)];
         let pieces = split_at_draw_starts(&text, &starts, &[573.5, 617.0, 737.0]).unwrap();
         assert_eq!(pieces[0].bounds.x1, 573.5);
+    }
+
+    /// 官報 1120：罫線（199.25）が語の後の空白の中を通る「道路の延長 普通態容補正」は、前の字片の
+    /// 右端を空白の前の字の終わり（157.25 + 5 字 × 8pt = 197.25）にし、次の描画の始まり（201.25）
+    /// との間に原本の空きを残す。
+    #[test]
+    fn a_piece_ending_in_a_space_ends_before_the_space() {
+        let mut text = row("道路の延長 普通態容補正 ");
+        text.bounds.x0 = 157.25;
+        text.bounds.x1 = 249.25;
+        let starts = [(0, 157.25), (6, 201.25)];
+        let pieces = split_at_draw_starts(&text, &starts, &[199.25]).unwrap();
+        assert_eq!(pieces[0].text, "道路の延長");
+        assert!(
+            (pieces[0].bounds.x1 - 197.25).abs() < 0.01,
+            "{:?}",
+            pieces[0].bounds
+        );
+        assert_eq!(pieces[1].bounds.x0, 201.25);
+        // 欧文の混じる描画は字の送りが分からないので、罫線までのままにする。
+        let text = row("Road 普通態容補正");
+        let starts = [(0, 457.5), (5, 501.5)];
+        let pieces = split_at_draw_starts(&text, &starts, &[499.5]).unwrap();
+        assert_eq!(pieces[0].bounds.x1, 499.5);
     }
 
     /// 官報 0324：字片の最後の描画が、罫線の 1.5pt 手前から描く次の欄の減の印だけのとき
