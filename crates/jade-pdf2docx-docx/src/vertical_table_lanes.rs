@@ -277,6 +277,17 @@ mod tests {
         assert!(xml(cell).contains(r#"<w:spacing w:val="-7" />"#));
     }
 
+    /// 条や項の番号の後の全角の空白（原本の 1 字の空き）も 1 字と数える。官報 0349 の段の行
+    /// 「４　別表第一の…（国」は 44 字分を読点と括弧の詰めで 43 字の長さ（344pt）に収めて組む。
+    /// 全角で送るとセルの終わりを越え、「（国」が次の行へ折り返す。
+    #[test]
+    fn an_ideographic_space_counts_as_one_em_when_condensing() {
+        let text = "４\u{3000}別表第一の第二欄に掲げる業務に係る行政文書を作成するに当たっては、歴史的緊急事態（国";
+        let source = line(text, 83.5, 427.5);
+        let (cell, _) = prose_within(TableCell::new(), &[&source], 57.0, 429.0, 310.0).unwrap();
+        assert!(xml(cell).contains(r#"<w:spacing w:val="-4" />"#));
+    }
+
     /// セルの終わりを示さない行と、全角で送ってもセルに収まる行は詰めない。
     #[test]
     fn lines_within_the_cell_keep_full_width() {
