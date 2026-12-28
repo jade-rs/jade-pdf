@@ -289,6 +289,7 @@ mod tests {
                 .into_iter()
                 .enumerate()
                 .map(|(i, text)| ParsedTextElement {
+                    horizontal_scale: None,
                     underline: None,
                     source_background: None,
                     fill_stroke_width: None,

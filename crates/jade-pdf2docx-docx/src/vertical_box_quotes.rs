@@ -190,6 +190,7 @@ mod tests {
     /// テスト用の文字片（回した座標）。
     fn text(body: &str, x0: f32, x1: f32, y0: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,

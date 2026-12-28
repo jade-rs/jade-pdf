@@ -76,6 +76,7 @@ pub(super) fn lay_flat(parsed: &mut ParsedDocument) {
         let unit = &mut parsed.text_elements[index];
         unit.bounds = bounds;
         unit.baseline_y = baseline;
+        unit.horizontal_scale = stretch(unit);
     }
 }
 
@@ -96,12 +97,14 @@ const NATURAL_EM_PER_CHAR: f32 = 0.75;
 const MAX_SIDEWAYS_EM: f32 = 0.8;
 
 /// 行に収めた横倒しの英数字（3 字以上で、長さが字の大きさの [`MAX_SIDEWAYS_EM`] 以下）を
-/// 横組みに戻したときの文字の横倍率（`w:w`、百分率）。
+/// 横組みに戻したときの文字の横倍率（`w:w`、百分率）。[`lay_flat`] が行に収めた文字片にだけ
+/// `horizontal_scale` として付ける（字幅の狭い欧字の語「ill」も同じ長さになるので、長さだけでは
+/// 横倒しの字と分からない）。
 ///
 /// 原本は英数字を字の高さ（約 0.75em）の長さで行に置く。横組みにすると約 2.2em になり、
 /// 行が原本より長くなって枠の行が折り返し、狭いセルの字が隠れる（0048・0231）。倍率で
 /// 原本の長さに縮め、字の大きさは変えない（6.5pt 未満の字は添字とみなされ、行も低くなる）。
-pub(super) fn stretch(text: &ParsedTextElement) -> Option<u16> {
+fn stretch(text: &ParsedTextElement) -> Option<u16> {
     let body = text.text.trim();
     let chars = body.chars().count();
     let bounds = normalized_bounds(text.bounds);
@@ -123,6 +126,7 @@ mod tests {
     /// テスト用の 8pt の文字片。
     fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -196,25 +200,38 @@ mod tests {
         assert_eq!(parsed.text_elements, before);
     }
 
-    /// 行に収めた「MHz」（幅 5.9pt・8pt）は、横組みの自然な幅（約 18pt）を原本の長さまで縮める。
-    /// 字の幅で長さの決まる通常の英数字（「1.5」「MHz」の横組み）は縮めない。
+    /// 行に収めた「MHz」（幅 5.9pt・8pt）は、横組みの自然な幅（約 18pt）を原本の長さまで縮める
+    /// 横倍率を持つ。行に収めない字は持たない。
     #[test]
     fn a_flattened_unit_keeps_the_source_length() {
-        assert_eq!(stretch(&text("MHz ", 519.8, 531.2, 525.7, 538.8)), Some(33));
-        assert_eq!(stretch(&text("GHz", 601.3, 407.5, 607.6, 415.2)), Some(35));
-        assert_eq!(stretch(&text("MHz", 100.0, 531.2, 117.0, 538.8)), None);
-        assert_eq!(stretch(&text("1.5", 100.0, 531.2, 108.0, 538.8)), None);
-        assert_eq!(stretch(&text("cm", 100.0, 531.2, 105.0, 538.8)), None);
+        let mut parsed = document(vec![
+            text("七九五", 495.4, 531.2, 517.8, 538.8),
+            text("MHz ", 519.8, 526.2, 525.7, 544.3),
+            text("を超え四三四", 527.3, 531.2, 573.8, 538.8),
+            text("二", 593.8, 407.5, 599.5, 415.2),
+            text("GHz", 601.3, 403.3, 607.6, 419.7),
+        ]);
+        lay_flat(&mut parsed);
+        let scales = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.horizontal_scale)
+            .collect::<Vec<_>>();
+        assert_eq!(scales, [None, Some(33), None, None, Some(35)]);
     }
 
     /// 行の字と並べた「MHz 」の run は、原本の長さの横倍率を持ち、後ろの空白を持たない
     /// （本文とセルが共有する run の組み立て）。
     #[test]
     fn a_flattened_unit_run_is_scaled_to_the_source_length() {
-        let before = text("七九五", 495.4, 531.2, 517.8, 538.8);
-        let unit = text("MHz ", 519.8, 531.2, 525.7, 538.8);
-        let after = text("を超え", 527.3, 531.2, 549.8, 538.8);
-        let runs = structured_text_runs_from_row(&[&before, &unit, &after], &[]);
+        let mut parsed = document(vec![
+            text("七九五", 495.4, 531.2, 517.8, 538.8),
+            text("MHz ", 519.8, 526.2, 525.7, 544.3),
+            text("を超え", 527.3, 531.2, 549.8, 538.8),
+        ]);
+        lay_flat(&mut parsed);
+        let row = parsed.text_elements.iter().collect::<Vec<_>>();
+        let runs = structured_text_runs_from_row(&row, &[]);
         let xml = runs
             .iter()
             .map(|run| {
@@ -226,5 +243,24 @@ mod tests {
         // 原本の単位の後ろの空きは、描画側が欧文と和文の間に入れる空きと重なるので run に残さない。
         assert_eq!(runs[1].text, "MHz");
         assert!(!xml[0].contains("<w:w ") && !xml[2].contains("<w:w "));
+    }
+
+    /// 行に収めていない字幅の狭い英数字（Helvetica の「ill」0.67em、横倍率 50% で描いた「100」）は、
+    /// 長さが字の大きさの 0.8 倍以下でも縮めない。
+    #[test]
+    fn a_narrow_word_left_in_place_keeps_its_width() {
+        let mut ill = text("ill", 100.0, 531.2, 105.4, 538.8);
+        ill.font_name = Some("Helvetica".into());
+        let hundred = text("100", 120.0, 531.2, 126.0, 538.8);
+        let mut parsed = document(vec![ill, hundred]);
+        lay_flat(&mut parsed);
+        let row = parsed.text_elements.iter().collect::<Vec<_>>();
+        for run in structured_text_runs_from_row(&row, &[]) {
+            let xml = String::from_utf8(docx_rs::BuildXML::build(&docx_run_from_structured_run(
+                &run,
+            )))
+            .unwrap();
+            assert!(!xml.contains("<w:w "), "{xml}");
+        }
     }
 }

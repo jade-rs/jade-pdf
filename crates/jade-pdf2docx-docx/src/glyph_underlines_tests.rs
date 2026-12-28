@@ -3,6 +3,7 @@ use super::*;
 /// テスト用の文字片（8pt）。
 fn text(font: &str, body: &str, bounds: (f32, f32, f32, f32)) -> ParsedTextElement {
     ParsedTextElement {
+        horizontal_scale: None,
         baseline_y: None,
         page: 0,
         bounds: ParsedBounds {

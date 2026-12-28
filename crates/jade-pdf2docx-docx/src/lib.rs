@@ -1792,6 +1792,7 @@ mod draw_start_tests {
 
     fn row(text: &str) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -7135,7 +7136,7 @@ fn structured_text_runs_with_guides(
             .get(text)
             .filter(|_| synthetic_separator || value == text.text);
         let sideways_stretch = (value.trim() == text.text.trim())
-            .then(|| sideways_units::stretch(text))
+            .then_some(text.horizontal_scale)
             .flatten();
         // 横倒しの単位の後ろの原本の空きは、描画側が欧文と和文の間に入れる空きが受け持つ。
         if sideways_stretch.is_some() {
@@ -13087,6 +13088,7 @@ mod tests {
     #[test]
     fn private_use_dot_between_digits_becomes_decimal_point() {
         let text = |x0: f32, y0: f32, x1: f32, y1: f32, body: &str| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -13133,6 +13135,7 @@ mod tests {
     #[test]
     fn private_use_angle_marks_become_degree_minute_second() {
         let text = |x0: f32, x1: f32, y0: f32, body: &str| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -13188,6 +13191,7 @@ mod tests {
     #[test]
     fn raised_angle_mark_fragments_are_learned() {
         let text = |x0: f32, y0: f32, x1: f32, y1: f32, body: &str| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -13239,6 +13243,7 @@ mod tests {
     #[test]
     fn known_dynafont_private_use_glyphs_are_mapped() {
         let text = |font: &str, body: &str| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -13346,6 +13351,7 @@ mod tests {
     #[test]
     fn overlaid_circled_number_halves_join_across_fragments() {
         let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -13398,6 +13404,7 @@ mod tests {
     #[test]
     fn overlaid_ordinal_halves_join_into_one_em() {
         let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -13477,6 +13484,7 @@ mod tests {
     #[test]
     fn rule_glyphs_are_dropped() {
         let text = |x0: f32, y0: f32, x1: f32, y1: f32, body: &str| ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: None,
             page: 0,
@@ -13743,6 +13751,7 @@ mod band_split_cut_tests {
 
     fn text(body: &str, x0: f32, x1: f32, y: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
             underline: None,
             baseline_y: Some(y),
             page: 0,
