@@ -7308,7 +7308,7 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     if let Some(offset) = structured_run.style.baseline_offset {
         run = run.style(&inline_baseline::marker(offset));
     }
-    // 横倒しの英数字を行に収めた run は、原本の行の中の長さまで横に縮める。
+    // 原本の長さに合わせる横倍率（行に収めた横倒しの英数字、原本と一致した等幅セルの run）。
     if let Some(stretch) = structured_run.style.source_stretch
         && !structured_run.style.font_embedded
         && structured_run.style.placement.is_none()
