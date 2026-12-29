@@ -604,6 +604,7 @@ fn convert_pdf_file_with_check(
         )?
         .with_page_frame_rules(
             page_frame_rules
+                .fit_to_page_layouts(&parsed)
                 .without_table_rules(&parsed, &positioned_tables)
                 .drawings(),
             parsed.page_count,
@@ -758,6 +759,7 @@ fn convert_pdf_bytes_with_check(
         )?
         .with_page_frame_rules(
             page_frame_rules
+                .fit_to_page_layouts(&request.parsed)
                 .without_table_rules(&request.parsed, &request.positioned_tables)
                 .drawings(),
             request.parsed.page_count,
