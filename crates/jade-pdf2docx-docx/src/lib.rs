@@ -6005,11 +6005,11 @@ fn vertical_page(parsed: &ParsedDocument, page: usize) -> Option<&ParsedPage> {
 fn vertical_section_tiers(
     parsed: &ParsedDocument,
     pages: &[StructuredTextPage],
-) -> Vec<Vec<(f32, f32)>> {
+) -> Vec<vertical_pages::tier_rules::SectionTiers> {
     pages
         .iter()
         .filter_map(|page| vertical_page(parsed, page.page))
-        .map(|page| vertical_pages::tiers(parsed, page))
+        .map(|page| vertical_pages::section_tiers(parsed, page))
         .collect()
 }
 

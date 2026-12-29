@@ -29,7 +29,7 @@ pub(super) struct PreparedDocx {
     /// 本文XMLに出現する二段section順の実段領域。
     pub(super) column_frames: Vec<crate::column_frame::Frame>,
     /// 本文XMLに出現する縦書きsection順の段の範囲（回した座標、pt）。
-    pub(super) vertical_tiers: Vec<Vec<(f32, f32)>>,
+    pub(super) vertical_tiers: Vec<crate::vertical_pages::tier_rules::SectionTiers>,
     /// 物理用紙の向きで表を置いた縦書き section の番号。
     pub(super) physical_table_sections: BTreeSet<usize>,
     /// 途中の section の header に置いた図の関係 ID と中身（docx-rs は最終 section の header の
@@ -63,7 +63,7 @@ impl PreparedDocx {
     /// 縦書きのsectionの段の範囲を添える。
     pub(super) fn with_vertical_tiers(
         mut self,
-        vertical_tiers: Vec<Vec<(f32, f32)>>,
+        vertical_tiers: Vec<crate::vertical_pages::tier_rules::SectionTiers>,
         physical_table_sections: BTreeSet<usize>,
     ) -> Self {
         self.vertical_tiers = vertical_tiers;
