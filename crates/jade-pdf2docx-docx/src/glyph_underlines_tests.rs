@@ -563,3 +563,38 @@ fn amount_apart_from_its_label_without_draws_is_underlined() {
         );
     }
 }
+
+/// 傍線と本文の列の間のルビ（官報 1093「腔」の「くう」、字の大きさは本文の半分）は線に最も近いが、
+/// 線は本文の字に付ける。ルビの字の側の本文はルビの距離で線に添う（ルビの分だけ線が離れる）。
+#[test]
+fn side_line_beyond_ruby_marks_the_base_text() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "・口", (396.7, 539.8, 403.5, 551.5)),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(15),
+            (405.2, 538.7, 409.5, 650.9),
+        ),
+        text(BODY_FONT, "腔", (396.7, 531.2, 404.4, 538.5)),
+        ParsedTextElement {
+            font_size: 4.0,
+            ..text(BODY_FONT, "くう", (404.8, 531.0, 407.9, 538.5))
+        },
+        text(BODY_FONT, "連携体", (396.8, 507.2, 404.5, 530.5)),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(5),
+            (405.3, 506.7, 409.5, 538.9),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("・口".to_string(), Some(TextUnderline::Single)),
+            ("腔".to_string(), Some(TextUnderline::Single)),
+            ("くう".to_string(), None),
+            ("連携体".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}

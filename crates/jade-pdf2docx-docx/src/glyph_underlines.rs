@@ -101,6 +101,8 @@ const JOIN_OFFSET_PT: f32 = 0.3;
 const JOIN_GAP_PT: f32 = 1.0;
 /// 字の送りで位置を推定する、文字片の長さの送りの和に対する最小の比。
 const NOMINAL_FIT_RATIO: f32 = 0.8;
+/// ルビとみなす、本文の字の大きさに対する字の大きさの最大の比（ルビは本文の半分）。
+const RUBY_SIZE_RATIO: f32 = 0.6;
 /// 1 字の矩形を正方形とみなす縦横の差（pt）。
 const SQUARE_PT: f32 = 0.5;
 
@@ -351,6 +353,7 @@ fn decorated_texts(parsed: &ParsedDocument, line: &GlyphLine) -> Vec<usize> {
                 .then_some((index, gap, (across.0 + across.1) / 2.0))
         })
         .collect::<Vec<_>>();
+    let beside = without_ruby(parsed, line, beside);
     let Some(&(_, _, row)) = beside
         .iter()
         .filter(|(_, gap, _)| *gap <= MAX_GAP_EM * size)
@@ -364,6 +367,47 @@ fn decorated_texts(parsed: &ParsedDocument, line: &GlyphLine) -> Vec<usize> {
         .into_iter()
         .filter(|(_, _, center)| (center - row).abs() <= SAME_ROW_EM * size)
         .map(|(index, ..)| index)
+        .collect()
+}
+
+/// 線と本文の字の間のルビを候補から除き、ルビを振った本文の字にルビの線からの距離を移す。
+///
+/// 線はルビの外に引かれ、本文の字から離れる（官報 0058「按」の「あん」・1093「腔」の「くう」）。
+/// ルビは、線の側で本文の字に接し（間は本文の字の大きさの半分まで）、線に沿って本文の字と重なる、
+/// 本文の字の大きさの [`RUBY_SIZE_RATIO`] 以下の字。`beside` は（文字片の位置、線からの距離、
+/// 行の中心）。
+fn without_ruby(
+    parsed: &ParsedDocument,
+    line: &GlyphLine,
+    beside: Vec<(usize, f32, f32)>,
+) -> Vec<(usize, f32, f32)> {
+    let base_of = |ruby: usize, ruby_gap: f32| {
+        let ruby_text = &parsed.text_elements[ruby];
+        let (ruby_along, ruby_across) = extents(ruby_text, line);
+        beside.iter().position(|&(base, base_gap, _)| {
+            let base_text = &parsed.text_elements[base];
+            let (base_along, _) = extents(base_text, line);
+            let size = base_text.font_size.max(1.0);
+            ruby_text.font_size <= RUBY_SIZE_RATIO * size
+                && base_gap > ruby_gap
+                && base_gap - ruby_gap <= ruby_across.1 - ruby_across.0 + 0.5 * size
+                && base_along.1.min(ruby_along.1) > base_along.0.max(ruby_along.0)
+        })
+    };
+    let mut gaps = beside.iter().map(|&(_, gap, _)| gap).collect::<Vec<_>>();
+    let mut ruby = vec![false; beside.len()];
+    for (position, &(index, gap, _)) in beside.iter().enumerate() {
+        if let Some(base) = base_of(index, gap) {
+            ruby[position] = true;
+            gaps[base] = gaps[base].min(gap);
+        }
+    }
+    beside
+        .into_iter()
+        .zip(gaps)
+        .zip(ruby)
+        .filter(|(_, ruby)| !ruby)
+        .map(|(((index, _, center), gap), _)| (index, gap, center))
         .collect()
 }
 
