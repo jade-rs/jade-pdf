@@ -11801,11 +11801,21 @@ fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphic
             && line_y <= max_y
             && text_center_x >= bounds.x0 - x_tolerance
             && text_center_x <= bounds.x1 + x_tolerance
-            && bounds.x0 <= text_bounds.x1 + x_tolerance
-            && bounds.x1 >= text_bounds.x0 - x_tolerance
+            && lies_under(&bounds, &text_bounds)
             && !joined_rules::is_joined(&bounds, text.page, graphics)
             && !ruled_bands::is_band_bottom(&bounds, text, graphics)
     })
+}
+
+/// 下線とみなす線が字と横に重なる長さの下限（線と字の短い方の長さに対する比）。
+const UNDERLINE_MIN_OVERLAP: f32 = 0.5;
+
+/// 横の線 `rule` が字 `text` の下にあるか（横に重なるか）。字の隣の外字を細い線で描いた字形の
+/// 画（官報 0019・0409）は字の横にあり、字の下に無い。
+fn lies_under(rule: &ParsedBounds, text: &ParsedBounds) -> bool {
+    let overlap = rule.x1.min(text.x1) - rule.x0.max(text.x0);
+    let shorter = (rule.x1 - rule.x0).min(text.x1 - text.x0);
+    overlap > 0.0 && overlap >= shorter * UNDERLINE_MIN_OVERLAP
 }
 
 /// 2 つの text fragment の間に空白を補うべきか判定する。

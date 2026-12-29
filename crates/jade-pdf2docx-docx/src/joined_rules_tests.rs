@@ -136,3 +136,14 @@ fn stroke_one_point_above_a_child_table_top_stays_an_underline() {
         &graphics
     ));
 }
+
+#[test]
+fn stroke_beside_the_text_is_not_an_underline() {
+    // 字の右隣の外字を細い線で描いた字形の横の画（官報 0019 の「末吉 利教」の「利」の右）。
+    // 線は字の下に無いので下線ではない。
+    let graphics = [line(192.0, 746.0, 195.0, 746.0, false)];
+    assert!(!parsed_text_has_underline(
+        &text("利", 184.0, 192.0, 743.4),
+        &graphics
+    ));
+}
