@@ -46,6 +46,9 @@ mod open_side_headings;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
+mod ruled_bands;
+#[cfg(test)]
+mod ruled_bands_tests;
 mod signed_amount_tab;
 mod source_cell_background;
 mod source_cell_diagonals;
@@ -11702,15 +11705,28 @@ fn append_cell_fragment(cell: &mut String, fragment: &str) {
     cell.push_str(fragment);
 }
 
-/// PDF text の直下にある短い水平線を文字下線として扱う。縦の線と接する表・枠の罫線は除く。
+/// 横の線を下線にできる 1 行の字の高さの上限（字の大きさに対する比）。これより高い字片は
+/// 縦組みの列か複数行で、その下を通る横の線は下線ではない（官報 0038 の欄の名前の下の区切り線）。
+const ONE_LINE_MAX_HEIGHT_EM: f32 = 1.5;
+
+/// 下線とみなす線が字の下端から下がる距離の上限（字の高さに対する比）。分子と分母の間の線は
+/// 0.4 倍まで下がる（官報 0306）。半分ほど下がった線は行の間の罫線で、柱の下の線（官報 0020）・
+/// 表の上の辺（官報 1074）・枠の中の区切り線（官報 1265 の署名の下）がこれに当たる。
+const UNDERLINE_MAX_DROP: f32 = 0.45;
+
+/// PDF text の直下にある短い水平線を文字下線として扱う。縦の線と接する表・枠の罫線と、
+/// 字を上下から挟む帯の線は除く。
 fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphicElement]) -> bool {
     let text_bounds = normalized_bounds(text.bounds);
+    if (text_bounds.y1 - text_bounds.y0).abs() > text.font_size.max(1.0) * ONE_LINE_MAX_HEIGHT_EM {
+        return false;
+    }
     let text_width = (text_bounds.x1 - text_bounds.x0).abs().max(1.0);
     let text_height = (text_bounds.y1 - text_bounds.y0)
         .abs()
         .max(text.font_size.max(1.0));
     let x_tolerance = text_height * 0.6;
-    let min_y = text_bounds.y0 - text_height * 0.7;
+    let min_y = text_bounds.y0 - text_height * UNDERLINE_MAX_DROP;
     let max_y = text_bounds.y0 + text_height * 0.35;
     graphics.iter().any(|graphic| {
         if graphic.page != text.page {
@@ -11733,6 +11749,7 @@ fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphic
             && bounds.x0 <= text_bounds.x1 + x_tolerance
             && bounds.x1 >= text_bounds.x0 - x_tolerance
             && !joined_rules::is_joined(&bounds, text.page, graphics)
+            && !ruled_bands::is_band_bottom(&bounds, text, graphics)
     })
 }
 
