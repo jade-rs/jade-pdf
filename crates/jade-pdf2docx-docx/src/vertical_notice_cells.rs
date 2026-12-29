@@ -489,11 +489,14 @@ pub(super) fn notice_table(
         y0: bounds.y0 - size,
         ..bounds
     };
-    let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    let width = bounds.x1 - bounds.x0;
     let width_twips = pdf_points_to_twips(width)?;
     // 文字送りの差で途中の列が折り返すと、後ろの列がセルから切れる。本文を取り込む
-    // 範囲と段落の組み方は保ち、縦書きセルの行長だけにさらに一字半の余裕を足す。
-    let height_twips = pdf_points_to_twips(height + size * 1.5)?;
+    // 範囲は保ち、縦書きセルの行長にさらに一字半の余裕を足す。下（右）や中央に寄せた列の
+    // 字下げはセルの行長から測るので、回した範囲のページの幅もセルの行長にする（ページの幅
+    // のままだと、下端にそろえた署名の列が一字ほど原本の下端より下へ出る。1164）。
+    let height = bounds.y1 - bounds.y0 + size * 1.5;
+    let height_twips = pdf_points_to_twips(height)?;
     if width_twips == 0 || height_twips == 0 {
         return None;
     }
@@ -808,6 +811,26 @@ mod tests {
         let mut parsed = page_with_notice(vec![text("代表取締役", 400.0, 650.0, 480.0, 658.0)]);
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
+    }
+
+    /// 範囲の下端にそろえた列（署名の社名）は、延ばしたセルの行長（124pt）からではなく原本の
+    /// 下端から測って右（下）に寄せる。下端の 600pt で終わる列は、セルの頭から 104pt で終わるよう
+    /// 右の字下げを 124 − 104 − 半字 = 16pt（320 twips）にする（1164 の「新宿観光株式会社」）。
+    #[test]
+    fn a_column_aligned_to_the_notice_bottom_ends_at_the_source_bottom() {
+        let mut parsed = page_with_notice(vec![text("新宿観光", 460.0, 600.0, 468.0, 632.0)]);
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        let [table] = tables.regular.as_slice() else {
+            panic!("expected one notice table, got {}", tables.regular.len());
+        };
+        let xml = String::from_utf8(table.vertical_notice.as_ref().unwrap().build()).unwrap();
+        let name = xml.find("新宿観光").expect("signature column");
+        let paragraph = &xml[xml[..name].rfind("<w:pPr>").expect("paragraph")..name];
+        assert!(
+            paragraph.contains(r#"<w:jc w:val="right" />"#),
+            "{paragraph}"
+        );
+        assert!(paragraph.contains(r#"w:right="320""#), "{paragraph}");
     }
 
     #[test]
