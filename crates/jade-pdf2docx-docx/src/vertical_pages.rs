@@ -2106,6 +2106,43 @@ fn move_full_height(parsed: &mut ParsedDocument, page: usize, region: &FullHeigh
     }
 }
 
+/// [`move_full_height`] で段の外へ寄せた字・図形・塗り・画像を元の位置へ戻す。
+///
+/// 寄せたものは寄せた先の位置で分かる。全高の範囲かどうかを選び直すと、位置で全高の範囲と
+/// 分かる表の枠（[`FullHeightRegion::is_full_height`]）が寄せた先では枠と重ならず、戻らない。
+fn unpark_full_height(parsed: &mut ParsedDocument, page: usize) {
+    let back = |bounds: &mut ParsedBounds| {
+        if bounds.x0.min(bounds.x1) >= REGION_OFFSET_PT / 2.0 {
+            bounds.x0 -= REGION_OFFSET_PT;
+            bounds.x1 -= REGION_OFFSET_PT;
+        }
+    };
+    for text in parsed
+        .text_elements
+        .iter_mut()
+        .filter(|text| text.page == page)
+    {
+        back(&mut text.bounds);
+    }
+    for graphic in parsed
+        .graphics
+        .iter_mut()
+        .filter(|graphic| graphic.page == page)
+    {
+        back(&mut graphic.bounds);
+    }
+    for fill in parsed.fills.iter_mut().filter(|fill| fill.page == page) {
+        back(&mut fill.bounds);
+    }
+    for image in parsed
+        .image_elements
+        .iter_mut()
+        .filter(|image| image.page == page)
+    {
+        back(&mut image.bounds);
+    }
+}
+
 /// 小段の区切りの罫線の、原本の行の長さに対する最小の長さ。
 const SUB_TIER_SEPARATOR_SPAN: f32 = 0.35;
 /// 全高の範囲を見つける区切りの罫線の、段の高さに対する最小の長さ。
@@ -2422,6 +2459,7 @@ pub(super) fn rotate(
 ) -> Restored {
     let mut mixed = BTreeMap::new();
     let mut tier_closures = BTreeMap::new();
+    let mut tier_closings = BTreeMap::new();
     let mut gap_table_tiers = BTreeSet::new();
     let mut full_height_regions = BTreeMap::new();
     let pages = parsed
@@ -2542,8 +2580,8 @@ pub(super) fn rotate(
         vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
             rotate_bounds(bounds, display_height)
         });
-        if let Some(region) = region {
-            move_full_height(parsed, page, &region, -REGION_OFFSET_PT);
+        if region.is_some() {
+            unpark_full_height(parsed, page);
         }
         let count = tiers.len().max(1);
         let split_tiers = region_tiers.clone();
@@ -2628,7 +2666,15 @@ pub(super) fn rotate(
         {
             tier_frame::copy_separator(parsed, page, &region, split, display_width);
         }
+        let drawn = parsed.graphics.len();
         let moved_closures = close_cut_tables(parsed, page, display_width, count);
+        let closings = parsed.graphics[drawn..]
+            .iter()
+            .map(|graphic| graphic.bounds)
+            .collect::<Vec<_>>();
+        if !closings.is_empty() {
+            tier_closings.insert(page, closings);
+        }
         if !moved_closures.is_empty() {
             tier_closures.insert(page, moved_closures);
         }
@@ -2646,6 +2692,7 @@ pub(super) fn rotate(
         drawings,
         mixed,
         tier_closures,
+        tier_closings,
         gap_table_tiers,
         full_height_regions,
     }
@@ -2660,6 +2707,8 @@ pub(super) struct Restored {
     pub(super) mixed: BTreeMap<usize, ParsedBounds>,
     /// 縦書きの段の端から内側へ移した閉じ罫線。推定表の原本境界と照合する。
     tier_closures: BTreeMap<usize, Vec<TierClosure>>,
+    /// 段の切り口で切れた表を閉じるために補った、原本に無い閉じ罫線（回した座標）。
+    tier_closings: BTreeMap<usize, Vec<ParsedBounds>>,
     /// 罫線の無い段間の空きで、表の段を分けたページ。
     pub(super) gap_table_tiers: BTreeSet<usize>,
     /// 段と全高の範囲が一枚の用紙に並ぶページと、その原本境界。
@@ -2704,6 +2753,31 @@ impl Restored {
         }
     }
 
+    /// 段の切り口で切れた表を閉じるために補った閉じ罫線を、表を推定した後の図形から外す。
+    ///
+    /// 閉じ罫線は原本に無く、切り口の手前の字の端や、字と段の端の中ほどに置くので、字のすぐ下に
+    /// 来る。残すと、表の外の本文の行がその線を下線とみなす（官報 1323 の 37 ページ）。
+    pub(super) fn release_tier_closures(&self, parsed: &mut ParsedDocument) {
+        parsed.graphics.retain(|graphic| {
+            !self
+                .tier_closings
+                .get(&graphic.page)
+                .is_some_and(|closings| {
+                    let bounds = normalized_bounds(graphic.bounds);
+                    closings.iter().any(|closing| {
+                        [
+                            bounds.x0 - closing.x0,
+                            bounds.y0 - closing.y0,
+                            bounds.x1 - closing.x1,
+                            bounds.y1 - closing.y1,
+                        ]
+                        .iter()
+                        .all(|gap| gap.abs() <= SNAPPED_PT)
+                    })
+                })
+        });
+    }
+
     /// 段を囲む枠（[`tier_frame::tier_frame`]）の表の、原本で開いた辺の罫線を引かない。
     pub(super) fn open_tier_frame_sides(&self, tables: &mut [PositionedTable]) {
         for (page, region) in &self.full_height_regions {
@@ -2737,6 +2811,9 @@ impl Restored {
 
 /// 縦罫線とみなす太さの上限（pt）。
 const THIN_RULE_PT: f32 = 1.0;
+
+/// 表を推定する前に整数の座標へ丸めた罫線を、丸める前の閉じ罫線と同じとみなす距離（pt）。
+const SNAPPED_PT: f32 = 0.5;
 
 /// 段の境で終わる罫線とみなす距離（pt）。
 const TIER_CUT_TOLERANCE_PT: f32 = 1.5;
@@ -4121,6 +4198,95 @@ mod tests {
             (169.5, 310.0, 880.5, 310.0)
         );
         assert_eq!(parsed.graphics[3].bounds.x0, 500.0);
+    }
+
+    /// 段の中へ補った閉じ罫線は、表を推定した後の図形から外れ、原本の罫線は残る。
+    #[test]
+    fn tier_closures_leave_the_graphics_after_the_tables() {
+        let closure = ParsedBounds {
+            x0: 83.25,
+            y0: 639.0,
+            x1: 411.25,
+            y1: 639.0,
+        };
+        let drawn = ParsedBounds {
+            x0: 69.5,
+            y0: 562.1,
+            x1: 780.5,
+            y1: 562.1,
+        };
+        let mut parsed = document(Vec::new());
+        // 表を推定する前に、閉じ罫線は整数の座標に丸められる。
+        let snapped = ParsedBounds {
+            x0: 83.0,
+            x1: 411.0,
+            ..closure
+        };
+        parsed.graphics = [snapped, drawn]
+            .into_iter()
+            .map(|bounds| ParsedGraphicElement {
+                page: 0,
+                bounds,
+                stroke_width: 0.36,
+                dashed: false,
+            })
+            .collect();
+        let restored = Restored {
+            tier_closings: BTreeMap::from([(0, vec![closure])]),
+            ..Restored::default()
+        };
+        restored.release_tier_closures(&mut parsed);
+        assert_eq!(
+            parsed
+                .graphics
+                .iter()
+                .map(|graphic| graphic.bounds)
+                .collect::<Vec<_>>(),
+            vec![drawn]
+        );
+    }
+
+    /// 段の外へ寄せた全高の範囲の表の枠は、段の処理の後に元の位置へ戻る。枠は位置と長さで
+    /// 全高の範囲と分かるので、寄せた後の位置で選び直すと戻らず、段をまたぐ線が段の中の字の
+    /// 下に残って下線になっていた（官報 0499）。
+    #[test]
+    fn the_frame_parked_with_the_full_height_region_comes_back() {
+        let rule = |x0: f32, y0: f32, x1: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        let mut texts = Vec::new();
+        for row in 0..4 {
+            let y = 330.0 + 20.0 * row as f32;
+            texts.push(text("全高の行", 100.0, y, 380.0, y + 8.0));
+            texts.push(text("全高の行", 440.0, y, 760.0, y + 8.0));
+        }
+        for row in 0..8 {
+            let y = 60.0 + 20.0 * row as f32;
+            texts.push(text("上の段", 440.0, y, 760.0, y + 8.0));
+            texts.push(text("下の段", 100.0, y, 380.0, y + 8.0));
+        }
+        let mut parsed = document(texts);
+        parsed.graphics = vec![
+            rule(425.0, 46.0, 425.0, 307.0),
+            rule(69.5, 310.0, 780.5, 310.0),
+            rule(425.0, 328.6, 425.0, 536.6),
+        ];
+        let region = full_height_region(&parsed, 0, 842.0, 595.0, false).unwrap();
+        clip_tier_graphics(&mut parsed, 0, &region);
+        move_full_height(&mut parsed, 0, &region, REGION_OFFSET_PT);
+        assert_eq!(parsed.graphics[1].bounds.x0, 69.5 + REGION_OFFSET_PT);
+        unpark_full_height(&mut parsed, 0);
+        let frame = parsed.graphics[1].bounds;
+        assert_eq!((frame.x0, frame.x1), (69.5, 780.5));
+        assert!(
+            parsed
+                .text_elements
+                .iter()
+                .all(|text| text.bounds.x1 < REGION_OFFSET_PT / 2.0)
+        );
     }
 
     /// 区切りの罫線が無くても、片側の行だけが字の無い帯で上下の段に分かれ、残りの行が罫線を持つ表で
