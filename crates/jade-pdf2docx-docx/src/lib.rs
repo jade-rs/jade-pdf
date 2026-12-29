@@ -46,6 +46,9 @@ mod open_side_headings;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
+mod ruled_bands;
+#[cfg(test)]
+mod ruled_bands_tests;
 mod signed_amount_tab;
 mod source_cell_background;
 mod source_cell_diagonals;
@@ -11702,7 +11705,8 @@ fn append_cell_fragment(cell: &mut String, fragment: &str) {
     cell.push_str(fragment);
 }
 
-/// PDF text の直下にある短い水平線を文字下線として扱う。縦の線と接する表・枠の罫線は除く。
+/// PDF text の直下にある短い水平線を文字下線として扱う。縦の線と接する表・枠の罫線と、
+/// 字を上下から挟む帯の線は除く。
 fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphicElement]) -> bool {
     let text_bounds = normalized_bounds(text.bounds);
     let text_width = (text_bounds.x1 - text_bounds.x0).abs().max(1.0);
@@ -11733,6 +11737,7 @@ fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphic
             && bounds.x0 <= text_bounds.x1 + x_tolerance
             && bounds.x1 >= text_bounds.x0 - x_tolerance
             && !joined_rules::is_joined(&bounds, text.page, graphics)
+            && !ruled_bands::is_band_bottom(&bounds, text, graphics)
     })
 }
 
