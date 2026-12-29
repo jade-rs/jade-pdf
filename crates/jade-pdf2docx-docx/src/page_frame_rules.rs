@@ -1,0 +1,450 @@
+//! 原本のページの縁に引いた罫線（柱の下・欄外の上の罫線）と、横長のページの段の境の罫線を、
+//! DOCX の用紙に固定した線として出す。
+//!
+//! 官報の縦長のページは柱の下（上から 57pt）と欄外の上（793pt）に全幅の横の罫線を引き、横に
+//! 倒した横長のページは同じ罫線を左右の縦の線として引き、さらに段の境に縦の罫線を引く。どれも
+//! 本文の流れ（段組み・表・枠）の外にあるので、これまで DOCX に残らなかった。
+
+use crate::source_chart_package::{self, Drawings};
+use crate::{ParsedDocument, ParsedPage, normalized_bounds, parsed_page_display_size_points};
+use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
+
+/// ページの縁・段の境の罫線とみなす長さの下限（罫線に沿ったページの寸法との比）。
+const MIN_SPAN_RATIO: f32 = 0.8;
+/// 縦長のページで、柱・欄外の罫線とみなす上下の帯の幅（ページの高さとの比）。
+const EDGE_BAND_RATIO: f32 = 0.1;
+/// 罫線とみなす太さの上限（pt）。
+const MAX_THICKNESS_PT: f32 = 1.5;
+/// 同じ直線上の切れ端とみなす位置の差（pt）。
+const SAME_LINE_PT: f32 = 0.5;
+/// 同じ罫線の切れ端としてつなぐ隙間の上限（pt）。
+const JOIN_GAP_PT: f32 = 1.0;
+/// 罫線の端に直交する線が接しているとみなす距離（pt）。接していれば表や枠の辺である。
+const END_CONTACT_PT: f32 = 1.5;
+/// ページの縁の罫線・段の境の罫線と、ページの縁との間の下限（pt）。
+const EDGE_CLEARANCE_PT: f32 = 1.0;
+/// 表が罫線を持つとみなす、罫線と表の範囲の重なりの下限（罫線に沿った表の寸法との比）。
+const TABLE_OVERLAP_RATIO: f32 = 0.5;
+/// ページの罫線の図形の DrawingML ID の始まり（グラフ・本文罫線の範囲と重ならない値）。
+const PAGE_ID_START: usize = 100_000_000;
+/// 罫線の図形の重なり順（字の背面に置くページの背景の画像より前）。190_518 は梱包のときに
+/// 図を探す印（`image_anchor`・header の背景）に使われているので避ける。
+const ABOVE_BACKGROUND: u32 = 190_600;
+const _: () = assert!(ABOVE_BACKGROUND > crate::vertical_pages::FLOATING_PICTURE_MARK);
+/// ページの罫線の個々の線の DrawingML ID の始まり。
+const SHAPE_ID_START: usize = 100_000_000;
+
+/// 軸に沿った 1 本の罫線（表示の座標、pt、y は上向き）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct AxisRule {
+    /// 線に直交する軸の位置（横の線なら y、縦の線なら x）。
+    at: f32,
+    /// 線に沿った軸の始まり。
+    from: f32,
+    /// 線に沿った軸の終わり。
+    to: f32,
+    /// 線の太さ（pt）。
+    width: f32,
+}
+
+/// 原本のページの縁と段の境の罫線（ページ番号ごと）。
+#[derive(Debug, Clone, Default, PartialEq)]
+pub(crate) struct PageFrameRules {
+    /// ページ番号ごとの罫線。
+    pages: std::collections::BTreeMap<usize, PageFrame>,
+}
+
+/// 1 ページの縁と段の境の罫線。
+#[derive(Debug, Clone, PartialEq)]
+struct PageFrame {
+    /// 選んだときのページの回転（縦書きのページを回した後は表の座標が変わる）。
+    rotation: i32,
+    /// 表示のページの高さ（pt）。
+    height: f32,
+    /// 横長のページ（罫線は縦の線）か。
+    landscape: bool,
+    /// 罫線。
+    rules: Vec<AxisRule>,
+}
+
+/// 原本のページごとに、ページの縁と段の境の罫線を選ぶ。
+///
+/// `parsed` は縦書きのページを回す前の、表示の座標の解析結果。
+pub(crate) fn plan(parsed: &ParsedDocument) -> PageFrameRules {
+    let pages = parsed
+        .pages
+        .iter()
+        .filter_map(|page| {
+            let (width, height) = parsed_page_display_size_points(page);
+            let landscape = width > height;
+            let rules = frame_rules(parsed, page, landscape);
+            (!rules.is_empty()).then_some((
+                page.page_number,
+                PageFrame {
+                    rotation: page.rotation,
+                    height,
+                    landscape,
+                    rules,
+                },
+            ))
+        })
+        .collect();
+    PageFrameRules { pages }
+}
+
+impl PageFrameRules {
+    /// 表 `tables` が辺や中の線として描く罫線を除く。
+    ///
+    /// `parsed` は表を推定したときの解析結果。ページの回転が選んだときと違う（縦書きのページを
+    /// 回した）ページは表の座標が違うので、そのまま残す。
+    pub(crate) fn without_table_rules(
+        mut self,
+        parsed: &ParsedDocument,
+        tables: &[crate::PositionedTable],
+    ) -> Self {
+        for (&number, frame) in &mut self.pages {
+            if !parsed
+                .pages
+                .iter()
+                .any(|page| page.page_number == number && page.rotation == frame.rotation)
+            {
+                continue;
+            }
+            let landscape = frame.landscape;
+            frame.rules.retain(|rule| {
+                !tables
+                    .iter()
+                    .filter(|table| table.page == number)
+                    .any(|table| owns(&normalized_bounds(table.bounds), rule, landscape))
+            });
+        }
+        self.pages.retain(|_, frame| !frame.rules.is_empty());
+        self
+    }
+
+    /// ページごとの、用紙に固定した描画。
+    pub(crate) fn drawings(&self) -> Drawings {
+        let mut drawings = Drawings::new();
+        let mut shape_start = SHAPE_ID_START;
+        for (&number, frame) in &self.pages {
+            let paths: Vec<SourceChartPath> = frame
+                .rules
+                .iter()
+                .map(|rule| path(number, *rule, frame.landscape))
+                .collect();
+            if let Some(xml) = source_chart_package::group(
+                paths.iter(),
+                frame.height,
+                PAGE_ID_START + number,
+                shape_start,
+                "PDF page frame rules",
+                "PDF page frame rule",
+            ) {
+                // 字の背面に置き、同じ背面のページの背景の画像より前に描く。
+                let xml = xml.replacen(
+                    r#"relativeHeight="0" behindDoc="1""#,
+                    &format!(r#"relativeHeight="{}" behindDoc="1""#, ABOVE_BACKGROUND),
+                    1,
+                );
+                drawings.insert(number, xml);
+            }
+            shape_start += paths.len();
+        }
+        drawings
+    }
+}
+
+/// 表の範囲 `table` が罫線 `rule`（`vertical` なら縦の線）を辺か中の線として持つか。
+fn owns(table: &crate::ParsedBounds, rule: &AxisRule, vertical: bool) -> bool {
+    let (from, to, at_from, at_to) = if vertical {
+        (table.y0, table.y1, table.x0, table.x1)
+    } else {
+        (table.x0, table.x1, table.y0, table.y1)
+    };
+    let overlap = rule.to.min(to) - rule.from.max(from);
+    at_from - END_CONTACT_PT <= rule.at
+        && rule.at <= at_to + END_CONTACT_PT
+        && overlap >= TABLE_OVERLAP_RATIO * (to - from)
+}
+
+/// ページ `page` の縁と段の境の罫線。
+///
+/// 罫線に沿ったページの寸法の大半を通り、ページの縁から離れ、両端に直交する線が接していない
+/// （表や枠の辺ではない）線のうち、縦長のページはページの上下の帯にある横の線（柱の下・欄外の
+/// 上の罫線と、段の枠の上下の辺）、横長のページは縦の線（左右の柱・欄外の罫線と段の境の罫線）。
+fn frame_rules(parsed: &ParsedDocument, page: &ParsedPage, landscape: bool) -> Vec<AxisRule> {
+    let (width, height) = parsed_page_display_size_points(page);
+    // 罫線に沿った寸法と、罫線に直交する寸法。
+    let (span, extent) = if landscape {
+        (height, width)
+    } else {
+        (width, height)
+    };
+    let across = lines(parsed, page, !landscape);
+    lines(parsed, page, landscape)
+        .into_iter()
+        .filter(|rule| rule.to - rule.from >= MIN_SPAN_RATIO * span)
+        // ページの縁まで届く線は、ページの外まで引いて切れた表の線。
+        .filter(|rule| rule.from >= EDGE_CLEARANCE_PT && rule.to <= span - EDGE_CLEARANCE_PT)
+        .filter(|rule| {
+            landscape
+                || rule.at <= EDGE_BAND_RATIO * extent
+                || rule.at >= (1.0 - EDGE_BAND_RATIO) * extent
+        })
+        .filter(|rule| {
+            !across.iter().any(|other| {
+                [rule.from, rule.to]
+                    .iter()
+                    .any(|end| (other.at - end).abs() <= END_CONTACT_PT)
+                    && other.from - END_CONTACT_PT <= rule.at
+                    && rule.at <= other.to + END_CONTACT_PT
+            })
+        })
+        .collect()
+}
+
+/// ページ `page` の細い実線のうち、`vertical` なら縦の線、そうでなければ横の線を、同じ直線上の
+/// 切れ端をつないで返す。
+fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) -> Vec<AxisRule> {
+    let mut pieces: Vec<AxisRule> = parsed
+        .graphics
+        .iter()
+        .filter(|graphic| graphic.page == page.page_number && !graphic.dashed)
+        .filter_map(|graphic| {
+            let b = normalized_bounds(graphic.bounds);
+            let (across, at, from, to) = if vertical {
+                (b.x1 - b.x0, (b.x0 + b.x1) / 2.0, b.y0, b.y1)
+            } else {
+                (b.y1 - b.y0, (b.y0 + b.y1) / 2.0, b.x0, b.x1)
+            };
+            (across <= MAX_THICKNESS_PT && to - from > across && at.is_finite()).then_some(
+                AxisRule {
+                    at,
+                    from,
+                    to,
+                    width: graphic.stroke_width.max(across),
+                },
+            )
+        })
+        .collect();
+    pieces.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.from.total_cmp(&b.from)));
+    let mut joined: Vec<AxisRule> = Vec::new();
+    for piece in pieces {
+        match joined.iter_mut().rev().find(|rule| {
+            (rule.at - piece.at).abs() <= SAME_LINE_PT && piece.from <= rule.to + JOIN_GAP_PT
+        }) {
+            Some(rule) => {
+                rule.to = rule.to.max(piece.to);
+                rule.width = rule.width.max(piece.width);
+            }
+            None => joined.push(piece),
+        }
+    }
+    joined
+}
+
+/// 罫線を黒の実線の描画にする。
+fn path(page: usize, rule: AxisRule, vertical: bool) -> SourceChartPath {
+    let (start, end) = if vertical {
+        ([rule.at, rule.from], [rule.at, rule.to])
+    } else {
+        ([rule.from, rule.at], [rule.to, rule.at])
+    };
+    SourceChartPath {
+        page,
+        bounds: crate::ParsedBounds {
+            x0: start[0],
+            y0: start[1],
+            x1: end[0],
+            y1: end[1],
+        },
+        commands: vec![
+            SourceChartCommand::Move(start),
+            SourceChartCommand::Line(end),
+        ],
+        fill: None,
+        stroke: Some(SourceChartStroke {
+            color: [0, 0, 0],
+            width: rule.width,
+            cap: 0,
+            join: 0,
+            miter: 10.0,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vertical_pages::FLOATING_PICTURE_MARK;
+    use crate::{
+        OcrTable, ParagraphAlignment, ParsedBounds, ParsedGraphicElement, PositionedTable,
+    };
+    use jade_pdf2docx_parser::{PdfVersion, QualityReport};
+
+    /// 罫線だけの A4 縦 1 ページの解析結果。
+    fn document(graphics: Vec<ParsedGraphicElement>) -> ParsedDocument {
+        ParsedDocument {
+            quality: QualityReport::default(),
+            path: std::path::PathBuf::new(),
+            byte_len: 0,
+            header: "%PDF-1.4".into(),
+            version: PdfVersion { major: 1, minor: 4 },
+            page_count: 1,
+            pages: vec![ParsedPage {
+                page_number: 0,
+                width: 595.0,
+                height: 842.0,
+                rotation: 0,
+            }],
+            graphics,
+            fills: Vec::new(),
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            text_elements: Vec::new(),
+            source_diagonals: Vec::new(),
+        }
+    }
+
+    /// 横に倒した（/Rotate 270）横長のページ。
+    fn sideways(graphics: Vec<ParsedGraphicElement>) -> ParsedDocument {
+        let mut parsed = document(graphics);
+        parsed.pages[0].rotation = 270;
+        parsed
+    }
+
+    /// 表示の座標の細い実線。
+    fn line(x0: f32, y0: f32, x1: f32, y1: f32, stroke_width: f32) -> ParsedGraphicElement {
+        ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width,
+            dashed: false,
+        }
+    }
+
+    /// x0〜x1・y0〜y1 の 1 行 1 列の表。
+    fn table(x0: f32, x1: f32, y0: f32, y1: f32) -> PositionedTable {
+        PositionedTable {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.36,
+            font_name: None,
+            font_embedded: false,
+            embedded_face: None,
+            font_size: Some(8.),
+            column_widths_twips: vec![(20. * (x1 - x0)) as usize],
+            source_rule_grid: None,
+            row_heights_twips: vec![20. * (y1 - y0)],
+            legacy_source_grid_row_heights: None,
+            source_row_heights_twips: None,
+            table: OcrTable::new(vec![vec!["字".into()]]),
+            cell_underlines: vec![vec![None]],
+            cell_alignments: vec![vec![ParagraphAlignment::Left]],
+            plain_source_grid: false,
+            row_heights_are_minimums: false,
+            docx_table: None,
+            native_cells: vec![vec![None]],
+            source_cell_runs: Vec::new(),
+            nested_tables: Vec::new(),
+            tier_cut_edges: [None; 2],
+            vertical_notice: None,
+        }
+    }
+
+    /// 描画の XML から、図形の用紙の位置（EMU）と線の数を読む。
+    fn placement(xml: &str) -> (Vec<i64>, usize) {
+        let offsets = xml
+            .split("<wp:posOffset>")
+            .skip(1)
+            .map(|rest| rest[..rest.find('<').unwrap()].parse().unwrap())
+            .collect();
+        (offsets, xml.matches("<wps:wsp>").count())
+    }
+
+    /// 縦長の縦書きのページは、上下の帯にある全幅の罫線（柱の下・欄外の上と段の枠の上下の辺）を
+    /// 出し、段の境の罫線（`w:cols w:sep` が受け持つ）や表の辺は出さない。
+    #[test]
+    fn portrait_page_draws_head_and_foot_rules() {
+        let parsed = document(vec![
+            line(37.5, 785.0, 557.5, 785.0, 0.6),
+            // 切れ端に分けて描いた欄外の罫線はつなぐ。
+            line(37.5, 49.0, 300.0, 49.0, 0.36),
+            line(300.0, 49.0, 557.5, 49.0, 0.36),
+            // 段の枠の上の辺。
+            line(46.0, 772.5, 549.0, 772.5, 0.36),
+            // 段の境の罫線。
+            line(46.0, 601.0, 549.0, 601.0, 0.36),
+            // 両端に縦の線が接する、上の帯の表の辺。
+            line(40.0, 765.0, 550.0, 765.0, 0.5),
+            line(40.0, 700.0, 40.0, 765.0, 0.5),
+            line(550.0, 700.0, 550.0, 765.0, 0.5),
+        ]);
+        let drawings = plan(&parsed).drawings();
+        let (offsets, shapes) = placement(&drawings[&0]);
+        assert_eq!(shapes, 3);
+        // 左は 37.5pt、上は柱の下の罫線（842 - 785 = 57pt）。
+        assert_eq!(offsets, vec![476_250, 723_900]);
+    }
+
+    /// 横に倒した横長のページは、左右の柱・欄外の縦の罫線と段の境の縦の罫線を出す。
+    #[test]
+    fn sideways_page_draws_margin_and_column_rules() {
+        let parsed = sideways(vec![
+            line(57.0, 37.5, 57.0, 557.5, 0.6),
+            line(793.0, 37.5, 793.0, 557.5, 0.36),
+            line(241.0, 46.0, 241.0, 549.0, 0.36),
+            line(425.0, 46.0, 425.0, 549.0, 0.36),
+            // 段の中の短い表の縦の線。
+            line(700.0, 46.0, 700.0, 132.7, 0.36),
+            // ページの上の外まで引いて、ページの縁で切れた表の線（官報 0186）。
+            line(500.0, 46.0, 500.0, 595.0, 0.36),
+        ]);
+        let drawings = plan(&parsed).drawings();
+        let (offsets, shapes) = placement(&drawings[&0]);
+        assert_eq!(shapes, 4);
+        // 左は 57pt、上は 595 - 557.5 = 37.5pt。
+        assert_eq!(offsets, vec![723_900, 476_250]);
+    }
+
+    /// 表が辺として描く縦の線（官報 0023 の、行の線が届かない左右の列の辺）は出さない。
+    #[test]
+    fn rules_drawn_by_a_table_are_left_to_the_table() {
+        let parsed = sideways(vec![
+            line(57.0, 37.5, 57.0, 557.5, 0.6),
+            line(69.5, 46.0, 69.5, 549.0, 0.36),
+            line(780.5, 46.0, 780.5, 549.0, 0.36),
+            line(793.0, 37.5, 793.0, 557.5, 0.36),
+        ]);
+        let tables = [table(69.5, 780.5, 46.0, 549.0)];
+        let drawings = plan(&parsed)
+            .without_table_rules(&parsed, &tables)
+            .drawings();
+        let (offsets, shapes) = placement(&drawings[&0]);
+        assert_eq!(shapes, 2);
+        assert_eq!(offsets, vec![723_900, 476_250]);
+    }
+
+    /// 罫線は字の背面、ページの背景の画像（[`FLOATING_PICTURE_MARK`]）より前面に描く。
+    #[test]
+    fn rules_sit_above_the_page_background() {
+        let parsed = document(vec![line(37.5, 785.0, 557.5, 785.0, 0.6)]);
+        let xml = &plan(&parsed).drawings()[&0];
+        let height: u32 = xml
+            .split(r#"relativeHeight=""#)
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .and_then(|value| value.parse().ok())
+            .unwrap();
+        assert!(height > FLOATING_PICTURE_MARK);
+        assert!(xml.contains(&format!(r#"relativeHeight="{height}" behindDoc="1""#)));
+    }
+
+    /// ページの縁の罫線が無いページには描画を作らない。
+    #[test]
+    fn page_without_frame_rules_has_no_drawing() {
+        let parsed = document(vec![line(46.0, 601.0, 549.0, 601.0, 0.36)]);
+        assert!(plan(&parsed).drawings().is_empty());
+    }
+}

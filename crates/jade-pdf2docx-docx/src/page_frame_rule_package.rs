@@ -1,0 +1,317 @@
+//! 原本のページの縁と段の境の罫線の描画（[`crate::page_frame_rules`]）を、梱包した DOCX の
+//! そのページの段落へ置く。
+//!
+//! 縦書きの section では、本文に置いた用紙基準の図形を LibreOffice が約 20pt 左上へずらすので、
+//! その section の header の最初の段落に置く（header は用紙の向きのまま組まれ、ずれない）。
+//! 横長の横書きの section では、そのページの本文の最初の段落に置く。どちらも折り返さない背面の
+//! 図形なので、字の位置は変わらない。縦長の横書きの section は柱を本文の先頭の行として上端から
+//! 組み、原本の位置に置かないので、原本の位置の罫線は字を横切る。置かない。
+
+use crate::ConvertError;
+use crate::source_chart_package::Drawings;
+
+/// 本文 XML の 1 つの section（`w:sectPr` で終わる範囲）。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct SectionSpan<'a> {
+    /// section の中身が始まる本文 XML の位置。
+    start: usize,
+    /// section の中身が終わる位置（`w:sectPr` の始まり）。
+    end: usize,
+    /// `w:sectPr` 要素の XML。
+    properties: &'a str,
+}
+
+/// 描画を置く場所。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Target {
+    /// 本文 XML のこの位置へ挿入する。
+    Body(usize),
+    /// この番号（0 始まり）の header 部品の最初の段落へ挿入する。
+    Header(usize),
+}
+
+/// 原本のページ `drawings` の描画を、`page_count` ページの文書の DOCX 部品へ挿入する。
+///
+/// ページは改ページで始まる section の並びで数える。原本のページ数と合わない文書（1 ページの
+/// 文書を除く）や、置く段落・header の無いページは描画を出さない。
+pub(crate) fn apply(
+    package: &mut docx_rs::XMLDocx,
+    drawings: &Drawings,
+    page_count: usize,
+) -> Result<(), ConvertError> {
+    if drawings.is_empty() {
+        return Ok(());
+    }
+    let document = std::str::from_utf8(&package.document)
+        .map_err(|error| ConvertError::Pack(format!("page frame rules: {error}")))?;
+    let rels = String::from_utf8_lossy(&package.document_rels).into_owned();
+    let sections = sections(document);
+    let pages = page_sections(&sections);
+    let page_of = |page: usize| match (pages.len(), page_count) {
+        (_, 1) => (page == 0).then_some(0),
+        (found, expected) if found == expected => Some(page),
+        _ => None,
+    };
+    let headers = inherited_headers(&sections, &rels);
+    // header を共有するページが複数あれば、どのページの罫線も置かない。
+    let mut header_users = std::collections::BTreeMap::<usize, usize>::new();
+    for &first in &pages {
+        if let Some(header) = headers[first] {
+            *header_users.entry(header).or_default() += 1;
+        }
+    }
+    let mut placements: Vec<(Target, &str)> = Vec::new();
+    for (&page, xml) in drawings {
+        let Some(&first) = page_of(page).and_then(|index| pages.get(index)) else {
+            continue;
+        };
+        let section = sections[first];
+        let target = if section
+            .properties
+            .contains(r#"<w:textDirection w:val="tbRl""#)
+        {
+            headers[first]
+                .filter(|header| header_users.get(header) == Some(&1))
+                .map(Target::Header)
+        } else if landscape(section.properties) {
+            paragraph_content_start(document, section.start, section.end).map(Target::Body)
+        } else {
+            // 縦長の横書きの section は柱を本文の先頭の行に組み、原本の位置に置かない。
+            None
+        };
+        if let Some(target) = target {
+            placements.push((target, xml));
+        }
+    }
+    placements.sort_by(|a, b| b.0.cmp(&a.0));
+    let mut document = document.to_owned();
+    for (target, xml) in placements {
+        match target {
+            Target::Body(at) => document.insert_str(at, xml),
+            Target::Header(index) => {
+                let Some(part) = package.headers.get_mut(index) else {
+                    continue;
+                };
+                let header = String::from_utf8_lossy(part).into_owned();
+                if let Some(at) = paragraph_content_start(&header, 0, header.len()) {
+                    let mut header = header;
+                    header.insert_str(at, xml);
+                    *part = header.into_bytes();
+                }
+            }
+        }
+    }
+    package.document = document.into_bytes();
+    Ok(())
+}
+
+/// 本文 XML の section の並び。
+fn sections(document: &str) -> Vec<SectionSpan<'_>> {
+    let mut sections = Vec::new();
+    let mut start = document
+        .find("<w:body>")
+        .map_or(0, |at| at + "<w:body>".len());
+    let mut cursor = start;
+    while let Some(offset) = document[cursor..].find("<w:sectPr") {
+        let at = cursor + offset;
+        let Some(close) = document[at..].find("</w:sectPr>") else {
+            break;
+        };
+        let end = at + close + "</w:sectPr>".len();
+        sections.push(SectionSpan {
+            start,
+            end: at,
+            properties: &document[at..end],
+        });
+        start = end;
+        cursor = end;
+    }
+    sections
+}
+
+/// `w:sectPr` の用紙が横長か。
+fn landscape(properties: &str) -> bool {
+    let Some(tag) = properties
+        .split("<w:pgSz")
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+    else {
+        return false;
+    };
+    let size = |name| attribute(tag, name).and_then(|value| value.parse::<u32>().ok());
+    matches!((size("w:w"), size("w:h")), (Some(width), Some(height)) if width > height)
+}
+
+/// ページの始まりの section の番号（改ページで始まる section。最初の section を含む）。
+fn page_sections(sections: &[SectionSpan<'_>]) -> Vec<usize> {
+    sections
+        .iter()
+        .enumerate()
+        .filter(|(index, section)| {
+            *index == 0 || !section.properties.contains(r#"<w:type w:val="continuous""#)
+        })
+        .map(|(index, _)| index)
+        .collect()
+}
+
+/// section ごとに使われる既定の header 部品の番号（0 始まり）。header を指定しない section は
+/// 前の section の header を引き継ぐ。
+fn inherited_headers(sections: &[SectionSpan<'_>], rels: &str) -> Vec<Option<usize>> {
+    let mut current = None;
+    sections
+        .iter()
+        .map(|section| {
+            if let Some(id) = default_header_id(section.properties) {
+                current = header_part_index(rels, id);
+            }
+            current
+        })
+        .collect()
+}
+
+/// `w:sectPr` の既定の header の関係 ID。
+fn default_header_id(properties: &str) -> Option<&str> {
+    properties
+        .split("<w:headerReference")
+        .skip(1)
+        .find_map(|tag| {
+            let tag = &tag[..tag.find('>')?];
+            tag.contains(r#"w:type="default""#)
+                .then(|| attribute(tag, "r:id"))
+                .flatten()
+        })
+}
+
+/// 関係 ID `id` が指す `headerN.xml` の N - 1。
+fn header_part_index(rels: &str, id: &str) -> Option<usize> {
+    let tag = rels
+        .split("<Relationship")
+        .skip(1)
+        .find(|tag| attribute(tag, "Id") == Some(id))?;
+    let target = attribute(tag, "Target")?;
+    let number: usize = target
+        .strip_prefix("header")?
+        .strip_suffix(".xml")?
+        .parse()
+        .ok()?;
+    number.checked_sub(1)
+}
+
+/// XML の開始タグの中身 `tag` から属性 `name` の値を読む。
+fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
+    let key = format!(" {name}=\"");
+    let at = tag.find(&key)? + key.len();
+    Some(&tag[at..at + tag[at..].find('"')?])
+}
+
+/// `xml` の `[start, end)` にある最初の（空でない）段落の、段落の書式の直後の位置。
+fn paragraph_content_start(xml: &str, start: usize, end: usize) -> Option<usize> {
+    let mut cursor = start;
+    while cursor < end {
+        let at = cursor + xml[cursor..end].find("<w:p")?;
+        let rest = &xml[at + "<w:p".len()..end];
+        let open_end = at + "<w:p".len() + rest.find('>')?;
+        cursor = open_end + 1;
+        if !(rest.starts_with('>') || rest.starts_with(' ')) || xml[..open_end].ends_with('/') {
+            continue;
+        }
+        let body = &xml[cursor..end];
+        if !(body.starts_with("<w:pPr>") || body.starts_with("<w:pPr ")) {
+            return Some(cursor);
+        }
+        let tag_end = body.find('>')?;
+        return Some(if body[..tag_end].ends_with('/') {
+            cursor + tag_end + 1
+        } else {
+            cursor + body.find("</w:pPr>")? + "</w:pPr>".len()
+        });
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 本文と header から XMLDocx を作る。
+    fn package(document: &str, headers: &[&str], rels: &str) -> docx_rs::XMLDocx {
+        let mut package = docx_rs::Docx::new().build();
+        package.document = document.as_bytes().to_vec();
+        package.headers = headers.iter().map(|xml| xml.as_bytes().to_vec()).collect();
+        package.document_rels = rels.as_bytes().to_vec();
+        package
+    }
+
+    /// 1 ページの描画。
+    fn drawing(page: usize, xml: &str) -> Drawings {
+        Drawings::from([(page, xml.to_owned())])
+    }
+
+    const RELS: &str = r#"<Relationships><Relationship Id="rIdHeader1" Type="h" Target="header1.xml" /><Relationship Id="rIdHeader2" Type="h" Target="header2.xml" /></Relationships>"#;
+
+    /// 横長の横書きの section は、本文の最初の段落の書式の後に置く（字の run の前）。
+    #[test]
+    fn landscape_page_gets_rules_in_its_first_paragraph() {
+        let document = concat!(
+            "<w:document><w:body><w:p/><w:p w14:paraId=\"1\"><w:pPr><w:spacing /></w:pPr>",
+            "<w:r><w:t>字</w:t></w:r></w:p><w:sectPr><w:pgSz w:w=\"16840\" w:h=\"11900\" ",
+            "w:orient=\"landscape\" /></w:sectPr></w:body></w:document>"
+        );
+        let mut package = package(document, &[], RELS);
+        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
+        assert_eq!(
+            String::from_utf8(package.document).unwrap(),
+            document.replace("</w:pPr><w:r>", "</w:pPr><RULES/><w:r>")
+        );
+    }
+
+    /// 縦長の横書きの section は、柱を本文の先頭の行に組み原本の位置に置かないので、原本の位置の
+    /// 罫線は字を横切る。置かない。
+    #[test]
+    fn portrait_horizontal_page_gets_no_rules() {
+        let document = concat!(
+            "<w:body><w:p><w:r><w:t>柱</w:t></w:r></w:p>",
+            "<w:sectPr><w:pgSz w:w=\"11900\" w:h=\"16840\" /></w:sectPr></w:body>"
+        );
+        let mut package = package(document, &[], RELS);
+        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
+        assert_eq!(String::from_utf8(package.document).unwrap(), document);
+    }
+
+    /// 縦書きの section は、そのページの header の最初の段落に置き、本文は変えない。
+    #[test]
+    fn vertical_pages_get_rules_in_their_own_headers() {
+        let document = concat!(
+            "<w:body><w:p><w:pPr><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdHeader2\" />",
+            "<w:textDirection w:val=\"tbRl\" /></w:sectPr></w:pPr></w:p>",
+            "<w:p><w:r><w:t>字</w:t></w:r></w:p>",
+            "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdHeader1\" />",
+            "<w:textDirection w:val=\"tbRl\" /></w:sectPr></w:body>"
+        );
+        let headers = ["<w:hdr><w:p><w:r/></w:p></w:hdr>"; 2];
+        let mut package = package(document, &headers, RELS);
+        let drawings = Drawings::from([(0, "<A/>".to_owned()), (1, "<B/>".to_owned())]);
+        apply(&mut package, &drawings, 2).unwrap();
+        assert_eq!(String::from_utf8(package.document).unwrap(), document);
+        assert_eq!(package.headers[0], b"<w:hdr><w:p><B/><w:r/></w:p></w:hdr>");
+        assert_eq!(package.headers[1], b"<w:hdr><w:p><A/><w:r/></w:p></w:hdr>");
+    }
+
+    /// 複数のページが共有する header や、ページ数の合わない文書には置かない。
+    #[test]
+    fn shared_header_or_unmatched_pages_get_no_rules() {
+        let document = concat!(
+            "<w:body><w:p><w:pPr><w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdHeader1\" />",
+            "<w:textDirection w:val=\"tbRl\" /></w:sectPr></w:pPr></w:p>",
+            "<w:p><w:r><w:t>字</w:t></w:r></w:p>",
+            "<w:sectPr><w:textDirection w:val=\"tbRl\" /></w:sectPr></w:body>"
+        );
+        let headers = ["<w:hdr><w:p><w:r/></w:p></w:hdr>"];
+        let mut shared = package(document, &headers, RELS);
+        apply(&mut shared, &drawing(0, "<A/>"), 2).unwrap();
+        assert_eq!(shared.headers[0], headers[0].as_bytes());
+        let mut unmatched = package(document, &headers, RELS);
+        apply(&mut unmatched, &drawing(0, "<A/>"), 3).unwrap();
+        assert_eq!(unmatched.headers[0], headers[0].as_bytes());
+    }
+}
