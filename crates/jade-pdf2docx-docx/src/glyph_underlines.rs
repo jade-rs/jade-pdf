@@ -101,6 +101,11 @@ const JOIN_OFFSET_PT: f32 = 0.3;
 const JOIN_GAP_PT: f32 = 1.0;
 /// 字の送りで位置を推定する、文字片の長さの送りの和に対する最小の比。
 const NOMINAL_FIT_RATIO: f32 = 0.8;
+/// 線の始まりを閉じの約物（「、」）からとみなす、約物の送りの頭からの最大の位置（送りの比）。
+/// 約物の字の形は送りの前半にあり、線がその後から始まれば約物は線の外（官報 0291）。
+const CLOSING_HEAD_RATIO: f32 = 0.25;
+/// ルビとみなす、本文の字の大きさに対する字の大きさの最大の比（ルビは本文の半分）。
+const RUBY_SIZE_RATIO: f32 = 0.6;
 /// 1 字の矩形を正方形とみなす縦横の差（pt）。
 const SQUARE_PT: f32 = 0.5;
 
@@ -351,6 +356,7 @@ fn decorated_texts(parsed: &ParsedDocument, line: &GlyphLine) -> Vec<usize> {
                 .then_some((index, gap, (across.0 + across.1) / 2.0))
         })
         .collect::<Vec<_>>();
+    let beside = without_ruby(parsed, line, beside);
     let Some(&(_, _, row)) = beside
         .iter()
         .filter(|(_, gap, _)| *gap <= MAX_GAP_EM * size)
@@ -364,6 +370,47 @@ fn decorated_texts(parsed: &ParsedDocument, line: &GlyphLine) -> Vec<usize> {
         .into_iter()
         .filter(|(_, _, center)| (center - row).abs() <= SAME_ROW_EM * size)
         .map(|(index, ..)| index)
+        .collect()
+}
+
+/// 線と本文の字の間のルビを候補から除き、ルビを振った本文の字にルビの線からの距離を移す。
+///
+/// 線はルビの外に引かれ、本文の字から離れる（官報 0058「按」の「あん」・1093「腔」の「くう」）。
+/// ルビは、線の側で本文の字に接し（間は本文の字の大きさの半分まで）、線に沿って本文の字と重なる、
+/// 本文の字の大きさの [`RUBY_SIZE_RATIO`] 以下の字。`beside` は（文字片の位置、線からの距離、
+/// 行の中心）。
+fn without_ruby(
+    parsed: &ParsedDocument,
+    line: &GlyphLine,
+    beside: Vec<(usize, f32, f32)>,
+) -> Vec<(usize, f32, f32)> {
+    let base_of = |ruby: usize, ruby_gap: f32| {
+        let ruby_text = &parsed.text_elements[ruby];
+        let (ruby_along, ruby_across) = extents(ruby_text, line);
+        beside.iter().position(|&(base, base_gap, _)| {
+            let base_text = &parsed.text_elements[base];
+            let (base_along, _) = extents(base_text, line);
+            let size = base_text.font_size.max(1.0);
+            ruby_text.font_size <= RUBY_SIZE_RATIO * size
+                && base_gap > ruby_gap
+                && base_gap - ruby_gap <= ruby_across.1 - ruby_across.0 + 0.5 * size
+                && base_along.1.min(ruby_along.1) > base_along.0.max(ruby_along.0)
+        })
+    };
+    let mut gaps = beside.iter().map(|&(_, gap, _)| gap).collect::<Vec<_>>();
+    let mut ruby = vec![false; beside.len()];
+    for (position, &(index, gap, _)) in beside.iter().enumerate() {
+        if let Some(base) = base_of(index, gap) {
+            ruby[position] = true;
+            gaps[base] = gaps[base].min(gap);
+        }
+    }
+    beside
+        .into_iter()
+        .zip(gaps)
+        .zip(ruby)
+        .filter(|(_, ruby)| !ruby)
+        .map(|(((index, _, center), gap), _)| (index, gap, center))
         .collect()
 }
 
@@ -447,25 +494,36 @@ fn underlined_pieces(
     // 端（文字片を覆う線）では分けない。
     let mut cuts = spans
         .iter()
-        .flat_map(|((start, end), _)| [*start, *end])
-        .map(|boundary| nearest_boundary(&cells, boundary))
-        .filter(|cut| (1..chars.len()).contains(cut))
+        .flat_map(|((start, end), _)| [(*start, true), (*end, false)])
+        .map(|(boundary, opens)| (nearest_boundary(&cells, boundary), boundary, opens))
+        .filter(|(cut, ..)| (1..chars.len()).contains(cut))
         // 数字・欧字の語（「0.15」）の中では分けず、近い方の語の端で分ける。
-        .map(|cut| {
+        .map(|(cut, boundary, opens)| {
             let in_word = |at: usize| {
                 at > 0 && at < chars.len() && is_word(chars[at - 1]) && is_word(chars[at])
             };
             if !in_word(cut) {
-                return cut;
+                return (cut, boundary, opens);
             }
             let start = (0..cut).rev().find(|&at| !in_word(at)).unwrap_or(0);
             let end = (cut..=chars.len())
                 .find(|&at| !in_word(at))
                 .unwrap_or(chars.len());
-            if cut - start <= end - cut { start } else { end }
+            (
+                if cut - start <= end - cut { start } else { end },
+                boundary,
+                opens,
+            )
         })
-        // 閉じの約物（、。」）など）・空白は前の字に付ける。
-        .map(|mut cut| {
+        // 閉じの約物（、。」）など）・空白は前の字に付ける。ただし線の始まりが閉じの約物の送りの
+        // 頭（字の形のある前半の、さらに前半）にあれば、線はその約物から引かれている（次の行へ
+        // 続く線の始まりの「、」。官報 0144）。
+        .map(|(mut cut, boundary, opens)| {
+            let at_head =
+                |&(start, end): &(f32, f32)| boundary <= start + CLOSING_HEAD_RATIO * (end - start);
+            if opens && chars.get(cut).is_some_and(|&ch| is_closing(ch)) && at_head(&cells[cut]) {
+                return cut;
+            }
             while cut < chars.len() && (is_closing(chars[cut]) || chars[cut].is_whitespace()) {
                 cut += 1;
             }
@@ -475,16 +533,19 @@ fn underlined_pieces(
     cuts.extend([0, chars.len()]);
     cuts.sort_unstable();
     cuts.dedup();
-    // 約物・空白だけの片は作らない（縦組みで詰めた「」、」の位置は字数から推定できず、
-    // 約物だけの片が行の後ろへ回る）。その境では分けず、前の片に付ける。ただし文字片の頭の
-    // 開きの括弧だけの片（傍線の始まる前の「（」）は、次の片の前に置かれるので残す（頭の
-    // 「、」だけの片は行の後ろへ回る。官報 0497）。
+    // 縦組みでは約物・空白だけの片を行の途中に作らない（詰めた「」、」の位置は字数から推定
+    // できず、約物だけの片が行の後ろへ回る）。その境では分けず、前の片に付ける。ただし文字片の
+    // 頭の開きの括弧だけの片（傍線の始まる前の「（」）は、次の片の前に置かれるので残す（頭の
+    // 「、」だけの片は行の後ろへ回る。官報 0497）。文字片の最後の片はもともと行の後ろにある
+    // （行の最後の「、」だけの傍線。官報 1199）。横組みの約物だけの片は動かない（官報 0121）。
+    let refused = |from: usize, to: usize| {
+        !horizontal
+            && to < chars.len()
+            && chars[from..to].iter().all(|&ch| is_mark(ch))
+            && !(from == 0 && chars[..to].iter().all(|&ch| is_opening(ch)))
+    };
     while let Some(position) = (1..cuts.len().saturating_sub(1)).find(|&position| {
-        let marks_only = |from: usize, to: usize| chars[from..to].iter().all(|&ch| is_mark(ch));
-        let leading_opening =
-            cuts[position - 1] == 0 && chars[..cuts[position]].iter().all(|&ch| is_opening(ch));
-        (marks_only(cuts[position - 1], cuts[position]) && !leading_opening)
-            || marks_only(cuts[position], cuts[position + 1])
+        refused(cuts[position - 1], cuts[position]) || refused(cuts[position], cuts[position + 1])
     }) {
         cuts.remove(position);
     }
@@ -732,11 +793,13 @@ fn spread(chars: &[char], (start, end): (f32, f32)) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// 約物・空白の字か。
+/// 約物・空白の字か。CJK の記号の区画の字のうち、字として読む「〃」「々」「〆」「〇」「〻」は
+/// 除く（官報 0781「〇・五九」、0556「〃」）。
 fn is_mark(ch: char) -> bool {
     ch.is_whitespace()
         || ch.is_ascii_punctuation()
-        || ('\u{3000}'..='\u{303F}').contains(&ch)
+        || (('\u{3000}'..='\u{303F}').contains(&ch)
+            && !matches!(ch, '〃' | '々' | '〆' | '〇' | '〻'))
         || matches!(
             ch,
             '（' | '）'

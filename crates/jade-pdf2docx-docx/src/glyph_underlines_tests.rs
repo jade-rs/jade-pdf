@@ -563,3 +563,140 @@ fn amount_apart_from_its_label_without_draws_is_underlined() {
         );
     }
 }
+
+/// 傍線と本文の列の間のルビ（官報 1093「腔」の「くう」、字の大きさは本文の半分）は線に最も近いが、
+/// 線は本文の字に付ける。ルビの字の側の本文はルビの距離で線に添う（ルビの分だけ線が離れる）。
+#[test]
+fn side_line_beyond_ruby_marks_the_base_text() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "・口", (396.7, 539.8, 403.5, 551.5)),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(15),
+            (405.2, 538.7, 409.5, 650.9),
+        ),
+        text(BODY_FONT, "腔", (396.7, 531.2, 404.4, 538.5)),
+        ParsedTextElement {
+            font_size: 4.0,
+            ..text(BODY_FONT, "くう", (404.8, 531.0, 407.9, 538.5))
+        },
+        text(BODY_FONT, "連携体", (396.8, 507.2, 404.5, 530.5)),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(5),
+            (405.3, 506.7, 409.5, 538.9),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("・口".to_string(), Some(TextUnderline::Single)),
+            ("腔".to_string(), Some(TextUnderline::Single)),
+            ("くう".to_string(), None),
+            ("連携体".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
+
+/// 頭の約物の後の 1 字だけの下線（官報 0121「．【８」の「８」）は、横組みでは約物だけの片を
+/// 分けてその字に付ける。
+#[test]
+fn underline_after_leading_marks_marks_the_character() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "．【８", (83.24, 184.29, 107.24, 192.65)),
+        text(LINE_FONT, "\u{E005}", (99.2, 179.4, 107.3, 186.4)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("．【".to_string(), None),
+            ("８".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
+
+/// 次の行へ続く下線が文字片の最後の読点から始まる（官報 0144「次のイ、」。線は読点の送りの頭から）
+/// ときは、読点を下線にする。
+#[test]
+fn underline_starting_at_a_trailing_comma_marks_the_comma() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "認定を行うに当たっては、次のイ、",
+            (291.25, 260.71, 419.25, 269.07),
+        ),
+        text(LINE_FONT, "\u{E005}", (411.2, 255.8, 419.3, 262.8)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("認定を行うに当たっては、次のイ".to_string(), None),
+            ("、".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
+
+/// 線が最後の読点の送りの中ほどから始まる（官報 0291「について、侵襲」。読点の字の形は送りの
+/// 前半にあり、線はその後から）ときは、読点を下線にしない。
+#[test]
+fn underline_starting_after_the_comma_glyph_leaves_the_comma() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "研究計画書について、",
+            (251.25, 376.88, 331.25, 385.26),
+        ),
+        text(LINE_FONT, "\u{E005}", (327.24, 372.0, 335.34, 379.0)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![("研究計画書について、".to_string(), None)]
+    );
+}
+
+/// 縦の行の最後の読点だけの傍線（官報 1199「規定に基づき、」）は、読点を下線にする（行の最後の
+/// 約物だけの片は行の後ろにあり、動かない）。
+#[test]
+fn side_line_on_a_trailing_comma_marks_the_comma() {
+    let mut parsed = document(vec![
+        text(BODY_FONT, "規定に基づき、", (185.9, 334.8, 194.4, 390.8)),
+        text(LINE_FONT, "\u{E005}", (181.1, 334.7, 188.1, 342.8)),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("規定に基づき".to_string(), None),
+            ("、".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
+
+/// 漢数字の「〇」（U+3007）は約物ではない（官報 0781「平均である〇・五九」の傍線の頭の「〇」）。
+#[test]
+fn ideographic_zero_is_not_a_mark() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "の使用に係る原単位の平均である〇",
+            (306.6, 631.5, 314.2, 757.5),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(4),
+            (312.0, 606.7, 316.3, 638.9),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("の使用に係る原単位の平均である".to_string(), None),
+            ("〇".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}
