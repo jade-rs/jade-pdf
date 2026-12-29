@@ -22,6 +22,8 @@ pub(crate) mod glyph_frames;
 mod region_frame;
 #[path = "vertical_tier_frame.rs"]
 pub(super) mod tier_frame;
+#[path = "vertical_tier_rules.rs"]
+pub(crate) mod tier_rules;
 
 /// 縦書きのページの印（回転角に足す。360 の倍数なので回転角としての意味は変えない）。
 /// 印の後ろに段の数 × 360 を足して、段の数も持たせる。
@@ -3024,29 +3026,54 @@ fn close_cut_tables(
 /// 段の字面からこの距離までは、段の原点を示す罫線として扱う（pt）。
 const TIER_GRAPHIC_SLACK_PT: f32 = 20.0;
 
-/// 縦書きのページの段の左右の範囲（回した座標、pt）。段に積んだ高さから求める。
-pub(crate) fn tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
+/// 縦書きのページの section の段の範囲と、すべての段の境に引いた区切りの罫線。
+pub(crate) fn section_tiers(
+    parsed: &ParsedDocument,
+    page: &ParsedPage,
+) -> tier_rules::SectionTiers {
+    let text_tiers = text_tiers(parsed, page);
+    let rules = tier_rules::boundary_rules(parsed, page, &text_tiers);
+    let spans = spans_from(parsed, page, text_tiers);
+    tier_rules::SectionTiers {
+        rules: tier_rules::place(&spans, rules),
+        spans,
+    }
+}
+
+/// 縦書きのページの段ごとの字の左右の範囲（回した座標、pt。字の無い段は無限大の空の範囲）。
+fn text_tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
     let mut tiers = vec![(f32::INFINITY, f32::NEG_INFINITY); tier_count(page)];
-    let mut include = |bounds: ParsedBounds| {
-        let bounds = normalized_bounds(bounds);
-        if !(bounds.x0.is_finite() && bounds.x1.is_finite()) {
-            return;
-        }
-        let tier = &mut tiers[tier_of(page, (bounds.y0 + bounds.y1) / 2.0)];
-        tier.0 = tier.0.min(bounds.x0);
-        tier.1 = tier.1.max(bounds.x1);
-    };
-    let wide = 0.6 * page.width;
     for text in parsed
         .text_elements
         .iter()
         .filter(|text| text.page == page.page_number && char_count(text) > 0)
     {
-        include(text.bounds);
+        let bounds = normalized_bounds(text.bounds);
+        if !(bounds.x0.is_finite() && bounds.x1.is_finite()) {
+            continue;
+        }
+        let tier = &mut tiers[tier_of(page, (bounds.y0 + bounds.y1) / 2.0)];
+        tier.0 = tier.0.min(bounds.x0);
+        tier.1 = tier.1.max(bounds.x1);
     }
+    tiers
+}
+
+/// 縦書きのページの段の左右の範囲（回した座標、pt）。段に積んだ高さから求める。
+pub(crate) fn tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
+    section_tiers(parsed, page).spans
+}
+
+/// 段ごとの字の範囲 `text_tiers` を、段の中の罫線・塗りで広げた段の範囲。
+fn spans_from(
+    parsed: &ParsedDocument,
+    page: &ParsedPage,
+    text_tiers: Vec<(f32, f32)>,
+) -> Vec<(f32, f32)> {
+    let wide = 0.6 * page.width;
     // 段をまたぐ表の罫線が下の段の高さに入ると、下の段の始まりが上の段の中まで戻り、上の段の
     // 幅がほとんど無くなる（上の段の字がほとんど表示されない）。そうした罫線では段を広げない。
-    let text_tiers = tiers.clone();
+    let mut tiers = text_tiers.clone();
     let mut include = |bounds: ParsedBounds| {
         let bounds = normalized_bounds(bounds);
         if !(bounds.x0.is_finite() && bounds.x1.is_finite()) {
@@ -3195,7 +3222,7 @@ fn place_marked_pictures_behind_text(part: &mut Vec<u8>, mark: u32) {
 /// から測り、最後の段は下余白までの残りを使う。
 pub(crate) fn apply_columns(
     document: &mut Vec<u8>,
-    tiers: &[Vec<(f32, f32)>],
+    tiers: &[tier_rules::SectionTiers],
     physical_table_sections: &mut BTreeSet<usize>,
 ) {
     place_marked_pictures_behind_text(document, FLOATING_PICTURE_MARK);
@@ -3226,7 +3253,7 @@ pub(crate) fn apply_columns(
             match tiers
                 .get(index)
                 .filter(|_| !physical)
-                .and_then(|tiers| region_sections(&body, section, tiers))
+                .and_then(|tiers| region_sections(&body, section, &tiers.spans))
             {
                 Some((body, last)) => {
                     out.push_str(&body);
@@ -3234,10 +3261,11 @@ pub(crate) fn apply_columns(
                     inserted_sections += 1;
                 }
                 None => {
-                    match tiers
-                        .get(index)
-                        .and_then(|tiers| section_with_columns(section, tiers))
-                    {
+                    match tiers.get(index).and_then(|tiers| {
+                        // 物理用紙の向きに戻す section は横組みになり、境界線は縦の線になる。
+                        let rules = if physical { &[][..] } else { &tiers.rules[..] };
+                        section_with_columns(section, &tiers.spans, rules)
+                    }) {
                         Some(rewritten) => {
                             let widths = rewritten
                                 .match_indices("<w:col ")
@@ -3289,7 +3317,7 @@ fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(S
             &body[..start],
             &body[end..]
         );
-        let columns = section_with_columns(section, split)?;
+        let columns = section_with_columns(section, split, &[])?;
         return Some((body, continuous_section(&columns)?));
     }
     let [split @ .., last] = tiers else {
@@ -3298,7 +3326,7 @@ fn region_sections(body: &str, section: &str, tiers: &[(f32, f32)]) -> Option<(S
     if split.len() < 2 || !overlaps(last, split) {
         return None;
     }
-    let columns = section_with_columns(section, split)?;
+    let columns = section_with_columns(section, split, &[])?;
     let marker = body.rfind("<w:br w:type=\"column\" />")?;
     let start = paragraph_start_before_break(&body[..marker])?;
     let end = marker + body[marker..].find("</w:p>")? + "</w:p>".len();
@@ -3338,7 +3366,9 @@ fn attribute(section: &str, tag: &str, name: &str) -> Option<i64> {
 }
 
 /// section の `w:cols` を段の幅に書き換える（段が 1 つ、または寸法が合わなければ `None`）。
-fn section_with_columns(section: &str, tiers: &[(f32, f32)]) -> Option<String> {
+///
+/// すべての段の境に区切りの罫線 `rules` があれば、段の境界線を引く。
+fn section_with_columns(section: &str, tiers: &[(f32, f32)], rules: &[f32]) -> Option<String> {
     if tiers.len() < 2 || tiers.iter().any(|(x0, x1)| !(x0.is_finite() && x1 > x0)) {
         return None;
     }
@@ -3380,6 +3410,9 @@ fn section_with_columns(section: &str, tiers: &[(f32, f32)]) -> Option<String> {
         columns.len(),
         columns[0].1
     );
+    if rules.len() + 1 == tiers.len() {
+        cols = tier_rules::with_separator(&cols);
+    }
     for (width, space) in &columns {
         cols.push_str(&format!("<w:col w:w=\"{width}\" w:space=\"{space}\"/>"));
     }
@@ -3406,12 +3439,60 @@ mod tests {
         let mut output = xml.into_bytes();
         apply_columns(
             &mut output,
-            &[vec![(57.0, 427.3), (429.3, 842.0)]],
+            &[vec![(57.0, 427.3), (429.3, 842.0)].into()],
             &mut BTreeSet::new(),
         );
         let output = String::from_utf8(output).unwrap();
         assert_eq!(output.matches(r#"<w:spacing w:val="-8" />"#).count(), 1);
         assert_eq!(output.matches(r#"<w:spacing w:val="-7" />"#).count(), 2);
+    }
+
+    /// すべての段の境に原本の区切りの罫線がある section は、段の境界線を引く（官報 0001 の座標）。
+    /// 段の幅は変えない。
+    #[test]
+    fn ruled_tiers_draw_the_column_separator_at_the_rule() {
+        let mut parsed = document(vec![
+            text("上の段の行", 61.0, 900.0, 237.0, 910.0),
+            text("下の段の行", 245.2, 300.0, 420.0, 310.0),
+        ]);
+        parsed.pages[0].width = 842.0;
+        parsed.pages[0].height = 2.0 * 595.0;
+        parsed.pages[0].rotation = MARK + 2 * 360;
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 241.0,
+                y0: 595.0 + 46.0,
+                x1: 241.0,
+                y1: 595.0 + 549.0,
+            },
+            stroke_width: 0.36,
+            dashed: false,
+        });
+        let tiers = section_tiers(&parsed, &parsed.pages[0]);
+        assert_eq!(tiers.rules, vec![241.0]);
+        let section = r#"<w:sectPr><w:pgSz w:w="11900" w:h="16840"/><w:pgMar w:top="1140" w:bottom="0"/><w:cols w:num="2"/><w:textDirection w:val="tbRl"/></w:sectPr>"#;
+        let mut document = section.as_bytes().to_vec();
+        apply_columns(&mut document, &[tiers], &mut BTreeSet::new());
+        let xml = String::from_utf8(document).unwrap();
+        // 段の幅は次の段の字の 2pt 手前まで（245.2 - 57 - 2 = 186.2pt）、段間 2pt。
+        assert!(
+            xml.contains(r#"<w:cols w:sep="1" w:num="2" w:space="40" w:equalWidth="0"><w:col w:w="3724" w:space="40"/>"#),
+            "{xml}"
+        );
+    }
+
+    /// 罫線の無い境がある section には境界線を引かない。
+    #[test]
+    fn unruled_tiers_have_no_column_separator() {
+        let section = r#"<w:sectPr><w:pgSz w:w="11900" w:h="16840"/><w:pgMar w:top="1140" w:bottom="0"/><w:cols w:num="2"/><w:textDirection w:val="tbRl"/></w:sectPr>"#;
+        let mut document = section.as_bytes().to_vec();
+        apply_columns(
+            &mut document,
+            &[vec![(57.0, 237.0), (245.2, 420.0)].into()],
+            &mut BTreeSet::new(),
+        );
+        assert!(!String::from_utf8(document).unwrap().contains("w:sep"));
     }
 
     /// テスト用の文字片。
@@ -4153,7 +4234,11 @@ mod tests {
         let tiers = vec![(57.0, 420.0), (425.0, 793.0), (61.0, 765.0)];
         let mut output = format!("{body}{section}{section}").into_bytes();
         let mut physical = BTreeSet::from([1]);
-        apply_columns(&mut output, &[tiers, vec![(57.0, 793.0)]], &mut physical);
+        apply_columns(
+            &mut output,
+            &[tiers.into(), vec![(57.0, 793.0)].into()],
+            &mut physical,
+        );
         crate::vertical_comparison_table::apply_section_directions(&mut output, &physical);
         let xml = String::from_utf8(output).unwrap();
         assert!(xml.contains(">上</w:t>"));
@@ -4235,7 +4320,11 @@ mod tests {
         assert_eq!(measured_tiers, vec![(62.0, 402.0), (442.0, 782.0)]);
         let section = r#"<w:sectPr><w:pgSz w:w="11900" w:h="16840"/><w:pgMar w:top="1240" w:bottom="0"/><w:cols w:num="2"/><w:textDirection w:val="tbRl"/></w:sectPr>"#;
         let mut document = section.as_bytes().to_vec();
-        apply_columns(&mut document, &[measured_tiers], &mut BTreeSet::new());
+        apply_columns(
+            &mut document,
+            &[measured_tiers.into()],
+            &mut BTreeSet::new(),
+        );
         let xml = String::from_utf8(document).unwrap();
         assert!(xml.contains(r#"<w:col w:w="7560" w:space="40"/>"#), "{xml}");
     }
@@ -4278,7 +4367,7 @@ mod tests {
         let mut document = section.as_bytes().to_vec();
         apply_columns(
             &mut document,
-            &[vec![(62.0, 402.0), (442.0, 782.0)]],
+            &[vec![(62.0, 402.0), (442.0, 782.0)].into()],
             &mut BTreeSet::new(),
         );
         let document = String::from_utf8(document).unwrap();
@@ -4298,7 +4387,7 @@ mod tests {
             let mut output = source.as_bytes().to_vec();
             apply_columns(
                 &mut output,
-                &[vec![(0.0, 500.0)], vec![(0.0, 500.0)]],
+                &[vec![(0.0, 500.0)].into(), vec![(0.0, 500.0)].into()],
                 &mut BTreeSet::new(),
             );
             String::from_utf8(output).unwrap()
