@@ -80,3 +80,13 @@ fn inner_fraction_bar_under_an_outer_bar_stays_an_underline() {
         &graphics
     ));
 }
+
+#[test]
+fn rule_below_a_vertical_column_is_not_an_underline() {
+    // 縦組みの欄の名前「負債及び純資産の部」の下を通る枠の間の区切り線（官報 0038）。
+    let graphics = [line(387.0, 601.0, 549.0, 601.0)];
+    assert!(!parsed_text_has_underline(
+        &text("負債及び純資産の部", 400.3, 416.0, 627.5, 8.0, 55.3),
+        &graphics
+    ));
+}
