@@ -598,3 +598,28 @@ fn side_line_beyond_ruby_marks_the_base_text() {
         ]
     );
 }
+
+/// 漢数字の「〇」（U+3007）は約物ではない（官報 0781「平均である〇・五九」の傍線の頭の「〇」）。
+#[test]
+fn ideographic_zero_is_not_a_mark() {
+    let mut parsed = document(vec![
+        text(
+            BODY_FONT,
+            "の使用に係る原単位の平均である〇",
+            (306.6, 631.5, 314.2, 757.5),
+        ),
+        text(
+            LINE_FONT,
+            &"\u{F5A23}".repeat(4),
+            (312.0, 606.7, 316.3, 638.9),
+        ),
+    ]);
+    attach(&mut parsed);
+    assert_eq!(
+        styled(&parsed),
+        vec![
+            ("の使用に係る原単位の平均である".to_string(), None),
+            ("〇".to_string(), Some(TextUnderline::Single)),
+        ]
+    );
+}

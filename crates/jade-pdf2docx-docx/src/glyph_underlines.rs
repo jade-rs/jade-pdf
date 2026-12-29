@@ -776,11 +776,13 @@ fn spread(chars: &[char], (start, end): (f32, f32)) -> Vec<(f32, f32)> {
         .collect()
 }
 
-/// 約物・空白の字か。
+/// 約物・空白の字か。CJK の記号の区画の字のうち、字として読む「〃」「々」「〆」「〇」「〻」は
+/// 除く（官報 0781「〇・五九」、0556「〃」）。
 fn is_mark(ch: char) -> bool {
     ch.is_whitespace()
         || ch.is_ascii_punctuation()
-        || ('\u{3000}'..='\u{303F}').contains(&ch)
+        || (('\u{3000}'..='\u{303F}').contains(&ch)
+            && !matches!(ch, '〃' | '々' | '〆' | '〇' | '〻'))
         || matches!(
             ch,
             '（' | '）'
