@@ -45,6 +45,8 @@ pub(crate) struct AxisRule {
     pub(crate) to: f32,
     /// 線の太さ（pt）。
     pub(crate) width: f32,
+    /// 縦長のページで、上下の帯の外にある（段の境の）罫線か。
+    inner: bool,
 }
 
 /// 原本のページの縁と段の境の罫線（ページ番号ごと）。
@@ -63,6 +65,8 @@ struct PageFrame {
     height: f32,
     /// 横長のページ（罫線は縦の線）か。
     landscape: bool,
+    /// 字の前面に置くか（横書きのまま組む縦長のページ）。
+    in_front: bool,
     /// 罫線。
     rules: Vec<AxisRule>,
     /// 縦長のページの見出しの帯の縦の罫線（[`crate::vertical_band_rules`]）。
@@ -91,6 +95,7 @@ pub(crate) fn plan(parsed: &ParsedDocument) -> PageFrameRules {
                     rotation: page.rotation,
                     height,
                     landscape,
+                    in_front: false,
                     rules,
                     bands,
                 },
@@ -101,6 +106,31 @@ pub(crate) fn plan(parsed: &ParsedDocument) -> PageFrameRules {
 }
 
 impl PageFrameRules {
+    /// 縦長のページの罫線を、ページの組み方に合わせる。
+    ///
+    /// 縦書きに回したページは、上下の帯の外の段の境の罫線を除く（段の境は `w:cols w:sep` が
+    /// 受け持つ）。横書きのまま組むページは字の前面に置く。LibreOffice は回していないページの
+    /// 背景の画像（不透明）を、`relativeHeight` によらず字の背面の図形より後に描くので、背面の
+    /// 罫線は隠れる。`parsed` は縦書きのページを回した後の解析結果。
+    pub(crate) fn fit_to_page_layouts(mut self, parsed: &ParsedDocument) -> Self {
+        for (&number, frame) in &mut self.pages {
+            if frame.landscape {
+                continue;
+            }
+            if parsed
+                .pages
+                .iter()
+                .any(|page| page.page_number == number && crate::vertical_pages::is_vertical(page))
+            {
+                frame.rules.retain(|rule| !rule.inner);
+            } else {
+                frame.in_front = true;
+            }
+        }
+        self.pages.retain(|_, frame| !frame.rules.is_empty());
+        self
+    }
+
     /// 表 `tables` が辺や中の線として描く罫線を除く。
     ///
     /// `parsed` は表を推定したときの解析結果。ページの回転が選んだときと違う（縦書きのページを
@@ -150,10 +180,14 @@ impl PageFrameRules {
                 "PDF page frame rules",
                 "PDF page frame rule",
             ) {
-                // 字の背面に置き、同じ背面のページの背景の画像より前に描く。
+                // 字の背面に置くときは、同じ背面のページの背景の画像より前に描く。
                 let xml = xml.replacen(
                     r#"relativeHeight="0" behindDoc="1""#,
-                    &format!(r#"relativeHeight="{}" behindDoc="1""#, ABOVE_BACKGROUND),
+                    &format!(
+                        r#"relativeHeight="{}" behindDoc="{}""#,
+                        ABOVE_BACKGROUND,
+                        u8::from(!frame.in_front)
+                    ),
                     1,
                 );
                 drawings.insert(number, xml);
@@ -180,8 +214,9 @@ fn owns(table: &crate::ParsedBounds, rule: &AxisRule, vertical: bool) -> bool {
 /// ページ `page` の縁と段の境の罫線。
 ///
 /// 罫線に沿ったページの寸法の大半を通り、ページの縁から離れ、両端に直交する線が接していない
-/// （表や枠の辺ではない）線のうち、縦長のページはページの上下の帯にある横の線（柱の下・欄外の
-/// 上の罫線と、段の枠の上下の辺）、横長のページは縦の線（左右の柱・欄外の罫線と段の境の罫線）。
+/// （表や枠の辺ではない）線。縦長のページは横の線で、上下の帯にある線（柱の下・欄外の上の罫線と、
+/// 段の枠の上下の辺）と、上下の帯の線があるページの段の境の線（`inner`）。横長のページは縦の線
+/// （左右の柱・欄外の罫線と段の境の罫線）。
 fn frame_rules(parsed: &ParsedDocument, page: &ParsedPage, landscape: bool) -> Vec<AxisRule> {
     let (width, height) = parsed_page_display_size_points(page);
     // 罫線に沿った寸法と、罫線に直交する寸法。
@@ -191,16 +226,11 @@ fn frame_rules(parsed: &ParsedDocument, page: &ParsedPage, landscape: bool) -> V
         (width, height)
     };
     let across = lines(parsed, page, !landscape);
-    lines(parsed, page, landscape)
+    let mut rules = lines(parsed, page, landscape)
         .into_iter()
         .filter(|rule| rule.to - rule.from >= MIN_SPAN_RATIO * span)
         // ページの縁まで届く線は、ページの外まで引いて切れた表の線。
         .filter(|rule| rule.from >= EDGE_CLEARANCE_PT && rule.to <= span - EDGE_CLEARANCE_PT)
-        .filter(|rule| {
-            landscape
-                || rule.at <= EDGE_BAND_RATIO * extent
-                || rule.at >= (1.0 - EDGE_BAND_RATIO) * extent
-        })
         .filter(|rule| {
             !across.iter().any(|other| {
                 [rule.from, rule.to]
@@ -210,7 +240,18 @@ fn frame_rules(parsed: &ParsedDocument, page: &ParsedPage, landscape: bool) -> V
                     && rule.at <= other.to + END_CONTACT_PT
             })
         })
-        .collect()
+        .map(|rule| AxisRule {
+            inner: !landscape
+                && rule.at > EDGE_BAND_RATIO * extent
+                && rule.at < (1.0 - EDGE_BAND_RATIO) * extent,
+            ..rule
+        })
+        .collect::<Vec<_>>();
+    // 段の境の罫線は、柱の下・欄外の罫線で囲んだページにだけある（無ければグラフの枠などの線）。
+    if !rules.iter().any(|rule| !rule.inner) {
+        rules.clear();
+    }
+    rules
 }
 
 /// ページ `page` の細い実線のうち、`vertical` なら縦の線、そうでなければ横の線を、同じ直線上の
@@ -233,6 +274,7 @@ pub(crate) fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) 
                     from,
                     to,
                     width: graphic.stroke_width.max(across),
+                    inner: false,
                 },
             )
         })
@@ -391,11 +433,35 @@ mod tests {
             line(40.0, 700.0, 40.0, 765.0, 0.5),
             line(550.0, 700.0, 550.0, 765.0, 0.5),
         ]);
-        let drawings = plan(&parsed).drawings();
+        let mut rotated = parsed.clone();
+        rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
+        let drawings = plan(&parsed).fit_to_page_layouts(&rotated).drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 3);
         // 左は 37.5pt、上は柱の下の罫線（842 - 785 = 57pt）。
         assert_eq!(offsets, vec![476_250, 723_900]);
+    }
+
+    /// 横書きのまま組む縦長のページ（官報 1106 の決算公告）は、`w:cols w:sep` の段の境が無いので、
+    /// 段の境の全幅の罫線も出す。縦書きのページ（`w:cols w:sep` が受け持つ）は上下の帯の罫線だけ。
+    #[test]
+    fn horizontal_portrait_page_also_draws_tier_rules() {
+        let parsed = document(vec![
+            line(37.5, 785.0, 557.5, 785.0, 0.6),
+            line(46.0, 601.0, 549.0, 601.0, 0.36),
+            line(46.0, 417.0, 549.0, 417.0, 0.36),
+        ]);
+        let horizontal = plan(&parsed).fit_to_page_layouts(&parsed);
+        let xml = &horizontal.drawings()[&0];
+        assert_eq!(placement(xml).1, 3);
+        // LibreOffice は回していない背景の画像を字の背面の図形より後に描くので、字の前面に置く。
+        assert!(xml.contains(r#"behindDoc="0""#));
+        let mut rotated = parsed.clone();
+        rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
+        let vertical = plan(&parsed).fit_to_page_layouts(&rotated);
+        let xml = &vertical.drawings()[&0];
+        assert_eq!(placement(xml).1, 1);
+        assert!(xml.contains(r#"behindDoc="1""#));
     }
 
     /// 横に倒した横長のページは、左右の柱・欄外の縦の罫線と段の境の縦の罫線を出す。
@@ -484,10 +550,32 @@ mod tests {
         assert_eq!(offsets, vec![1_676_400, 7_785_100]);
     }
 
-    /// ページの縁の罫線が無いページには描画を作らない。
+    /// 柱の下・欄外の罫線の無いページの全幅の線（グラフの枠など）は段の境とみなさない。
     #[test]
-    fn page_without_frame_rules_has_no_drawing() {
+    fn page_without_edge_rules_has_no_tier_rules() {
+        let parsed = document(vec![
+            line(46.0, 207.0, 549.0, 207.0, 0.9),
+            line(46.0, 693.0, 549.0, 693.0, 0.9),
+        ]);
+        assert!(
+            plan(&parsed)
+                .fit_to_page_layouts(&parsed)
+                .drawings()
+                .is_empty()
+        );
+    }
+
+    /// 段の境の罫線しかない縦書きのページには描画を作らない。
+    #[test]
+    fn vertical_page_with_only_tier_rules_has_no_drawing() {
         let parsed = document(vec![line(46.0, 601.0, 549.0, 601.0, 0.36)]);
-        assert!(plan(&parsed).drawings().is_empty());
+        let mut rotated = parsed.clone();
+        rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
+        assert!(
+            plan(&parsed)
+                .fit_to_page_layouts(&rotated)
+                .drawings()
+                .is_empty()
+        );
     }
 }

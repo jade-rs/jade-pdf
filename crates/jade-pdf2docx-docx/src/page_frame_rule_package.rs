@@ -3,9 +3,10 @@
 //!
 //! 縦書きの section では、本文に置いた用紙基準の図形を LibreOffice が約 20pt 左上へずらすので、
 //! その section の header の最初の段落に置く（header は用紙の向きのまま組まれ、ずれない）。
-//! 横長の横書きの section では、そのページの本文の最初の段落に置く。どちらも折り返さない背面の
-//! 図形なので、字の位置は変わらない。縦長の横書きの section は柱を本文の先頭の行として上端から
-//! 組み、原本の位置に置かないので、原本の位置の罫線は字を横切る。置かない。
+//! 横長の横書きの section では、そのページの本文の最初の段落に置く。縦長の横書きの section は、
+//! 上余白で本文を原本の上端から組むときは横長と同じく本文に置き、上余白が無く柱を本文の先頭の行
+//! として用紙の上端から組むときは原本の位置の罫線が字を横切るので置かない。どれも折り返さない
+//! 図形なので、字の位置は変わらない。
 
 use crate::ConvertError;
 use crate::source_chart_package::Drawings;
@@ -73,10 +74,10 @@ pub(crate) fn apply(
             headers[first]
                 .filter(|header| header_users.get(header) == Some(&1))
                 .map(Target::Header)
-        } else if landscape(section.properties) {
+        } else if landscape(section.properties) || set_at_source_top(section.properties) {
             paragraph_content_start(document, section.start, section.end).map(Target::Body)
         } else {
-            // 縦長の横書きの section は柱を本文の先頭の行に組み、原本の位置に置かない。
+            // 上余白の無い縦長の横書きの section は柱を用紙の上端から組み、原本の位置に置かない。
             None
         };
         if let Some(target) = target {
@@ -140,6 +141,18 @@ fn landscape(properties: &str) -> bool {
     };
     let size = |name| attribute(tag, name).and_then(|value| value.parse::<u32>().ok());
     matches!((size("w:w"), size("w:h")), (Some(width), Some(height)) if width > height)
+}
+
+/// 縦長の横書きの `w:sectPr` が、上余白で本文を原本の上端（柱の位置）から組むか。上余白の無い
+/// section は柱を本文の先頭の行として用紙の上端から組むので、原本の位置の罫線が字を横切る。
+fn set_at_source_top(properties: &str) -> bool {
+    properties
+        .split("<w:pgMar")
+        .nth(1)
+        .and_then(|rest| rest.split('>').next())
+        .and_then(|tag| attribute(tag, "w:top"))
+        .and_then(|value| value.parse::<i32>().ok())
+        .is_some_and(|top| top > 0)
 }
 
 /// ページの始まりの section の番号（改ページで始まる section。最初の section を含む）。
@@ -265,17 +278,35 @@ mod tests {
         );
     }
 
-    /// 縦長の横書きの section は、柱を本文の先頭の行に組み原本の位置に置かないので、原本の位置の
-    /// 罫線は字を横切る。置かない。
+    /// 上余白の無い縦長の横書きの section は、柱を本文の先頭の行として用紙の上端から組み原本の
+    /// 位置に置かないので、原本の位置の罫線は字を横切る。置かない。
     #[test]
-    fn portrait_horizontal_page_gets_no_rules() {
+    fn portrait_horizontal_page_flowing_from_the_top_gets_no_rules() {
         let document = concat!(
             "<w:body><w:p><w:r><w:t>柱</w:t></w:r></w:p>",
-            "<w:sectPr><w:pgSz w:w=\"11900\" w:h=\"16840\" /></w:sectPr></w:body>"
+            "<w:sectPr><w:pgSz w:w=\"11900\" w:h=\"16840\" />",
+            "<w:pgMar w:top=\"0\" w:left=\"0\" /></w:sectPr></w:body>"
         );
         let mut package = package(document, &[], RELS);
         apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
         assert_eq!(String::from_utf8(package.document).unwrap(), document);
+    }
+
+    /// 上余白で本文を原本の上端（柱の位置）から組む縦長の横書きの section（官報 1106 の決算公告の
+    /// ページ）は、横長と同じく本文の最初の段落に置く。
+    #[test]
+    fn portrait_horizontal_page_set_at_its_source_top_gets_rules() {
+        let document = concat!(
+            "<w:body><w:p><w:r><w:t>柱</w:t></w:r></w:p>",
+            "<w:sectPr><w:pgSz w:w=\"11900\" w:h=\"16840\" />",
+            "<w:pgMar w:top=\"826\" w:left=\"760\" /></w:sectPr></w:body>"
+        );
+        let mut package = package(document, &[], RELS);
+        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
+        assert_eq!(
+            String::from_utf8(package.document).unwrap(),
+            document.replace("<w:p><w:r>", "<w:p><RULES/><w:r>")
+        );
     }
 
     /// 縦書きの section は、そのページの header の最初の段落に置き、本文は変えない。
