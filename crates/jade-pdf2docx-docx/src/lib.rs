@@ -154,6 +154,8 @@ mod output;
 mod package;
 mod page_chrome;
 mod page_chrome_anchor;
+mod page_frame_rule_package;
+mod page_frame_rules;
 mod paragraph_anchor;
 mod raster_text_runs;
 mod repeated_body_fields;
@@ -540,6 +542,8 @@ fn convert_pdf_file_with_check(
     recover_angle_marks(&mut parsed);
     let preserve_frames =
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
+    // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
+    let page_frame_rules = page_frame_rules::plan(&parsed);
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
@@ -598,6 +602,12 @@ fn convert_pdf_file_with_check(
             &character_spacing,
             frame_drawings,
         )?
+        .with_page_frame_rules(
+            page_frame_rules
+                .without_table_rules(&parsed, &positioned_tables)
+                .drawings(),
+            parsed.page_count,
+        )
     } else if request.clean_output && has_body_content(&request.ocr_text_lines, &inferred_table) {
         build_body_docx(&request.ocr_text_lines, &inferred_table)?.into()
     } else if request.clean_output {
@@ -702,6 +712,8 @@ fn convert_pdf_bytes_with_check(
     drop_rule_glyphs(&mut parsed);
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
+    // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
+    let page_frame_rules = page_frame_rules::plan(&parsed);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
@@ -744,6 +756,12 @@ fn convert_pdf_bytes_with_check(
             &character_spacing,
             frame_drawings,
         )?
+        .with_page_frame_rules(
+            page_frame_rules
+                .without_table_rules(&request.parsed, &request.positioned_tables)
+                .drawings(),
+            request.parsed.page_count,
+        )
     } else {
         build_minimum_docx(&request)?
     };
