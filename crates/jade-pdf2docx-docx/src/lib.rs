@@ -584,6 +584,7 @@ fn convert_pdf_file_with_check(
     } else {
         Vec::new()
     };
+    frame_drawings.release_tier_closures(&mut parsed);
     let inferred_table = request
         .ocr_table
         .clone()
@@ -737,6 +738,7 @@ fn convert_pdf_bytes_with_check(
     frame_drawings.open_tier_frame_sides(&mut positioned_tables);
     vertical_pages::Restored::mark_vertical_cells(&parsed, &mut positioned_tables);
     notice_tables.extend_tables(&mut positioned_tables, &parsed, &character_spacing);
+    frame_drawings.release_tier_closures(&mut parsed);
     let inferred_table = positioned_tables.first().map(|table| table.table.clone());
     let mut request = MinimumPdfToDocxBytesRequest {
         source_pdf_path: source_name,

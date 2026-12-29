@@ -2459,6 +2459,7 @@ pub(super) fn rotate(
 ) -> Restored {
     let mut mixed = BTreeMap::new();
     let mut tier_closures = BTreeMap::new();
+    let mut tier_closings = BTreeMap::new();
     let mut gap_table_tiers = BTreeSet::new();
     let mut full_height_regions = BTreeMap::new();
     let pages = parsed
@@ -2665,7 +2666,15 @@ pub(super) fn rotate(
         {
             tier_frame::copy_separator(parsed, page, &region, split, display_width);
         }
+        let drawn = parsed.graphics.len();
         let moved_closures = close_cut_tables(parsed, page, display_width, count);
+        let closings = parsed.graphics[drawn..]
+            .iter()
+            .map(|graphic| graphic.bounds)
+            .collect::<Vec<_>>();
+        if !closings.is_empty() {
+            tier_closings.insert(page, closings);
+        }
         if !moved_closures.is_empty() {
             tier_closures.insert(page, moved_closures);
         }
@@ -2683,6 +2692,7 @@ pub(super) fn rotate(
         drawings,
         mixed,
         tier_closures,
+        tier_closings,
         gap_table_tiers,
         full_height_regions,
     }
@@ -2697,6 +2707,8 @@ pub(super) struct Restored {
     pub(super) mixed: BTreeMap<usize, ParsedBounds>,
     /// 縦書きの段の端から内側へ移した閉じ罫線。推定表の原本境界と照合する。
     tier_closures: BTreeMap<usize, Vec<TierClosure>>,
+    /// 段の切り口で切れた表を閉じるために補った、原本に無い閉じ罫線（回した座標）。
+    tier_closings: BTreeMap<usize, Vec<ParsedBounds>>,
     /// 罫線の無い段間の空きで、表の段を分けたページ。
     pub(super) gap_table_tiers: BTreeSet<usize>,
     /// 段と全高の範囲が一枚の用紙に並ぶページと、その原本境界。
@@ -2741,6 +2753,31 @@ impl Restored {
         }
     }
 
+    /// 段の切り口で切れた表を閉じるために補った閉じ罫線を、表を推定した後の図形から外す。
+    ///
+    /// 閉じ罫線は原本に無く、切り口の手前の字の端や、字と段の端の中ほどに置くので、字のすぐ下に
+    /// 来る。残すと、表の外の本文の行がその線を下線とみなす（官報 1323 の 37 ページ）。
+    pub(super) fn release_tier_closures(&self, parsed: &mut ParsedDocument) {
+        parsed.graphics.retain(|graphic| {
+            !self
+                .tier_closings
+                .get(&graphic.page)
+                .is_some_and(|closings| {
+                    let bounds = normalized_bounds(graphic.bounds);
+                    closings.iter().any(|closing| {
+                        [
+                            bounds.x0 - closing.x0,
+                            bounds.y0 - closing.y0,
+                            bounds.x1 - closing.x1,
+                            bounds.y1 - closing.y1,
+                        ]
+                        .iter()
+                        .all(|gap| gap.abs() <= SNAPPED_PT)
+                    })
+                })
+        });
+    }
+
     /// 段を囲む枠（[`tier_frame::tier_frame`]）の表の、原本で開いた辺の罫線を引かない。
     pub(super) fn open_tier_frame_sides(&self, tables: &mut [PositionedTable]) {
         for (page, region) in &self.full_height_regions {
@@ -2774,6 +2811,9 @@ impl Restored {
 
 /// 縦罫線とみなす太さの上限（pt）。
 const THIN_RULE_PT: f32 = 1.0;
+
+/// 表を推定する前に整数の座標へ丸めた罫線を、丸める前の閉じ罫線と同じとみなす距離（pt）。
+const SNAPPED_PT: f32 = 0.5;
 
 /// 段の境で終わる罫線とみなす距離（pt）。
 const TIER_CUT_TOLERANCE_PT: f32 = 1.5;
@@ -4158,6 +4198,52 @@ mod tests {
             (169.5, 310.0, 880.5, 310.0)
         );
         assert_eq!(parsed.graphics[3].bounds.x0, 500.0);
+    }
+
+    /// 段の中へ補った閉じ罫線は、表を推定した後の図形から外れ、原本の罫線は残る。
+    #[test]
+    fn tier_closures_leave_the_graphics_after_the_tables() {
+        let closure = ParsedBounds {
+            x0: 83.25,
+            y0: 639.0,
+            x1: 411.25,
+            y1: 639.0,
+        };
+        let drawn = ParsedBounds {
+            x0: 69.5,
+            y0: 562.1,
+            x1: 780.5,
+            y1: 562.1,
+        };
+        let mut parsed = document(Vec::new());
+        // 表を推定する前に、閉じ罫線は整数の座標に丸められる。
+        let snapped = ParsedBounds {
+            x0: 83.0,
+            x1: 411.0,
+            ..closure
+        };
+        parsed.graphics = [snapped, drawn]
+            .into_iter()
+            .map(|bounds| ParsedGraphicElement {
+                page: 0,
+                bounds,
+                stroke_width: 0.36,
+                dashed: false,
+            })
+            .collect();
+        let restored = Restored {
+            tier_closings: BTreeMap::from([(0, vec![closure])]),
+            ..Restored::default()
+        };
+        restored.release_tier_closures(&mut parsed);
+        assert_eq!(
+            parsed
+                .graphics
+                .iter()
+                .map(|graphic| graphic.bounds)
+                .collect::<Vec<_>>(),
+            vec![drawn]
+        );
     }
 
     /// 段の外へ寄せた全高の範囲の表の枠は、段の処理の後に元の位置へ戻る。枠は位置と長さで
