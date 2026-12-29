@@ -36,15 +36,15 @@ const SHAPE_ID_START: usize = 100_000_000;
 
 /// 軸に沿った 1 本の罫線（表示の座標、pt、y は上向き）。
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct AxisRule {
+pub(crate) struct AxisRule {
     /// 線に直交する軸の位置（横の線なら y、縦の線なら x）。
-    at: f32,
+    pub(crate) at: f32,
     /// 線に沿った軸の始まり。
-    from: f32,
+    pub(crate) from: f32,
     /// 線に沿った軸の終わり。
-    to: f32,
+    pub(crate) to: f32,
     /// 線の太さ（pt）。
-    width: f32,
+    pub(crate) width: f32,
 }
 
 /// 原本のページの縁と段の境の罫線（ページ番号ごと）。
@@ -65,6 +65,8 @@ struct PageFrame {
     landscape: bool,
     /// 罫線。
     rules: Vec<AxisRule>,
+    /// 縦長のページの見出しの帯の縦の罫線（[`crate::vertical_band_rules`]）。
+    bands: Vec<AxisRule>,
 }
 
 /// 原本のページごとに、ページの縁と段の境の罫線を選ぶ。
@@ -78,13 +80,19 @@ pub(crate) fn plan(parsed: &ParsedDocument) -> PageFrameRules {
             let (width, height) = parsed_page_display_size_points(page);
             let landscape = width > height;
             let rules = frame_rules(parsed, page, landscape);
-            (!rules.is_empty()).then_some((
+            let bands = if landscape {
+                Vec::new()
+            } else {
+                crate::vertical_band_rules::bands(parsed, page)
+            };
+            (!rules.is_empty() || !bands.is_empty()).then_some((
                 page.page_number,
                 PageFrame {
                     rotation: page.rotation,
                     height,
                     landscape,
                     rules,
+                    bands,
                 },
             ))
         })
@@ -118,7 +126,8 @@ impl PageFrameRules {
                     .any(|table| owns(&normalized_bounds(table.bounds), rule, landscape))
             });
         }
-        self.pages.retain(|_, frame| !frame.rules.is_empty());
+        self.pages
+            .retain(|_, frame| !frame.rules.is_empty() || !frame.bands.is_empty());
         self
     }
 
@@ -131,6 +140,7 @@ impl PageFrameRules {
                 .rules
                 .iter()
                 .map(|rule| path(number, *rule, frame.landscape))
+                .chain(frame.bands.iter().map(|rule| path(number, *rule, true)))
                 .collect();
             if let Some(xml) = source_chart_package::group(
                 paths.iter(),
@@ -205,7 +215,7 @@ fn frame_rules(parsed: &ParsedDocument, page: &ParsedPage, landscape: bool) -> V
 
 /// ページ `page` の細い実線のうち、`vertical` なら縦の線、そうでなければ横の線を、同じ直線上の
 /// 切れ端をつないで返す。
-fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) -> Vec<AxisRule> {
+pub(crate) fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) -> Vec<AxisRule> {
     let mut pieces: Vec<AxisRule> = parsed
         .graphics
         .iter()
@@ -439,6 +449,39 @@ mod tests {
             .unwrap();
         assert!(height > FLOATING_PICTURE_MARK);
         assert!(xml.contains(&format!(r#"relativeHeight="{height}" behindDoc="1""#)));
+    }
+
+    /// 縦長のページの見出しの帯（正誤表の「正　誤」の欄）の縦の罫線も、用紙に固定した線で出す。
+    #[test]
+    fn portrait_page_draws_heading_band_rules() {
+        let mut parsed = document(vec![
+            line(132.0, 53.0, 132.0, 229.0, 0.36),
+            line(149.0, 53.0, 149.0, 229.0, 0.36),
+        ]);
+        parsed.text_elements.push(crate::ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+            page: 0,
+            text: "正".into(),
+            font_name: None,
+            font_size: 9.0,
+            fill_color: None,
+            baseline_y: None,
+            bounds: ParsedBounds {
+                x0: 136.0,
+                y0: 193.8,
+                x1: 144.4,
+                y1: 201.2,
+            },
+        });
+        let drawings = plan(&parsed).drawings();
+        let (offsets, shapes) = placement(&drawings[&0]);
+        assert_eq!(shapes, 2);
+        // 左は 132pt、上は 842 - 229 = 613pt。
+        assert_eq!(offsets, vec![1_676_400, 7_785_100]);
     }
 
     /// ページの縁の罫線が無いページには描画を作らない。
