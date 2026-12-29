@@ -6919,13 +6919,14 @@ fn structured_text_line_with_guides(
     character_spacing: &SourceCharacterSpacing,
     chart_layout: Option<(&source_chart_labels::Layout, bool)>,
 ) -> Option<StructuredTextLine> {
-    let runs = structured_text_runs_with_guides(
+    let mut runs = structured_text_runs_with_guides(
         &segment.texts,
         page_graphics,
         guides,
         character_spacing,
         chart_layout,
     );
+    half_em_digits::fit(&segment.texts, &mut runs);
     if runs.is_empty() {
         return None;
     }
@@ -7318,7 +7319,7 @@ fn structured_text_runs_with_guides(
             value.truncate(value.trim_end().len());
         }
         let half_em_digit_spacing = (value == text.text)
-            .then(|| half_em_digits::spacing(text))
+            .then(|| half_em_digits::fragment_spacing(text))
             .flatten();
         runs.push(StructuredTextRun {
             text: value,
