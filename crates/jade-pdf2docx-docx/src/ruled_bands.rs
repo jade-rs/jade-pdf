@@ -23,6 +23,15 @@ const ABOVE_REACH_EM: f32 = 0.7;
 /// 帯の下の線を字の下端から探す距離（字の大きさに対する比）。下線と同じ範囲。
 const BELOW_REACH_EM: f32 = 0.45;
 
+/// 帯の高さの下限（字の大きさに対する比）。これより近い線は二重の線の 2 本目。
+const MIN_BAND_HEIGHT_EM: f32 = 1.0;
+
+/// 帯の高さの上限（字の大きさに対する比）。正誤表の「正　誤」の行は 2.4 倍ほど（官報 0434）。
+const MAX_BAND_HEIGHT_EM: f32 = 3.0;
+
+/// 帯の長さの高さに対する比の下限。帯は 1 行の字を収める細長い形（官報 0434 の「正　誤」の帯は 9 倍）。
+const MIN_BAND_ASPECT: f32 = 4.0;
+
 /// 二重の線の 2 本目を 1 本目の外側に探す距離（pt）。見出しの帯は 2.2pt 離れる（官報 0181）。
 const DOUBLE_GAP_PT: f32 = 3.5;
 
@@ -98,6 +107,28 @@ pub(super) fn is_band_bottom(
         return false;
     };
     !is_boxed(rule, &top, text.page, graphics)
+}
+
+/// 字の下の横の線 `rule` が、字と反対の側（下）にある帯の上の辺か。
+///
+/// 帯の辺に接して組んだ隣の行・列の字（官報 0434 の正誤表の「正　誤」の帯の隣の署名）の下に
+/// 線が来る。`rule` と端のそろう線が帯の高さだけ下にあり、2 本が細長い帯を作り、両端に縦の辺が
+/// 無ければ帯とみなす。上下に積んだ分数の線（官報 0482 の ρair）は線の長さが間隔ほどで、帯にしない。
+pub(super) fn is_band_top(
+    rule: &ParsedBounds,
+    text: &ParsedTextElement,
+    graphics: &[ParsedGraphicElement],
+) -> bool {
+    let em = text.font_size.max(1.0);
+    page_lines(graphics, text.page).any(|other| {
+        let height = rule.y0 - other.y0;
+        is_horizontal_line(&other)
+            && same_ends(&other, rule)
+            && height >= em * MIN_BAND_HEIGHT_EM
+            && height <= em * MAX_BAND_HEIGHT_EM
+            && rule.x1 - rule.x0 >= height * MIN_BAND_ASPECT
+            && !is_boxed(&other, rule, text.page, graphics)
+    })
 }
 
 /// `rule` と端のそろう、字の上端のすぐ上の横の線。

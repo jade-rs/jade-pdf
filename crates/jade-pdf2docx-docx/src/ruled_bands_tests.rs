@@ -117,3 +117,43 @@ fn fraction_bar_between_numerator_and_denominator_stays_an_underline() {
         &graphics
     ));
 }
+
+#[test]
+fn errata_band_top_rule_is_not_an_underline_of_the_column_beside_it() {
+    // 正誤表の「正　誤」の帯の辺に接して組んだ隣の列の署名（官報 0434）。帯の反対の辺は
+    // 同じ端で 19pt 下にあり、線は帯の辺で署名の下線ではない。
+    let graphics = [
+        line(613.0, 145.0, 789.0, 145.0),
+        line(613.0, 126.0, 789.0, 126.0),
+    ];
+    assert!(!parsed_text_has_underline(
+        &text("取締役　", 709.4, 741.3, 148.0, 8.0, 7.6),
+        &graphics
+    ));
+}
+
+#[test]
+fn rule_with_a_differently_ended_rule_below_stays_an_underline() {
+    // 下に端のそろわない線（表の上の辺など）があっても、字の下の線は下線のまま。
+    let graphics = [
+        line(613.0, 145.0, 789.0, 145.0),
+        line(560.0, 126.0, 800.0, 126.0),
+    ];
+    assert!(parsed_text_has_underline(
+        &text("取締役　", 709.4, 741.3, 148.0, 8.0, 7.6),
+        &graphics
+    ));
+}
+
+#[test]
+fn stacked_fraction_bars_stay_underlines() {
+    // 上下に積んだ分数の線。端がそろい 22pt 離れるが、線の長さが間隔ほどで帯ではない（官報 0482）。
+    let graphics = [
+        line(170.0, 475.0, 191.0, 475.0),
+        line(171.0, 453.0, 190.0, 453.0),
+    ];
+    assert!(parsed_text_has_underline(
+        &text("ρ", 175.6, 180.1, 475.7, 8.0, 7.6),
+        &graphics
+    ));
+}

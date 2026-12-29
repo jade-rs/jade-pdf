@@ -11804,6 +11804,7 @@ fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphic
             && lies_under(&bounds, &text_bounds)
             && !joined_rules::is_joined(&bounds, text.page, graphics)
             && !ruled_bands::is_band_bottom(&bounds, text, graphics)
+            && !ruled_bands::is_band_top(&bounds, text, graphics)
     })
 }
 
