@@ -90,3 +90,30 @@ fn rule_below_a_vertical_column_is_not_an_underline() {
         &graphics
     ));
 }
+
+#[test]
+fn page_head_rule_half_an_em_below_is_not_an_underline() {
+    // 柱の下の線。柱の字の下端から字の大きさの半分ほど離れて引く（官報 0020）。
+    let graphics = [line(38.0, 785.0, 558.0, 785.0)];
+    assert!(!parsed_text_has_underline(
+        &text("令和8年7月21日火曜日", 88.0, 232.0, 790.4, 10.0, 10.0),
+        &graphics
+    ));
+}
+
+#[test]
+fn fraction_bar_between_numerator_and_denominator_stays_an_underline() {
+    // 分子と分母の間の線。分子の下端から字の大きさの 0.4 倍ほど下にある（官報 0306）。
+    let graphics = [line(99.0, 352.0, 419.0, 352.0)];
+    assert!(parsed_text_has_underline(
+        &text(
+            "基準に基づく消費者物価指数に基づき算出される各日における適用",
+            179.0,
+            419.0,
+            355.2,
+            8.0,
+            8.5
+        ),
+        &graphics
+    ));
+}

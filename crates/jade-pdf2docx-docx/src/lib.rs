@@ -11709,6 +11709,11 @@ fn append_cell_fragment(cell: &mut String, fragment: &str) {
 /// 縦組みの列か複数行で、その下を通る横の線は下線ではない（官報 0038 の欄の名前の下の区切り線）。
 const ONE_LINE_MAX_HEIGHT_EM: f32 = 1.5;
 
+/// 下線とみなす線が字の下端から下がる距離の上限（字の高さに対する比）。分子と分母の間の線は
+/// 0.4 倍まで下がる（官報 0306）。半分ほど下がった線は行の間の罫線で、柱の下の線（官報 0020）・
+/// 表の上の辺（官報 1074）・枠の中の区切り線（官報 1265 の署名の下）がこれに当たる。
+const UNDERLINE_MAX_DROP: f32 = 0.45;
+
 /// PDF text の直下にある短い水平線を文字下線として扱う。縦の線と接する表・枠の罫線と、
 /// 字を上下から挟む帯の線は除く。
 fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphicElement]) -> bool {
@@ -11721,7 +11726,7 @@ fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphic
         .abs()
         .max(text.font_size.max(1.0));
     let x_tolerance = text_height * 0.6;
-    let min_y = text_bounds.y0 - text_height * 0.7;
+    let min_y = text_bounds.y0 - text_height * UNDERLINE_MAX_DROP;
     let max_y = text_bounds.y0 + text_height * 0.35;
     graphics.iter().any(|graphic| {
         if graphic.page != text.page {
