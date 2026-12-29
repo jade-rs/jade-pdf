@@ -66,6 +66,8 @@ pub(super) fn paragraphs(
     obstructed: impl Fn(ParsedBounds) -> bool,
 ) -> Option<Vec<(f32, Paragraph)>> {
     let mut paragraphs = Vec::new();
+    // 帯の罫線を引いた帯。同じ帯の別の行（「公」「告」）の枠には重ねて引かない。
+    let mut drawn_bands = Vec::new();
     for line in lines {
         let size = structured_line_max_font_size(line);
         let bounds = line_bounds(line);
@@ -78,15 +80,34 @@ pub(super) fn paragraphs(
             if !inside_page(bounds, width, height) || obstructed(bounds) {
                 return None;
             }
-            let right = (bounds.x1 + size * 3.).min(width);
-            source_chart_labels::frame(
-                structured_line_runs(line),
-                bounds.x0,
-                right,
-                bounds.y1 - size * 0.8,
-                size,
-                height,
-            )?
+            let band = ruled_bands::line_band(line)
+                .filter(|band| !drawn_bands.contains(band))
+                .and_then(|band| {
+                    Some((band, ruled_bands::indents(&band, line, band.x0, band.x1)?))
+                });
+            if let Some((band, indents)) = band {
+                // 枠を帯の左右の端に合わせ、上の罫線が広げる分だけ枠を上げて字の位置を保つ。
+                drawn_bands.push(band);
+                let raise = band.top.extent_twips() as f32 / 20.;
+                source_chart_labels::frame(
+                    ruled_bands::bordered(structured_line_runs(line), &band, indents),
+                    band.x0,
+                    band.x1,
+                    bounds.y1 - size * 0.8 + raise,
+                    size,
+                    height,
+                )?
+            } else {
+                let right = (bounds.x1 + size * 3.).min(width);
+                source_chart_labels::frame(
+                    structured_line_runs(line),
+                    bounds.x0,
+                    right,
+                    bounds.y1 - size * 0.8,
+                    size,
+                    height,
+                )?
+            }
         };
         paragraphs.push((line.top_y, paragraph));
     }

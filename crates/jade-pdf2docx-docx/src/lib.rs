@@ -46,6 +46,8 @@ mod open_side_headings;
 mod prepared_docx;
 mod rotated_body_digit;
 mod rotated_text_fallback;
+#[cfg(test)]
+mod ruled_band_borders_tests;
 mod ruled_bands;
 #[cfg(test)]
 mod ruled_bands_tests;
@@ -2521,6 +2523,7 @@ fn build_structured_docx_with_image_payloads(
                             .get(&page.page)
                             .copied(),
                         band: None,
+                        band_cell_right: None,
                         preserve_band_overhang: false,
                         band_top: None,
                         mixed_divider: frame_drawings.mixed.get(&page.page).copied(),
@@ -4067,6 +4070,7 @@ fn add_band_columns<C: StructuredPageContainer>(
             None,
             StructuredPageSectionRefs {
                 band: Some(band),
+                band_cell_right: Some(right),
                 preserve_band_overhang,
                 raster_text: &layout.raster_text,
                 band_top,
@@ -4845,6 +4849,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         None
     };
     let mut previous_line: Option<StructuredTextLine> = None;
+    // 直前の段落に引いた帯。下の罫線が広げる分を次の段落の前の空きから引く。
+    let mut previous_band: Option<ruled_bands::Band> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
     // 原本で前の行と縦に重なった行も Word では 1 行分を取る。はみ出た分をこの後の行間から返す。
     let mut overlap_debt = 0u32;
@@ -5291,6 +5297,27 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .unwrap_or(0),
                     _ => before,
                 };
+                // 横組みのページの帯の行は、段落の上下の罫線で帯を引く。罫線が広げる分は段落の前の
+                // 空きから引き、引ききれない行と、帯の字が別の行に分かれた行には引かない（縦組みの
+                // section の段落罫線は Word と LibreOffice で向きが違いうるので引かない）。
+                let above_band = previous_band.take().filter(|_| previous_line.is_some());
+                let before = ruled_bands::space_before(before, above_band.as_ref(), None);
+                if let Some(band) = ruled_bands::line_band(&line).filter(|band| {
+                    vertical.is_none()
+                        && before >= band.top.extent_twips()
+                        && ruled_bands::in_one_line(band, &page.lines)
+                }) && let Some(indents) =
+                    section_refs
+                        .band_cell_right
+                        .or(page_width)
+                        .and_then(|right_x| {
+                            ruled_bands::indents(&band, &line, paragraph_origin_x, right_x)
+                        })
+                {
+                    paragraph = ruled_bands::bordered(paragraph, &band, indents);
+                    previous_band = Some(band);
+                }
+                let before = ruled_bands::space_before(before, None, previous_band.as_ref());
                 let after = paragraph_after_spacing[block_index].unwrap_or(0);
                 let spacing = leading_table_spacings
                     .as_ref()
@@ -5705,6 +5732,7 @@ fn build_docx_with_page_sections(
                 gap_table_tier: gap_table_tiers.contains(&page.page),
                 full_height_region: full_height_regions.get(&page.page).copied(),
                 band: None,
+                band_cell_right: None,
                 preserve_band_overhang: false,
                 band_top: None,
                 mixed_divider: mixed_dividers.get(&page.page).copied(),
@@ -7288,6 +7316,7 @@ fn structured_text_runs_with_guides(
                     .underline
                     .or(parsed_text_has_underline(text, page_graphics)
                         .then_some(TextUnderline::Single)),
+                ruled_band: ruled_bands::band_around(text, page_graphics),
                 half_em_digit_spacing,
                 source_bounds: text
                     .baseline_y
@@ -7979,6 +8008,8 @@ struct StructuredPageSectionRefs<'a> {
     /// 段の区切り線で分けたページの 1 つの段だけを、その段の左端を原点に組む（段ごとの
     /// セルの中身を組むとき）。
     band: Option<BandRange>,
+    /// 段のセルの右端（原本の座標、pt）。セルは段の右の区切り線より右へ広がることがある。
+    band_cell_right: Option<f32>,
     /// 子表の幅を確保して原点を動かした段で、原本の境界に掛かる見出しを左へ戻す。
     preserve_band_overhang: bool,
     /// 段のセルの最初の行の段落前の空きを測る原本の y（段の上の全幅の行の下端、無ければどの段
@@ -8258,6 +8289,8 @@ struct StructuredTextStyle {
     fill_color: Option<String>,
     /// 下線（原本の字の下の短い水平線、または字で引いた下線・傍線）。
     underline: Option<TextUnderline>,
+    /// 字を上下から挟む原本の帯の罫線。
+    ruled_band: Option<ruled_bands::Band>,
     /// 半em送りの原本の数字をヒラギノ明朝で組むときに、run全体の長さを原本にそろえる字間（twips）。
     half_em_digit_spacing: Option<i32>,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
@@ -8293,6 +8326,7 @@ impl Default for StructuredTextStyle {
             embedded_face: None,
             fill_color: None,
             underline: None,
+            ruled_band: None,
             half_em_digit_spacing: None,
             source_bounds: None,
             source_rect: None,
