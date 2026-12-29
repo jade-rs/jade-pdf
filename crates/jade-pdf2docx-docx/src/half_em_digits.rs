@@ -1,13 +1,20 @@
-//! 明朝の原本で半em送りの数字を、数字の広いヒラギノ明朝で組んでも原本の長さに収める。
+//! 明朝の原本の本文の行を、字の送りの違うヒラギノ明朝で組んでも原本の長さに収める。
 //!
-//! ヒラギノ明朝 ProN W3 の数字は 0.588em で、原本の明朝の半em（0.5em）より広い。数字のある行
-//! （官報 0315 の「0140102の項、0140103の項、」、0978 の「法第14条」）は原本より長くなり、
-//! セルの中で折り返したり、横倒しのページで段の境の罫線にかかったりする。字形は変えずに、
-//! 行の字間だけで原本の長さにそろえる。
+//! ヒラギノ明朝 ProN W3 の数字は 0.588em で、原本の明朝の半em（0.5em）より広い。原本は行に
+//! 収めるために行の中の約物や括弧の前の空白も詰めて組む。全角で組むと、数字のある行
+//! （官報 0315 の「0140102の項、0140103の項、」、0978 の「法第14条」）も、約物を詰めた行
+//! （0103）も原本より長くなり、セルの中で折り返したり、横倒しのページで段の境の罫線に
+//! かかったりする。字形は変えずに、行の字間だけで原本の長さにそろえる。
 use super::*;
 
 /// ヒラギノ明朝 ProN W3 の数字の送り（em）。
 const HIRAGINO_DIGIT_EM: f32 = 0.588;
+/// ヒラギノ明朝 ProN W3 の小数点・桁区切り（「.」「,」）と欧文の括弧の送り（em）と、原本の
+/// 明朝の小数点の送り（1120 の小数点は四分）。
+const HIRAGINO_POINT_EM: f32 = 0.314;
+const SOURCE_POINT_EM: f32 = 0.25;
+/// ヒラギノ明朝 ProN W3 の半角空白の送り（em）。
+const HIRAGINO_SPACE_EM: f32 = 0.333;
 /// 字間で詰める、はみ出しの上限（行の長さに対する比）。行の長さを合わせる
 /// [`fit_to_source_extent`] と同じ。数字の送りの差（一字 0.088em）で説明できる分は数えない。
 const MAX_EXCESS_RATIO: f32 = 0.15;
@@ -18,8 +25,12 @@ const MIN_EXCESS_TWIPS_PER_CHAR: f32 = 0.5;
 /// 段落の約物の詰めは run に字間のある段落を詰めないので、はみ出しの大きい文字片だけにする。
 const FRAGMENT_MIN_DIGITS: usize = 3;
 const FRAGMENT_MIN_EXCESS_EMS: f32 = 0.4;
+/// 数字の無い全角の行を詰める、はみ出しの下限（字の大きさに対する比）。原本が行の中の約物を
+/// 半角に詰めた行（0103）は半em以上短い。それより小さい差は字の箱の誤差（縦の行の末尾の
+/// 「。」など）で、詰めると縦書きの section の約物の詰め（字間の無い段落だけを詰める）が外れる（0518）。
+const FULL_WIDTH_MIN_EXCESS_EMS: f32 = 0.4;
 
-/// 数字を含む明朝の行が、ヒラギノ明朝で原本の行の両端より長くなる分を、行のすべての run に
+/// 明朝の本文の行が、ヒラギノ明朝で原本の行の両端より長くなる分を、行のすべての run に
 /// 同じ字間で詰める。文字片ごとではなく行で合わせるのは、原本が継ぎ目の約物を半角に詰めて
 /// 次の文字片を前から描くから（0818）。行で合わせられないとき（欧文や字の大きさの違う文字片の
 /// ある行）は、[`fragment_spacing`] の字間が残る。本文の行だけに使う。表のセルは文字片ごとに
@@ -39,7 +50,8 @@ pub(super) fn fit(row: &[&ParsedTextElement], runs: &mut [StructuredTextRun]) {
     {
         return;
     }
-    let Some(spacing) = spacing(row, 1, 0.) else {
+    let Some(spacing) = spacing(row, 1, 0.).or_else(|| spacing(row, 0, FULL_WIDTH_MIN_EXCESS_EMS))
+    else {
         return;
     };
     for run in runs {
@@ -52,9 +64,27 @@ pub(super) fn fragment_spacing(text: &ParsedTextElement) -> Option<i32> {
     spacing(&[text], FRAGMENT_MIN_DIGITS, FRAGMENT_MIN_EXCESS_EMS)
 }
 
+/// ヒラギノ明朝 ProN W3 で組んだ字の送り（em）と、そのうち原本の明朝の送りとの差で説明できる
+/// 分（em）。送りを見積もれない字（欧文の字など）は None。全角の記号（※・Ⅰ・①・□・✓ など）は
+/// ヒラギノで 1em。
+fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
+    match ch {
+        '0'..='9' => Some((HIRAGINO_DIGIT_EM, HIRAGINO_DIGIT_EM - 0.5)),
+        '.' | ',' => Some((HIRAGINO_POINT_EM, HIRAGINO_POINT_EM - SOURCE_POINT_EM)),
+        '(' | ')' => Some((HIRAGINO_POINT_EM, 0.)),
+        ' ' => Some((HIRAGINO_SPACE_EM, 0.)),
+        '\u{203B}'
+        | '\u{2160}'..='\u{217F}'
+        | '\u{2460}'..='\u{24FF}'
+        | '\u{25A0}'..='\u{27BF}'
+        | '\u{3000}'.. => Some((1., 0.)),
+        _ => None,
+    }
+}
+
 /// 文字片の並びを詰める字間（twips、負）。`min_digits` 字以上の数字があり、はみ出しが字の
-/// 大きさの `min_excess_ems` 倍以上の時だけ。数字以外の字は一emで見積もる（官報は行末や
-/// 継ぎ目の読点を半角に詰めて組むので、原本はさらに短い）。
+/// 大きさの `min_excess_ems` 倍以上の時だけ。全角の字は一emで見積もる（官報は行末や継ぎ目の
+/// 読点を半角に詰めて組むので、原本はさらに短い）。
 fn spacing(row: &[&ParsedTextElement], min_digits: usize, min_excess_ems: f32) -> Option<i32> {
     let size = row.first()?.font_size;
     if !size.is_finite()
@@ -69,16 +99,19 @@ fn spacing(row: &[&ParsedTextElement], min_digits: usize, min_excess_ems: f32) -
     {
         return None;
     }
-    let mut digits = 0usize;
-    let mut wide = 0usize;
-    for ch in row.iter().flat_map(|text| text.text.chars()) {
-        if ch.is_ascii_digit() {
-            digits += 1;
-        } else if u32::from(ch) >= 0x3000 {
-            wide += 1;
-        } else {
-            return None;
-        }
+    // 行の両端の半角空白は文字片の外接に入らない（「ＪＤ5702 」）ので、見積もりに数えない。
+    // 全角空白は外接に入る（0077 の「生第67084号　　」）。
+    let body = row
+        .iter()
+        .map(|text| text.text.as_str())
+        .collect::<String>();
+    let (mut count, mut digits, mut estimate_ems, mut explained_ems) = (0usize, 0usize, 0., 0.);
+    for ch in body.trim_matches(' ').chars() {
+        let (advance, explained) = hiragino_advance(ch)?;
+        count += 1;
+        digits += usize::from(ch.is_ascii_digit());
+        estimate_ems += advance;
+        explained_ems += explained;
     }
     let (x0, x1) = row
         .iter()
@@ -87,14 +120,14 @@ fn spacing(row: &[&ParsedTextElement], min_digits: usize, min_excess_ems: f32) -
             (x0.min(bounds.x0), x1.max(bounds.x1))
         });
     let extent = x1 - x0;
-    let estimate = size * (wide as f32 + HIRAGINO_DIGIT_EM * digits as f32);
+    let estimate = size * estimate_ems;
     let excess = estimate - extent;
-    let per_char = excess * 20. / (digits + wide) as f32;
+    let per_char = excess * 20. / count as f32;
     if digits < min_digits
         || !extent.is_finite()
         || excess < min_excess_ems * size
         || per_char < MIN_EXCESS_TWIPS_PER_CHAR
-        || excess - (HIRAGINO_DIGIT_EM - 0.5) * size * digits as f32 > MAX_EXCESS_RATIO * estimate
+        || excess - size * explained_ems > MAX_EXCESS_RATIO * estimate
     {
         return None;
     }
@@ -198,6 +231,91 @@ mod tests {
     fn a_shortfall_below_half_a_twip_per_character_is_left_alone() {
         let body = "あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほ1";
         assert_eq!(row_spacing(&[text(body, 100., 244.)]), [None]);
+    }
+
+    /// 原本は行に収めるために文字片の中の読点を半角に詰める（0103 の 43 字を 42em の 336pt に
+    /// 組む）。数字の無い全角だけの行も、全角で組むと 1em 長く段の境の罫線にかかるので、
+    /// 43 字に分けて一字 4 twips 詰める。
+    #[test]
+    fn a_full_width_line_with_marks_compressed_inside_a_fragment_is_fitted() {
+        let body = "また、食料の生産から消費等に至るまでの食の循環において、温室効果ガスの排出、化学農薬・";
+        assert_eq!(row_spacing(&[text(body, 85., 336.)]), [Some(-4)]);
+    }
+
+    /// 原本は括弧の前の空白（文字片の中の半角空白）を詰めて組む（0416 の「製剤基準 （平成」）。
+    /// 空白をヒラギノの送り（0.333em）で見積もり、行の両端の 722.4pt に合わせて 92 字に分けて
+    /// 一字 2 twips 詰める。
+    #[test]
+    fn a_line_with_a_space_before_a_bracket_is_fitted() {
+        assert_eq!(
+            row_spacing(&[
+                text(
+                    "医薬品、医療機器等の品質、有効性及び安全性の確保等に関する法律",
+                    69.6,
+                    247.
+                ),
+                text(
+                    "（昭和三十五年法律第百四十五号）第四十二条第一項の規定に基づき、生物学的製剤基準 （平成十六年厚生労働省告示第百五十五号）",
+                    322.7,
+                    469.3,
+                ),
+            ]),
+            [Some(-2), Some(-2)]
+        );
+    }
+
+    /// 欧文の括弧（ヒラギノで 0.314em）と全角の記号（⑴・①・※・□、ヒラギノで 1em）のある行も
+    /// 見積もって合わせる（0017 の「(イ)(ア)を満たした者」、0112 の「⑴継続企業の前提」）。
+    #[test]
+    fn a_line_with_ascii_brackets_or_full_width_symbols_is_fitted() {
+        assert_eq!(
+            row_spacing(&[text("(イ)(ア)を満たした者のうち", 100., 94.)]),
+            [Some(-6)]
+        );
+        assert_eq!(
+            row_spacing(&[text("⑴継続企業の前提（会社計算規則", 100., 116.)]),
+            [Some(-6)]
+        );
+    }
+
+    /// 文字片の末尾の空白は文字片の外接に入らない（0232 の「ＪＤ5702 」は 429〜461pt）。末尾の空白を
+    /// 見積もりに数えると、原本どおりの長さの文字片を詰めてしまう。
+    #[test]
+    fn a_trailing_space_outside_the_fragment_bounds_is_not_counted() {
+        assert_eq!(fragment_spacing(&text("ＪＤ5702 ", 429., 32.)), None);
+    }
+
+    /// 末尾の全角空白は文字片の外接に入るので数える（0077 の「生第67084号　　」は 3 字・5 桁・
+    /// 全角空白 2 字で 60pt。ヒラギノの 63.5pt を 10 字に分けて一字 8 twips 詰める）。
+    #[test]
+    fn a_trailing_ideographic_space_inside_the_fragment_bounds_is_counted() {
+        assert_eq!(
+            fragment_spacing(&text("生第67084号\u{3000}\u{3000}", 100., 60.)),
+            Some(-8)
+        );
+    }
+
+    /// 字の箱の誤差ほどの差（12 字で 1pt）しかない全角の行は詰めない（0518 の縦の行）。
+    #[test]
+    fn a_full_width_line_short_by_less_than_half_an_em_is_left_alone() {
+        assert_eq!(
+            row_spacing(&[text("規定に基づき、告示する。", 100., 95.)]),
+            [None]
+        );
+    }
+
+    /// 小数点（DynaFont の私用領域の字から戻した「.」）はヒラギノで 0.314em。原本は「0」
+    /// 「.」「217」を 18pt に組むので、ヒラギノの 21.3pt を 5 字に分けて一字 14 twips 詰める（1120）。
+    #[test]
+    fn a_decimal_number_is_fitted_with_its_point() {
+        assert_eq!(
+            row_spacing(&[
+                text("0", 399.2, 4.),
+                text(".", 400.2, 8.),
+                text("217", 405.2, 12.),
+            ]),
+            [Some(-14), Some(-14), Some(-14)]
+        );
     }
 
     #[test]
