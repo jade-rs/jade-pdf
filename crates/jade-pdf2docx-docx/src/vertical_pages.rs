@@ -586,7 +586,8 @@ fn detect_tiers(
         }
     }
     spans.retain(|(x0, x1, _)| x0.is_finite() && x1.is_finite());
-    let separators = separators(parsed, page, height);
+    let mut separators = separators(parsed, page, height);
+    drop_straddled_edges(&mut separators, &spans);
     if !separators.is_empty() {
         let table_spans = spans
             .iter()
@@ -649,6 +650,33 @@ fn detect_tiers(
         .map(|(x0, x1, _)| (x0, x1))
         .collect();
     (tiers, false)
+}
+
+/// 区切りの罫線のうち、隣の帯の字がどれも罫線をまたいでいるものを除く。
+///
+/// 表の端の罫線より行の頭が少し外へ出ただけで、その帯に段は無い。`spans` は字・図形の左右の
+/// 範囲と、字かどうか。
+fn drop_straddled_edges(separators: &mut Vec<f32>, spans: &[(f32, f32, bool)]) {
+    let texts = spans
+        .iter()
+        .filter(|(_, _, has_text)| *has_text)
+        .map(|&(x0, x1, _)| (x0, x1))
+        .collect::<Vec<_>>();
+    let all = separators.clone();
+    separators.retain(|&rule| {
+        let cell = all.partition_point(|&other| other < rule);
+        let low = cell.checked_sub(1).map_or(f32::MIN, |index| all[index]);
+        let high = all.get(cell + 1).copied().unwrap_or(f32::MAX);
+        let straddled = |(low, high): (f32, f32)| {
+            let mut members = texts
+                .iter()
+                .filter(|(x0, x1)| (low..high).contains(&((x0 + x1) / 2.0)))
+                .peekable();
+            members.peek().is_some()
+                && members.all(|&(x0, x1)| x0 < rule - CROSSING_PT && x1 > rule + CROSSING_PT)
+        };
+        !straddled((low, rule)) && !straddled((rule, high))
+    });
 }
 
 /// 段の中で、罫線の表（図形）だけが両側にある、字の無い [`TABLE_TIER_GAP_PT`] 以上の空きで
@@ -5222,6 +5250,39 @@ mod tests {
             detect_tiers(&parsed, 0, 842.0, 500.0).0,
             vec![(0.0, 198.0), (206.0, 400.0)]
         );
+    }
+
+    /// 段の端の外に、端の罫線をまたぐ字しか無ければ、その罫線は段を区切らない（官報 0530。
+    /// 表の上端の罫線の外へ行の頭「則九」が半分出て、その 2 字だけの段ができた）。
+    #[test]
+    fn a_line_head_across_a_table_edge_is_not_a_tier() {
+        let mut parsed = document(vec![
+            piece("則九", 61.5, 76.4, 529.0, 537.0),
+            piece("人事院は、一般職の職員", 69.6, 228.0, 541.0, 549.0),
+            piece("下の段の本文", 430.0, 780.0, 541.0, 549.0),
+        ]);
+        for x in [57.0, 69.5, 425.0] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    y0: 46.0,
+                    x1: x,
+                    y1: 549.0,
+                },
+                stroke_width: 0.36,
+                dashed: false,
+            });
+        }
+        assert_eq!(
+            detect_tiers(&parsed, 0, 842.0, 595.0).0,
+            vec![(61.5, 228.0), (430.0, 780.0)]
+        );
+        // 罫線の外にまるごと置いた字があれば、段の区切り。
+        parsed
+            .text_elements
+            .push(piece("柱", 58.0, 66.0, 100.0, 108.0));
+        assert_eq!(detect_tiers(&parsed, 0, 842.0, 595.0).0.len(), 3);
     }
 
     /// 原本の半角の括弧・漢数字も全角で組まれるので、行末のページ番号の前の空白は、
