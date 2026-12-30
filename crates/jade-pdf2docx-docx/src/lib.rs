@@ -1407,11 +1407,7 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
             .chars()
             .any(|ch| raw_cid_glyphs::raw_cid(ch).is_some())
         {
-            let rule_font = text
-                .font_name
-                .as_deref()
-                .is_some_and(|font| font.contains("Line"));
-            text.text = raw_cid_glyphs::restore(&text.text, rule_font);
+            text.text = raw_cid_glyphs::restore(&text.text, text.font_name.as_deref());
             if text.text.trim().is_empty() {
                 return false;
             }
@@ -1458,6 +1454,9 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
 
 /// 2 桁の括弧付き番号の左の半分の字なら、その十の位の数字。
 fn ordinal_left_digit(ch: char) -> Option<char> {
+    if let Some(digit) = raw_cid_glyphs::ordinal_left_digit(ch) {
+        return Some(digit);
+    }
     let (start, count) = DYNAFONT_ORDINAL_LEFT_HALVES;
     let code = (ch as u32)
         .checked_sub(start)
@@ -1467,6 +1466,9 @@ fn ordinal_left_digit(ch: char) -> Option<char> {
 
 /// 2 桁の括弧付き番号の右の半分の字なら、その一の位の数字。
 fn ordinal_right_digit(ch: char) -> Option<char> {
+    if let Some(digit) = raw_cid_glyphs::ordinal_right_digit(ch) {
+        return Some(digit);
+    }
     let (start, count) = DYNAFONT_ORDINAL_RIGHT_HALVES;
     let code = (ch as u32)
         .checked_sub(start)
@@ -13657,7 +13659,8 @@ mod tests {
 
     /// 1 字の枠に重ねて組んだ 2 桁の括弧付き番号の左右の半分は、別の文字片でも 1 つの番号に
     /// して 1 字の枠に組む（官報 0766 の縦書きの「⑴～(29)」。右の半分を別の字として後ろに置くと、
-    /// 番号が 2 つに割れて間に空白が入る）。
+    /// 番号が 2 つに割れて間に空白が入る）。Unicode の対応の無い CID の字の組（官報 1311 の
+    /// 「備考２(18)」。左の半分の後に空白が付く）も同じに組む。
     #[test]
     fn overlaid_ordinal_halves_join_into_one_em() {
         let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
@@ -13679,38 +13682,37 @@ mod tests {
             fill_stroke_width: None,
             font_weight: None,
         };
-        let mut parsed = ParsedDocument {
-            quality: Default::default(),
-            path: "ordinal.pdf".into(),
-            byte_len: 0,
-            header: "%PDF-1.7".to_string(),
-            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
-            page_count: 1,
-            pages: Vec::new(),
-            graphics: Vec::new(),
-            fills: Vec::new(),
-            text_elements: vec![
-                text(100.0, 124.0, "～\u{EAC2}"),
-                text(116.0, 124.0, "\u{EAD3}"),
-            ],
-            image_elements: Vec::new(),
-            embedded_fonts: Vec::new(),
-            text_preview: String::new(),
-            source_diagonals: Vec::new(),
-        };
-        map_known_private_use_glyphs(&mut parsed);
-        let texts = parsed
-            .text_elements
-            .iter()
-            .map(|text| text.text.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            texts,
-            vec![format!(
-                "～{}",
-                vertical_punctuation::mark_tate_chu_yoko("(29)")
-            )]
-        );
+        for (left, right) in [("～\u{EAC2}", "\u{EAD3}"), ("～\u{F661E} ", "\u{F662F}")] {
+            let mut parsed = ParsedDocument {
+                quality: Default::default(),
+                path: "ordinal.pdf".into(),
+                byte_len: 0,
+                header: "%PDF-1.7".to_string(),
+                version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+                page_count: 1,
+                pages: Vec::new(),
+                graphics: Vec::new(),
+                fills: Vec::new(),
+                text_elements: vec![text(100.0, 124.0, left), text(116.0, 124.0, right)],
+                image_elements: Vec::new(),
+                embedded_fonts: Vec::new(),
+                text_preview: String::new(),
+                source_diagonals: Vec::new(),
+            };
+            map_known_private_use_glyphs(&mut parsed);
+            let texts = parsed
+                .text_elements
+                .iter()
+                .map(|text| text.text.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                texts,
+                vec![format!(
+                    "～{}",
+                    vertical_punctuation::mark_tate_chu_yoko("(29)")
+                )]
+            );
+        }
     }
 
     /// DynaFont の括弧付き番号・かな・ローマ数字の私用領域の字は、原本では 1 字の枠の字形なので、

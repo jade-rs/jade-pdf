@@ -150,6 +150,7 @@ pub use quality::{
     ImageReplacementReason, ParseOptions, QualityIssue, QualityReport, UnsupportedFontReason,
     UnsupportedXObjectReason, image_requires_ocr, text_is_visible,
 };
+pub use registered_cid::adobe_japan1_unicode;
 pub use source_character_spacing::{
     SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
 };
