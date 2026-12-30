@@ -18,32 +18,43 @@ const ASPECT: f32 = 1.5;
 /// 行の隣の字と続くとみなす間の上限（字の大きさ比）。
 const ADJACENT_EM: f32 = 0.75;
 
-/// 縦書きでないページで、横倒しの英数字の文字片の高さを、続く行の字の帯にそろえる。
+/// 横倒しの英数字の高さの、行の字の高さに対する比の下限（どちらも字の大きさ比）。横倒しの高さは
+/// 英数字の横組みの長さで、「kHz」は 2.0 倍、「km」でも 1.35 倍ある。正立の「ill」や「1.1」は字幅が
+/// 狭くても高さが行の字と同じになる。
+const MIN_OVERSHOOT: f32 = 1.3;
+
+/// 横倒しに表示した（/Rotate が 90・270 の）縦書きでないページで、横倒しの英数字の文字片の高さを、
+/// 続く行の字の帯にそろえる。
 ///
 /// 英数字は縦中横に組む字数のもの（[`vertical_punctuation::is_tate_chu_yoko`]）で、幅が字の
-/// 大きさ以下の縦長の文字片とする。行の字は、その文字片の高さの中央を帯に含み、左右どちらかに
+/// 大きさ以下の縦長の文字片のうち、行の字の [`MIN_OVERSHOOT`] 倍以上の高さのものとする。行の字は、その文字片の高さの中央を帯に含み、左右どちらかに
 /// 字の大きさの [`ADJACENT_EM`] 未満の間で接する、縦長でない文字片とする（左の字を先に見る）。
 pub(super) fn lay_flat(parsed: &mut ParsedDocument) {
-    let horizontal = parsed
+    let sideways = parsed
         .pages
         .iter()
-        .filter(|page| !vertical_pages::is_vertical(page))
+        .filter(|page| {
+            !vertical_pages::is_vertical(page) && matches!(page.rotation.rem_euclid(360), 90 | 270)
+        })
         .map(|page| page.page_number)
         .collect::<BTreeSet<_>>();
     let flattened = (0..parsed.text_elements.len())
         .filter_map(|index| {
             let unit = &parsed.text_elements[index];
-            if !horizontal.contains(&unit.page) || !is_sideways_unit(unit) {
+            if !sideways.contains(&unit.page) || !is_sideways_unit(unit) {
                 return None;
             }
             let bounds = normalized_bounds(unit.bounds);
             let size = unit.font_size.max(1.0);
             let center = (bounds.y0 + bounds.y1) / 2.0;
+            let height_em = (bounds.y1 - bounds.y0) / size;
             let in_line = |text: &&ParsedTextElement| {
                 let other = normalized_bounds(text.bounds);
+                let line_height_em = (other.y1 - other.y0) / text.font_size.max(1.0);
                 text.page == unit.page
                     && !text.text.trim().is_empty()
                     && other.y1 - other.y0 < ASPECT * (other.x1 - other.x0).max(size)
+                    && height_em >= MIN_OVERSHOOT * line_height_em
                     && center >= other.y0 - 0.1 * size
                     && center <= other.y1 + 0.1 * size
             };
@@ -243,6 +254,42 @@ mod tests {
         // 原本の単位の後ろの空きは、描画側が欧文と和文の間に入れる空きと重なるので run に残さない。
         assert_eq!(runs[1].text, "MHz");
         assert!(!xml[0].contains("<w:w ") && !xml[2].contains("<w:w "));
+    }
+
+    /// 正立で組んだ字幅の狭い語「ill」（Arial 12pt の幅 8pt）は、行の字と同じ高さなので、縦に長い
+    /// 文字片でも動かさず縮めない。横長に見せるために /Rotate を付けた横書きのページや、隣の字より
+    /// 大きな字でも変わらない。
+    #[test]
+    fn an_upright_narrow_word_in_a_line_keeps_its_width() {
+        for rotation in [0, 90, 270] {
+            let mut large = text("ill", 131.0, 698.0, 147.0, 722.0);
+            large.font_size = 24.0;
+            let mut parsed = document(vec![
+                text("He was", 60.0, 700.0, 100.0, 712.0),
+                text("ill", 102.0, 700.0, 110.0, 712.0),
+                text("today", 113.0, 700.0, 129.0, 712.0),
+                large,
+            ]);
+            for text in [0, 1, 2] {
+                parsed.text_elements[text].font_size = 12.0;
+            }
+            parsed.pages[0].rotation = rotation;
+            let before = parsed.text_elements.clone();
+            lay_flat(&mut parsed);
+            assert_eq!(parsed.text_elements, before, "{rotation}");
+        }
+    }
+
+    /// 横倒しの 2 字の単位「km」（高さ 1.28em）も行の字の帯に収める。
+    #[test]
+    fn a_two_letter_sideways_unit_takes_the_band_of_its_line() {
+        let mut parsed = document(vec![
+            text("一〇", 495.4, 531.2, 511.4, 538.8),
+            text("km", 512.0, 529.9, 517.9, 540.1),
+        ]);
+        lay_flat(&mut parsed);
+        let unit = normalized_bounds(parsed.text_elements[1].bounds);
+        assert_eq!((unit.y0, unit.y1), (531.2, 538.8));
     }
 
     /// 行に収めていない字幅の狭い英数字（Helvetica の「ill」0.67em、横倍率 50% で描いた「100」）は、
