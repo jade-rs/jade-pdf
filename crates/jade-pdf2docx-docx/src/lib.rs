@@ -28,6 +28,7 @@ pub use jade_pdf2docx_parser::{ParseCancellation, ParseError, ParseOptions};
 mod adjacent_tables;
 mod at_least_row_margins;
 mod cell_underline;
+mod column_divider_rules;
 mod column_flow;
 mod column_frame;
 #[cfg(test)]
@@ -75,6 +76,7 @@ mod body_prose_alignment;
 mod body_tab_font_width;
 mod body_table_rules;
 mod cell_line_fit;
+mod dotted_double_rules;
 mod double_table_rules;
 mod embedded_face;
 #[cfg(test)]
@@ -539,6 +541,7 @@ fn convert_pdf_file_with_check(
     rule_glyphs::convert_to_graphics(&mut parsed);
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
+    let dotted_rules = dotted_double_rules::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -553,7 +556,7 @@ fn convert_pdf_file_with_check(
     let preserve_frames =
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands);
+    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
@@ -714,6 +717,7 @@ fn convert_pdf_bytes_with_check(
     rule_glyphs::convert_to_graphics(&mut parsed);
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
+    let dotted_rules = dotted_double_rules::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -726,7 +730,7 @@ fn convert_pdf_bytes_with_check(
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands);
+    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
