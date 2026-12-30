@@ -186,6 +186,7 @@ mod page_ocr_budget;
 mod page_table_bottom;
 mod positioned_ocr;
 mod region_ocr;
+mod ruby_frames;
 mod ruby_package;
 mod whole_page_ocr;
 mod word_page_fit;
