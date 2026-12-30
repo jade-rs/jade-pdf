@@ -41,6 +41,7 @@ mod inner_text_gaps;
 mod joined_rules;
 #[cfg(test)]
 mod joined_rules_tests;
+mod number_row_draws;
 mod numeric_row_tabs;
 mod open_side_headings;
 mod prepared_docx;
@@ -2185,13 +2186,18 @@ fn split_at_rules(
     // 描画の間の空きに別の字が描かれた文字片は、その空きで分ける（罫線で分ける前に。回して
     // 組み直すページの柱も）。罫線では、回して組み直すページの文字片を分けない。
     let texts = if draws_only {
-        inner_text_gaps::split(texts, spacing)
-            .into_iter()
-            .map(|(text, starts)| {
-                let starts = starts.filter(|_| !skip.contains(&text.page));
-                (text, starts)
-            })
-            .collect()
+        number_row_draws::split(
+            inner_text_gaps::split(texts, spacing),
+            parsed,
+            &rules_by_page,
+            spacing,
+        )
+        .into_iter()
+        .map(|(text, starts)| {
+            let starts = starts.filter(|_| !skip.contains(&text.page));
+            (text, starts)
+        })
+        .collect()
     } else {
         texts
     };
@@ -4985,6 +4991,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     }
     let mut pending_vertical_table: Option<vertical_table_prose::Pending> = None;
     let mut leading_tier_gap = vertical.is_some();
+    let table_page = vertical.is_none()
+        && numeric_row_tabs::is_table_page(blocks.iter().filter_map(|block| match block {
+            StructuredBlock::Paragraph { line, .. } => Some(line),
+            _ => None,
+        }));
     let mut blocks = blocks.into_iter().enumerate().peekable();
     while let Some((mut block_index, block)) = blocks.next() {
         if terminal_table_lanes
@@ -5185,11 +5196,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             if column_layout.is_some() {
                                 return None;
                             }
-                            numeric_row_tabs::paragraph(
-                                &line,
-                                f64::from(pdf_points_to_indent_twips(origin_x)?),
-                                pdf_points_to_twips(page_width?)? as f64,
-                            )
+                            let origin = f64::from(pdf_points_to_indent_twips(origin_x)?);
+                            let end =
+                                pdf_points_to_twips(section_refs.band_cell_right.or(page_width)?)?
+                                    as f64;
+                            let paragraph =
+                                numeric_row_tabs::paragraph(&line, origin, end, table_page)?;
+                            // タブは段落の左端から測る。
+                            line.alignment = ParagraphAlignment::Left;
+                            Some(paragraph)
                         })
                 });
                 let raster_paragraph = section_refs

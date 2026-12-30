@@ -68,6 +68,7 @@ pub(super) fn paragraphs(
     let mut paragraphs = Vec::new();
     // 帯の罫線を引いた帯。同じ帯の別の行（「公」「告」）の枠には重ねて引かない。
     let mut drawn_bands = Vec::new();
+    let table_page = numeric_row_tabs::is_table_page(lines.iter());
     for line in lines {
         let size = structured_line_max_font_size(line);
         let bounds = line_bounds(line);
@@ -99,8 +100,14 @@ pub(super) fn paragraphs(
                 )?
             } else {
                 let right = (bounds.x1 + size * 3.).min(width);
+                let paragraph = numeric_row_tabs::paragraph(
+                    line,
+                    f64::from(bounds.x0) * 20.,
+                    f64::from(right) * 20.,
+                    table_page,
+                );
                 source_chart_labels::frame(
-                    structured_line_runs(line),
+                    paragraph.unwrap_or_else(|| structured_line_runs(line)),
                     bounds.x0,
                     right,
                     bounds.y1 - size * 0.8,

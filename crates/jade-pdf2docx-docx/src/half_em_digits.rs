@@ -67,7 +67,7 @@ pub(super) fn fragment_spacing(text: &ParsedTextElement) -> Option<i32> {
 /// ヒラギノ明朝 ProN W3 で組んだ字の送り（em）と、そのうち原本の明朝の送りとの差で説明できる
 /// 分（em）。送りを見積もれない字（欧文の字など）は None。全角の記号（※・Ⅰ・①・□・✓ など）は
 /// ヒラギノで 1em。
-fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
+pub(super) fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
     match ch {
         '0'..='9' => Some((HIRAGINO_DIGIT_EM, HIRAGINO_DIGIT_EM - 0.5)),
         '.' | ',' => Some((HIRAGINO_POINT_EM, HIRAGINO_POINT_EM - SOURCE_POINT_EM)),

@@ -183,6 +183,17 @@ fn split_one(
             })
         })
         .collect::<Vec<_>>();
+    cut(text, starts, &boxes, cuts)
+}
+
+/// 文字片 `text` を、描画の番号 `cuts`（昇順。その描画から次の片）で分ける。`starts` と `boxes` は
+/// 描画ごとの始まりと矩形（同じ順と数）。
+pub(crate) fn cut(
+    text: &ParsedTextElement,
+    starts: &[(u32, f32)],
+    boxes: &[ParsedBounds],
+    cuts: Vec<usize>,
+) -> Option<Vec<WithDrawStarts>> {
     if cuts.is_empty() {
         return None;
     }
