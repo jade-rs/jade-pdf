@@ -1092,10 +1092,12 @@ fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Opti
         .split(LABEL_SPACES)
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>();
+    // 中黒は前後の空きが狭く空白を持たないので、その前後の字と分けて数える（「府 令・省 令」）。
     if words.len() < 2
         || !words
             .iter()
-            .all(|word| word.chars().count() == 1 && word.chars().all(|ch| u32::from(ch) >= 0x3000))
+            .flat_map(|word| word.split('・'))
+            .all(|part| part.chars().count() <= 1 && part.chars().all(|ch| u32::from(ch) >= 0x3000))
     {
         return None;
     }
@@ -2795,6 +2797,21 @@ mod cell_line_alignment_tests {
         let label = line("改\u{3000}正\u{3000}後", 227.6, 266.9);
         assert_eq!(distributed_indents(&label, 70.0, 425.0), Some((3152, 3162)));
         assert_eq!(without_spaces(&label.runs)[0].text, "改正後");
+    }
+
+    /// 中黒の前後は字の間より狭く、空白を持たない（官報 0762 の帯の見出し「府　令・省　令」）。
+    /// 中黒も 1 字と数えて均等割りで組む。空きの無い「資産・負債」や「令・省」は割り付けない。
+    #[test]
+    fn labels_joined_by_a_middle_dot_are_distributed() {
+        let label = line("府\u{3000}令・省\u{3000}令", 120.4, 260.4);
+        assert_eq!(distributed_indents(&label, 70.0, 310.0), Some((1008, 992)));
+        assert_eq!(without_spaces(&label.runs)[0].text, "府令・省令");
+        for text in ["令・省", "資産・負債", "資産・負 債"] {
+            assert_eq!(
+                distributed_indents(&line(text, 80.0, 144.0), 70.0, 172.0),
+                None
+            );
+        }
     }
 }
 
