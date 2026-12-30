@@ -2288,10 +2288,14 @@ const MIN_SUB_TIER_ROWS: usize = 4;
 /// `glyph_frames` を含む）より左にある文字片で、どれも縦長の 1 列のものとする。移さないと、
 /// 柱の字が左の段の本文に混ざり、段の高さを狂わせる。header にすると、上の余白の無いページでは
 /// 本文が header の高さだけ下がり、ページからあふれる。
+///
+/// 戻り値は移す前の柱の位置。梱包のとき、この行の字を原本の位置のテキストボックスへ移す
+/// （[`crate::landscape_head_boxes`]）。
 pub(super) fn place_landscape_running_heads(
     parsed: &mut ParsedDocument,
     glyph_frames: &glyph_frames::GlyphFrameEdges,
-) {
+) -> crate::landscape_head_boxes::RunningHeads {
+    let mut heads = crate::landscape_head_boxes::RunningHeads::default();
     let pages = parsed
         .pages
         .iter()
@@ -2344,6 +2348,7 @@ pub(super) fn place_landscape_running_heads(
         if texts.len() < 2 || !sideways || size <= 0.0 || right - left > 2.0 * size {
             continue;
         }
+        heads.record(page, height, &texts);
         // 下から上へ読む列を、左から右へ読む行にする。行は本文のどの段・表（上端の外まで
         // 縦罫線の続く表など）よりも前の行にし、上端はページの上端の上に置く（後の処理は上端の
         // 上の行を柱とみる）。本文の上の余白に行全体が収まれば、行の残りはページの中に下ろす（行全体を
@@ -2384,6 +2389,7 @@ pub(super) fn place_landscape_running_heads(
             text.baseline_y = None;
         }
     }
+    heads
 }
 
 /// 横長のページの柱の縦罫線とみなす、ページの高さに対する長さの割合。

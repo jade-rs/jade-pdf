@@ -14,11 +14,11 @@ use crate::source_chart_package::Drawings;
 
 /// 本文 XML の 1 つの section（`w:sectPr` で終わる範囲）。
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct SectionSpan<'a> {
+pub(crate) struct SectionSpan<'a> {
     /// section の中身が始まる本文 XML の位置。
-    start: usize,
+    pub(crate) start: usize,
     /// section の中身が終わる位置（`w:sectPr` の始まり）。
-    end: usize,
+    pub(crate) end: usize,
     /// `w:sectPr` 要素の XML。
     properties: &'a str,
 }
@@ -298,7 +298,7 @@ fn space_before(document: &str, content: usize) -> Option<(usize, std::ops::Rang
 }
 
 /// 本文 XML の section の並び。
-fn sections(document: &str) -> Vec<SectionSpan<'_>> {
+pub(crate) fn sections(document: &str) -> Vec<SectionSpan<'_>> {
     let mut sections = Vec::new();
     let mut start = document
         .find("<w:body>")
@@ -347,7 +347,7 @@ fn set_at_source_top(properties: &str) -> bool {
 }
 
 /// ページの始まりの section の番号（改ページで始まる section。最初の section を含む）。
-fn page_sections(sections: &[SectionSpan<'_>]) -> Vec<usize> {
+pub(crate) fn page_sections(sections: &[SectionSpan<'_>]) -> Vec<usize> {
     sections
         .iter()
         .enumerate()
@@ -409,7 +409,7 @@ fn attribute<'a>(tag: &'a str, name: &str) -> Option<&'a str> {
 }
 
 /// `xml` の `[start, end)` にある最初の（空でない）段落の、段落の書式の直後の位置。
-fn paragraph_content_start(xml: &str, start: usize, end: usize) -> Option<usize> {
+pub(crate) fn paragraph_content_start(xml: &str, start: usize, end: usize) -> Option<usize> {
     let mut cursor = start;
     while cursor < end {
         let at = cursor + xml[cursor..end].find("<w:p")?;

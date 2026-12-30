@@ -42,6 +42,7 @@ mod inner_text_gaps;
 mod joined_rules;
 #[cfg(test)]
 mod joined_rules_tests;
+mod number_row_draws;
 mod numeric_row_tabs;
 mod open_side_headings;
 mod prepared_docx;
@@ -212,6 +213,7 @@ mod glyph_underlines;
 mod landscape_clipped_grids;
 mod landscape_column_form;
 mod landscape_forms;
+mod landscape_head_boxes;
 mod landscape_parallel_tables;
 mod landscape_positioned_page;
 mod landscape_prose_bands;
@@ -553,7 +555,7 @@ fn convert_pdf_file_with_check(
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
-    vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
+    let running_heads = vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,
@@ -615,6 +617,7 @@ fn convert_pdf_file_with_check(
                 .without_table_rules(&parsed, &positioned_tables),
             parsed.page_count,
         )
+        .with_running_heads(running_heads)
     } else if request.clean_output && has_body_content(&request.ocr_text_lines, &inferred_table) {
         build_body_docx(&request.ocr_text_lines, &inferred_table)?.into()
     } else if request.clean_output {
@@ -724,7 +727,7 @@ fn convert_pdf_bytes_with_check(
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
-    vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
+    let running_heads = vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,
@@ -771,6 +774,7 @@ fn convert_pdf_bytes_with_check(
                 .without_table_rules(&request.parsed, &request.positioned_tables),
             request.parsed.page_count,
         )
+        .with_running_heads(running_heads)
     } else {
         build_minimum_docx(&request)?
     };
@@ -2187,13 +2191,18 @@ fn split_at_rules(
     // 描画の間の空きに別の字が描かれた文字片は、その空きで分ける（罫線で分ける前に。回して
     // 組み直すページの柱も）。罫線では、回して組み直すページの文字片を分けない。
     let texts = if draws_only {
-        inner_text_gaps::split(texts, spacing)
-            .into_iter()
-            .map(|(text, starts)| {
-                let starts = starts.filter(|_| !skip.contains(&text.page));
-                (text, starts)
-            })
-            .collect()
+        number_row_draws::split(
+            inner_text_gaps::split(texts, spacing),
+            parsed,
+            &rules_by_page,
+            spacing,
+        )
+        .into_iter()
+        .map(|(text, starts)| {
+            let starts = starts.filter(|_| !skip.contains(&text.page));
+            (text, starts)
+        })
+        .collect()
     } else {
         texts
     };
@@ -2757,7 +2766,8 @@ fn attach_row_amounts(
                 break;
             }
             right = amount.right_x;
-            attached.entry(flow_index).or_default().push(amount.clone());
+            let amounts = numeric_row_tabs::split_amounts(amount.clone());
+            attached.entry(flow_index).or_default().extend(amounts);
             blocks.remove(index + 1);
         }
         index += 1;
@@ -4991,6 +5001,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     }
     let mut pending_vertical_table: Option<vertical_table_prose::Pending> = None;
     let mut leading_tier_gap = vertical.is_some();
+    let table_page = vertical.is_none()
+        && numeric_row_tabs::is_table_page(blocks.iter().filter_map(|block| match block {
+            StructuredBlock::Paragraph { line, .. } => Some(line),
+            _ => None,
+        }));
+    let rule_edges = numeric_row_tabs::vertical_edges(page_rules.rules(page.page).iter().copied());
     let mut blocks = blocks.into_iter().enumerate().peekable();
     while let Some((mut block_index, block)) = blocks.next() {
         if terminal_table_lanes
@@ -5191,11 +5207,20 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             if column_layout.is_some() {
                                 return None;
                             }
-                            numeric_row_tabs::paragraph(
+                            let origin = f64::from(pdf_points_to_indent_twips(origin_x)?);
+                            let end =
+                                pdf_points_to_twips(section_refs.band_cell_right.or(page_width)?)?
+                                    as f64;
+                            let paragraph = numeric_row_tabs::paragraph(
                                 &line,
-                                f64::from(pdf_points_to_indent_twips(origin_x)?),
-                                pdf_points_to_twips(page_width?)? as f64,
-                            )
+                                origin,
+                                end,
+                                table_page,
+                                &rule_edges,
+                            )?;
+                            // タブは段落の左端から測る。
+                            line.alignment = ParagraphAlignment::Left;
+                            Some(paragraph)
                         })
                 });
                 let raster_paragraph = section_refs

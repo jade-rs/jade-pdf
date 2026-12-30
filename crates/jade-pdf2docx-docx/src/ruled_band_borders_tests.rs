@@ -163,7 +163,7 @@ fn heading_banner_frame_spans_the_band_and_rises_by_the_top_border() {
             .lines
     };
     let xml = |lines: &[StructuredTextLine]| {
-        landscape_positioned_page::paragraphs(lines, 595., 842., |_| false)
+        landscape_positioned_page::paragraphs(lines, 595., 842., &[], |_| false)
             .expect("framed lines")
             .into_iter()
             .map(|(_, paragraph)| String::from_utf8(paragraph.build()).unwrap())

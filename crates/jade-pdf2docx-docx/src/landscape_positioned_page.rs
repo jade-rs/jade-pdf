@@ -80,16 +80,18 @@ fn wrap_slack(line: &StructuredTextLine, size: f32) -> f32 {
 /// 代わりの書体で欧文の行が延びる割合の上限。
 const LATIN_GROWTH: f32 = 0.2;
 
-/// 既存の文字runを保持し、柱以外の行を元の位置へ置く。
+/// 既存の文字runを保持し、柱以外の行を元の位置へ置く。`rule_edges` はページの縦罫線の x。
 pub(super) fn paragraphs(
     lines: &[StructuredTextLine],
     width: f32,
     height: f32,
+    rule_edges: &[f32],
     obstructed: impl Fn(ParsedBounds) -> bool,
 ) -> Option<Vec<(f32, Paragraph)>> {
     let mut paragraphs = Vec::new();
     // 帯の罫線を引いた帯。同じ帯の別の行（「公」「告」）の枠には重ねて引かない。
     let mut drawn_bands = Vec::new();
+    let table_page = numeric_row_tabs::is_table_page(lines.iter());
     for line in lines {
         let size = structured_line_max_font_size(line);
         let bounds = line_bounds(line);
@@ -121,8 +123,15 @@ pub(super) fn paragraphs(
                 )?
             } else {
                 let right = (bounds.x1 + wrap_slack(line, size)).min(width);
+                let paragraph = numeric_row_tabs::paragraph(
+                    line,
+                    f64::from(bounds.x0) * 20.,
+                    f64::from(right) * 20.,
+                    table_page,
+                    rule_edges,
+                );
                 source_chart_labels::frame(
-                    structured_line_runs(line),
+                    paragraph.unwrap_or_else(|| structured_line_runs(line)),
                     bounds.x0,
                     right,
                     bounds.y1 - size * 0.8,
