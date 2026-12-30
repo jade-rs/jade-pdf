@@ -103,6 +103,11 @@ pub(crate) fn tier_top(page: &ParsedPage, top: f32, tier: usize) -> f32 {
     top - band_height(page) * tier as f32
 }
 
+/// 段 `tier` の範囲の下端（回した座標）。
+pub(crate) fn band_bottom(page: &ParsedPage, tier: usize) -> f32 {
+    page.height - band_height(page) * (tier + 1) as f32
+}
+
 /// 回した座標の高さ `y` を、最初の段の高さに戻す（段ごとの上端をそろえて比べる）。
 pub(crate) fn in_first_tier(page: &ParsedPage, y: f32) -> f32 {
     y + band_height(page) * tier_of(page, y) as f32

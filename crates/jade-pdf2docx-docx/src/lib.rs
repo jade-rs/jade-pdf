@@ -243,6 +243,7 @@ mod vertical_mixed_layout;
 mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
+mod vertical_region_top;
 mod vertical_row_pieces;
 mod vertical_shared_rows;
 mod vertical_side_prose;
@@ -4913,6 +4914,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             })
         })
         .fold(f32::NEG_INFINITY, f32::max);
+    // 段の後に続ける全高の範囲だけは、前の段の最後の行の下端から始まる。
+    let region_top = vertical
+        .zip(section_refs.full_height_region)
+        .and_then(|(page, region)| vertical_region_top::region_top(page, &region, &blocks));
+    let tier_top = |page: &ParsedPage, tier: usize| {
+        region_top
+            .filter(|_| tier + 1 == vertical_pages::tier_count(page))
+            .unwrap_or_else(|| vertical_pages::tier_top(page, vertical_top, tier))
+    };
     // 縦書きの段の左端（最初の段は section の原点）。
     let tier_origin = |tier: usize| {
         vertical_tiers
@@ -4983,7 +4993,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             page,
             &sub_tiers,
             tier_origin,
-            |tier| vertical_pages::tier_top(page, vertical_top, tier),
+            |tier| tier_top(page, tier),
         ));
     }
     if let Some(band) = section_refs.band.filter(|band| !band.flat)
@@ -5064,11 +5074,9 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         if let Some(vertical) = vertical
             && std::mem::take(&mut leading_tier_gap)
             && vertical_pages::tier_of(vertical, block.top_y()) == 0
-            && let Some(gap) = pdf_vertical_blank_gap_between_y(
-                vertical_pages::tier_top(vertical, vertical_top, 0),
-                block.top_y(),
-            )
-            .filter(|gap| *gap > 0)
+            && let Some(gap) =
+                pdf_vertical_blank_gap_between_y(tier_top(vertical, 0), block.top_y())
+                    .filter(|gap| *gap > 0)
         {
             container = container.add_structured_paragraph(
                 Paragraph::new().line_spacing(
@@ -5351,7 +5359,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 縦書きの段の最初の行は、段の上端からの空きを置く。
                 let before = match vertical {
                     Some(vertical) if starts_new_column => pdf_vertical_blank_gap_between_y(
-                        vertical_pages::tier_top(vertical, vertical_top, column_index),
+                        tier_top(vertical, column_index),
                         line.top_y,
                     )
                     .unwrap_or(0),
@@ -5475,7 +5483,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 {
                     let top = normalized_bounds(table.bounds).y1;
                     let tier = vertical_pages::tier_of(vertical, top);
-                    let tier_top = vertical_pages::tier_top(vertical, vertical_top, tier);
+                    let tier_top = tier_top(vertical, tier);
                     if let Some(gap) =
                         pdf_vertical_blank_gap_between_y(tier_top, top).filter(|&gap| gap > 0)
                     {
