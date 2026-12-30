@@ -17,7 +17,10 @@ def owned_cell_lines(make_pdf, *, shared_baseline=True):
 
 
 def assert_cell_lines(document, *, shared_baseline):
-    """第一セルの表示行・runサイズと、隣の単一行セルの互換配置を照合する。"""
+    """第一セルの表示行・runサイズと、隣の単一行セルの原本の高さを照合する。
+
+    隣のセルの行が6pt下へずれていても、段落の前の空きでその分だけ下げて置く。
+    """
     ns = {'w': 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
     w = '{' + ns['w'] + '}'
     tables = document.findall('.//w:tbl', ns)
@@ -39,8 +42,8 @@ def assert_cell_lines(document, *, shared_baseline):
     alignment = control.find('w:tcPr/w:vAlign', ns).attrib[w + 'val']
     control_spacing = control.find('w:p/w:pPr/w:spacing', ns).attrib
     before = int(control_spacing.get(w + 'before', '0'))
-    assert alignment == ('top' if shared_baseline else 'center'), alignment
-    assert before == (200 if shared_baseline else 0), control_spacing
+    assert alignment == 'top', alignment
+    assert before == (200 if shared_baseline else 200 + 6 * 20), control_spacing
     assert int(control_spacing[w + 'line']) == 200, control_spacing
     if shared_baseline:
         assert before == int(spacing[0][w + 'before']), spacing
