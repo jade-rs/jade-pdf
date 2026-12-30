@@ -18,6 +18,10 @@ const MIN_NUMBER_ROWS: usize = 3;
 pub(super) const COLUMN_EDGE_PT: f32 = 1.5;
 /// 文字片の右端を罫線の位置とみなす、ずれの上限（pt）。
 const RULE_EDGE_PT: f32 = 0.6;
+/// 半em送りの金額とみなす、字の送りの和と原本の幅の差の上限（字の大きさに対する倍率）。
+const HALF_EM_TOLERANCE_EMS: f32 = 0.1;
+/// セルの金額が右の罫線にかかってよい長さ（pt）。
+const RULE_OVERHANG_PT: f32 = 1.0;
 /// 見積もりの字幅が前の欄に食い込んでよい長さの上限（字の大きさに対する倍率）。Word は食い込む
 /// 分だけ欄を右へ押す。
 const MAX_OVERLAP_EMS: f32 = 0.5;
@@ -61,7 +65,73 @@ pub(super) fn paragraph(
     } else {
         wide_number_cells(line, &spans).or_else(|| amount_cells(line, &spans))
     }?;
-    compose(line, &spans, &cells, origin_twips, end_twips)
+    compose(
+        line,
+        &spans,
+        &cells,
+        (origin_twips, end_twips),
+        Setting::Body,
+    )
+}
+
+/// 欄の run の書式の決め方。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Setting {
+    /// 本文の行。
+    Body,
+    /// 罫線のある表のセルの行。半em送りの金額は、隣のセルの金額と同じ字体で組む。
+    Cell,
+}
+
+impl Setting {
+    /// run を組む。
+    fn run(self, run: &StructuredTextRun) -> Run {
+        match self {
+            Self::Body => docx_run_from_structured_run(run),
+            Self::Cell => native_table_text::cell_run(run),
+        }
+    }
+}
+
+/// 数値の欄 `cell` の `runs` が、半emの数字と四分emの区切り（と全角の減の印）を原本の幅に並べたものか。
+fn is_half_em_amount(runs: &[StructuredTextRun], cell: &Cell) -> bool {
+    let mut ems = 0.;
+    for c in runs.iter().flat_map(|run| run.text.trim().chars()) {
+        ems += match c {
+            '0'..='9' => 0.5,
+            ',' | '.' => 0.25,
+            '△' | '▲' | '－' => 1.,
+            _ => return false,
+        };
+    }
+    let size = runs[0].style.font_size;
+    runs.iter().all(|run| run.style.font_size == size)
+        && (cell.x1 - cell.x0 - ems * size).abs() <= HALF_EM_TOLERANCE_EMS * size
+}
+
+/// 罫線のある表のセルの行のうち、見出しと離れた金額、または離れた数値の並ぶ行を、[`paragraph`] と
+/// 同じく原本の位置のタブで組む。`left` と `right` はセルの左右端（pt）、`table` はセルの行が数表の行か
+/// （[`is_table_page`]）。タブの位置はセルの左端から測る。
+pub(super) fn cell_paragraph(
+    line: &StructuredTextLine,
+    left: f32,
+    right: f32,
+    table: bool,
+) -> Option<Paragraph> {
+    let twips = |points: f32| f64::from(points) * 20.;
+    let spans = unclipped(line, spans(line)?, &[right]);
+    let cells = if table {
+        number_cells(line, &spans).or_else(|| heading_cells(line, &spans))
+    } else {
+        wide_number_cells(line, &spans).or_else(|| amount_cells(line, &spans))
+    }?;
+    compose(
+        line,
+        &spans,
+        &cells,
+        (twips(left), twips(right + RULE_OVERHANG_PT)),
+        Setting::Cell,
+    )
 }
 
 /// 数表のページの、数値の欄が並ばない行（表の見出しの行など）の欄。離れた欄も均等割付の字も無い行は
@@ -229,12 +299,13 @@ fn count_numbers(cells: &[Cell]) -> usize {
 }
 
 /// 欄 `cells` の先頭にタブを、均等割付の字に字間を付けて組む。タブの位置に収まらなければ `None`。
+/// `origin_twips` と `end_twips` は、タブを測る左端と、字を置ける右端。`setting` は run の書式の決め方。
 fn compose(
     line: &StructuredTextLine,
     spans: &[(f32, f32)],
     cells: &[Cell],
-    origin_twips: f64,
-    end_twips: f64,
+    (origin_twips, end_twips): (f64, f64),
+    setting: Setting,
 ) -> Option<Paragraph> {
     let fitted = |cell: &Cell| is_hiragino(&line.runs[cell.first_run]);
     let mut previous_end = f64::from(cells[0].x0 + cells[0].width) * 20.;
@@ -279,8 +350,21 @@ fn compose(
         tabs.get(index).is_some_and(Option::is_some)
             || spread_gap(&line.runs, spans, index).is_some()
     };
+    let mut half_em = vec![false; line.runs.len()];
+    for (index, cell) in cells.iter().enumerate() {
+        let end = cells
+            .get(index + 1)
+            .map_or(half_em.len(), |next| next.first_run);
+        let runs = &line.runs[cell.first_run..end];
+        half_em[cell.first_run..end].fill(
+            setting == Setting::Cell
+                && cell.value == Value::Number
+                && runs.iter().all(is_hiragino)
+                && is_half_em_amount(runs, cell),
+        );
+    }
     let mut paragraph = Paragraph::new();
-    let mut fits = number_fits(line, spans, cells);
+    let mut fits = number_fits(line, spans, cells, &half_em);
     for (index, run) in line.runs.iter().enumerate() {
         let mut run = run.clone();
         if placed(index) {
@@ -308,18 +392,25 @@ fn compose(
             run.style.half_em_digit_spacing = None;
             run.style.source_spacing = Some(spacing);
         }
+        if half_em[index] {
+            paragraph = native_table_text::half_em_amount_runs(&run)
+                .fold(paragraph, |paragraph, run| paragraph.add_run(run));
+            continue;
+        }
         for run in std::iter::once(&run).chain(&last) {
-            paragraph = paragraph.add_run(docx_run_from_structured_run(run));
+            paragraph = paragraph.add_run(setting.run(run));
         }
     }
     Some(paragraph)
 }
 
-/// 送りの広い字体で組む数値の欄を、原本の欄の幅に詰める run ごとの字間（twips、負）。
+/// 送りの広い字体で組む数値の欄を、原本の欄の幅に詰める run ごとの字間（twips、負）。`half_em` は
+/// 半em送りの字体で組む run か。
 fn number_fits(
     line: &StructuredTextLine,
     spans: &[(f32, f32)],
     cells: &[Cell],
+    half_em: &[bool],
 ) -> Vec<Option<i32>> {
     let mut fits = vec![None; line.runs.len()];
     for (index, cell) in cells.iter().enumerate() {
@@ -327,7 +418,7 @@ fn number_fits(
             .get(index + 1)
             .map_or(fits.len(), |next| next.first_run);
         let runs = &line.runs[cell.first_run..end];
-        if cell.value != Value::Number || !runs.iter().all(is_hiragino) {
+        if cell.value != Value::Number || !runs.iter().all(is_hiragino) || half_em[cell.first_run] {
             continue;
         }
         let natural = runs
@@ -761,6 +852,31 @@ mod tests {
             run("48", 115., 123., false),
         ]);
         assert!(paragraph(&near, 0., 9000., false, &[]).is_none());
+    }
+
+    /// 官報 1123: 罫線のある表のセルの金額は、セルの左端から測った原本の右端のタブに置き、半em送りの
+    /// 数字は隣のセルと同じ Times で、詰めずに組む。
+    #[test]
+    fn a_labelled_amount_in_a_cell_keeps_its_source_end_in_times() {
+        let mut row = line(vec![
+            run("無級地", 280., 304., false),
+            run("0.0020", 530., 552., true),
+        ]);
+        row.runs[1].style.font_name = Some("RyuminPro-Light".into());
+        row.runs[1].style.half_em_digit_spacing = Some(-6);
+        let document = xml(cell_paragraph(&row, 270., 553., false).unwrap());
+        assert!(
+            document.contains(r#"<w:tab w:val="right" w:pos="5640" />"#),
+            "{document}"
+        );
+        assert!(
+            document.contains(r#"w:ascii="Times New Roman""#),
+            "{document}"
+        );
+        assert!(!document.contains(r#"<w:spacing w:val="-6""#), "{document}");
+        // 見出しだけの行は、いままでどおり run のまま組む。
+        let label = line(vec![run("無級地", 280., 304., false)]);
+        assert!(cell_paragraph(&label, 270., 553., false).is_none());
     }
 
     /// 官報 0699: 本文の分数の行は、右端がそろわないので数表の行としない。

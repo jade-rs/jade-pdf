@@ -150,6 +150,17 @@ impl<'a> TableRules<'a> {
         self.undrawn = edges;
     }
 
+    /// 表の寸法を測る罫線（原本の罫線 `drawn` に、枠を閉じるために足した辺を加えたもの）。
+    pub(super) fn for_measuring<'g>(
+        &self,
+        drawn: &'g [ParsedGraphicElement],
+    ) -> Cow<'g, [ParsedGraphicElement]> {
+        if self.undrawn.is_empty() {
+            return Cow::Borrowed(drawn);
+        }
+        Cow::Owned(drawn.iter().chain(&self.undrawn).cloned().collect())
+    }
+
     /// セルの罫線の有無を決める罫線（原本に描かれていない辺を除く）。
     pub(super) fn for_borders<'g>(
         &self,

@@ -23,6 +23,8 @@ const MIN_NUMBER_ROWS: usize = 3;
 /// 数表の行が続くページの見出しの行も、離れた欄の間で分ける（「所管　歳出予算現額」）。
 /// 見出しと金額だけの行（官報 1053 の「材料費 8,108,250」）は、同じ右端の金額が 3 つ以上並ぶページで分ける。
 /// 数値の途中で切れて数値で終わる文字片（「雑収入8」）も、数値の欄の端で分ける。
+/// 縦罫線が横切る文字片（囲みの中の左右の「業務費 73,177｜運営費交付金収益 18,750」、官報 0673）は、
+/// 同じ欄の中で離れて置いた金額の手前だけで分ける。罫線の所は、後の処理が罫線で分ける。
 pub(super) fn split(
     texts: Vec<WithDrawStarts>,
     parsed: &ParsedDocument,
@@ -48,14 +50,18 @@ pub(super) fn split(
                 text,
                 starts
                     .as_deref()
-                    .filter(|_| landscape.contains(&text.page) && !is_crossed(text, rules))?,
+                    .filter(|_| landscape.contains(&text.page))?,
                 spacing.draw_boxes(text)?,
             )
         })
         .collect::<Vec<_>>();
+    let crossings = texts
+        .iter()
+        .map(|(text, _)| crossings(text, rules))
+        .collect::<Vec<_>>();
     let mut rows = BTreeMap::<usize, Vec<ParsedBounds>>::new();
-    for ((text, _), groups) in texts.iter().zip(&groups) {
-        if groups.as_ref().is_some_and(Groups::is_number_row) {
+    for (((text, _), groups), crossings) in texts.iter().zip(&groups).zip(&crossings) {
+        if crossings.is_empty() && groups.as_ref().is_some_and(Groups::is_number_row) {
             rows.entry(text.page)
                 .or_default()
                 .push(normalized_bounds(text.bounds));
@@ -86,10 +92,15 @@ pub(super) fn split(
     texts
         .into_iter()
         .zip(groups)
-        .flat_map(|((text, starts), groups)| {
+        .zip(crossings)
+        .flat_map(|(((text, starts), groups), crossings)| {
             let rows = rows.get(&text.page).map_or(&[][..], Vec::as_slice);
             let table_page = rows.len() >= MIN_NUMBER_ROWS;
             let pieces = groups.and_then(|groups| {
+                if !crossings.is_empty() {
+                    let cuts = groups.cell_amount_cuts(&crossings);
+                    return inner_text_gaps::cut(&text, starts.as_deref()?, &groups.boxes, cuts);
+                }
                 let mut cuts = Vec::new();
                 if groups.is_number_row() || (table_page && groups.is_labelled_number()) {
                     cuts.extend(groups.cuts());
@@ -121,16 +132,21 @@ fn is_over_rows(text: &ParsedTextElement, rows: &[ParsedBounds]) -> bool {
         >= MIN_NUMBER_ROWS
 }
 
-/// 縦罫線が文字片を横切るか。罫線のある表の行は、後の処理が罫線で分ける。
-fn is_crossed(text: &ParsedTextElement, rules: &BTreeMap<usize, Vec<table_grid::Rule>>) -> bool {
+/// 文字片を横切る縦罫線の x。
+fn crossings(text: &ParsedTextElement, rules: &BTreeMap<usize, Vec<table_grid::Rule>>) -> Vec<f32> {
     let bounds = normalized_bounds(text.bounds);
-    rules.get(&text.page).is_some_and(|rules| {
-        rules.iter().any(|rule| {
-            rule.at > bounds.x0 + 1.
-                && rule.at < bounds.x1 - 1.
-                && table_grid::is_ruled(rules, rule.at, bounds.y0, bounds.y1)
+    let Some(rules) = rules.get(&text.page) else {
+        return Vec::new();
+    };
+    rules
+        .iter()
+        .map(|rule| rule.at)
+        .filter(|&at| {
+            at > bounds.x0 + 1.
+                && at < bounds.x1 - 1.
+                && table_grid::is_ruled(rules, at, bounds.y0, bounds.y1)
         })
-    })
+        .collect()
 }
 
 /// 描画の組の字の種類。
@@ -283,6 +299,30 @@ impl Groups {
         self.cuts_where(|left, right| {
             right.kind != Kind::Text && (left.kind != Kind::Text || right.gap >= CELL_GAP_EMS)
         })
+    }
+
+    /// 縦罫線 `rules`（x）が横切る文字片の、同じ欄の中で離れて置いた金額の手前の、分ける描画の番号。
+    /// 金額の後にすぐ字が続くもの（均等割付の「令和　８　年」）は分けない。
+    fn cell_amount_cuts(&self, rules: &[f32]) -> Vec<usize> {
+        // 次の組との空きに罫線があるか、後ろに組が無いか。
+        let ruled = |index: usize| {
+            self.groups.get(index + 1).is_none_or(|next| {
+                let middle = (self.end(index) + self.boxes[next.first].x0) / 2.;
+                let half = (middle - self.end(index)).max(0.) + 1.;
+                rules.iter().any(|rule| (rule - middle).abs() <= half)
+            })
+        };
+        (1..self.groups.len())
+            .filter(|&index| {
+                let (left, group) = (&self.groups[index - 1], &self.groups[index]);
+                group.kind != Kind::Text
+                    && left.kind != Kind::Sign
+                    && group.gap >= CELL_GAP_EMS
+                    && !ruled(index - 1)
+                    && (ruled(index) || self.groups[index + 1].kind != Kind::Text)
+            })
+            .map(|index| self.groups[index].first)
+            .collect()
     }
 
     /// 見出しの行の、離れた欄を分ける描画の番号。均等割付の 1 字ずつの間は分けない。
@@ -491,7 +531,31 @@ mod tests {
             };
             BTreeMap::from([(text.page, vec![rule])])
         };
-        assert!(is_crossed(&text, &rule(117.)));
-        assert!(!is_crossed(&text, &rule(180.)));
+        assert_eq!(crossings(&text, &rule(117.)), [117.]);
+        assert!(crossings(&text, &rule(180.)).is_empty());
+    }
+
+    /// 官報 0673 の囲みの一行。中央の罫線の左右それぞれの金額を見出しから分け、罫線の所は分けない。
+    #[test]
+    fn amounts_on_both_sides_of_a_rule_are_cut_from_their_labels() {
+        let (text, starts, boxes) = row(&[
+            ("業務費", 81., 105.),
+            ("73", 214., 222.),
+            ("177", 224., 236.),
+            ("運営費収益", 253., 293.),
+            ("18", 386., 394.),
+        ]);
+        let groups = Groups::new(&text, &starts, &boxes).unwrap();
+        assert_eq!(groups.cell_amount_cuts(&[239.]), [1, 4]);
+        // 罫線ごとに一つの数値の表（0712）と、均等割付の年は分けない。
+        assert!(groups.cell_amount_cuts(&[150., 239., 340.]).is_empty());
+        let (text, starts, boxes) = row(&[
+            ("令和", 60., 76.),
+            ("8", 100., 104.),
+            ("年", 130., 138.),
+            ("金額", 160., 176.),
+        ]);
+        let groups = Groups::new(&text, &starts, &boxes).unwrap();
+        assert!(groups.cell_amount_cuts(&[150.]).is_empty());
     }
 }
