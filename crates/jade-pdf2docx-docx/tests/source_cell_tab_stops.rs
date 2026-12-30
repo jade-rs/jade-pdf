@@ -120,14 +120,18 @@ fn multiline_cell_keeps_aligned_numeric_columns() {
     }
 }
 
-/// 途中で右端がずれる数値群を、共通の列に寄せてしまわない。
+/// 途中で右端がずれる数値群を、共通の列に寄せてしまわない。ずれた行は、その行の原本の右端
+/// （3pt 右）のタブに置く。
 #[test]
-fn unaligned_numbers_keep_ordinary_cell_paragraphs() {
+fn unaligned_numbers_keep_their_own_source_ends() {
     let s = xml(&numeric_grid(3.));
     assert_eq!(s.matches("<w:tc>").count(), 4);
-    assert!(!s.contains("<w:tabs>"));
+    for (position, rows) in [(1760, 3), (2960, 2), (3020, 1)] {
+        let tab = format!("w:val=\"right\" w:pos=\"{position}\"");
+        assert_eq!(s.matches(&tab).count(), rows, "{position}");
+    }
     for number in ["12", "5678", "12345", "9", "678", "123"] {
-        assert_eq!(s.matches(&format!(" {number}</w:t>")).count(), 1);
+        assert_eq!(s.matches(&format!(">{number}</w:t>")).count(), 1);
     }
 }
 

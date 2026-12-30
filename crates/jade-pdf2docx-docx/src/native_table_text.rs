@@ -1309,7 +1309,9 @@ pub(super) fn table_cell(
             && cell.source_tabs.is_none()
             && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor))
             && cell.lines.first().is_none_or(|line| {
-                signed_amount_tab::paragraph(line, cell.left, cell.right).is_none()
+                signed_amount_tab::paragraph(line, cell.left, cell.right)
+                    .or_else(|| number_tabs(cell, line, false))
+                    .is_none()
             }))
     {
         return None;
@@ -1451,6 +1453,7 @@ fn positioned_cell(
         .unwrap_or_else(|| {
             native_numeric_alignment::right_anchors(&cell.lines, cell.left, cell.right)
         });
+    let number_rows = numeric_row_tabs::is_table_page(cell.lines.iter());
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let (mut before, height) = spacing?;
         if index > 0 {
@@ -1465,6 +1468,11 @@ fn positioned_cell(
         let signed_amount = (cell.source_tabs.is_none() && distributed.is_none())
             .then(|| signed_amount_tab::paragraph(line, cell.left, cell.right))
             .flatten();
+        let signed_amount = signed_amount.or_else(|| {
+            (cell.source_tabs.is_none() && distributed.is_none())
+                .then(|| number_tabs(cell, line, number_rows))
+                .flatten()
+        });
         let signed = signed_amount.is_some();
         let paragraph = cell
             .source_tabs
@@ -1534,6 +1542,15 @@ fn positioned_cell(
         out = out.add_paragraph(paragraph);
     }
     Some(out)
+}
+
+/// セルの中の、見出しと離れた金額や離れた数値の行を、原本の位置のタブで組む。回して組む縦書きの
+/// ページの行は字の送りの向きが違うので扱わない。
+fn number_tabs(cell: &Cell, line: &StructuredTextLine, number_rows: bool) -> Option<Paragraph> {
+    if cell.on_vertical_page {
+        return None;
+    }
+    numeric_row_tabs::cell_paragraph(line, cell.left, cell.right, number_rows)
 }
 
 /// 原本の 1 行を 1 段落にしたセルの行は、折り返さない。描画側の字幅や和欧文間の空きの差で行が
@@ -1627,6 +1644,32 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
         return run.stretch(stretch);
     }
     run
+}
+
+/// 半emの数字と四分emの区切りの金額の run を、送りの等しい Times で組む。頭の減の印は元の字体で
+/// 別の run にする。
+pub(super) fn half_em_amount_runs(source: &StructuredTextRun) -> impl Iterator<Item = Run> {
+    let body = source
+        .text
+        .trim_start_matches(|c| is_minus_sign(c) || c == '－');
+    let (sign, body) = source.text.split_at(source.text.len() - body.len());
+    [(sign, false), (body, true)]
+        .into_iter()
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, times)| {
+            let mut run = source.clone();
+            run.text = text.to_owned();
+            // Times の数字は半em送りなので、代替の字体の詰めは付けない。
+            run.style.half_em_digit_spacing = None;
+            let run = docx_run_from_structured_run(&run);
+            if times {
+                run.fonts(run_fonts("Times New Roman"))
+            } else {
+                run
+            }
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
 }
 
 /// 数字と区切り専用の代替字形と既に確認した幅だけを適用する。
@@ -2425,8 +2468,13 @@ fn line_spacings_with_capacity(
 fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_ {
     let mut rounding = cell_line_rounding::Accumulator::default();
     let mut previous_bottom = cell.top;
+    // 前の行の箱に重なって始まる行（波括弧の見出し「10種地」は、二つの行の間に組む。官報 1123）の、
+    // 原本より下がった長さ。後の行の前余白から引いて原本の位置へ戻す。
+    let mut behind = 0.0f32;
     cell.lines.iter().map(move |line| {
-        let before = (previous_bottom - line.top_y).max(0.0);
+        let gap = previous_bottom - line.top_y;
+        let before = (gap - behind).max(0.0);
+        behind = (behind - gap).max(0.0);
         let height = structured_line_max_font_size(line);
         let metrics = rounding.line(before, height)?;
         previous_bottom = line.top_y - height;
@@ -2435,33 +2483,53 @@ fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_
 }
 
 /// 原本行がセル内にあり、行高の積み重ねが1pt以内であふれる場合だけ先頭余白を詰める。
-/// `bottom_rule` のセルは、下の罫線に触れる最後の行もセル内とみなす。
+/// `bottom_rule` のセルと、金額の欄を持つセル（次のページへ続く官報 1128 の「150,000人を超える数
+/// 0.93」）は、下端に触れる最後の行もセル内とみなす。
 fn tight_cell_spacings(
     cell: &Cell,
     bottom_rule: bool,
-) -> Option<impl Iterator<Item = Option<(u32, i32)>> + '_> {
+) -> Option<impl Iterator<Item = Option<(u32, i32)>>> {
+    let amounts = cell
+        .lines
+        .iter()
+        .any(|line| number_tabs(cell, line, false).is_some());
     if cell.lines.len() < 2
         || !cell
             .lines
             .iter()
-            .all(|line| bottom_rule_graze::line_inside(cell, line, bottom_rule))
+            .all(|line| bottom_rule_graze::line_inside(cell, line, bottom_rule || amounts))
     {
         return None;
     }
     let capacity = u64::try_from(pdf_points_to_twips(cell.top - cell.bottom)?).ok()?;
-    let mut boxes = line_boxes(cell);
-    let (first_before, _, first_bottom) = boxes.next()??;
-    let last_bottom = boxes.try_fold(first_bottom, |_, line| line.map(|(_, _, used)| used))?;
-    let excess = u32::try_from(last_bottom.checked_sub(capacity)?).ok()?;
-    if excess == 0 || excess > 20 || excess > first_before {
+    let mut boxes = line_boxes(cell)
+        .map(|line| line.map(|(before, height, _)| (before, height)))
+        .collect::<Option<Vec<_>>>()?;
+    let used = line_boxes(cell).last()??.2;
+    let mut excess = u32::try_from(used.checked_sub(capacity)?).ok()?;
+    if excess == 0 {
         return None;
     }
-    Some(line_boxes(cell).enumerate().map(move |(index, line)| {
-        let (before, height, _) = line?;
-        let correction = if index == 0 { excess } else { 0 };
-        Some((before - correction, height))
-    }))
+    if excess <= 20 && excess <= boxes[0].0 {
+        boxes[0].0 -= excess;
+    } else if amounts && excess <= AMOUNT_EXCESS_TWIPS {
+        // 波括弧の見出しが最後の二行の間にあるセル（官報 1125）は、近い行間から順に詰める。
+        for (before, _) in boxes.iter_mut().rev() {
+            let taken = excess.min(*before);
+            *before -= taken;
+            excess -= taken;
+        }
+        if excess > 0 {
+            return None;
+        }
+    } else {
+        return None;
+    }
+    Some(boxes.into_iter().map(Some))
 }
+
+/// 金額の欄を持つセルの行間から詰めてよい、行の積み重ねのあふれの上限（twips）。
+const AMOUNT_EXCESS_TWIPS: u32 = 120;
 
 /// 原本の行boxが中央から半emを超えて離れ、上下罫線内に収まる一行の前余白を返す。
 pub(super) fn single_line_vertical_spacing(
@@ -2579,6 +2647,10 @@ fn indent_inside_cell_rules(
         })
         .then_some(available)
 }
+
+#[cfg(test)]
+#[path = "cell_amount_lines_tests.rs"]
+mod cell_amount_lines_tests;
 
 #[cfg(test)]
 #[path = "native_table_merge_tests.rs"]
