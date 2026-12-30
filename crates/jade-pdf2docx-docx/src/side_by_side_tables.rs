@@ -103,7 +103,10 @@ fn headings(blocks: &[StructuredBlock], index: usize, partner: usize) -> Vec<usi
         } else {
             (left.x1, right.x1)
         };
-        let beside_lower = line.right_x + (cell_left - line.left_x).max(0.0) <= cell_right + 1.0;
+        // 右の表の右には子表が無いので、右端を越える見出しにはセルを広げる（[`place_headings`]）。
+        let overhang = if lower.x0 == left.x0 { 1.0 } else { size };
+        let beside_lower =
+            line.right_x + (cell_left - line.left_x).max(0.0) <= cell_right + overhang;
         let bottom = line.top_y - size;
         if !beside_lower
             || found
@@ -140,6 +143,13 @@ fn place_headings(
         .map(|line| line.left_x)
         .fold(r.x0, f32::min)
         .max(l.x1);
+    // 右の表の右端を越える見出しは、右のセルを広げて折り返さずに組む（官報 0630 の
+    // 「貸借対照表の要旨(令和８年４月30日現在)」）。見出しを外側の表の前に積むと、高い方の表が
+    // その行の分だけ下がり、ページからあふれる。
+    let right_edge = on_right
+        .iter()
+        .map(|line| line.right_x + (split - line.left_x).max(0.0))
+        .fold(r.x1, f32::max);
     let cell = |lines: Vec<StructuredTextLine>, x0: f32, x1: f32, y0: f32| {
         (!lines.is_empty()).then(|| {
             native_table_text::captions::cell(
@@ -155,9 +165,9 @@ fn place_headings(
     };
     table.native_cells = vec![vec![
         cell(on_left, l.x0, split, l.y0),
-        cell(on_right, split, r.x1, r.y0),
+        cell(on_right, split, right_edge, r.y0),
     ]];
-    table.column_widths_twips = [split - l.x0, r.x1 - split]
+    table.column_widths_twips = [split - l.x0, right_edge - split]
         .into_iter()
         .filter_map(pdf_points_to_twips)
         .collect();
@@ -528,8 +538,8 @@ mod tests {
     /// 低い右の表（損益計算書、左端 438）の上の見出しが、左の表の右端（432）と右の表の左端の
     /// 間から始まる（官報 0953 の第２期決算公告の「（自 令和７年12月１日」）。見出しは右の表の
     /// セルへ移し、セルの境は見出しの左端に寄せる（右の表の左端で切ると見出しが折り返す）。
-    /// 上下の行の字の枠がわずかに重なっても、同じ高さに並ぶ行とはみなさない。セルの幅を越える
-    /// 見出しは移さない。
+    /// 上下の行の字の枠がわずかに重なっても、同じ高さに並ぶ行とはみなさない。セルの幅を大きく
+    /// 越える見出しは移さない。
     #[test]
     fn a_heading_starting_in_the_gutter_goes_into_the_right_cell() {
         let mut blocks = vec![
@@ -553,10 +563,21 @@ mod tests {
         assert_eq!(*top_y, 360.);
         assert_eq!(container.column_widths_twips, vec![4140, 2140]);
 
-        // 右の表の右端を越える見出し（官報 0229 の「貸借対照表の要旨(令和７年７月31日現在)」）は
-        // セルに収まらず折り返すので、移さない。
+        // 右の表の右端を 1 字以内で越える見出し（官報 0229 の「貸借対照表の要旨(令和７年７月31日
+        // 現在)」）は、セルを見出しの右端まで広げて移す。それより長い見出しは移さない。
         let mut blocks = vec![
             heading("損益計算書の要旨", 457., 545., 360.),
+            table(226., 242., 432., 360.),
+            table(438., 242., 540., 328.),
+        ];
+        group(&mut blocks, true);
+        assert_eq!(blocks.len(), 1, "the heading moves into the wider cell");
+        let StructuredBlock::Table { table: wide, .. } = &blocks[0] else {
+            panic!("expected the container");
+        };
+        assert_eq!(wide.column_widths_twips, vec![4240, 2140]);
+        let mut blocks = vec![
+            heading("損益計算書の要旨", 457., 560., 360.),
             table(226., 242., 432., 360.),
             table(438., 242., 540., 328.),
         ];
@@ -564,7 +585,7 @@ mod tests {
         assert_eq!(
             blocks.len(),
             2,
-            "the wide heading stays before the container"
+            "the long heading stays before the container"
         );
         assert!(matches!(blocks[0], StructuredBlock::Paragraph { .. }));
     }
