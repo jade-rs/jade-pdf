@@ -164,7 +164,7 @@ fn table_cell(
         let clearance = available
             .checked_sub(height)?
             .checked_div(rows)?
-            .min(COMPLETE_TABLE_ROW_CLEARANCE_TWIPS);
+            .min(row_clearance(table));
         complete_table_row_clearance(
             &mut output,
             &table.column_widths_twips,

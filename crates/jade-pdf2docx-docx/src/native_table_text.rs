@@ -303,6 +303,20 @@ pub(super) fn left(cell: &Cell) -> f32 {
     cell.left
 }
 
+/// 字を字の大きさの送り（欧文は半分）で組むと、セルの長さと行の終わりの余裕（1 字）を超える行が
+/// あるか。原本が約物を詰めた行（「「呉市Ａ」、「東広島市」、」）は、詰めずに組むと折り返す。
+pub(super) fn has_overlong_line(cell: &Cell) -> bool {
+    cell.lines.iter().any(|line| {
+        let size = structured_line_max_font_size(line);
+        let ems = line
+            .text
+            .chars()
+            .map(|ch| if (ch as u32) < 0x2E80 { 0.5 } else { 1.0 })
+            .sum::<f32>();
+        line.left_x + size * (ems - 1.0) > cell.right
+    })
+}
+
 /// 従来の整数gridを用いるprivate結合回帰の入口を保持する。
 #[cfg(test)]
 pub(super) fn cells(
@@ -3147,5 +3161,38 @@ mod vertical_nested_text_tests {
             Some("別表")
         );
         assert_eq!(text_outside_nested_tables(&cell, &[&child], false), None);
+    }
+
+    /// 行の終わりの余裕に入る行は長すぎず、原本が約物を詰めた行は長すぎる（官報 0498）。
+    #[test]
+    fn a_line_past_the_cell_and_its_slack_is_overlong() {
+        let cell = |text: &str| Cell {
+            background: None,
+            left: 100.,
+            right: 180.,
+            top: 260.,
+            bottom: 50.,
+            lines: vec![StructuredTextLine {
+                top_y: 150.,
+                left_x: 104.,
+                right_x: 178.,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![run(text, 104., 150.)],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            }],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+            closes_at_tier_edge: false,
+            on_vertical_page: true,
+        };
+        assert!(!has_overlong_line(&cell("「福山交通圏」、「")));
+        assert!(!has_overlong_line(&cell("2026年10月1日から")));
+        assert!(has_overlong_line(&cell("「呉市」、「津山市」、「")));
     }
 }
