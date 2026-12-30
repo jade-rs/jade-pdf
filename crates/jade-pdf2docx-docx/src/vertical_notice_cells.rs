@@ -86,13 +86,14 @@ pub(super) fn extract(
         {
             continue;
         }
-        let notices = vertical_blocks::notices(parsed, page);
+        let mut notices = vertical_blocks::notices(parsed, page);
         if let Some(drawings) = drawings.as_deref_mut()
             && upright_table_frames::extract_mixed_notice_panels(
                 parsed, spacing, page, &notices, drawings,
             )
         {
-            continue;
+            // 囲みは図形にした。囲みの外の公告は、残った字から求め直して本文に組む。
+            notices = vertical_blocks::notices(parsed, page);
         }
         if notices.is_empty() {
             continue;
@@ -397,7 +398,7 @@ fn band_of_notices(
 /// 公告の字片が縦書きの字か（一字か、縦に長い字片）。半角の括弧と数字の二字（「（１」）や、
 /// 左右の半分を重ねた括弧付きの番号（「(15)」）は、縦書きでもほぼ正方形の 1 字の枠の字片に
 /// なる（官報 0695）。
-fn vertical_fragment(text: &ParsedTextElement) -> bool {
+pub(super) fn vertical_fragment(text: &ParsedTextElement) -> bool {
     let b = normalized_bounds(text.bounds);
     text.text.trim().chars().count() < 2
         || b.y1 - b.y0 >= b.x1 - b.x0

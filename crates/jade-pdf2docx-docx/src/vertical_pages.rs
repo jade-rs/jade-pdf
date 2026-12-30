@@ -168,7 +168,13 @@ fn is_rule_font(text: &ParsedTextElement) -> bool {
 
 /// 縦書きのページで、罫線用フォントの字で引いたページの幅いっぱいの点線（段の区切り）を、
 /// 字として除かれる前に破線の罫線にする。段の区切りを見つけるのに使う。
-pub(super) fn keep_separator_glyphs(parsed: &mut ParsedDocument) {
+///
+/// 1 字ずつの文字片で引いた線は、`dotted` の枠の辺から取る（官報 0650 は、段の区切りの罫線の代わりに
+/// 「本号で公布された法令のあらまし」の囲みの上の辺が段を分ける）。
+pub(super) fn keep_separator_glyphs(
+    parsed: &mut ParsedDocument,
+    dotted: &crate::dotted_double_rules::DottedRules,
+) {
     let pages = parsed
         .pages
         .iter()
@@ -181,6 +187,13 @@ pub(super) fn keep_separator_glyphs(parsed: &mut ParsedDocument) {
             .iter()
             .filter(|text| text.page == page && is_rule_font(text))
             .map(|text| normalized_bounds(text.bounds))
+            .chain(
+                dotted
+                    .get(&page)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(crate::dotted_double_rules::DottedRule::frame_top),
+            )
             .filter(|bounds| {
                 bounds.y1 - bounds.y0 <= MAX_SEPARATOR_THICKNESS
                     && bounds.x1 - bounds.x0 >= SEPARATOR_SPAN * width

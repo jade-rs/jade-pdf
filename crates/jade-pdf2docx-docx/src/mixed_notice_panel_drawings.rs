@@ -57,89 +57,45 @@ pub(super) fn extract(
     true
 }
 
+/// ページ `page` の囲み `frame` の、二重罫の内線の範囲と線幅（pt）。
+pub(super) fn inner_ring(
+    source: &ParsedDocument,
+    page: usize,
+    frame: ParsedBounds,
+) -> Option<(ParsedBounds, f32)> {
+    frame_rings::inner_ring(&source.graphics, page, frame)
+}
+
 /// 縦書き公告の範囲と文字片。有効な候補をそのまま使い、署名を加える場合に複製する。
 type Notice<'a> = Cow<'a, (ParsedBounds, Vec<usize>)>;
 
-/// 一つの原本枠に収まる横書き表と縦書き公告。
+/// 囲みの一区画に収まる横書き表と縦書き公告。
 struct Panel<'a> {
-    /// 元の囲みの範囲。
-    frame: ParsedBounds,
-    /// 横書きの表と見出しを割り当てた範囲。
-    slots: Vec<ParsedBounds>,
+    /// 横書きの表と見出し、または表の無い横書きの公告を割り当てた範囲。
+    slots: Vec<Slot>,
     /// 横座標の左から右へ並ぶ縦書き公告。
     notices: Vec<Notice<'a>>,
 }
 
-/// ページの組版に使う枠と、必要なら縦に分かれた囲みの情報。
+/// 横書きの字を組む範囲。
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Slot {
+    /// 範囲。
+    bounds: ParsedBounds,
+    /// 表を一つ持つか（持たないのは文章だけの囲み）。
+    has_table: bool,
+}
+
+/// ページの組版に使う枠と区画。
 struct PanelPlan<'a> {
-    /// 左右の表と縦書きの割当。
+    /// 原本の外枠。
+    frames: Vec<ParsedBounds>,
+    /// 外枠を切り分けた区画ごとの、表と縦書きの割当。
     panels: Vec<Panel<'a>>,
-    /// 左端に背景画像だけを含む囲みがあるか。
+    /// 囲みの中の仕切り線。
+    separators: Vec<ParsedGraphicElement>,
+    /// 左右の端に背景画像だけを含む囲みがあるか。
     raster_rail: bool,
-    /// 短い仕切り線で区切られた大きな囲み。
-    stacked: Option<StackedFrame>,
-}
-
-/// 同じ囲みの中の三段を分ける、原本に実在する二本の仕切り線。
-struct StackedFrame {
-    /// 仕切り線を含む外枠。
-    outer: ParsedBounds,
-    /// 仕切り線の範囲と線幅（pt）。
-    separators: [(ParsedBounds, f32); 2],
-}
-
-/// 同じ左右端を持つ二枠のうち、短い横罫二本がほぼ等間隔に並ぶ大きな枠を確認する。
-fn stacked_frame(
-    graphics: &[ParsedGraphicElement],
-    page: usize,
-    frames: &[ParsedBounds],
-) -> Option<StackedFrame> {
-    let &[first, second] = frames else {
-        return None;
-    };
-    let height = |frame: ParsedBounds| frame.y1 - frame.y0;
-    let (outer, single) = if height(first) > height(second) {
-        (first, second)
-    } else {
-        (second, first)
-    };
-    if (outer.x0 - single.x0).abs() > EDGE_TOLERANCE
-        || (outer.x1 - single.x1).abs() > EDGE_TOLERANCE
-        || overlaps(outer, single)
-    {
-        return None;
-    }
-    let single_height = height(single);
-    let span = single_height * 0.80..=single_height * 1.20;
-    let width = outer.x1 - outer.x0;
-    let mut separators = graphics
-        .iter()
-        .filter_map(|graphic| {
-            let rule = normalized_bounds(graphic.bounds);
-            (graphic.page == page
-                && !graphic.dashed
-                && graphic.stroke_width > 0.
-                && rule.y1 - rule.y0 < 0.01
-                && rule.y0 > outer.y0 + *span.start()
-                && rule.y0 < outer.y1 - *span.start()
-                && rule.x0 > outer.x0 + EDGE_TOLERANCE
-                && rule.x1 < outer.x1 - EDGE_TOLERANCE
-                && rule.x1 - rule.x0 >= width * 0.95)
-                .then_some((rule, graphic.stroke_width))
-        })
-        .collect::<Vec<_>>();
-    separators.sort_by(|a, b| a.0.y0.total_cmp(&b.0.y0));
-    let [lower, upper]: [(ParsedBounds, f32); 2] = separators.try_into().ok()?;
-    if !span.contains(&(lower.0.y0 - outer.y0))
-        || !span.contains(&(upper.0.y0 - lower.0.y0))
-        || !span.contains(&(outer.y1 - upper.0.y0))
-    {
-        return None;
-    }
-    Some(StackedFrame {
-        outer,
-        separators: [lower, upper],
-    })
 }
 
 /// 原本の枠にすべての表と本文を一意に割り当てる。
@@ -147,11 +103,11 @@ fn plan<'a>(
     source: &ParsedDocument,
     spacing: &SourceCharacterSpacing,
     page: usize,
-    page_width: f32,
+    (page_width, _): (f32, f32),
     notices: &'a [(ParsedBounds, Vec<usize>)],
 ) -> Option<PanelPlan<'a>> {
     let all = vertical_blocks::closed_boxes(source, page);
-    let mut frames = all
+    let frames = all
         .iter()
         .copied()
         .filter(|a| {
@@ -159,143 +115,237 @@ fn plan<'a>(
                 .any(|b| b != a && contains(*b, *a, -EDGE_TOLERANCE))
         })
         .collect::<Vec<_>>();
-    let stacked = (notices.len() == 2)
-        .then(|| stacked_frame(&source.graphics, page, &frames))
-        .flatten();
-    if let Some(StackedFrame {
-        outer,
-        separators: [(lower, _), (upper, _)],
-    }) = &stacked
-    {
-        frames.retain(|frame| frame != outer);
-        frames.extend([
-            ParsedBounds {
-                y1: lower.y0,
-                ..*outer
-            },
-            ParsedBounds {
-                y0: lower.y0,
-                y1: upper.y0,
-                ..*outer
-            },
-            ParsedBounds {
-                y0: upper.y0,
-                ..*outer
-            },
-        ]);
-    }
     let top = frames.iter().map(|frame| frame.y1).reduce(f32::max)?;
-    let four_bands = four_aligned_bands(&frames) && notices.len() > frames.len();
+    let texts = source
+        .text_elements
+        .iter()
+        .enumerate()
+        .filter(|(_, text)| text.page == page && !text.text.trim().is_empty())
+        .map(|(index, text)| (index, normalized_bounds(text.bounds)))
+        .collect::<Vec<_>>();
+    // 囲みがすべて公告の二重罫のページでは、囲みの外の本文は流れに残し、囲みだけを図形にする。
+    let double_ruled = frames
+        .iter()
+        .all(|&frame| inner_ring(source, page, frame).is_some());
+    let framed = |bounds: ParsedBounds| frames.iter().any(|&f| contains(f, bounds, 0.));
+    let outside = |bounds: ParsedBounds| !frames.iter().any(|&f| overlaps(f, bounds));
     if frames
         .iter()
         .enumerate()
         .any(|(i, a)| frames[..i].iter().any(|b| overlaps(*a, *b)))
         || !notices
             .iter()
-            .all(|(b, _)| frames.iter().any(|f| contains(*f, *b, 0.)))
-        || source.text_elements.iter().any(|t| {
-            let b = normalized_bounds(t.bounds);
-            t.page == page
-                && !t.text.trim().is_empty()
-                && b.y0 < top
-                && frames.iter().filter(|f| owns(**f, b)).take(2).count() != 1
+            .all(|(b, _)| framed(*b) || (double_ruled && outside(*b)))
+        || texts.iter().any(|(_, b)| {
+            b.y0 < top
+                && match frames.iter().filter(|f| owns(**f, *b)).take(2).count() {
+                    0 => !double_ruled,
+                    count => count != 1,
+                }
         })
     {
         return None;
     }
     let source_tables =
         infer_positioned_tables_for_source_pages(source, Some(spacing), |p| p == page);
-    if source_tables.len() < 4
+    if source_tables.len() < if double_ruled { 1 } else { 4 }
         || frames.len() + source_tables.len() + notices.len() > 64
         || source_tables
             .iter()
-            .any(|t| !frames.iter().any(|f| contains(*f, t.bounds, 0.)))
+            .any(|t| !(framed(t.bounds) || double_ruled && outside(t.bounds)))
     {
         return None;
     }
+    let tables = source_tables
+        .iter()
+        .map(|table| table.bounds)
+        .collect::<Vec<_>>();
     let mut raster_rail = false;
+    let mut separators = Vec::new();
     let mut panels = Vec::with_capacity(frames.len());
     for &frame in &frames {
-        let mut tables = source_tables
+        let empty = !tables
             .iter()
-            .map(|table| table.bounds)
-            .filter(|&bounds| contains(frame, bounds, 0.))
-            .collect::<Vec<_>>();
-        tables.sort_by(|a, b| a.x0.total_cmp(&b.x0));
-        let mut frame_notices = notices_in_frame(notices, frame, four_bands)?;
-        if let Some(mut left_edge) = tables.iter().map(|table| table.x1).reduce(f32::max) {
-            for notice in &mut frame_notices {
-                include_vertical_signatures(source, page, notice, left_edge);
-                left_edge = notice.0.x1;
+            .chain(notices.iter().map(|(bounds, _)| bounds))
+            .any(|&bounds| contains(frame, bounds, 0.));
+        if empty && texts.iter().any(|(_, b)| owns(frame, *b)) {
+            // 表も縦書きの公告も無い、横書きの文章だけの囲み（官報 0191・0367）。
+            // 欧文の行は代替フォントで長くなって折り返し、囲みの下へあふれる（官報 0367）。
+            let latin = source.text_elements.iter().any(|text| {
+                text.page == page
+                    && owns(frame, normalized_bounds(text.bounds))
+                    && has_latin_word(&text.text)
+            });
+            if !double_ruled || latin {
+                return None;
             }
+            panels.push(Panel {
+                slots: vec![Slot {
+                    bounds: frame,
+                    has_table: false,
+                }],
+                notices: Vec::new(),
+            });
+            continue;
         }
-        let right = frame_notices
-            .first()
-            .map_or(frame.x1, |notice| notice.0.x0 - 2.);
-        let slots = horizontal_slots(frame, right, &tables)?;
-        if tables.is_empty() {
-            // 左端か右端の枠が背景画像の中にある構成。文字があるときは通常の組版に任せる。
-            if raster_rail || !frame_notices.is_empty() || !at_page_side(frame, page_width) {
+        if empty {
+            // 左端か右端の枠が背景画像の中にある構成。
+            if raster_rail || !at_page_side(frame, page_width) {
                 return None;
             }
             raster_rail = true;
+            panels.push(Panel {
+                slots: Vec::new(),
+                notices: Vec::new(),
+            });
+            continue;
         }
-        if source.text_elements.iter().enumerate().any(|(i, text)| {
-            let bounds = normalized_bounds(text.bounds);
-            if text.page != page || text.text.trim().is_empty() || !owns(frame, bounds) {
-                return false;
-            }
-            let owners = slots.iter().filter(|slot| owns(**slot, bounds)).count()
-                + frame_notices
-                    .iter()
-                    .filter(|notice| notice.1.contains(&i))
-                    .count();
-            owners != 1
-        }) {
-            return None;
-        }
-        panels.push(Panel {
+        let blocks = tables
+            .iter()
+            .copied()
+            .chain(notices.iter().map(|(bounds, _)| *bounds))
+            .collect::<Vec<_>>();
+        let bounds = texts.iter().map(|(_, bounds)| *bounds).collect::<Vec<_>>();
+        let inner_rules = frame_separators(source, page, frame, &tables);
+        let rules = inner_rules
+            .iter()
+            .map(|rule| rule.bounds)
+            .filter(|rule| rule.y0 == rule.y1)
+            .collect::<Vec<_>>();
+        separators.extend(inner_rules);
+        panels.extend(cells::split(
             frame,
-            slots,
-            notices: frame_notices,
-        });
+            &cells::Contents {
+                blocks: &blocks,
+                texts: &bounds,
+                rules: &rules,
+            },
+            &mut |cell| panel(source, page, cell, &tables, notices, &texts),
+        )?);
     }
     if raster_rail {
-        if frames.len() < 6 || (stacked.is_none() && notices.len() < 3) {
+        if panels.len() < 6 || (panels.len() == frames.len() && notices.len() < 3) {
             return None;
         }
-    } else {
-        // 縦四段の囲みは、横書き表と公告が並ぶ囲みが繰り返すときだけ組む。
-        let repeated_mixed_frames = panels
-            .iter()
-            .filter(|panel| !panel.notices.is_empty() && panel.slots.len() > 1)
-            .take(2)
-            .count()
-            == 2;
-        if four_bands
-            && (!repeated_mixed_frames
-                || panels.iter().any(|panel| panel.notices.is_empty())
-                || !panels.iter().any(|panel| panel.notices.len() == 2))
-        {
-            return None;
-        }
-        // 背景と囲みの中の画像は原本の位置に置く。囲みの外の画像は本文の流れに属する。
-        if source.image_elements.iter().any(|image| {
-            image.page == page
-                && !is_page_sized_image(source, image)
-                && !panels
-                    .iter()
-                    .any(|panel| contains(panel.frame, normalized_bounds(image.bounds), 0.))
-        }) {
-            return None;
-        }
+    // 背景と囲みの中の画像は原本の位置に置く。囲みの外の画像は本文の流れに属する。
+    } else if source.image_elements.iter().any(|image| {
+        image.page == page
+            && !is_page_sized_image(source, image)
+            && !frames
+                .iter()
+                .any(|frame| contains(*frame, normalized_bounds(image.bounds), 0.))
+    }) {
+        return None;
     }
     Some(PanelPlan {
+        frames,
         panels,
+        separators,
         raster_rail,
-        stacked,
     })
 }
+
+/// 欧文の語（英字が 4 字以上続く）を含むか。
+fn has_latin_word(text: &str) -> bool {
+    text.split(|ch: char| !ch.is_ascii_alphabetic())
+        .any(|word| word.len() >= 4)
+}
+
+/// 区画 `cell` に、左から横書きの表、その右に縦書きの公告が並ぶとき、すべての字を一意に割り当てる。
+fn panel<'a>(
+    source: &ParsedDocument,
+    page: usize,
+    cell: ParsedBounds,
+    tables: &[ParsedBounds],
+    notices: &'a [(ParsedBounds, Vec<usize>)],
+    texts: &[(usize, ParsedBounds)],
+) -> Option<Panel<'a>> {
+    let mut tables = tables
+        .iter()
+        .copied()
+        .filter(|&bounds| contains(cell, bounds, 0.))
+        .collect::<Vec<_>>();
+    tables.sort_by(|a, b| a.x0.total_cmp(&b.x0));
+    let mut notices = notices_in_frame(notices, cell)?;
+    let table_edge = tables.iter().map(|table| table.x1).reduce(f32::max);
+    if let Some(mut left_edge) = table_edge {
+        for notice in &mut notices {
+            include_vertical_signatures(source, page, notice, left_edge);
+            left_edge = notice.0.x1;
+        }
+    }
+    include_stray_columns(
+        source,
+        &mut notices,
+        texts
+            .iter()
+            .copied()
+            .filter(|(_, bounds)| owns(cell, *bounds) && table_edge.is_none_or(|x| bounds.x0 > x)),
+    );
+    if !apart(&notices) {
+        return None;
+    }
+    let right = notices.first().map_or(cell.x1, |notice| notice.0.x0 - 2.);
+    let slots = horizontal_slots(cell, right, &tables)?;
+    let owned_once =
+        texts
+            .iter()
+            .filter(|(_, bounds)| owns(cell, *bounds))
+            .all(|(index, bounds)| {
+                let owners = slots
+                    .iter()
+                    .filter(|slot| owns(slot.bounds, *bounds))
+                    .count()
+                    + notices
+                        .iter()
+                        .filter(|notice| notice.1.contains(index))
+                        .count();
+                owners == 1
+            });
+    owned_once.then_some(Panel { slots, notices })
+}
+
+/// 囲み `frame` の中の、表にも二重罫の内線にも属さない横の実線と、罫線用の字で引いた縦の区切り線
+/// （[`crate::vertical_pages::keep_divider_glyphs`] が破線にしたもの）。
+fn frame_separators(
+    source: &ParsedDocument,
+    page: usize,
+    frame: ParsedBounds,
+    tables: &[ParsedBounds],
+) -> Vec<ParsedGraphicElement> {
+    let ring = inner_ring(source, page, frame).map(|(ring, _)| ring);
+    source
+        .graphics
+        .iter()
+        .filter(|graphic| {
+            graphic.page == page
+                && graphic.stroke_width > 0.
+                && !on_frame_edge(graphic, frame)
+                && ring.is_none_or(|ring| !on_frame_edge(graphic, ring))
+        })
+        .map(|graphic| ParsedGraphicElement {
+            bounds: normalized_bounds(graphic.bounds),
+            ..graphic.clone()
+        })
+        .filter(|graphic| {
+            let rule = graphic.bounds;
+            let (across, along) = if graphic.dashed {
+                (rule.x1 - rule.x0, rule.y1 - rule.y0)
+            } else {
+                (rule.y1 - rule.y0, rule.x1 - rule.x0)
+            };
+            across < 0.01
+                && along >= MIN_SEPARATOR_PT
+                && contains(frame, rule, 0.)
+                && !tables
+                    .iter()
+                    .any(|table| contains(*table, rule, EDGE_TOLERANCE))
+        })
+        .collect()
+}
+
+/// 囲みの中の仕切り線とみなす長さの下限（pt）。
+const MIN_SEPARATOR_PT: f32 = 90.;
 
 /// 囲みがページの左右どちらかの端の帯（幅の 24% 以内）に収まるか。
 fn at_page_side(frame: ParsedBounds, page_width: f32) -> bool {
@@ -303,61 +353,44 @@ fn at_page_side(frame: ParsedBounds, page_width: f32) -> bool {
     frame.x1 <= page_width * SIDE_RATIO || frame.x0 >= page_width * (1. - SIDE_RATIO)
 }
 
-/// 四つの囲みが同じ左右端と高さを持つ、縦四段の原本か確認する。
-fn four_aligned_bands(frames: &[ParsedBounds]) -> bool {
-    let [first, rest @ ..] = frames else {
-        return false;
-    };
-    frames.len() == 4
-        && rest.iter().all(|frame| {
-            (frame.x0 - first.x0).abs() <= EDGE_TOLERANCE
-                && (frame.x1 - first.x1).abs() <= EDGE_TOLERANCE
-                && ((frame.y1 - frame.y0) - (first.y1 - first.y0)).abs() <= EDGE_TOLERANCE
-        })
-}
-
-/// 文字片を共有する候補をまとめ、四段組では同じ高さで離れた公告を独立して保持する。
+/// 文字片を共有する候補を一つにまとめ、左から右へ離れて並ぶ公告を順に返す。
 fn notices_in_frame(
     notices: &[(ParsedBounds, Vec<usize>)],
     frame: ParsedBounds,
-    allow_separate: bool,
 ) -> Option<Vec<Notice<'_>>> {
-    let mut candidates = notices
+    let mut found: Vec<Notice<'_>> = Vec::new();
+    for notice in notices
         .iter()
-        .filter(|(bounds, _)| contains(frame, *bounds, 0.));
-    let Some(first) = candidates.next() else {
-        return Some(Vec::new());
-    };
-    let Some(second) = candidates.next() else {
-        return Some(vec![Cow::Borrowed(first)]);
-    };
-    let ((a, one), (b, two)) = (first, second);
-    if candidates.next().is_some() {
-        return None;
+        .filter(|(bounds, _)| contains(frame, *bounds, 0.))
+    {
+        let mut notice = Cow::Borrowed(notice);
+        while let Some(shared) = found
+            .iter()
+            .position(|other| other.1.iter().any(|member| notice.1.contains(member)))
+        {
+            let other = found.remove(shared);
+            let (bounds, members) = notice.to_mut();
+            *bounds = ParsedBounds {
+                x0: bounds.x0.min(other.0.x0),
+                y0: bounds.y0.min(other.0.y0),
+                x1: bounds.x1.max(other.0.x1),
+                y1: bounds.y1.max(other.0.y1),
+            };
+            members.extend(&other.1);
+            members.sort_unstable();
+            members.dedup();
+        }
+        found.push(notice);
     }
-    if !one.iter().any(|member| two.contains(member)) {
-        let (left, right) = if a.x0 < b.x0 {
-            (first, second)
-        } else {
-            (second, first)
-        };
-        return (allow_separate
-            && right.0.x0 - left.0.x1 > EDGE_TOLERANCE
-            && (a.y0 - b.y0).abs() <= EDGE_TOLERANCE
-            && (a.y1 - b.y1).abs() <= EDGE_TOLERANCE)
-            .then(|| vec![Cow::Borrowed(left), Cow::Borrowed(right)]);
-    }
-    let bounds = ParsedBounds {
-        x0: a.x0.min(b.x0),
-        y0: a.y0.min(b.y0),
-        x1: a.x1.max(b.x1),
-        y1: a.y1.max(b.y1),
-    };
-    let mut members = one.clone();
-    members.extend(two);
-    members.sort_unstable();
-    members.dedup();
-    Some(vec![Cow::Owned((bounds, members))])
+    found.sort_by(|a, b| a.0.x0.total_cmp(&b.0.x0));
+    apart(&found).then_some(found)
+}
+
+/// 左から右へ並ぶ公告の間がすべて空いているか。
+fn apart(notices: &[Notice<'_>]) -> bool {
+    notices
+        .windows(2)
+        .all(|pair| pair[1].0.x0 - pair[0].0.x1 > EDGE_TOLERANCE)
 }
 
 /// 横書き表との間にある、同じ公告の縦書き署名を左隣の列から順に回収する。
@@ -401,6 +434,38 @@ fn include_vertical_signatures(
     }
 }
 
+/// どの公告にも入らなかった縦書きの字（行の少ない署名の列や、列の末尾の 1 字）を、横に最も近い公告へ
+/// 含める。官報 0455・1271。
+fn include_stray_columns(
+    source: &ParsedDocument,
+    notices: &mut [Notice<'_>],
+    texts: impl Iterator<Item = (usize, ParsedBounds)>,
+) {
+    for (index, text) in texts {
+        if notices.iter().any(|notice| notice.1.contains(&index))
+            || !crate::vertical_notice_cells::vertical_fragment(&source.text_elements[index])
+        {
+            continue;
+        }
+        let distance = |notice: &Notice<'_>| (notice.0.x0 - text.x1).max(text.x0 - notice.0.x1);
+        let Some(nearest) = notices
+            .iter_mut()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        else {
+            return;
+        };
+        let (bounds, members) = nearest.to_mut();
+        *bounds = ParsedBounds {
+            x0: bounds.x0.min(text.x0),
+            y0: bounds.y0.min(text.y0),
+            x1: bounds.x1.max(text.x1),
+            y1: bounds.y1.max(text.y1),
+        };
+        members.push(index);
+        members.sort_unstable();
+    }
+}
+
 /// すべての範囲が重ならないと確認できたら、原本の位置に内容を作る。
 fn compose(
     source: &mut ParsedDocument,
@@ -409,27 +474,36 @@ fn compose(
     size: (f32, f32),
     notices: &[(ParsedBounds, Vec<usize>)],
 ) -> Option<(Vec<ParsedBounds>, String)> {
-    let plan = plan(source, spacing, page, size.0, notices)?;
-    let frames = plan.panels.iter().map(|panel| panel.frame).collect();
+    let plan = plan(source, spacing, page, size, notices)?;
+    let frames = plan.frames.clone();
     if plan.raster_rail {
         // 枠だけで確定できる場合は既存の組版を使う。
         if let Some(xml) = compose_panels(source, spacing, page, size, &plan, None) {
             return Some((frames, xml));
         }
     }
-    let tables = normalized_page_tables(source, spacing, page, size);
+    let mut tables = normalized_page_tables(source, spacing, page, size);
+    tables.retain(|table| {
+        plan.frames
+            .iter()
+            .any(|&frame| overlaps(frame, table.bounds))
+    });
     if tables.len()
         != plan
             .panels
             .iter()
-            .map(|panel| panel.slots.len())
-            .sum::<usize>()
+            .flat_map(|panel| &panel.slots)
+            .filter(|slot| slot.has_table)
+            .count()
     {
         return None;
     }
     let xml = compose_panels(source, spacing, page, size, &plan, Some(&tables))?;
     Some((frames, xml))
 }
+
+/// 1 ページの図形に割り当てる DrawingML ID の数。
+const DRAWINGS_PER_PAGE: u32 = 256;
 
 /// 各枠を描き、一つでも表や公告を確定できなければページ全体を従来の組版に戻す。
 fn compose_panels(
@@ -441,15 +515,10 @@ fn compose_panels(
     page_tables: Option<&[PositionedTable]>,
 ) -> Option<String> {
     let mut xml = String::new();
-    let mut id =
-        (FIRST_DRAWING_ID + 10_000_000).checked_add(u32::try_from(page).ok()?.checked_mul(64)?)?;
-    id.checked_add(64)?;
-    for Panel {
-        frame,
-        slots,
-        notices,
-    } in &plan.panels
-    {
+    let mut id = (FIRST_DRAWING_ID + 10_000_000)
+        .checked_add(u32::try_from(page).ok()?.checked_mul(DRAWINGS_PER_PAGE)?)?;
+    id.checked_add(DRAWINGS_PER_PAGE)?;
+    for Panel { slots, notices } in &plan.panels {
         for notice in notices.iter().rev() {
             let (bounds, members) = notice.as_ref();
             xml.push_str(&vertical_drawing(
@@ -457,42 +526,31 @@ fn compose_panels(
             )?);
             id += 1;
         }
-        for &bounds in slots {
+        for &slot in slots {
             xml.push_str(&horizontal_drawing(
                 source,
                 spacing,
                 page,
                 size,
-                bounds,
+                slot,
                 id,
                 page_tables,
             )?);
             id += 1;
         }
-        if plan
-            .stacked
-            .as_ref()
-            .is_none_or(|stacked| !contains(stacked.outer, *frame, 0.))
-        {
-            xml.push_str(&outline(source, page, size.1, *frame, &mut id)?);
-        }
     }
-    if let Some(stacked) = &plan.stacked {
-        xml.push_str(&outline(source, page, size.1, stacked.outer, &mut id)?);
-        for (separator, stroke) in stacked.separators {
-            xml.push_str(&separator_drawing(size.1, separator, stroke, id)?);
-            id += 1;
-        }
+    for &frame in &plan.frames {
+        xml.push_str(&outline(source, page, size.1, frame, &mut id)?);
+    }
+    for separator in &plan.separators {
+        xml.push_str(&separator_drawing(size.1, separator, id)?);
+        id += 1;
     }
     Some(xml)
 }
 
 /// 同じ枠にある表を、隣の表までの中央で区切る。
-fn horizontal_slots(
-    frame: ParsedBounds,
-    right: f32,
-    tables: &[ParsedBounds],
-) -> Option<Vec<ParsedBounds>> {
+fn horizontal_slots(frame: ParsedBounds, right: f32, tables: &[ParsedBounds]) -> Option<Vec<Slot>> {
     let mut left = frame.x0;
     let mut slots = Vec::new();
     for (index, table) in tables.iter().enumerate() {
@@ -507,7 +565,10 @@ fn horizontal_slots(
         if !contains(bounds, *table, 0.) {
             return None;
         }
-        slots.push(bounds);
+        slots.push(Slot {
+            bounds,
+            has_table: true,
+        });
         left = end;
     }
     Some(slots)
@@ -543,7 +604,7 @@ fn horizontal_drawing(
     spacing: &SourceCharacterSpacing,
     page: usize,
     size: (f32, f32),
-    bounds: ParsedBounds,
+    Slot { bounds, has_table }: Slot,
     id: u32,
     page_tables: Option<&[PositionedTable]>,
 ) -> Option<String> {
@@ -553,58 +614,65 @@ fn horizontal_drawing(
     split_text_at_vertical_rules(&mut region, spacing);
     vertical_labels::merge(&mut region);
     let local_tables;
-    let table = if let Some(tables) = page_tables {
+    let tables = if !has_table {
+        Some(&[][..])
+    } else if let Some(tables) = page_tables {
         let mut within = tables
             .iter()
             .filter(|table| contains(bounds, table.bounds, 0.));
-        within.next().filter(|_| within.next().is_none())
+        within
+            .next()
+            .filter(|_| within.next().is_none())
+            .map(std::slice::from_ref)
     } else {
         local_tables = infer_positioned_tables_for_source_pages(&region, Some(spacing), |_| true);
         match local_tables.as_slice() {
-            [table] if contains(bounds, table.bounds, 0.) => Some(table),
+            [table] if contains(bounds, table.bounds, 0.) => Some(local_tables.as_slice()),
             _ => None,
         }
     };
-    let xml = table.and_then(|table| {
-        drawing(
-            &mut region,
-            spacing,
-            std::slice::from_ref(table),
-            bounds,
-            size,
-            id,
-            (None, true),
-        )
-    });
+    let xml = tables
+        .and_then(|tables| drawing(&mut region, spacing, tables, bounds, size, id, (None, true)));
     std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
     xml
 }
 
-/// 縦に分かれた囲みの仕切り線を、元の長さと線幅で描く。
-fn separator_drawing(page_height: f32, rule: ParsedBounds, stroke: f32, id: u32) -> Option<String> {
-    let width = pdf_points_to_emu(rule.x1 - rule.x0)?;
-    let stroke = pdf_points_to_emu(stroke)?.max(1);
+/// 囲みの中の横か縦の仕切り線を、元の長さと線幅で描く。
+fn separator_drawing(page_height: f32, rule: &ParsedGraphicElement, id: u32) -> Option<String> {
+    let b = rule.bounds;
+    let stroke = pdf_points_to_emu(rule.stroke_width)?.max(1);
     let middle = stroke / 2;
-    let offset = [
-        pdf_points_to_emu(rule.x0)?,
-        pdf_points_to_emu(page_height - rule.y0)? - middle,
-    ];
+    let left = pdf_points_to_emu(b.x0)?;
+    let top = pdf_points_to_emu(page_height - b.y1)?;
+    let vertical = b.x0 == b.x1;
+    let (offset, size, end) = if vertical {
+        let length = pdf_points_to_emu(b.y1 - b.y0)?;
+        ([left - middle, top], [stroke, length], [middle, length])
+    } else {
+        let length = pdf_points_to_emu(b.x1 - b.x0)?;
+        ([left, top - middle], [length, stroke], [length, middle])
+    };
+    let start = if vertical { [middle, 0] } else { [0, middle] };
     let geometry = format!(
         concat!(
             r#"<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/><a:rect l="l" t="t" r="r" b="b"/><a:pathLst>"#,
-            r#"<a:path w="{width}" h="{stroke}" fill="none"><a:moveTo><a:pt x="0" y="{middle}"/></a:moveTo>"#,
-            r#"<a:lnTo><a:pt x="{width}" y="{middle}"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#,
+            r#"<a:path w="{width}" h="{height}" fill="none"><a:moveTo><a:pt x="{x0}" y="{y0}"/></a:moveTo>"#,
+            r#"<a:lnTo><a:pt x="{x1}" y="{y1}"/></a:lnTo></a:path></a:pathLst></a:custGeom>"#,
             r#"<a:noFill/><a:ln w="{stroke}"><a:solidFill><a:srgbClr val="000000"/></a:solidFill></a:ln>"#,
         ),
-        width = width,
+        width = size[0],
+        height = size[1],
+        x0 = start[0],
+        y0 = start[1],
+        x1 = end[0],
+        y1 = end[1],
         stroke = stroke,
-        middle = middle
     );
     let end = page_end::empty_page(None).build();
     Some(anchored_box(
         id,
         offset,
-        [width, stroke],
+        size,
         [0; 3],
         &geometry,
         std::str::from_utf8(&end).ok()?,
@@ -628,7 +696,7 @@ fn outline(
         .reduce(f32::max)?;
     let mut xml = rectangle(page_height, frame, stroke, *id)?;
     *id += 1;
-    if let Some((ring, stroke)) = frame_rings::inner_ring(&source.graphics, page, frame) {
+    if let Some((ring, stroke)) = inner_ring(source, page, frame) {
         xml.push_str(&rectangle(page_height, ring, stroke, *id)?);
         *id += 1;
     }
@@ -658,6 +726,8 @@ fn rectangle(page_height: f32, frame: ParsedBounds, stroke: f32, id: u32) -> Opt
     ))
 }
 
+#[path = "notice_panel_cells.rs"]
+mod cells;
 #[path = "notice_frame_rings.rs"]
 mod frame_rings;
 
@@ -691,7 +761,7 @@ mod tests {
             y1: 120.,
         };
         let notices = [(main, vec![0, 1, 2]), (signature, vec![2, 3])];
-        let merged = notices_in_frame(&notices, frame, false).unwrap();
+        let merged = notices_in_frame(&notices, frame).unwrap();
         let [merged] = merged.as_slice() else {
             panic!("一つの公告に統合する")
         };
@@ -699,13 +769,90 @@ mod tests {
         assert_eq!(merged.0.x1, main.x1);
         assert_eq!(merged.1, [0, 1, 2, 3]);
         let independent = [(main, vec![0, 1, 2]), (signature, vec![3, 4])];
-        assert!(notices_in_frame(&independent, frame, false).is_none());
-        assert!(notices_in_frame(&independent, frame, true).is_none());
+        assert!(notices_in_frame(&independent, frame).is_none());
     }
 
-    /// 同じ高さの離れた公告だけを、左から右の順で独立して返す。
+    /// 中央の見出しは、枠の端に届かない行も左右の字下げを同じだけ減らす（官報 0676 の「貸借対照表の
+    /// 要旨」は、代替フォントの数字の分だけ折り返していた）。左寄せの行は動かさない。
     #[test]
-    fn separate_notices_require_a_horizontal_gap_and_matching_height() {
+    fn centred_headings_get_equal_slack_on_both_sides() {
+        let heading = |centred: bool| {
+            let paragraph = docx_rs::Paragraph::new().indent(Some(457), None, Some(483), None);
+            if centred {
+                paragraph.align(docx_rs::AlignmentType::Center)
+            } else {
+                paragraph
+            }
+        };
+        let mut body = Docx::new()
+            .add_paragraph(heading(true))
+            .add_paragraph(heading(false));
+        let page = crate::StructuredTextPage {
+            page: 0,
+            lines: Vec::new(),
+            band_split_lines: None,
+            landscape_prose: None,
+            column_rule_x: None,
+            has_charts: false,
+            positioned_report: false,
+        };
+        fit_headings(&mut body, &page, 300.);
+        let indents = body
+            .document
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                DocumentChild::Paragraph(paragraph) => {
+                    paragraph.property.indent.as_ref().map(|i| (i.start, i.end))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(indents, [(Some(297), Some(323)), (Some(457), Some(483))]);
+    }
+
+    /// 枠の端まで届く欧文だけの行は、日付と同じく字の幅を詰めて折り返しを防ぐ（官報 1260 の住所）。
+    /// 和文の混じる行はそのままにする。
+    #[test]
+    fn a_latin_line_reaching_the_frame_edge_is_narrowed() {
+        let narrowed = |text: &str| {
+            let line = crate::StructuredTextLine {
+                top_y: 0.,
+                left_x: 10.,
+                right_x: 95.,
+                alignment: crate::ParagraphAlignment::Left,
+                runs: vec![crate::StructuredTextRun {
+                    text: text.into(),
+                    style: Default::default(),
+                }],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            };
+            let page = crate::StructuredTextPage {
+                page: 0,
+                lines: vec![line],
+                band_split_lines: None,
+                landscape_prose: None,
+                column_rule_x: None,
+                has_charts: false,
+                positioned_report: false,
+            };
+            let mut body = Docx::new().add_paragraph(
+                docx_rs::Paragraph::new().add_run(docx_rs::Run::new().add_text(text)),
+            );
+            fit_headings(&mut body, &page, 100.);
+            let xml = String::from_utf8(docx_rs::BuildXML::build(&body.document)).unwrap();
+            xml.contains(r#"<w:w w:val="90""#)
+        };
+        assert!(narrowed("13－23, Shibaura 4-Chome, Minato-ku,"));
+        assert!(!narrowed("東京都港区 Shibaura ビル"));
+    }
+
+    /// 左右に離れた公告を、左から右の順で独立して返す。
+    #[test]
+    fn separate_notices_are_returned_from_left_to_right() {
         let frame = ParsedBounds {
             x0: 50.,
             y0: 60.,
@@ -721,57 +868,17 @@ mod tests {
         let left = ParsedBounds {
             x0: 200.,
             x1: 360.,
+            y1: 180.,
             ..right
         };
         let mut notices = [(right, vec![1, 2]), (left, vec![3, 4])];
-        assert!(notices_in_frame(&notices, frame, false).is_none());
-        let found = notices_in_frame(&notices, frame, true).unwrap();
+        let found = notices_in_frame(&notices, frame).unwrap();
         assert_eq!(
             found.iter().map(|notice| notice.0).collect::<Vec<_>>(),
             [left, right]
         );
-        notices[1].0.y1 -= 10.;
-        assert!(notices_in_frame(&notices, frame, true).is_none());
-    }
-
-    /// 原本の線の端と太さを保持し、短い線や破線だけでは枠を分けない。
-    #[test]
-    fn stacked_bands_require_two_long_inset_solid_rules() {
-        let outer = ParsedBounds {
-            x0: 20.,
-            y0: 20.,
-            x1: 420.,
-            y1: 500.,
-        };
-        let single = ParsedBounds {
-            y0: 510.,
-            y1: 670.,
-            ..outer
-        };
-        let rule = |y| ParsedGraphicElement {
-            page: 0,
-            bounds: ParsedBounds {
-                x0: 25.,
-                y0: y,
-                x1: 415.,
-                y1: y,
-            },
-            stroke_width: 0.36,
-            dashed: false,
-        };
-        let mut rules = [rule(340.), rule(180.)];
-        let frames = [single, outer];
-        let found = stacked_frame(&rules, 0, &frames).unwrap();
-        assert_eq!(found.outer, outer);
-        assert_eq!(
-            found.separators,
-            [(rules[1].bounds, 0.36), (rules[0].bounds, 0.36)]
-        );
-        rules[0].bounds.x1 = 395.;
-        assert!(stacked_frame(&rules, 0, &frames).is_none());
-        rules[0] = rule(340.);
-        rules[1].dashed = true;
-        assert!(stacked_frame(&rules, 0, &frames).is_none());
+        notices[1].0.x1 = right.x0;
+        assert!(notices_in_frame(&notices, frame).is_none());
     }
 
     /// 同じ囲みの二つの表は間で分け、隣の表に食い込む場合は従来の組版に任せる。
@@ -796,17 +903,45 @@ mod tests {
             y1: 208.,
         };
         let slots = horizontal_slots(frame, 440., &[left, right]).unwrap();
-        assert_eq!((slots[0].x0, slots[0].x1), (40., 290.));
-        assert_eq!((slots[1].x0, slots[1].x1), (290., 440.));
+        assert_eq!((slots[0].bounds.x0, slots[0].bounds.x1), (40., 290.));
+        assert_eq!((slots[1].bounds.x0, slots[1].bounds.x1), (290., 440.));
         let crossing = ParsedBounds { x0: 275., ..right };
         assert!(horizontal_slots(frame, 440., &[left, crossing]).is_none());
         assert!(horizontal_slots(frame, 400., &[left, right]).is_none());
     }
 }
 
+/// 中央そろえの段落の左右の字下げを同じだけ減らし、字の中心を動かさずに行の幅に余裕を持たせる。
+///
+/// 字下げは原本の行の幅ちょうどに決まるので、代替フォントの送りが少しでも広いと最後の字が折り返し、
+/// 下の表まで押し下げる（官報 0457 の「令和８年９月29日」）。
+fn loosen_centred(property: &mut docx_rs::ParagraphProperty) {
+    /// 行の片側に足す余裕（twips、8pt の字 1 字分）。
+    const SLACK_TWIPS: i32 = 160;
+    if property
+        .alignment
+        .as_ref()
+        .is_none_or(|alignment| alignment.val != "center")
+    {
+        return;
+    }
+    if let Some(indent) = &mut property.indent
+        && let (Some(start), Some(end)) = (indent.start, indent.end)
+    {
+        let slack = start.min(end).clamp(0, SLACK_TWIPS);
+        indent.start = Some(start - slack);
+        indent.end = Some(end - slack);
+    }
+}
+
 /// 枠の端まで届く日付の和欧混植を詰め、代替フォントで表の見出しが折り返すのを防ぐ。
 pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, right: f32) {
     use docx_rs::{ParagraphChild, RunChild};
+    for child in &mut body.document.children {
+        if let DocumentChild::Paragraph(paragraph) = child {
+            loosen_centred(&mut paragraph.property);
+        }
+    }
     for line in &page.lines {
         let clearance = right - line.right_x;
         if !(0.0..=2.0 * crate::structured_line_max_font_size(line)).contains(&clearance) {
@@ -819,6 +954,11 @@ pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, ri
             if paragraph.children.len() != line.runs.len() {
                 continue;
             }
+            let latin_line = has_latin_word(&line.text)
+                && !line
+                    .text
+                    .chars()
+                    .any(|ch| matches!(ch, '\u{3041}'..='\u{9fff}'));
             let matched = paragraph
                 .children
                 .iter_mut()
@@ -835,13 +975,15 @@ pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, ri
                 .collect::<Option<Vec<_>>>();
             for (run, source) in matched.into_iter().flatten() {
                 let text = source.text.trim();
-                if !source.style.font_embedded
-                    && source.style.placement.is_none()
-                    && (text.starts_with('(') || text.starts_with('（'))
+                let date = (text.starts_with('(') || text.starts_with('（'))
                     && text.contains('年')
                     && text.contains('月')
                     && text.contains('日')
-                    && text.bytes().any(|byte| byte.is_ascii_digit())
+                    && text.bytes().any(|byte| byte.is_ascii_digit());
+                // 欧文だけの行（官報 1260 の住所）も、代替フォントが広く、折り返して表を押し下げる。
+                if !source.style.font_embedded
+                    && source.style.placement.is_none()
+                    && (date || latin_line)
                 {
                     run.run_property = run.run_property.clone().stretch(90);
                 }

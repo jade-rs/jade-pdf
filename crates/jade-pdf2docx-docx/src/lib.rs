@@ -165,6 +165,7 @@ mod page_frame_rules;
 mod paragraph_anchor;
 mod raster_text_runs;
 mod repeated_body_fields;
+mod running_head_tabs;
 mod section_chrome_package;
 mod separated_box_table;
 mod source_column_tabs;
@@ -544,7 +545,7 @@ fn convert_pdf_file_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
-    vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
@@ -720,7 +721,7 @@ fn convert_pdf_bytes_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
-    vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
@@ -5234,6 +5235,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .as_ref()
                     .and_then(split_body_row_tabs::Stops::continuation_position);
                 let source_tabs = tabs.map(|tabs| tabs.paragraph(&line)).or_else(|| {
+                    if column_layout.is_none()
+                        && vertical.is_none()
+                        && let Some(size) = source_page.map(parsed_page_display_size_points)
+                        && let Some(head) =
+                            running_head_tabs::paragraph(&mut line, paragraph_origin_x, size)
+                    {
+                        return Some(head);
+                    }
                     column_layout
                         .filter(|layout| layout.column_rule_x.is_some())
                         .zip(column_origin_twips)
