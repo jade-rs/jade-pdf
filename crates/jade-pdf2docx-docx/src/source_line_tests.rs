@@ -57,7 +57,8 @@ fn set_line(
         texts: row.iter().collect(),
         split_from_row: false,
     };
-    let line = structured_text_line_with_guides(&segment, &[], 600., None, source, None).unwrap();
+    let line =
+        structured_text_line_with_guides(&segment, &[], &[], 600., None, source, None).unwrap();
     let mut x = 0.;
     let (mut starts, mut spacings) = (Vec::new(), Vec::new());
     // 書式の同じ隣の run は、LibreOffice では一つに組まれる。
@@ -221,7 +222,7 @@ fn no_space_is_added_before_a_bracket_that_adjoins_in_the_source() {
             (&row[1], glyphs("（住所埼玉県", start, &[1.; 6])),
         ]);
         let row = row.iter().collect::<Vec<_>>();
-        structured_text_runs_with_guides(&row, &[], None, &source, None)
+        structured_text_runs_with_guides(&row, &[], &[], None, &source, None)
             .iter()
             .map(|run| run.text.as_str())
             .collect::<String>()
@@ -249,7 +250,8 @@ fn a_line_with_a_combined_cell_is_not_split() {
         split_from_row: false,
     };
     let source = SourceCharacterSpacing::default();
-    let line = structured_text_line_with_guides(&segment, &[], 600., None, &source, None).unwrap();
+    let line =
+        structured_text_line_with_guides(&segment, &[], &[], 600., None, &source, None).unwrap();
     assert!(
         line.runs
             .iter()
