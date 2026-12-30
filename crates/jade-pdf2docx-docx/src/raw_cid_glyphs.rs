@@ -42,15 +42,15 @@ fn single_glyph(code: u32) -> Option<String> {
         0x6318..=0x631D => char::from_u32(0x246A + code - 0x6318)?.to_string(),
         // ①〜⑳
         0x632D..=0x6340 => char::from_u32(0x2460 + code - 0x632D)?.to_string(),
-        // (i)〜(x)
+        // (i)〜(x)（1 字の枠の字形）
         0x6395..=0x639E => {
             const ROMAN: [&str; 10] = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii", "ix", "x"];
-            format!("（{}）", ROMAN[(code - 0x6395) as usize])
+            one_em(&format!("（{}）", ROMAN[(code - 0x6395) as usize]))
         }
         // ㈠〜㈩（1 字の枠の字形）
         0x63B4..=0x63BD => char::from_u32(0x3220 + code - 0x63B4)?.to_string(),
-        // (十一)〜(十五)
-        0x63BF..=0x63C3 => format!("（十{}）", nth("一二三四五", code - 0x63BF)?),
+        // (十一)〜(十五)（1 字の枠の字形）
+        0x63BF..=0x63C3 => one_em(&format!("（十{}）", nth("一二三四五", code - 0x63BF)?)),
         // (ア)〜(ワ)（1 字の枠の字形。縦書きのページでは縦中横に組む）
         0x6541..=0x656C => one_em(&format!(
             "（{}）",
@@ -249,6 +249,22 @@ mod tests {
         assert_ne!(restored, "（ア）");
         crate::vertical_punctuation::unmark(&mut restored);
         assert_eq!(restored, "（ア）");
+    }
+
+    /// 括弧付きのローマ数字 (i)〜(x) と (十一)〜(十五) も 1 字の枠の字形。全角の括弧で開くと 1 字が
+    /// 3〜4 字分になり、行が折り返して後の見出しを押し出す（官報 0155・0775）。
+    #[test]
+    fn one_em_parenthesized_numerals_are_marked() {
+        for (code, expected) in [
+            (0x6395, "（i）"),
+            (0x639C, "（viii）"),
+            (0x63BF, "（十一）"),
+        ] {
+            let mut restored = restore(&raw(&[code]), DFHS);
+            assert_ne!(restored, expected);
+            crate::vertical_punctuation::unmark(&mut restored);
+            assert_eq!(restored, expected);
+        }
     }
 
     /// 2 字で組んだ (11)〜(99) を 1 つの項目記号に戻す。

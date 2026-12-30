@@ -245,9 +245,11 @@ mod vertical_mixed_layout;
 mod vertical_notice_cells;
 mod vertical_pages;
 mod vertical_punctuation;
+mod vertical_region_top;
 mod vertical_row_pieces;
 mod vertical_shared_rows;
 mod vertical_side_prose;
+mod vertical_sub_tiers;
 mod vertical_table_lanes;
 mod vertical_table_pairs;
 mod vertical_table_prose;
@@ -1247,10 +1249,10 @@ fn circled_number(number: u32) -> Option<char> {
 /// 丸囲みの 2 桁の番号と括弧付きの 2 桁の番号の左右の字が別の文字片で重なるとき（右の字だけの
 /// 文字片が、左の字で終わる文字片と同じ所で終わる）、左の文字片へ右の字を寄せる（丸囲みの
 /// 番号は [`join_circled_twenties`] で 1 字にし、括弧付きの番号は 1 字の枠に組む番号にする）。
-fn join_overlaid_number_halves(parsed: &mut ParsedDocument) {
-    let mut taken = vec![false; parsed.text_elements.len()];
-    for index in 0..parsed.text_elements.len() {
-        let base = &parsed.text_elements[index];
+fn join_overlaid_halves(elements: &mut Vec<ParsedTextElement>) {
+    let mut taken = vec![false; elements.len()];
+    for index in 0..elements.len() {
+        let base = &elements[index];
         // 左の字が丸囲みの十の位なら一の位、括弧付き番号の左の半分なら右の半分を探す。
         let Some(last) = base.text.trim_end().chars().last() else {
             continue;
@@ -1264,35 +1266,43 @@ fn join_overlaid_number_halves(parsed: &mut ParsedDocument) {
         };
         let a = normalized_bounds(base.bounds);
         let em = base.font_size.max(1.0);
+        // 縦の行では、右の字の文字片は左の文字片の最後の 1 字の枠の上端から始まる（字面の上端は
+        // 枠より少し下がる）。
+        let in_vertical_line = |b: &ParsedBounds| {
+            (a.x0 - b.x0).abs() <= 1.0
+                && (a.x1 - b.x1).abs() <= 1.0
+                && (b.y1 - (a.y0 + em)).abs() <= 0.25 * em
+        };
         // 右の字は、左の字の 1 字分の枠に重なる文字片の頭にある（右の字だけの文字片か、
         // 続く字と 1 つの文字片になる）。
-        let partner = parsed
-            .text_elements
-            .iter()
-            .enumerate()
-            .position(|(other, text)| {
-                let b = normalized_bounds(text.bounds);
-                other != index
-                    && !taken[other]
-                    && text.page == base.page
-                    && text.text.trim_start().chars().next().is_some_and(pairs)
-                    && (a.y0 - b.y0).abs() <= 1.0
+        let partner = elements.iter().enumerate().position(|(other, text)| {
+            let b = normalized_bounds(text.bounds);
+            other != index
+                && !taken[other]
+                && text.page == base.page
+                && text.text.trim_start().chars().next().is_some_and(pairs)
+                && ((a.y0 - b.y0).abs() <= 1.0
                     && ((a.x1 - b.x1).abs() <= 1.0 && b.x0 >= a.x0 - 1.0
                         || (b.x0 - (a.x1 - em)).abs() <= 1.0)
-            });
+                    || in_vertical_line(&b))
+        });
         if let Some(other) = partner {
-            let rest = parsed.text_elements[other].text.trim_start().to_string();
+            let rest = elements[other].text.trim_start().to_string();
             let mut chars = rest.chars();
             let unit = chars.next().expect("partner starts with the right half");
             let remainder = chars.as_str().to_string();
             if remainder.trim().is_empty() {
                 taken[other] = true;
             } else {
-                let partner = &mut parsed.text_elements[other];
+                let partner = &mut elements[other];
                 partner.text = remainder;
-                partner.bounds.x0 = partner.bounds.x0.max(a.x1);
+                if in_vertical_line(&normalized_bounds(partner.bounds)) {
+                    partner.bounds.y1 = partner.bounds.y1.min(a.y0);
+                } else {
+                    partner.bounds.x0 = partner.bounds.x0.max(a.x1);
+                }
             }
-            let base = &mut parsed.text_elements[index];
+            let base = &mut elements[index];
             let mut joined = base.text.trim_end().to_string();
             // 括弧付き番号の左右の半分は、重ねた 1 字の枠に組む 1 つの番号にする。
             if let Some((tens, ones)) = ordinal_left_digit(last).zip(ordinal_right_digit(unit)) {
@@ -1307,7 +1317,7 @@ fn join_overlaid_number_halves(parsed: &mut ParsedDocument) {
         }
     }
     let mut index = 0;
-    parsed.text_elements.retain(|_| {
+    elements.retain(|_| {
         let keep = !taken[index];
         index += 1;
         keep
@@ -1404,7 +1414,7 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
 /// 縦書き用の約物を横組みの字へ戻し、既知のフォントの私用領域の字・Unicode の対応が無い字を
 /// Unicode の字へ置き換え、罫線用フォントの字は除く。
 fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
-    join_overlaid_number_halves(parsed);
+    join_overlaid_halves(&mut parsed.text_elements);
     let is_private_use = |ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch);
     parsed.text_elements.retain_mut(|text| {
         if let Some(normalized) = vertical_forms::normalize(&text.text) {
@@ -4740,6 +4750,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         let count = vertical_notice_cells::join_source_columns(&mut blocks, origin_x, width);
         blocks.truncate(count);
     }
+    let sub_tiers = if vertical.is_some() && section_refs.band.is_none() {
+        vertical_sub_tiers::stacked(parsed, page.page, positioned_tables)
+    } else {
+        Vec::new()
+    };
     if section_refs.band.is_none()
         && text_column_layout.is_none()
         && !page.has_charts
@@ -4748,13 +4763,17 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     {
         vertical_shared_rows::align(&mut blocks, vertical, page_rules, origin_x);
         if let Some(tiers) = vertical_tiers.as_deref() {
-            vertical_row_pieces::join(
-                &mut blocks,
-                vertical,
-                tiers,
-                origin_x,
-                page_rules.rules(vertical.page_number),
-            );
+            // 小段の区切りの罫線の上下は別の本文で、一つの行の断片ではない。
+            let rules = page_rules
+                .rules(vertical.page_number)
+                .iter()
+                .copied()
+                .filter(|rule| {
+                    let bounds = normalized_bounds(rule.bounds);
+                    !sub_tiers.iter().any(|split| split.rule == bounds)
+                })
+                .collect::<Vec<_>>();
+            vertical_row_pieces::join(&mut blocks, vertical, tiers, origin_x, &rules);
         }
     }
     // 同じ高さの科目と金額（間を大きく空けて分けた行の断片）は、1 つの段落にして金額を右揃えの
@@ -4893,6 +4912,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 直前の段落に引いた帯。下の罫線が広げる分を次の段落の前の空きから引く。
     let mut previous_band: Option<ruled_bands::Band> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
+    // 直前にまとめて出した表の、原本の下端。続く表との空きは、段落前の空きでは置けない。
+    let mut planned_table_bottom: Option<f32> = None;
     // 原本で前の行と縦に重なった行も Word では 1 行分を取る。はみ出た分をこの後の行間から返す。
     let mut overlap_debt = 0u32;
     // 縦書きの段の、最後に組んだ表・画像の下端（その後の段落を組んでも残す）。
@@ -4911,6 +4932,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             })
         })
         .fold(f32::NEG_INFINITY, f32::max);
+    // 段の後に続ける全高の範囲だけは、前の段の最後の行の下端から始まる。
+    let region_top = vertical
+        .zip(section_refs.full_height_region)
+        .and_then(|(page, region)| vertical_region_top::region_top(page, &region, &blocks));
+    let tier_top = |page: &ParsedPage, tier: usize| {
+        region_top
+            .filter(|_| tier + 1 == vertical_pages::tier_count(page))
+            .unwrap_or_else(|| vertical_pages::tier_top(page, vertical_top, tier))
+    };
     // 縦書きの段の左端（最初の段は section の原点）。
     let tier_origin = |tier: usize| {
         vertical_tiers
@@ -4975,6 +5005,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             }
         }
     }
+    if let Some(page) = vertical {
+        tier_table_lanes.extend(vertical_sub_tiers::plans(
+            &blocks,
+            page,
+            &sub_tiers,
+            tier_origin,
+            |tier| tier_top(page, tier),
+        ));
+    }
     if let Some(band) = section_refs.band.filter(|band| !band.flat)
         && row_amounts.is_empty()
         && section_refs.raster_text.is_empty()
@@ -5020,6 +5059,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         if pending_vertical_table.is_none()
             && let Some(plan) = tier_table_lanes.remove(&block_index)
         {
+            leading_tier_gap = false;
             // 次の段で始まる一行の表（段の頭の囲みと、その行の前後の本文）は、先に改段する。
             if let Some(vertical) = vertical {
                 let tier = vertical_pages::tier_of(vertical, block.top_y());
@@ -5043,19 +5083,24 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             }
             previous_line = None;
             previous_nonparagraph_bottom_y = Some(plan.bottom);
+            planned_table_bottom = Some(plan.bottom);
             continue;
         }
+        let planned_bottom = planned_table_bottom.take().filter(|&bottom| {
+            vertical.is_some_and(|page| {
+                vertical_pages::tier_of(page, bottom)
+                    == vertical_pages::tier_of(page, block.top_y())
+            })
+        });
         // 縦書きの最初の段が、ほかの段より下から始まるときは（題字の図の下から始まる目次など）、
         // その空きを空きの高さの空の段落で置く（LibreOffice は縦書きの section の最初の段落の
         // 段落前の空きを、ほかの段の頭にも足してしまう）。
         if let Some(vertical) = vertical
             && std::mem::take(&mut leading_tier_gap)
             && vertical_pages::tier_of(vertical, block.top_y()) == 0
-            && let Some(gap) = pdf_vertical_blank_gap_between_y(
-                vertical_pages::tier_top(vertical, vertical_top, 0),
-                block.top_y(),
-            )
-            .filter(|gap| *gap > 0)
+            && let Some(gap) =
+                pdf_vertical_blank_gap_between_y(tier_top(vertical, 0), block.top_y())
+                    .filter(|gap| *gap > 0)
         {
             container = container.add_structured_paragraph(
                 Paragraph::new().line_spacing(
@@ -5347,7 +5392,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 縦書きの段の最初の行は、段の上端からの空きを置く。
                 let before = match vertical {
                     Some(vertical) if starts_new_column => pdf_vertical_blank_gap_between_y(
-                        vertical_pages::tier_top(vertical, vertical_top, column_index),
+                        tier_top(vertical, column_index),
                         line.top_y,
                     )
                     .unwrap_or(0),
@@ -5453,6 +5498,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 }
             }
             StructuredBlock::Table { mut table, .. } => {
+                if let Some(gap) = planned_bottom
+                    .and_then(|bottom| {
+                        pdf_vertical_blank_gap_between_y(bottom, normalized_bounds(table.bounds).y1)
+                    })
+                    .filter(|&gap| gap > 0)
+                {
+                    container = container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+                }
                 // 段の頭の見出しの枠は、帯の線を用紙に固定して描くので、段の上端からの原本の空きを
                 // 置く（置かないと字が帯の線にかかる。官報 0006 の「政令」）。
                 if let Some(vertical) = vertical
@@ -5463,7 +5516,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 {
                     let top = normalized_bounds(table.bounds).y1;
                     let tier = vertical_pages::tier_of(vertical, top);
-                    let tier_top = vertical_pages::tier_top(vertical, vertical_top, tier);
+                    let tier_top = tier_top(vertical, tier);
                     if let Some(gap) =
                         pdf_vertical_blank_gap_between_y(tier_top, top).filter(|&gap| gap > 0)
                     {
@@ -6675,7 +6728,13 @@ fn text_lines_with_source_layout<'a>(
             let (band_edges, band_extent) =
                 column_bands::column_band_edges_and_extent(parsed, page, positioned_tables);
             // 一部の高さだけの区切り（一列に並んだ囲みの間の溝など）も、その高さの中では行を分ける。
-            let partial_rules = column_bands::gutter_rules(parsed, page, positioned_tables);
+            let mut partial_rules = column_bands::gutter_rules(parsed, page, positioned_tables);
+            // 縦書きの段の中の小段も、上の小段を読み終えてから下の小段を読む。
+            partial_rules.extend(
+                vertical_sub_tiers::stacked(parsed, page, positioned_tables)
+                    .into_iter()
+                    .map(|split| split.rule),
+            );
             let text_band = |text: &ParsedTextElement| {
                 let x = (text.bounds.x0 + text.bounds.x1) / 2.0;
                 let y = (text.bounds.y0 + text.bounds.y1) / 2.0;
@@ -13844,6 +13903,50 @@ mod tests {
                 )]
             );
         }
+    }
+
+    /// 縦の行の中で重ねた左右の半分は、右の半分が続く番号と 1 つの文字片になる（官報 0775 の
+    /// 「(39)(i)」）。左の半分の文字片の最後の 1 字の枠に、右の文字片の頭を重ねる。
+    #[test]
+    fn overlaid_ordinal_halves_join_in_a_vertical_line() {
+        let text = |y0: f32, y1: f32, body: &str| ParsedTextElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 338.9,
+                y0,
+                x1: 346.7,
+                y1,
+            },
+            baseline_y: None,
+            underline: None,
+            horizontal_scale: None,
+            font_size: 8.0,
+            font_name: Some("ABCDEF+DFHSMinchoRPro6N-W3".to_string()),
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        };
+        let halves = |right_top: f32| {
+            let mut elements = vec![
+                text(677.5, 684.7, "\u{F661F} "),
+                text(right_top - 14.6, right_top, "\u{F662F}中"),
+            ];
+            join_overlaid_halves(&mut elements);
+            elements
+                .into_iter()
+                .map(|text| (text.text, text.bounds.y1))
+                .collect::<Vec<_>>()
+        };
+        let one_em = vertical_punctuation::mark_tate_chu_yoko;
+        assert_eq!(
+            halves(684.1),
+            [(one_em("(39)"), 684.7), ("中".to_string(), 677.5)]
+        );
+        // 次の行の字の枠にある右の半分は、別の番号なので寄せない。
+        assert_eq!(halves(668.1).len(), 2);
+        assert_eq!(halves(668.1)[0].0, "\u{F661F} ");
     }
 
     /// DynaFont の括弧付き番号・かな・ローマ数字の私用領域の字は、原本では 1 字の枠の字形なので、

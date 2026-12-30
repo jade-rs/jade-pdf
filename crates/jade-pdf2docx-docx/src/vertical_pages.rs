@@ -103,6 +103,11 @@ pub(crate) fn tier_top(page: &ParsedPage, top: f32, tier: usize) -> f32 {
     top - band_height(page) * tier as f32
 }
 
+/// 段 `tier` の範囲の下端（回した座標）。
+pub(crate) fn band_bottom(page: &ParsedPage, tier: usize) -> f32 {
+    page.height - band_height(page) * (tier + 1) as f32
+}
+
 /// 回した座標の高さ `y` を、最初の段の高さに戻す（段ごとの上端をそろえて比べる）。
 pub(crate) fn in_first_tier(page: &ParsedPage, y: f32) -> f32 {
     y + band_height(page) * tier_of(page, y) as f32
@@ -887,19 +892,39 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
         let width = text.bounds.x1 - text.bounds.x0;
         char_count(text) >= 2 && height >= ASPECT * width
     };
+    // 短いローマ数字は文字片が横長と言えない（「(xi)」の「xi」や、字ごとに分かれた「(xvi)」）が、
+    // 左（回した座標の下）に始まりの括弧が接していれば横組みの番号の頭。
+    let starts_numeral = |parsed: &ParsedDocument, text: &ParsedTextElement| {
+        vertical_punctuation::is_roman(&text.text)
+            && parsed.text_elements.iter().any(|open| {
+                let gap = text.bounds.y0 - open.bounds.y1;
+                open.page == page
+                    && matches!(open.text.trim(), "(" | "（")
+                    && gap.abs() < 0.25 * text.font_size.max(1.0)
+                    && open.bounds.x1.min(text.bounds.x1) - open.bounds.x0.max(text.bounds.x0)
+                        >= 0.5 * (text.bounds.x1 - text.bounds.x0)
+            })
+    };
     let mut remove = BTreeSet::new();
     let mut collapsed = Vec::new();
     for index in 0..parsed.text_elements.len() {
-        if parsed.text_elements[index].page != page
-            || remove.contains(&index)
-            || !is_horizontal(&parsed.text_elements[index])
-        {
+        if parsed.text_elements[index].page != page || remove.contains(&index) {
+            continue;
+        }
+        let numeral = starts_numeral(parsed, &parsed.text_elements[index]);
+        if !numeral && !is_horizontal(&parsed.text_elements[index]) {
             continue;
         }
         // 前後（回した座標の下・上）に接する括弧・横組みの文字片を取り込む。
         loop {
             let base = parsed.text_elements[index].clone();
             let size = base.font_size.max(1.0);
+            // ローマ数字の字面は括弧より低い（「xx」は括弧の半分ほど）ので、字面の高さで比べる。
+            let band = if vertical_punctuation::is_roman(&base.text) {
+                size.min(base.bounds.x1 - base.bounds.x0)
+            } else {
+                size
+            };
             let neighbor = (0..parsed.text_elements.len()).find(|&other| {
                 let candidate = &parsed.text_elements[other];
                 let overlap = candidate.bounds.x1.min(base.bounds.x1)
@@ -907,8 +932,10 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
                 other != index
                     && candidate.page == page
                     && !remove.contains(&other)
-                    && (is_marks(&candidate.text) || is_horizontal(candidate))
-                    && overlap >= 0.5 * (candidate.bounds.x1 - candidate.bounds.x0).min(size)
+                    && (is_marks(&candidate.text)
+                        || is_horizontal(candidate)
+                        || numeral && vertical_punctuation::is_roman(&candidate.text))
+                    && overlap >= 0.5 * (candidate.bounds.x1 - candidate.bounds.x0).min(band)
                     && (candidate.bounds.y0 - base.bounds.y1)
                         .max(base.bounds.y0 - candidate.bounds.y1)
                         < 0.5 * size
@@ -2517,11 +2544,16 @@ pub(super) fn rotate(
             tiers.push((x0 + REGION_OFFSET_PT, x1 + REGION_OFFSET_PT));
         }
         let pitches = Pitches::measure(parsed, page);
-        collapse_horizontal_runs(parsed, page, &tiers);
-        align_sub_tier_rows(parsed, page, &tiers);
+        // 段の一部の行を上下に分けた小段は、別の公告なので別々に行を組む（官報 0152・0288）。
+        let sub_tiers = vertical_sub_tiers::find(parsed, page, &tiers);
+        let mut row_tiers = tiers.clone();
+        vertical_sub_tiers::park(parsed, page, &sub_tiers, &mut row_tiers);
+        collapse_horizontal_runs(parsed, page, &row_tiers);
+        align_sub_tier_rows(parsed, page, &row_tiers);
         vertical_box_quotes::center_on_boxes(parsed, page);
-        join_line_fragments(parsed, page, &tiers, &pitches);
-        pad_row_gaps(parsed, page, &tiers, &pitches);
+        join_line_fragments(parsed, page, &row_tiers, &pitches);
+        pad_row_gaps(parsed, page, &row_tiers, &pitches);
+        vertical_sub_tiers::unpark(parsed, page);
         vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
             rotate_bounds(bounds, display_height)
         });
@@ -3448,7 +3480,7 @@ fn section_with_columns(section: &str, tiers: &[(f32, f32)], rules: &[f32]) -> O
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -3518,7 +3550,7 @@ mod tests {
     }
 
     /// テスト用の文字片。
-    pub(super) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
+    pub(crate) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
             horizontal_scale: None,
             underline: None,
@@ -3536,7 +3568,7 @@ mod tests {
     }
 
     /// テスト用の解析結果（A4 縦 1 ページ）。
-    pub(super) fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
+    pub(crate) fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
         ParsedDocument {
             quality: QualityReport::default(),
             path: std::path::PathBuf::new(),
@@ -3608,6 +3640,46 @@ mod tests {
         assert_eq!(selected(&parsed).map(|b| b.y0), Some(divider.bounds.y0));
         parsed.graphics.push(rule(46., 650., 549., 650.));
         assert!(selected(&parsed).is_none(), "ambiguous prose dividers");
+    }
+
+    /// 決算公告の枠が下端に一行だけ並び、上の縦書き本文より字数が多いページ（官報 0285・0366）も、
+    /// 枠のすぐ上の境界罫で本文と分ける。
+    #[test]
+    fn vertical_prose_above_one_row_of_horizontal_notices() {
+        let prose = "縦書き".repeat(20);
+        let mut parsed = document(vec![text(&prose, 530., 610., 538., 781.)]);
+        let rule = |x0, y0, x1, y1| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.5,
+            dashed: false,
+        };
+        for x in [48., 218., 388.] {
+            let (right, top) = (x + 160., 228.);
+            parsed.graphics.extend([
+                rule(x, 54., x, top),
+                rule(right, 54., right, top),
+                rule(x, 54., right, 54.),
+                rule(x, top, right, top),
+            ]);
+            let notice = "横書き".repeat(12);
+            let notice = text(&notice, x + 10., 64., right - 10., 72.);
+            parsed.text_elements.push(notice);
+        }
+        let selected = |parsed: &ParsedDocument| {
+            vertical_mixed_layout::source_divider(
+                parsed,
+                &parsed.pages[0],
+                (595., 842.),
+                writing_counts(parsed, 0, |_| true),
+            )
+        };
+        for y in [417., 601.] {
+            parsed.graphics.push(rule(46., y, 549., y));
+        }
+        assert!(selected(&parsed).is_none(), "no rule above the notices");
+        parsed.graphics.push(rule(46., 233., 549., 233.));
+        assert_eq!(selected(&parsed).map(|b| b.y0), Some(233.));
     }
 
     /// 横長のページ（回して見るページ）の左の余白の縦罫線より左に縦に組んだ柱は、上端近くの
@@ -5132,6 +5204,45 @@ mod tests {
         assert_eq!(bounds, vec![(110.0, 150.0), (150.0, 238.0)]);
     }
 
+    /// 縦の行の中の括弧付きのローマ数字は、2 字の「(xi)」や字ごとに分かれた「(xvi)」でも 1 字の
+    /// 枠に組む（官報 0775。文字片が横長と言えないので、縦の行の字とみなすと括弧だけが離れる）。
+    #[test]
+    fn a_short_roman_numeral_between_parentheses_takes_one_em() {
+        let mut parsed = document(vec![
+            text("とし、", 65.0, 443.5, 89.0, 451.5),
+            text("(", 89.2, 435.8, 97.6, 439.8),
+            text("xi", 89.9, 440.0, 95.8, 446.9),
+            text(")", 89.2, 447.1, 97.6, 451.1),
+            text("から", 98.0, 439.5, 114.0, 447.5),
+            text("(", 117.2, 435.4, 125.6, 439.4),
+            text("x", 117.9, 439.5, 125.8, 444.5),
+            text("v", 117.9, 444.4, 125.8, 448.9),
+            text("i", 117.9, 448.9, 125.8, 451.4),
+            text(")", 117.2, 451.3, 125.6, 455.3),
+            // 「xx」は括弧の半分より低い。
+            text("(", 133.2, 440.4, 141.6, 444.4),
+            text("xx", 136.0, 444.7, 139.8, 454.1),
+            text(")", 133.2, 454.3, 141.6, 458.3),
+        ]);
+        collapse_horizontal_runs(&mut parsed, 0, &[(60.0, 780.0)]);
+        let one_em = vertical_punctuation::mark_tate_chu_yoko;
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "とし、".to_string(),
+                one_em("(xi)"),
+                "から".into(),
+                one_em("(xvi)"),
+                one_em("(xx)")
+            ]
+        );
+    }
+
     /// 縦の行の中に組んだ縦中横（「MHz」）は、間に縦の字があれば続けて組まずに、それぞれの
     /// 位置に置く（官報 0047 の座標。続けて組むと行が途中で切れる）。
     #[test]
@@ -5642,7 +5753,9 @@ mod tests {
             .iter()
             .find(|text| text.text.contains("xvii"))
             .unwrap();
-        assert!(number.text.starts_with("(xvii)"), "{}", number.text);
+        let mut body = number.text.clone();
+        vertical_punctuation::unmark(&mut body);
+        assert!(body.starts_with("(xvii)"), "{body}");
     }
 
     /// 小段の区切りの罫線をまたぐ同じ行の文字片の間は、全角の空白で埋めて 1 行にする（官報

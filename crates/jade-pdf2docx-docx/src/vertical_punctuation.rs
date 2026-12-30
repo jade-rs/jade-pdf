@@ -73,15 +73,33 @@ const TATE_CHU_YOKO_CLOSE: char = '\u{FDD1}';
 /// 縦中横に組む英数字の字数の上限。
 const MAX_TATE_CHU_YOKO_CHARS: usize = 4;
 
-/// 縦の行の中に横組みで置かれた文字列を縦中横に組むか（「MHz」「1135」のような短い英数字）。
+/// 縦の行の中に横組みで置かれた文字列を縦中横に組むか（「MHz」「1135」のような短い英数字と、
+/// 括弧付きのローマ数字の番号）。
 pub(crate) fn is_tate_chu_yoko(text: &str) -> bool {
     let text = text.trim();
+    if is_parenthesized_roman(text) {
+        return true;
+    }
     let count = text.chars().count();
     (2..=MAX_TATE_CHU_YOKO_CHARS).contains(&count)
         && text
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | ',' | ':' | '%' | '/' | '-'))
         && text.chars().any(|ch| ch.is_ascii_alphanumeric())
+}
+
+/// 括弧付きの小文字のローマ数字の番号（「(xviii)」）か。原本は 1 字の行送りの中に横組みで置き、
+/// 行の両側へはみ出させる。縦に並べると 1 つの番号が 5 字分ほどになる（官報 0775）。
+fn is_parenthesized_roman(text: &str) -> bool {
+    text.strip_prefix(['(', '（'])
+        .and_then(|text| text.strip_suffix([')', '）']))
+        .is_some_and(is_roman)
+}
+
+/// 小文字のローマ数字（39 まで）の字だけの文字列か。
+pub(crate) fn is_roman(text: &str) -> bool {
+    let text = text.trim();
+    !text.is_empty() && text.chars().all(|ch| matches!(ch, 'i' | 'v' | 'x'))
 }
 
 /// 縦中横に組む文字列の始まりか終わりの印か。
@@ -166,6 +184,45 @@ fn tate_chu_yoko_runs(paragraph: &str, next_tate_id: &mut u32) -> String {
         let end = start + length + "</w:r>".len();
         out.push_str(&paragraph[from..start]);
         out.push_str(&split_tate_chu_yoko(&paragraph[start..end], next_tate_id));
+        from = end;
+    }
+    out.push_str(&paragraph[from..]);
+    separate_adjacent_groups(&out)
+}
+
+/// 続けて置かれた縦中横の run の間に、幅の無い空白（U+200B）の run を置く。
+///
+/// LibreOffice は `w:eastAsianLayout` の ID が違っても、隣り合う縦中横を 1 字の枠に一つに組み、
+/// 枠を外れた字を欠く（官報 0775 の「(40)(xix)」が「10(xi」になる）。幅の無い空白は Word でも
+/// 字の位置を変えない。
+fn separate_adjacent_groups(paragraph: &str) -> String {
+    let mut out = String::with_capacity(paragraph.len() + 128);
+    let mut from = 0;
+    let mut after_group = false;
+    while let Some(offset) = find_element(&paragraph[from..], "w:r") {
+        let start = from + offset;
+        let Some(length) = paragraph[start..].find("</w:r>") else {
+            break;
+        };
+        let end = start + length + "</w:r>".len();
+        let run = &paragraph[start..end];
+        let layout = run.find("<w:eastAsianLayout ").and_then(|at| {
+            let close = at + run[at..].find("/>")? + "/>".len();
+            run[at..close]
+                .contains(" w:vert=\"1\"")
+                .then_some((at, close))
+        });
+        if let Some((at, close)) = layout
+            && after_group
+            && offset == 0
+            && let Some(text) = run.find("<w:t")
+        {
+            out.push_str(&run[..at]);
+            out.push_str(&run[close..text]);
+            out.push_str("<w:t xml:space=\"preserve\">\u{200B}</w:t></w:r>");
+        }
+        out.push_str(&paragraph[from..end]);
+        after_group = layout.is_some();
         from = end;
     }
     out.push_str(&paragraph[from..]);
@@ -918,6 +975,44 @@ mod tests {
         assert!(compressed.ends_with(&format!("<w:p>{}</w:p>", run("記録"))));
     }
 
+    /// 隣り合う縦中横（官報 0775 の「(40)(xix)」）は、LibreOffice が 1 字の枠に一つに組んで字を欠く
+    /// ので、間に幅の無い空白を置く。間に字のある縦中横の間には置かない。
+    #[test]
+    fn adjacent_tate_chu_yoko_groups_are_kept_apart() {
+        let run = |text: &str| format!("<w:p><w:r><w:t>{text}</w:t></w:r></w:p>");
+        let (number, roman) = (mark_tate_chu_yoko("(40)"), mark_tate_chu_yoko("(xix)"));
+        let texts = |paragraph: String| {
+            let mut id = 1;
+            let xml = tate_chu_yoko_runs(&paragraph, &mut id);
+            xml.match_indices("<w:r>")
+                .map(|(at, _)| {
+                    let run = &xml[at..at + xml[at..].find("</w:r>").unwrap()];
+                    (run_text(run), run.contains("w:vert"))
+                })
+                .collect::<Vec<_>>()
+        };
+        let pieces = |expected: &[(&str, bool)]| {
+            expected
+                .iter()
+                .map(|(text, tate)| (text.to_string(), *tate))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            texts(run(&format!("号{number}{roman}中"))),
+            pieces(&[
+                ("号", false),
+                ("(40)", true),
+                ("\u{200B}", false),
+                ("(xix)", true),
+                ("中", false),
+            ])
+        );
+        assert_eq!(
+            texts(run(&format!("{number}の{roman}"))),
+            pieces(&[("(40)", true), ("の", false), ("(xix)", true)])
+        );
+    }
+
     /// 縦の行の中の短い英数字だけを縦中横にし、縦中横は 1 字の長さに数える。
     #[test]
     fn short_alphanumerics_become_tate_chu_yoko() {
@@ -927,6 +1022,12 @@ mod tests {
         assert!(!is_tate_chu_yoko("12345"));
         assert!(!is_tate_chu_yoko("発行"));
         assert!(!is_tate_chu_yoko("..."));
+        // 括弧付きのローマ数字の番号は、字数によらず 1 字の枠に組む（官報 0775 の「(xviii)」）。
+        assert!(is_tate_chu_yoko("(xviii)"));
+        assert!(is_tate_chu_yoko("（xi）"));
+        assert!(!is_tate_chu_yoko("(xviii"));
+        assert!(!is_tate_chu_yoko("(sin)"));
+        assert!(!is_tate_chu_yoko("()"));
         let line = format!("六{}を超え", mark_tate_chu_yoko("MHz"));
         assert_eq!(set_ems(&line), 5.0);
     }
