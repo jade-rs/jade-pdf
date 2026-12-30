@@ -6992,15 +6992,15 @@ fn is_pdf_page_number_line(
     !rotated_body_digit::is_between_body_glyphs(parsed, page, line)
 }
 
-/// ページ番号として無視してよい文字列か判定する。
+/// ページ番号として無視してよい文字列か判定する。飾りの線は「－23－」のように数字の両側に
+/// 付くものだけで、片側だけの「－23」（折り返した番号の後半）は本文として残す。
 fn is_page_number_text(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let mark = |ch: char| matches!(ch, '-' | '－');
+    if trimmed.is_empty() || trimmed.starts_with(mark) != trimmed.ends_with(mark) {
         return false;
     }
-    let normalized = trimmed
-        .trim_matches(|ch: char| ch == '-' || ch == '－' || ch.is_whitespace())
-        .trim();
+    let normalized = trimmed.trim_matches(|ch: char| mark(ch) || ch.is_whitespace());
     !normalized.is_empty()
         && normalized
             .chars()
@@ -13655,6 +13655,18 @@ mod tests {
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["－㊵", "－", "48488"]);
+    }
+
+    /// ページ番号の飾りの線は数字の両側に付く。片側だけの「－23」は、折り返した番号の後半
+    /// （官報 0739 の「2026－ＧＥ0002／－23」）で、ページの端に近くてもページ番号ではない。
+    #[test]
+    fn a_number_with_a_mark_on_one_side_is_not_a_page_number() {
+        for text in ["23", "－23－", "- 23 -", " １２ "] {
+            assert!(is_page_number_text(text), "{text}");
+        }
+        for text in ["－23", "-23", "23－", "－", "２－３"] {
+            assert!(!is_page_number_text(text), "{text}");
+        }
     }
 
     /// 1 字の枠に重ねて組んだ 2 桁の括弧付き番号の左右の半分は、別の文字片でも 1 つの番号に
