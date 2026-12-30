@@ -7298,6 +7298,7 @@ fn structured_text_runs_with_guides(
             let gap = text.bounds.x0 - right;
             let avg_height = height_sum / index as f32;
             if (gap > avg_height * 0.8
+                && !source_line::adjoins_at_mark(previous, text, character_spacing)
                 || numeric_word_gap::needs_separator(previous, text, gap)
                 || numeric_word_gap::split_by_rule(previous, text, page_graphics)
                 || table_monospace_spacing::between(previous, text)

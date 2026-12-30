@@ -63,7 +63,7 @@ pub(super) fn fit(
     {
         return;
     }
-    let Some(line) = mincho_line(row, source) else {
+    let Some(mut line) = mincho_line(row, source) else {
         return;
     };
     // 継ぎ目の約物を詰めた行は、詰めた幅をもう行に均してある（[`fit_to_source_extent`]）。
@@ -75,6 +75,11 @@ pub(super) fn fit(
             }
         }
         return;
+    }
+    if let Some(texts) = line.remove_generated_spaces() {
+        for (run, text) in runs.iter_mut().zip(texts) {
+            run.text = text;
+        }
     }
     let Some(spacing) =
         spacing(&line, 1, 0.).or_else(|| spacing(&line, 0, FULL_WIDTH_MIN_EXCESS_EMS))

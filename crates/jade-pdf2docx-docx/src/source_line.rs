@@ -33,6 +33,8 @@ const ASCENT_EMS: f32 = 0.88;
 const BASELINE_REACH_EMS: f32 = 0.3;
 /// 約物でない続く二字の原点の、最も短い間隔（字の大きさに対する比）。小数点の送りより短い。
 const MIN_STEP_EMS: f32 = 0.2;
+/// 半角空白を挟む二つの字の間に空きが無いとみなす、送りの誤差（字の大きさに対する比）。
+const NO_ROOM_EMS: f32 = 0.1;
 
 /// 行の一字。
 #[derive(Debug, Clone, Copy)]
@@ -135,6 +137,46 @@ impl SourceLine {
             start,
             end,
         }
+    }
+
+    /// 約物に接する半角空白のうち、原本に空きの無いものを除く。除いた空白があれば、文字片ごとの
+    /// 字を返す。
+    ///
+    /// 約物を半角に詰めて次の字を前から描いた所では、文字抽出が間に半角空白を作る（官報 0084 の
+    /// 「（一〇二） ） に対して」）。原本が半 em 空けた所（官報 0745）は、空白の前後の字の位置が
+    /// 離れているので残す。
+    pub(super) fn remove_generated_spaces(&mut self) -> Option<Vec<String>> {
+        let is_mark = |ch| is_opening(ch) || is_closing(ch);
+        let mut removed = false;
+        let mut index = 0;
+        while index < self.chars.len() {
+            let count = self.chars[index..]
+                .iter()
+                .take_while(|entry| entry.ch == ' ')
+                .count();
+            let after = index + count;
+            if count > 0
+                && index > 0
+                && let Some(next) = self.chars.get(after)
+                && let previous = self.chars[index - 1]
+                && (is_mark(previous.ch) || is_mark(next.ch))
+                && let Some((from, to)) = previous.start.zip(next.start)
+                && let Some((advance, explained)) = half_em_digits::hiragino_advance(previous.ch)
+                && to - from <= (advance - explained + NO_ROOM_EMS) * self.size
+            {
+                self.chars.drain(index..after);
+                removed = true;
+                continue;
+            }
+            index = after + 1;
+        }
+        removed.then(|| {
+            let mut texts = vec![String::new(); self.fragments];
+            for entry in &self.chars {
+                texts[entry.fragment].push(entry.ch);
+            }
+            texts
+        })
     }
 
     /// 行の両端の半角空白を除いた字の範囲。文字片の外接に入らない空白（「ＪＤ5702 」）は数えない。
@@ -345,6 +387,28 @@ pub(super) fn leading_inset(text: &ParsedTextElement, source: &SourceCharacterSp
     } else {
         0.
     }
+}
+
+/// 約物の字面の余りで離れて見えるが、原本では空けずに続けて描いた文字片か。
+///
+/// 始め括弧の字面は字の箱の半 em 内側から始まるので、文字片の範囲で測ると空きがあるように見える
+/// （官報 0084 の「ＬＩＶＥ」と「（住所」）。
+pub(super) fn adjoins_at_mark(
+    previous: &ParsedTextElement,
+    next: &ParsedTextElement,
+    source: &SourceCharacterSpacing,
+) -> bool {
+    let (Some(last), Some(first)) = (previous.text.chars().last(), next.text.chars().next()) else {
+        return false;
+    };
+    if last.is_ascii() || !is_closing(last) && !is_opening(first) {
+        return false;
+    }
+    let from = source.glyph_origins(previous).and_then(<[_]>::last);
+    let to = source.glyph_origins(next).and_then(<[_]>::first);
+    from.zip(to).is_some_and(|((_, from), (_, to))| {
+        (0. ..=(1. + NO_ROOM_EMS) * previous.font_size).contains(&(to.x0 - from.x0))
+    })
 }
 
 /// Word で字間 `pieces` を付けて組んだ字の、原本の位置からの最も大きいずれ（pt）。Word はどの

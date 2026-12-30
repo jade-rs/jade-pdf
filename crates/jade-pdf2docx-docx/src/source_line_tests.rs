@@ -137,6 +137,48 @@ fn a_line_whose_opening_bracket_starts_inside_its_box_is_not_tightened() {
     assert_eq!(spacings, [None]);
 }
 
+/// 文字抽出が詰めた約物の後に作った半角空白は、原本に空きが無いので除く（官報 0084 の公告）。
+#[test]
+fn a_space_generated_at_a_squeezed_mark_is_removed() {
+    let bodies = ["大字南中野六八一番地二", "（一〇二） ", "） に対して"];
+    let row = [
+        text(bodies[0], 100., 87.),
+        text(bodies[1], 192., 33.),
+        text(bodies[2], 220., 35.),
+    ];
+    let source = SourceCharacterSpacing::from_glyph_origins([
+        (&row[0], glyphs(bodies[0], 100., &[1.; 11])),
+        (&row[1], glyphs(bodies[1], 188., &[1., 1., 1., 1., 0.5])),
+        (&row[2], glyphs(bodies[2], 224., &[0.5, 1., 1., 1., 1.])),
+    ]);
+    // 「）」224pt、「に」228pt。
+    let (line, set, spacings) = set_line(&row, &source);
+    assert_eq!(line, "大字南中野六八一番地二（一〇二））に対して");
+    let exact = (0..16)
+        .map(|index| index as f32 * 8.)
+        .chain([124.])
+        .chain((0..=4).map(|index| 128. + index as f32 * 8.))
+        .collect::<Vec<_>>();
+    assert_eq!(set.len(), exact.len());
+    assert!(
+        worst(&set, &exact) < 4.1,
+        "{spacings:?} {}",
+        worst(&set, &exact)
+    );
+}
+
+/// 原本が約物の後を半 em 空けた所の空白は残す（官報 0745）。
+#[test]
+fn a_space_the_source_drew_is_kept() {
+    let element = text("甲。 乙丙丁戊", 100., 52.);
+    let source = SourceCharacterSpacing::from_glyph_origins([(
+        &element,
+        glyphs("甲。 乙丙丁戊", 100., &[1., 1.5, 1., 1., 1., 1.]),
+    )]);
+    let (line, ..) = set_line(std::slice::from_ref(&element), &source);
+    assert_eq!(line, "甲。 乙丙丁戊");
+}
+
 /// 文字片の中で詰めた約物は、詰めた長さが約物の連なりの数に合えばその後ろを詰めたとみる。
 #[test]
 fn marks_squeezed_inside_a_fragment_are_found_from_its_length() {
@@ -162,6 +204,30 @@ fn marks_squeezed_inside_a_fragment_are_found_from_its_length() {
         })
         .collect::<Vec<_>>();
     assert!(squeezed_marks(&chars, 0, chars.len(), 0.5).is_empty());
+}
+
+/// 始め括弧の字面の余りだけ離れて見える文字片の間には、空白を足さない（官報 0084 の公告）。
+#[test]
+fn no_space_is_added_before_a_bracket_that_adjoins_in_the_source() {
+    let mut row = [
+        text("ＬＩＶＥ", 100., 31.),
+        text("（住所埼玉県", 138.2, 41.),
+    ];
+    // 字の高さの 0.8 倍を超える空きを、語の間とみなす。
+    row.iter_mut().for_each(|text| text.bounds.y1 = 304.);
+    let line = |start: f32| {
+        let source = SourceCharacterSpacing::from_glyph_origins([
+            (&row[0], glyphs("ＬＩＶＥ", 100., &[1.; 4])),
+            (&row[1], glyphs("（住所埼玉県", start, &[1.; 6])),
+        ]);
+        let row = row.iter().collect::<Vec<_>>();
+        structured_text_runs_with_guides(&row, &[], None, &source, None)
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect::<String>()
+    };
+    assert_eq!(line(132.), "ＬＩＶＥ（住所埼玉県");
+    assert_eq!(line(136.), "ＬＩＶＥ （住所埼玉県");
 }
 
 /// 縦中横の一組（官報 0410 の「(る)」）のある行は、組の途中で run を分けない。

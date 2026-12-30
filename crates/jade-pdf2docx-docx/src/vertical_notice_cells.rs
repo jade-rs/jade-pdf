@@ -529,6 +529,18 @@ pub(super) fn notice_table(
         embedded_fonts: Vec::new(),
         text_preview: String::new(),
     };
+    // 字ごとの原点も範囲と一緒に回す（文字片の範囲は字面の範囲で、詰めた約物の位置は字の原点で
+    // しか分からない）。
+    let spacing = &SourceCharacterSpacing::from_glyph_origins(
+        members
+            .iter()
+            .zip(&region.text_elements)
+            .filter_map(|(&index, rotated)| {
+                let origins = spacing.glyph_origins(&parsed.text_elements[index])?;
+                let rotate = |&(at, origin)| (at, vertical_blocks::rotate_into(bounds, origin));
+                Some((rotated, origins.iter().map(rotate).collect()))
+            }),
+    );
     // 範囲の字も、本文と同じ埋め込みフォントを使う。
     std::mem::swap(&mut parsed.embedded_fonts, &mut region.embedded_fonts);
     let cell = notice_cell(&region, spacing, height);
@@ -811,6 +823,45 @@ mod tests {
         let mut parsed = page_with_notice(vec![text("代表取締役", 400.0, 650.0, 480.0, 658.0)]);
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
+    }
+
+    /// 半角に詰めた「）」の後ろに文字抽出が作った半角空白（0084 の「（一〇二） に対して」）は、公告と
+    /// 一緒に回した字の原点で見分けて除く。
+    #[test]
+    fn a_space_generated_at_a_squeezed_mark_is_removed_from_the_notice() {
+        let mut parsed = page_with_notice(Vec::new());
+        let body = "記の（一〇二） に対して異議";
+        let column = parsed.text_elements.last_mut().unwrap();
+        column.text = body.into();
+        column.font_name = Some("DFHSMinchoRPro6N-W3".into());
+        column.bounds.y0 = 604.0;
+        // 「）」（7 字目）の後ろだけを半 em 詰め、空白（8 字目）には原点が無い。
+        let origins = (0..14u32)
+            .filter(|&at| at != 7)
+            .map(|at| {
+                let y = 704.0 - 8.0 * at as f32 + if at > 7 { 12.0 } else { 0.0 };
+                let x = column.bounds.x0 + 4.0;
+                (
+                    at,
+                    ParsedBounds {
+                        x0: x,
+                        y0: y,
+                        x1: x,
+                        y1: y,
+                    },
+                )
+            })
+            .collect();
+        let spacing = SourceCharacterSpacing::from_glyph_origins([(&column.clone(), origins)]);
+        let tables = extract(&mut parsed, &spacing, None);
+        let xml = String::from_utf8(tables.regular[0].vertical_notice.as_ref().unwrap().build());
+        let text = xml
+            .unwrap()
+            .split('<')
+            .filter_map(|tag| tag.strip_prefix("w:t").and_then(|tag| tag.split_once('>')))
+            .map(|(_, text)| text.to_string())
+            .collect::<String>();
+        assert!(text.contains("（一〇二）に対して異議"), "{text}");
     }
 
     /// 範囲の下端にそろえた列（署名の社名）は、延ばしたセルの行長（124pt）からではなく原本の
