@@ -3012,6 +3012,20 @@ mod vertical_nested_text_tests {
         }
     }
 
+    /// 字の無いセルは表の既定の上余白を持たない。Word と LibreOffice は行の中の最大の上余白を
+    /// 行の全部のセルに使うので、余白が残ると同じ行の字が下がり、行の下で切れる（官報 0330 の
+    /// 「賞与引当金」の行）。
+    #[test]
+    fn blank_cells_do_not_push_down_the_text_in_their_row() {
+        use docx_rs::BuildXML;
+        let mut table = child();
+        table.table = OcrTable::new(vec![vec!["賞与引当金".into(), String::new()]]);
+        let output = docx_table_from_structured_table(&table, 100., TablePlacement::Inline);
+        let xml = String::from_utf8(output.build()).unwrap();
+        let blank = xml.rsplit("<w:tc>").next().unwrap();
+        assert!(blank.contains(r#"<w:tcMar><w:top w:w="0""#), "{blank}");
+    }
+
     /// 縦書きのページの字は正立baselineを持たない（官報 1096 の対照表）。原本の字の矩形で
     /// 子表の字を除き、親セルに子表の本文を重ねて出さない。
     #[test]

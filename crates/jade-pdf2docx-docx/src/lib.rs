@@ -9441,6 +9441,11 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .margin_top(0, WidthType::Dxa)
                             .margin_bottom(0, WidthType::Dxa);
                     }
+                    // 行の中の最大の上余白が行の全部のセルに効くので、字の無いセルに既定の余白を
+                    // 残すと、余白を 0 にした隣のセルの字が下がって行の下で切れる（官報 0330）。
+                    if parent.is_some() && after_nested.is_none() && text.trim().is_empty() {
+                        table_cell.property = table_cell.property.margin_top(0, WidthType::Dxa);
+                    }
                     let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
                     let bottom_rule = cell.borders.is_some_and(|borders| borders.bottom);
                     if let Some(native) = native_cell.and_then(|cell| {
