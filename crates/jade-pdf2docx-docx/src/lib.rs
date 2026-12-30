@@ -36,6 +36,7 @@ mod conversion_control;
 mod divider_reach;
 mod half_em_digits;
 mod half_line_offsets;
+mod hatched_bands;
 mod illustrated_forms;
 mod inner_text_gaps;
 mod joined_rules;
@@ -532,7 +533,7 @@ fn convert_pdf_file_with_check(
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
-    vertical_pages::close_hatched_frames(&mut parsed);
+    let hatched_bands = hatched_bands::take(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
     split_text_at_draw_starts(&mut parsed, &character_spacing);
     // 字で引いた下線・傍線は、線の字が除かれる前に添えた字の下線にする。
@@ -544,7 +545,7 @@ fn convert_pdf_file_with_check(
     let preserve_frames =
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed);
+    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands);
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
@@ -578,6 +579,7 @@ fn convert_pdf_file_with_check(
         );
         frame_drawings.mark_tier_closed_cells(&mut tables);
         frame_drawings.open_tier_frame_sides(&mut tables);
+        hatched_bands::open_frames(&hatched_bands, &parsed, &mut tables);
         vertical_pages::Restored::mark_vertical_cells(&parsed, &mut tables);
         notice_tables.extend_tables(&mut tables, &parsed, &character_spacing);
         tables
@@ -706,7 +708,7 @@ fn convert_pdf_bytes_with_check(
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed);
     vertical_pages::keep_divider_glyphs(&mut parsed);
-    vertical_pages::close_hatched_frames(&mut parsed);
+    let hatched_bands = hatched_bands::take(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
     split_text_at_draw_starts(&mut parsed, &character_spacing);
     // 字で引いた下線・傍線は、線の字が除かれる前に添えた字の下線にする。
@@ -716,7 +718,7 @@ fn convert_pdf_bytes_with_check(
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed);
+    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
@@ -736,6 +738,7 @@ fn convert_pdf_bytes_with_check(
         infer_positioned_tables_from_pdf_graphics_with_spacing(&parsed, Some(&character_spacing));
     frame_drawings.mark_tier_closed_cells(&mut positioned_tables);
     frame_drawings.open_tier_frame_sides(&mut positioned_tables);
+    hatched_bands::open_frames(&hatched_bands, &parsed, &mut positioned_tables);
     vertical_pages::Restored::mark_vertical_cells(&parsed, &mut positioned_tables);
     notice_tables.extend_tables(&mut positioned_tables, &parsed, &character_spacing);
     frame_drawings.release_tier_closures(&mut parsed);

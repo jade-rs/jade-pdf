@@ -5,6 +5,7 @@
 //! 倒した横長のページは同じ罫線を左右の縦の線として引き、さらに段の境に縦の罫線を引く。どれも
 //! 本文の流れ（段組み・表・枠）の外にあるので、これまで DOCX に残らなかった。
 
+use crate::hatched_bands::HatchedBands;
 use crate::source_chart_package::{self, Drawings};
 use crate::{ParsedDocument, ParsedPage, normalized_bounds, parsed_page_display_size_points};
 use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
@@ -71,12 +72,14 @@ struct PageFrame {
     rules: Vec<AxisRule>,
     /// 縦長のページの見出しの帯の縦の罫線（[`crate::vertical_band_rules`]）。
     bands: Vec<AxisRule>,
+    /// 網掛けの見出しの帯の線（[`crate::hatched_bands`]）。帯の太さごとに 1 つの図形にする。
+    hatched: Vec<Vec<AxisRule>>,
 }
 
 /// 原本のページごとに、ページの縁と段の境の罫線を選ぶ。
 ///
-/// `parsed` は縦書きのページを回す前の、表示の座標の解析結果。
-pub(crate) fn plan(parsed: &ParsedDocument) -> PageFrameRules {
+/// `parsed` は縦書きのページを回す前の、表示の座標の解析結果。`hatched` は先に取り出した網掛けの帯。
+pub(crate) fn plan(parsed: &ParsedDocument, hatched: &HatchedBands) -> PageFrameRules {
     let pages = parsed
         .pages
         .iter()
@@ -89,7 +92,17 @@ pub(crate) fn plan(parsed: &ParsedDocument) -> PageFrameRules {
             } else {
                 crate::vertical_band_rules::bands(parsed, page)
             };
-            (!rules.is_empty() || !bands.is_empty()).then_some((
+            let hatched: Vec<Vec<AxisRule>> = hatched
+                .get(&page.page_number)
+                .into_iter()
+                .flatten()
+                .flat_map(crate::hatched_bands::HatchedBand::strokes_by_width)
+                .collect();
+            let bands: Vec<AxisRule> = bands
+                .into_iter()
+                .filter(|rule| !hatched.iter().flatten().any(|stroke| stroke == rule))
+                .collect();
+            (!rules.is_empty() || !bands.is_empty() || !hatched.is_empty()).then_some((
                 page.page_number,
                 PageFrame {
                     rotation: page.rotation,
@@ -98,6 +111,7 @@ pub(crate) fn plan(parsed: &ParsedDocument) -> PageFrameRules {
                     in_front: false,
                     rules,
                     bands,
+                    hatched,
                 },
             ))
         })
@@ -133,8 +147,9 @@ impl PageFrameRules {
 
     /// 描く線の残っていないページを除く。
     fn drop_empty_pages(&mut self) {
-        self.pages
-            .retain(|_, frame| !frame.rules.is_empty() || !frame.bands.is_empty());
+        self.pages.retain(|_, frame| {
+            !frame.rules.is_empty() || !frame.bands.is_empty() || !frame.hatched.is_empty()
+        });
     }
 
     /// 表 `tables` が辺や中の線として描く罫線を除く。
@@ -174,8 +189,19 @@ impl PageFrameRules {
             let paths: Vec<SourceChartPath> = frame
                 .rules
                 .iter()
-                .map(|rule| path(number, *rule, frame.landscape))
-                .chain(frame.bands.iter().map(|rule| path(number, *rule, true)))
+                .filter_map(|rule| path(number, &[*rule], frame.landscape))
+                .chain(
+                    frame
+                        .bands
+                        .iter()
+                        .filter_map(|rule| path(number, &[*rule], true)),
+                )
+                .chain(
+                    frame
+                        .hatched
+                        .iter()
+                        .filter_map(|strokes| path(number, strokes, !frame.landscape)),
+                )
                 .collect();
             if let Some(xml) = source_chart_package::group(
                 paths.iter(),
@@ -308,34 +334,49 @@ pub(crate) fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) 
     joined
 }
 
-/// 罫線を黒の実線の描画にする。
-fn path(page: usize, rule: AxisRule, vertical: bool) -> SourceChartPath {
-    let (start, end) = if vertical {
-        ([rule.at, rule.from], [rule.at, rule.to])
-    } else {
-        ([rule.from, rule.at], [rule.to, rule.at])
-    };
-    SourceChartPath {
-        page,
-        bounds: crate::ParsedBounds {
-            x0: start[0],
-            y0: start[1],
-            x1: end[0],
-            y1: end[1],
+/// 同じ太さの罫線 `rules` を、黒の実線の 1 つの描画にする。
+fn path(page: usize, rules: &[AxisRule], vertical: bool) -> Option<SourceChartPath> {
+    let point = |at: f32, along: f32| if vertical { [at, along] } else { [along, at] };
+    let ends: Vec<[[f32; 2]; 2]> = rules
+        .iter()
+        .map(|rule| [point(rule.at, rule.from), point(rule.at, rule.to)])
+        .collect();
+    let [[x, y], _] = *ends.first()?;
+    let bounds = ends.iter().flatten().fold(
+        crate::ParsedBounds {
+            x0: x,
+            y0: y,
+            x1: x,
+            y1: y,
         },
-        commands: vec![
-            SourceChartCommand::Move(start),
-            SourceChartCommand::Line(end),
-        ],
+        |bounds, &[x, y]| crate::ParsedBounds {
+            x0: bounds.x0.min(x),
+            y0: bounds.y0.min(y),
+            x1: bounds.x1.max(x),
+            y1: bounds.y1.max(y),
+        },
+    );
+    Some(SourceChartPath {
+        page,
+        bounds,
+        commands: ends
+            .iter()
+            .flat_map(|&[start, end]| {
+                [
+                    SourceChartCommand::Move(start),
+                    SourceChartCommand::Line(end),
+                ]
+            })
+            .collect(),
         fill: None,
         stroke: Some(SourceChartStroke {
             color: [0, 0, 0],
-            width: rule.width,
+            width: rules[0].width,
             cap: 0,
             join: 0,
             miter: 10.0,
         }),
-    }
+    })
 }
 
 #[cfg(test)]
@@ -448,7 +489,9 @@ mod tests {
         ]);
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
-        let drawings = plan(&parsed).fit_to_page_layouts(&rotated).drawings();
+        let drawings = plan(&parsed, &HatchedBands::new())
+            .fit_to_page_layouts(&rotated)
+            .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 3);
         // 左は 37.5pt、上は柱の下の罫線（842 - 785 = 57pt）。
@@ -464,14 +507,14 @@ mod tests {
             line(46.0, 601.0, 549.0, 601.0, 0.36),
             line(46.0, 417.0, 549.0, 417.0, 0.36),
         ]);
-        let horizontal = plan(&parsed).fit_to_page_layouts(&parsed);
+        let horizontal = plan(&parsed, &HatchedBands::new()).fit_to_page_layouts(&parsed);
         let xml = &horizontal.drawings()[&0];
         assert_eq!(placement(xml).1, 3);
         // LibreOffice は回していない背景の画像を字の背面の図形より後に描くので、字の前面に置く。
         assert!(xml.contains(r#"behindDoc="0""#));
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
-        let vertical = plan(&parsed).fit_to_page_layouts(&rotated);
+        let vertical = plan(&parsed, &HatchedBands::new()).fit_to_page_layouts(&rotated);
         let xml = &vertical.drawings()[&0];
         assert_eq!(placement(xml).1, 1);
         assert!(xml.contains(r#"behindDoc="1""#));
@@ -490,7 +533,7 @@ mod tests {
             // ページの上の外まで引いて、ページの縁で切れた表の線（官報 0186）。
             line(500.0, 46.0, 500.0, 595.0, 0.36),
         ]);
-        let drawings = plan(&parsed).drawings();
+        let drawings = plan(&parsed, &HatchedBands::new()).drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 4);
         // 左は 57pt、上は 595 - 557.5 = 37.5pt。
@@ -507,7 +550,7 @@ mod tests {
             line(793.0, 37.5, 793.0, 557.5, 0.36),
         ]);
         let tables = [table(69.5, 780.5, 46.0, 549.0)];
-        let drawings = plan(&parsed)
+        let drawings = plan(&parsed, &HatchedBands::new())
             .without_table_rules(&parsed, &tables)
             .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
@@ -519,7 +562,7 @@ mod tests {
     #[test]
     fn rules_sit_above_the_page_background() {
         let parsed = document(vec![line(37.5, 785.0, 557.5, 785.0, 0.6)]);
-        let xml = &plan(&parsed).drawings()[&0];
+        let xml = &plan(&parsed, &HatchedBands::new()).drawings()[&0];
         let height: u32 = xml
             .split(r#"relativeHeight=""#)
             .nth(1)
@@ -559,7 +602,9 @@ mod tests {
         // 柱の下・欄外の罫線の無いページでも、組み方に合わせた後に帯が残る。
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
-        let drawings = plan(&parsed).fit_to_page_layouts(&rotated).drawings();
+        let drawings = plan(&parsed, &HatchedBands::new())
+            .fit_to_page_layouts(&rotated)
+            .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 2);
         // 左は 132pt、上は 842 - 229 = 613pt。
@@ -610,7 +655,7 @@ mod tests {
             line(46.0, 693.0, 549.0, 693.0, 0.9),
         ]);
         assert!(
-            plan(&parsed)
+            plan(&parsed, &HatchedBands::new())
                 .fit_to_page_layouts(&parsed)
                 .drawings()
                 .is_empty()
@@ -624,7 +669,7 @@ mod tests {
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
         assert!(
-            plan(&parsed)
+            plan(&parsed, &HatchedBands::new())
                 .fit_to_page_layouts(&rotated)
                 .drawings()
                 .is_empty()
