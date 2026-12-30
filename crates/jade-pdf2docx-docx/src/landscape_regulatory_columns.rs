@@ -92,15 +92,21 @@ pub(super) fn plan<'a>(
     if prose.iter().any(|&count| count < 2) {
         return None;
     }
-    let paragraphs = landscape_positioned_page::paragraphs(&text.lines, width, height, |b| {
-        [left, right].iter().any(|table| {
-            let frame = table.bounds;
-            b.x0 < frame.x1 - RULE_TOLERANCE
-                && b.x1 > frame.x0 + RULE_TOLERANCE
-                && b.y0 < frame.y1 - RULE_TOLERANCE
-                && b.y1 > frame.y0 + RULE_TOLERANCE
-        })
-    })?;
+    let paragraphs = landscape_positioned_page::paragraphs(
+        &text.lines,
+        width,
+        height,
+        &numeric_row_tabs::rule_edges(parsed, text.page),
+        |b| {
+            [left, right].iter().any(|table| {
+                let frame = table.bounds;
+                b.x0 < frame.x1 - RULE_TOLERANCE
+                    && b.x1 > frame.x0 + RULE_TOLERANCE
+                    && b.y0 < frame.y1 - RULE_TOLERANCE
+                    && b.y1 > frame.y0 + RULE_TOLERANCE
+            })
+        },
+    )?;
     let left_table = positioned_table_at(left, left.bounds.x0, height - left.bounds.y1)?;
     let right_table = positioned_table_at(right, right.bounds.x0, height - right.bounds.y1)?;
     Some(Plan {

@@ -14,6 +14,10 @@ const MIN_SPREAD_GAP_EMS: f32 = 0.1;
 const MIN_NUMERIC_CELLS: usize = 2;
 /// 罫線のない数表のページとみなす、数表の行の最小の数。
 const MIN_NUMBER_ROWS: usize = 3;
+/// 同じ数値の列とみなす、右端のずれの上限（pt）。
+pub(super) const COLUMN_EDGE_PT: f32 = 1.5;
+/// 文字片の右端を罫線の位置とみなす、ずれの上限（pt）。
+const RULE_EDGE_PT: f32 = 0.6;
 /// 見積もりの字幅が前の欄に食い込んでよい長さの上限（字の大きさに対する倍率）。Word は食い込む
 /// 分だけ欄を右へ押す。
 const MAX_OVERLAP_EMS: f32 = 0.5;
@@ -43,18 +47,19 @@ struct Cell {
 /// タブではなく字間で離す。
 ///
 /// `table_page`（[`is_table_page`]）なら、欄の間の狭い行と見出しの行も置く。そうでないページでは、
-/// 1.5 字より離れた数値の欄が二つ以上ある行だけを置く（本文の「3 768」は変えない）。
+/// 1.5 字より離れた数値の欄が二つ以上ある行と、見出しと離れた金額だけの行を置く（本文の「3 768」は変えない）。
 pub(super) fn paragraph(
     line: &StructuredTextLine,
     origin_twips: f64,
     end_twips: f64,
     table_page: bool,
+    rules: &[f32],
 ) -> Option<Paragraph> {
-    let spans = spans(line)?;
+    let spans = unclipped(line, spans(line)?, rules);
     let cells = if table_page {
         number_cells(line, &spans).or_else(|| heading_cells(line, &spans))
     } else {
-        wide_number_cells(line, &spans)
+        wide_number_cells(line, &spans).or_else(|| amount_cells(line, &spans))
     }?;
     compose(line, &spans, &cells, origin_twips, end_twips)
 }
@@ -79,12 +84,59 @@ fn heading_cells(line: &StructuredTextLine, spans: &[(f32, f32)]) -> Option<Vec<
     (cells.len() > 1 || spread).then_some(cells)
 }
 
-/// 数表の行が続く、罫線のない数表のページか。
+/// 数表の行が続く、罫線のない数表のページか。数表の行は、最後の数値の右端がそろう。本文の分数の
+/// 分子と分母（官報 0699 の「3.8 10」「100 365」）はそろわない。
 pub(super) fn is_table_page<'a>(lines: impl Iterator<Item = &'a StructuredTextLine>) -> bool {
-    lines
-        .filter(|line| spans(line).is_some_and(|spans| number_cells(line, &spans).is_some()))
-        .nth(MIN_NUMBER_ROWS - 1)
-        .is_some()
+    let mut ends = lines
+        .filter_map(|line| {
+            let cells = number_cells(line, &spans(line)?)?;
+            let last = cells.iter().rfind(|cell| cell.value == Value::Number)?;
+            Some(last.x1)
+        })
+        .collect::<Vec<_>>();
+    ends.sort_by(f32::total_cmp);
+    ends.windows(MIN_NUMBER_ROWS)
+        .any(|rows| rows[MIN_NUMBER_ROWS - 1] - rows[0] <= COLUMN_EDGE_PT)
+}
+
+/// ページの縦罫線の x。
+pub(super) fn rule_edges(parsed: &ParsedDocument, page: usize) -> Vec<f32> {
+    vertical_edges(
+        parsed
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.page == page),
+    )
+}
+
+/// 罫線の図形 `graphics` のうち縦罫線の x。
+pub(super) fn vertical_edges<'a>(
+    graphics: impl IntoIterator<Item = &'a ParsedGraphicElement>,
+) -> Vec<f32> {
+    graphics
+        .into_iter()
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(is_vertical_line)
+        .map(|bounds| bounds.x0)
+        .collect()
+}
+
+/// 右端が縦罫線 `rules`（x）にある見出しの run の右端を、字の幅に戻す。罫線で分けた文字片の矩形は
+/// 罫線まで続くので、均等割付の見出しと見分けられない（官報 0694 の「特定救済給付金」）。
+fn unclipped(line: &StructuredTextLine, spans: Vec<(f32, f32)>, rules: &[f32]) -> Vec<(f32, f32)> {
+    line.runs
+        .iter()
+        .zip(spans)
+        .map(|(run, (x0, x1))| {
+            let text = run.text.trim();
+            let clipped = rules.iter().any(|rule| (rule - x1).abs() <= RULE_EDGE_PT);
+            if clipped && value(text) == Value::Text {
+                (x0, x1.min(x0 + estimated_width(run, text, x1 - x0)))
+            } else {
+                (x0, x1)
+            }
+        })
+        .collect()
 }
 
 /// run ごとの原本の左右端。位置や字形を別に合わせた run のある行は `None`。
@@ -123,6 +175,49 @@ fn wide_number_cells(line: &StructuredTextLine, spans: &[(f32, f32)]) -> Option<
     let wide = cells(&line.runs, spans, false);
     (line.alignment == ParagraphAlignment::Left && count_numbers(&wide) >= MIN_NUMERIC_CELLS)
         .then_some(wide)
+}
+
+/// 見出しの後に、1.5 字より離れた金額だけが続く行（損益計算書の「材料費 8,108,250」）の欄。
+fn amount_cells(line: &StructuredTextLine, spans: &[(f32, f32)]) -> Option<Vec<Cell>> {
+    let wide = cells(&line.runs, spans, false);
+    let (label, amounts) = wide.split_first()?;
+    (label.value == Value::Text
+        && !amounts.is_empty()
+        && amounts.iter().all(|cell| cell.value != Value::Text))
+    .then_some(wide)
+}
+
+/// 離れた金額（1.5 字より広い空き）が並ぶ行を、金額ごとの行に分ける。
+pub(super) fn split_amounts(line: StructuredTextLine) -> Vec<StructuredTextLine> {
+    let Some(spans) = spans(&line) else {
+        return vec![line];
+    };
+    let cells = cells(&line.runs, &spans, false);
+    if cells.len() < 2 {
+        return vec![line];
+    }
+    let ends = cells[1..]
+        .iter()
+        .map(|cell| cell.first_run)
+        .chain([line.runs.len()]);
+    cells
+        .iter()
+        .zip(ends)
+        .map(|(cell, end)| {
+            let mut runs = line.runs[cell.first_run..end].to_vec();
+            if let Some(first) = runs.first_mut() {
+                first.text = first.text.trim_start().to_owned();
+                first.style.synthetic_separator = false;
+            }
+            StructuredTextLine {
+                left_x: cell.x0,
+                right_x: cell.x1,
+                text: runs.iter().map(|run| run.text.as_str()).collect(),
+                runs,
+                ..line.clone()
+            }
+        })
+        .collect()
 }
 
 /// 数値の欄の数。
@@ -454,7 +549,7 @@ mod tests {
             run(" 579", 210., 222., true),
             run(" 1,985", 270., 290., true),
         ]);
-        let paragraph = xml(paragraph(&row, 800., 16_000., false).unwrap());
+        let paragraph = xml(paragraph(&row, 800., 16_000., false, &[]).unwrap());
         for end in [162., 222., 290.] {
             let position = (end * 20. - 800.) as usize;
             assert!(
@@ -472,7 +567,7 @@ mod tests {
             run(" 9月", 150., 162., true),
             run(" 2日", 210., 222., true),
         ]);
-        assert!(paragraph(&row, 800., 16_000., false).is_none());
+        assert!(paragraph(&row, 800., 16_000., false, &[]).is_none());
     }
 
     /// 官報 0809: 欄の間が 1 字ほどの行も、数値は原本の右端のタブに、離れた減の印は左端のタブに
@@ -493,7 +588,7 @@ mod tests {
         let mut row = row;
         row.runs[1].style.source_rect.as_mut().unwrap().x0 = 141.;
         row.runs[1].style.source_rect.as_mut().unwrap().x1 = 149.;
-        let xml = xml(paragraph(&row, 0., 16_000., true).unwrap());
+        let xml = xml(paragraph(&row, 0., 16_000., true, &[]).unwrap());
         for (kind, x) in [
             ("right", 227.),
             ("right", 263.),
@@ -520,7 +615,7 @@ mod tests {
             run("54,375", 133., 173., false),
             run("4,093", 197., 217., false),
         ]);
-        let xml = xml(paragraph(&row, 1_380., 16_000., true).unwrap());
+        let xml = xml(paragraph(&row, 1_380., 16_000., true, &[]).unwrap());
         // (62 - 4 * 8) / 3 = 10pt。右端の字には字間を付けない。
         assert_eq!(xml.matches(r#"<w:spacing w:val="200""#).count(), 1, "{xml}");
         assert!(xml.contains(">官業収<") && xml.contains(">入<"), "{xml}");
@@ -538,7 +633,7 @@ mod tests {
             run.style.font_name = Some("RyuminPro-Light".into());
         }
         assert!(row.runs.iter().all(is_hiragino));
-        let xml = xml(paragraph(&row, 8_900., 16_000., true).unwrap());
+        let xml = xml(paragraph(&row, 8_900., 16_000., true, &[]).unwrap());
         // (11 * 0.588 + 3 * 0.314) * 8 - 52 = 7.3pt を 14 字で、4.7pt を 13 字で詰める。
         assert!(xml.contains(r#"<w:spacing w:val="-11""#), "{xml}");
         assert_eq!(xml.matches(r#"w:val="right""#).count(), 2, "{xml}");
@@ -553,7 +648,7 @@ mod tests {
             run("収", 325., 333., false),
             run("計", 653., 661., false),
         ]);
-        let xml = xml(paragraph(&row, 4_180., 16_000., true).unwrap());
+        let xml = xml(paragraph(&row, 4_180., 16_000., true, &[]).unwrap());
         // 「入支」は 4pt の字間、離れた欄は左タブ。
         for x in [233., 325., 653.] {
             let position = (x * 20. - 4_180.) as usize;
@@ -567,15 +662,15 @@ mod tests {
             run("備考", 40., 56., false),
             run("一", 58., 66., false),
         ]);
-        assert!(paragraph(&prose, 800., 16_000., true).is_none());
+        assert!(paragraph(&prose, 800., 16_000., true, &[]).is_none());
     }
 
     /// 数表のページでなければ、本文の「3 768」の空白を保つ。
     #[test]
     fn close_numbers_outside_a_table_page_keep_their_space() {
         let row = line(vec![run("3", 20., 23., false), run(" 768", 28., 37., true)]);
-        assert!(paragraph(&row, 400., 12_000., false).is_none());
-        assert!(paragraph(&row, 400., 12_000., true).is_some());
+        assert!(paragraph(&row, 400., 12_000., false, &[]).is_none());
+        assert!(paragraph(&row, 400., 12_000., true, &[]).is_some());
     }
 
     /// 字と数字が交互に並ぶ本文は、数字の前後に空きがあってもタブにしない。
@@ -588,7 +683,7 @@ mod tests {
             run("10", 80., 88., false),
             run("月", 92., 100., false),
         ]);
-        assert!(paragraph(&row, 800., 16_000., true).is_none());
+        assert!(paragraph(&row, 800., 16_000., true, &[]).is_none());
     }
 
     #[test]
@@ -599,6 +694,64 @@ mod tests {
             run(" 1", 95., 99., true),
             run(" 2", 120., 124., true),
         ]);
-        assert!(paragraph(&row, 800., 16_000., true).is_none());
+        assert!(paragraph(&row, 800., 16_000., true, &[]).is_none());
+    }
+
+    /// 官報 1053: 科目の行に付ける「3,221,159 3,221,159」は、金額ごとの右端を保つ。
+    #[test]
+    fn amounts_in_separate_columns_are_split() {
+        let amounts = split_amounts(line(vec![
+            run("3,221,159", 249., 284., false),
+            run(" 3,221,159", 313., 348., true),
+        ]));
+        let ends = amounts
+            .iter()
+            .map(|line| (line.text.as_str(), line.right_x))
+            .collect::<Vec<_>>();
+        assert_eq!(ends, [("3,221,159", 284.), ("3,221,159", 348.)]);
+        // 印は金額と続ける。
+        let signed = line(vec![
+            run("△", 306., 314., false),
+            run(" 272", 320., 335., true),
+        ]);
+        assert_eq!(split_amounts(signed).len(), 1);
+    }
+
+    /// 官報 1053: 数表の行の無いページでも、見出しと離れた金額だけの行は金額を右端にそろえる。
+    #[test]
+    fn a_labelled_amount_goes_to_a_right_tab() {
+        let row = line(vec![
+            run("材料費", 97., 121., false),
+            run(" 8,108,250", 205., 241., true),
+        ]);
+        let document = xml(paragraph(&row, 0., 9000., false, &[]).unwrap());
+        assert!(document.contains(r#"<w:tab w:val="right" w:pos="4820" />"#));
+        // 罫線まで続く見出しの矩形（1218 の「構築物」）は、均等割付とみなさない。
+        let clipped = line(vec![
+            run("構築物", 97., 150., false),
+            run(" 8,108,250", 205., 241., true),
+        ]);
+        let document = xml(paragraph(&clipped, 0., 9000., false, &[150.]).unwrap());
+        assert!(document.contains("構築物"));
+        let near = line(vec![
+            run("昭和", 97., 113., false),
+            run("48", 115., 123., false),
+        ]);
+        assert!(paragraph(&near, 0., 9000., false, &[]).is_none());
+    }
+
+    /// 官報 0699: 本文の分数の行は、右端がそろわないので数表の行としない。
+    #[test]
+    fn a_table_page_has_a_column_of_last_numbers() {
+        let rows = |ends: [f32; 3]| {
+            ends.map(|end| {
+                line(vec![
+                    run("3.8", 180., 192., false),
+                    run(" 10", end - 8., end, true),
+                ])
+            })
+        };
+        assert!(is_table_page(rows([221., 222., 221.5]).iter()));
+        assert!(!is_table_page(rows([221., 228., 235.]).iter()));
     }
 }

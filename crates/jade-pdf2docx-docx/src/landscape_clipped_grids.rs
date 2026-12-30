@@ -65,11 +65,16 @@ pub(super) fn plan<'a>(
         y1: divider,
         ..edge.bounds
     };
-    let mut paragraphs =
-        landscape_positioned_page::paragraphs(&text.lines, width, height, |bounds| {
+    let mut paragraphs = landscape_positioned_page::paragraphs(
+        &text.lines,
+        width,
+        height,
+        &numeric_row_tabs::vertical_edges(rules.iter().copied()),
+        |bounds| {
             source_image_rows::overlap(bounds, edge_bounds)
                 || source_image_rows::overlap(bounds, neighbor.bounds)
-        })?;
+        },
+    )?;
     paragraphs.sort_by(|(a, _), (b, _)| b.total_cmp(a));
     let mut tables = Vec::new();
     for table in [left, right] {

@@ -2761,7 +2761,8 @@ fn attach_row_amounts(
                 break;
             }
             right = amount.right_x;
-            attached.entry(flow_index).or_default().push(amount.clone());
+            let amounts = numeric_row_tabs::split_amounts(amount.clone());
+            attached.entry(flow_index).or_default().extend(amounts);
             blocks.remove(index + 1);
         }
         index += 1;
@@ -4996,6 +4997,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             StructuredBlock::Paragraph { line, .. } => Some(line),
             _ => None,
         }));
+    let rule_edges = numeric_row_tabs::vertical_edges(page_rules.rules(page.page).iter().copied());
     let mut blocks = blocks.into_iter().enumerate().peekable();
     while let Some((mut block_index, block)) = blocks.next() {
         if terminal_table_lanes
@@ -5200,8 +5202,13 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                             let end =
                                 pdf_points_to_twips(section_refs.band_cell_right.or(page_width)?)?
                                     as f64;
-                            let paragraph =
-                                numeric_row_tabs::paragraph(&line, origin, end, table_page)?;
+                            let paragraph = numeric_row_tabs::paragraph(
+                                &line,
+                                origin,
+                                end,
+                                table_page,
+                                &rule_edges,
+                            )?;
                             // タブは段落の左端から測る。
                             line.alignment = ParagraphAlignment::Left;
                             Some(paragraph)

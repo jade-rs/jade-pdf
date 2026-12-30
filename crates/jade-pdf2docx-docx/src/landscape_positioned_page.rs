@@ -58,11 +58,12 @@ pub(super) fn line_bounds(line: &StructuredTextLine) -> ParsedBounds {
     }
 }
 
-/// 既存の文字runを保持し、柱以外の行を元の位置へ置く。
+/// 既存の文字runを保持し、柱以外の行を元の位置へ置く。`rule_edges` はページの縦罫線の x。
 pub(super) fn paragraphs(
     lines: &[StructuredTextLine],
     width: f32,
     height: f32,
+    rule_edges: &[f32],
     obstructed: impl Fn(ParsedBounds) -> bool,
 ) -> Option<Vec<(f32, Paragraph)>> {
     let mut paragraphs = Vec::new();
@@ -105,6 +106,7 @@ pub(super) fn paragraphs(
                     f64::from(bounds.x0) * 20.,
                     f64::from(right) * 20.,
                     table_page,
+                    rule_edges,
                 );
                 source_chart_labels::frame(
                     paragraph.unwrap_or_else(|| structured_line_runs(line)),

@@ -38,12 +38,17 @@ pub(super) fn plan<'a>(
     if !is_stack(&boxes) {
         return None;
     }
-    let mut paragraphs =
-        landscape_positioned_page::paragraphs(&text.lines, width, height, |line| {
+    let mut paragraphs = landscape_positioned_page::paragraphs(
+        &text.lines,
+        width,
+        height,
+        &numeric_row_tabs::rule_edges(parsed, text.page),
+        |line| {
             boxes
                 .iter()
                 .any(|&table| source_image_rows::overlap(line, table))
-        })?;
+        },
+    )?;
     paragraphs.sort_by(|(a, _), (b, _)| b.total_cmp(a));
     let tables = tables
         .into_iter()

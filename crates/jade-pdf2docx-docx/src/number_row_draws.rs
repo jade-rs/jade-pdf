@@ -21,6 +21,7 @@ const MIN_NUMBER_ROWS: usize = 3;
 ///
 /// 数表の行は、数値の欄どうしが隣り合うか、前から 1.5 字より離れた数値の欄が二つ以上ある文字片の行。
 /// 数表の行が続くページの見出しの行も、離れた欄の間で分ける（「所管　歳出予算現額」）。
+/// 見出しと金額だけの行（官報 1053 の「材料費 8,108,250」）は、同じ右端の金額が 3 つ以上並ぶページで分ける。
 /// 数値の途中で切れて数値で終わる文字片（「雑収入8」）も、数値の欄の端で分ける。
 pub(super) fn split(
     texts: Vec<WithDrawStarts>,
@@ -60,6 +61,25 @@ pub(super) fn split(
                 .push(normalized_bounds(text.bounds));
         }
     }
+    let mut ends = BTreeMap::<usize, Vec<f32>>::new();
+    for ((text, _), groups) in texts.iter().zip(&groups) {
+        if let Some(groups) = groups {
+            ends.entry(text.page)
+                .or_default()
+                .extend(groups.amount_ends());
+        }
+    }
+    // 金額の列のあるページでは、列に一つだけの合計の行も分ける。
+    let amount_pages = texts
+        .iter()
+        .zip(&groups)
+        .filter(|((text, _), groups)| {
+            groups
+                .as_ref()
+                .is_some_and(|groups| groups.ends_in_column(&ends[&text.page]))
+        })
+        .map(|((text, _), _)| text.page)
+        .collect::<BTreeSet<_>>();
     texts
         .into_iter()
         .zip(groups)
@@ -70,6 +90,10 @@ pub(super) fn split(
                 let mut cuts = Vec::new();
                 if groups.is_number_row() || (table_page && groups.is_labelled_number()) {
                     cuts.extend(groups.cuts());
+                } else if amount_pages.contains(&text.page)
+                    && groups.labelled_amount_end().is_some()
+                {
+                    cuts.extend(groups.amount_cuts());
                 }
                 if is_over_rows(&text, rows) {
                     cuts.extend(groups.heading_cuts());
@@ -206,6 +230,52 @@ impl Groups {
                 .groups
                 .last()
                 .is_some_and(|group| group.kind != Kind::Text)
+    }
+
+    /// 組の右端。
+    fn end(&self, index: usize) -> f32 {
+        let next = self
+            .groups
+            .get(index + 1)
+            .map_or(self.boxes.len(), |group| group.first);
+        self.boxes[next - 1].x1
+    }
+
+    /// 文字片の先頭か、見出しから離れた所にある金額の右端。
+    fn amount_ends(&self) -> impl Iterator<Item = f32> + '_ {
+        (0..self.groups.len()).filter_map(|index| {
+            let group = &self.groups[index];
+            let separate = index == 0
+                || group.gap >= CELL_GAP_EMS
+                || self.groups[index - 1].kind != Kind::Text;
+            (group.kind == Kind::Number && separate).then(|| self.end(index))
+        })
+    }
+
+    /// 見出しの後に離れて置いた金額で終わる文字片の、金額の右端。
+    fn labelled_amount_end(&self) -> Option<f32> {
+        let end = self.end(self.groups.len() - 1);
+        (self.is_labelled_number()
+            && self.amount_ends().last() == Some(end)
+            && !self.amount_cuts().is_empty())
+        .then_some(end)
+    }
+
+    /// 見出しの後の金額の右端が、同じページの金額の列 `ends` にそろうか。
+    fn ends_in_column(&self, ends: &[f32]) -> bool {
+        self.labelled_amount_end().is_some_and(|end| {
+            ends.iter()
+                .filter(|other| (*other - end).abs() <= numeric_row_tabs::COLUMN_EDGE_PT)
+                .count()
+                >= MIN_NUMBER_ROWS
+        })
+    }
+
+    /// 離れて置いた金額と、その印の手前の、分ける描画の番号。見出しの中の数字（「第 3 期」）は分けない。
+    fn amount_cuts(&self) -> Vec<usize> {
+        self.cuts_where(|left, right| {
+            right.kind != Kind::Text && (left.kind != Kind::Text || right.gap >= CELL_GAP_EMS)
+        })
     }
 
     /// 見出しの行の、離れた欄を分ける描画の番号。均等割付の 1 字ずつの間は分けない。
@@ -364,6 +434,26 @@ mod tests {
         let groups = Groups::new(&text, &starts, &boxes).unwrap();
         assert!(!groups.is_number_row());
         assert!(!groups.is_labelled_number());
+    }
+
+    /// 官報 1053: 「材料費 8,108,250」は、右端のそろう金額がほかに二つあれば金額の前で分ける。
+    #[test]
+    fn a_labelled_amount_is_cut_in_its_column() {
+        let (text, starts, boxes) = row(&[
+            ("材料費", 108., 132.),
+            ("\u{e888}", 180., 188.),
+            ("8,108,250", 205., 241.),
+        ]);
+        let groups = Groups::new(&text, &starts, &boxes).unwrap();
+        assert_eq!(groups.amount_cuts(), [1, 2]);
+        assert!(groups.ends_in_column(&[241., 241.5, 240.]));
+        // 列に一つだけの合計（1053 の「経常費用合計」）は、列とはしないが金額の右端を持つ。
+        assert!(!groups.ends_in_column(&[241., 312., 312.]));
+        assert_eq!(groups.labelled_amount_end(), Some(241.));
+        // 本文の中の数字は金額の欄ではない。
+        let (text, starts, boxes) = row(&[("第", 108., 116.), ("3", 118., 122.)]);
+        let groups = Groups::new(&text, &starts, &boxes).unwrap();
+        assert_eq!(groups.labelled_amount_end(), None);
     }
 
     /// 官報 0319 の見出し「所 管　歳出予算現額」。均等割付の「所 管」はつないだままにする。
