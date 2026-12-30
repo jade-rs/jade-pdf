@@ -2539,7 +2539,8 @@ pub(super) fn single_line_vertical_spacing(
     let [line] = cell.lines.as_slice() else {
         return None;
     };
-    if !borders.top || !borders.bottom {
+    // ページで切れて続く表のセルは、切れた側の辺が無い（官報 1218）。
+    if !borders.top && !borders.bottom {
         return None;
     }
     let height = structured_line_max_font_size(line);
@@ -2551,9 +2552,15 @@ pub(super) fn single_line_vertical_spacing(
         return None;
     }
     // 上下の罫線幅は1/8pt。セルの内側から見た半幅ぶんをそれぞれ予約する。
-    let top = borders.source_side_sizes[0].unwrap_or(borders.size_eighths_pt);
-    let bottom = borders.source_side_sizes[2].unwrap_or(borders.size_eighths_pt);
-    let border_twips = ((top + bottom) as u64 * 5).div_ceil(4);
+    let size = |drawn: bool, side: usize| {
+        if drawn {
+            borders.source_side_sizes[side].unwrap_or(borders.size_eighths_pt)
+        } else {
+            0
+        }
+    };
+    let sides = size(borders.top, 0) + size(borders.bottom, 2);
+    let border_twips = (sides as u64 * 5).div_ceil(4);
     let capacity = u64::try_from(pdf_points_to_twips(capacity)?).ok()?;
     let inner = capacity.checked_sub(border_twips)?;
     let (before, height) = line_spacings_with_capacity(cell, inner).next().flatten()?;

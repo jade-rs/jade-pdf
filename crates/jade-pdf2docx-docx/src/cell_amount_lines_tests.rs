@@ -136,3 +136,22 @@ fn an_overflow_from_a_label_between_lines_is_taken_from_the_nearest_gaps() {
         .sum();
     assert_eq!(used, 800);
 }
+
+/// ページの下端で切れた高いセルの一行の金額は、セルの中央ではなく原本の高さに置く（官報 1218 の
+/// 「流動資産合計」の行の金額）。上下とも罫線の無いセルは、いままでどおり中央にそろえる。
+#[test]
+fn a_single_line_in_a_cell_cut_at_the_page_end_keeps_its_source_height() {
+    let cell = cell(
+        260.0,
+        vec![line(200.0, vec![run("773", 200.0, (180.0, 192.0))])],
+    );
+    let cut = DocxCellBorders {
+        bottom: false,
+        ..DocxCellBorders::all()
+    };
+    let spacing = single_line_vertical_spacing(&cell, cut).expect("source height");
+    let xml = String::from_utf8(Paragraph::new().line_spacing(spacing).build()).unwrap();
+    assert!(xml.contains(r#"w:before="1200""#), "{xml}");
+    let open = DocxCellBorders { top: false, ..cut };
+    assert!(single_line_vertical_spacing(&cell, open).is_none());
+}

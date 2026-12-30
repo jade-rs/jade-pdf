@@ -9436,7 +9436,8 @@ fn docx_table_from_model_with_row_height_and_nested(
                     let source_line_spacing = source_indent.and_then(|_| {
                         parent.filter(|table| {
                             minimums.is_some()
-                                || (table.source_rule_grid.is_some()
+                                || ((table.source_rule_grid.is_some()
+                                    || table.source_row_heights_twips.is_some())
                                     && table.nested_tables.is_empty())
                         })?;
                         native_table_text::single_line_vertical_spacing(native_cell?, cell.borders?)
