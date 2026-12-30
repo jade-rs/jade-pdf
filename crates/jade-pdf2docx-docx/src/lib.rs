@@ -209,6 +209,7 @@ mod glyph_underlines;
 mod landscape_clipped_grids;
 mod landscape_column_form;
 mod landscape_forms;
+mod landscape_head_boxes;
 mod landscape_parallel_tables;
 mod landscape_positioned_page;
 mod landscape_prose_bands;
@@ -550,7 +551,7 @@ fn convert_pdf_file_with_check(
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
-    vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
+    let running_heads = vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,
@@ -612,6 +613,7 @@ fn convert_pdf_file_with_check(
                 .drawings(),
             parsed.page_count,
         )
+        .with_running_heads(running_heads)
     } else if request.clean_output && has_body_content(&request.ocr_text_lines, &inferred_table) {
         build_body_docx(&request.ocr_text_lines, &inferred_table)?.into()
     } else if request.clean_output {
@@ -721,7 +723,7 @@ fn convert_pdf_bytes_with_check(
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
-    vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
+    let running_heads = vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,
@@ -768,6 +770,7 @@ fn convert_pdf_bytes_with_check(
                 .drawings(),
             request.parsed.page_count,
         )
+        .with_running_heads(running_heads)
     } else {
         build_minimum_docx(&request)?
     };

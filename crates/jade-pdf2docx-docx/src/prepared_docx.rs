@@ -41,6 +41,8 @@ pub(super) struct PreparedDocx {
     pub(super) page_frame_rules: crate::source_chart_package::Drawings,
     /// 原本のページ数（ページの縁の罫線を置く section を数えるのに使う）。
     pub(super) source_page_count: usize,
+    /// 横長のページの左の余白の、原本の位置に置く柱。
+    pub(super) running_heads: crate::landscape_head_boxes::RunningHeads,
 }
 
 impl PreparedDocx {
@@ -63,6 +65,7 @@ impl PreparedDocx {
             compress_punctuation: false,
             page_frame_rules: Default::default(),
             source_page_count: 0,
+            running_heads: Default::default(),
         }
     }
 
@@ -91,6 +94,15 @@ impl PreparedDocx {
     ) -> Self {
         self.page_frame_rules = rules;
         self.source_page_count = page_count;
+        self
+    }
+
+    /// 横長のページの左の余白の柱を添える。
+    pub(super) fn with_running_heads(
+        mut self,
+        heads: crate::landscape_head_boxes::RunningHeads,
+    ) -> Self {
+        self.running_heads = heads;
         self
     }
 
