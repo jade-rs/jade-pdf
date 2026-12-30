@@ -8,6 +8,8 @@ use crate::{ParsedBounds, ParsedDocument, normalized_bounds, parsed_page_display
 use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 use std::collections::BTreeMap;
 
+/// 罫線用フォントの名前。私用領域の字の意味はフォントごとに違う。
+const RULE_FONT: &str = "MFHSLine";
 /// 点付きの二重線の字。
 const DOTTED_DOUBLE: char = '\u{E0A8}';
 /// 段の境の罫線とみなす長さの下限（ページの幅との比）。
@@ -44,6 +46,10 @@ pub(crate) fn find(parsed: &ParsedDocument) -> DottedRules {
             .iter()
             .filter(|text| {
                 text.page == page.page_number
+                    && text
+                        .font_name
+                        .as_deref()
+                        .is_some_and(|font| font.contains(RULE_FONT))
                     && !text.text.trim().is_empty()
                     && text.text.trim().chars().all(|ch| ch == DOTTED_DOUBLE)
                     && text.font_size > 0.0
@@ -146,7 +152,13 @@ mod tests {
             crate::vertical_pages::tests::text(&wide, 46.0, 414.6, 550.0, 419.2),
             crate::vertical_pages::tests::text("\u{E0A8}\u{E0A8}", 46.0, 100.0, 62.0, 104.6),
             crate::vertical_pages::tests::text(&"字".repeat(63), 46.0, 200.0, 550.0, 208.0),
+            crate::vertical_pages::tests::text(&wide, 46.0, 300.0, 550.0, 308.0),
         ]);
+        // 私用領域の字の意味はフォントごとに違うので、記号フォントの同じ字の並びは罫線ではない。
+        for (index, text) in parsed.text_elements.iter_mut().enumerate() {
+            let font = if index == 3 { "Symbols" } else { "MFHSLine-W3" };
+            text.font_name = Some(font.into());
+        }
         (parsed.pages[0].width, parsed.pages[0].height) = (595.0, 842.0);
         let found = find(&parsed);
         assert_eq!(found[&0].len(), 1);

@@ -69,6 +69,9 @@ pub(super) fn split(
                 .extend(groups.amount_ends());
         }
     }
+    for ends in ends.values_mut() {
+        ends.sort_by(f32::total_cmp);
+    }
     // 金額の列のあるページでは、列に一つだけの合計の行も分ける。
     let amount_pages = texts
         .iter()
@@ -261,13 +264,17 @@ impl Groups {
         .then_some(end)
     }
 
-    /// 見出しの後の金額の右端が、同じページの金額の列 `ends` にそろうか。
+    /// 見出しの後の金額の右端が、同じページの金額の列 `ends`（昇順）にそろうか。
     fn ends_in_column(&self, ends: &[f32]) -> bool {
         self.labelled_amount_end().is_some_and(|end| {
-            ends.iter()
-                .filter(|other| (*other - end).abs() <= numeric_row_tabs::COLUMN_EDGE_PT)
+            let first =
+                ends.partition_point(|other| *other < end - numeric_row_tabs::COLUMN_EDGE_PT);
+            ends[first..]
+                .iter()
+                .take_while(|other| **other <= end + numeric_row_tabs::COLUMN_EDGE_PT)
+                .take(MIN_NUMBER_ROWS)
                 .count()
-                >= MIN_NUMBER_ROWS
+                == MIN_NUMBER_ROWS
         })
     }
 
@@ -446,7 +453,7 @@ mod tests {
         ]);
         let groups = Groups::new(&text, &starts, &boxes).unwrap();
         assert_eq!(groups.amount_cuts(), [1, 2]);
-        assert!(groups.ends_in_column(&[241., 241.5, 240.]));
+        assert!(groups.ends_in_column(&[240., 241., 241.5]));
         // 列に一つだけの合計（1053 の「経常費用合計」）は、列とはしないが金額の右端を持つ。
         assert!(!groups.ends_in_column(&[241., 312., 312.]));
         assert_eq!(groups.labelled_amount_end(), Some(241.));

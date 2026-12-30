@@ -362,6 +362,10 @@ fn is_hiragino(run: &StructuredTextRun) -> bool {
             .is_some_and(|name| docx_font_name_from_pdf_font_name(name) == "Hiragino Mincho ProN")
 }
 
+/// 数値の欄としてつなぐ字の長さの上限（UTF-8 のバイト数）。全角の数字 40 字を超える金額は無い。
+/// 長い字の並びを、run をつなぐたびに読み直さないための上限でもある。
+const MAX_VALUE_BYTES: usize = 120;
+
 /// 行の run を欄に分ける。`close` なら、数値の欄は字に近い空きでも分ける。
 fn cells(runs: &[StructuredTextRun], spans: &[(f32, f32)], close: bool) -> Vec<Cell> {
     let mut cells: Vec<Cell> = Vec::new();
@@ -387,7 +391,11 @@ fn cells(runs: &[StructuredTextRun], spans: &[(f32, f32)], close: bool) -> Vec<C
                 text.push_str(body);
                 cell.width += gap.max(0.) + width;
                 cell.x1 = cell.x1.max(x1);
-                cell.value = value(&text);
+                cell.value = if text.len() > MAX_VALUE_BYTES {
+                    Value::Text
+                } else {
+                    value(&text)
+                };
                 continue;
             }
         }
@@ -505,6 +513,21 @@ fn numeric_value(text: &str) -> bool {
 mod tests {
     use super::*;
     use docx_rs::BuildXML;
+
+    /// 色の違う 1 字ずつの長い数字の並びは、つなぐたびに全体を読み直さない。数値の欄とも扱わない。
+    #[test]
+    fn a_very_long_run_of_digits_is_not_a_number_cell() {
+        let count = 200_000;
+        let runs = (0..count)
+            .map(|index| run("1", index as f32 * 4., index as f32 * 4. + 4., false))
+            .collect::<Vec<_>>();
+        let spans = (0..count)
+            .map(|index| (index as f32 * 4., index as f32 * 4. + 4.))
+            .collect::<Vec<_>>();
+        let cells = cells(&runs, &spans, false);
+        assert_eq!(cells.len(), 1);
+        assert!(cells[0].value == Value::Text);
+    }
 
     fn run(text: &str, x0: f32, x1: f32, separator: bool) -> StructuredTextRun {
         StructuredTextRun {
