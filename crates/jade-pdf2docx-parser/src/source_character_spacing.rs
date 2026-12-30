@@ -24,6 +24,18 @@ pub struct SourceCharacterSpacing {
     pub(crate) chart_label_groups: Vec<Range<usize>>,
     /// 複数の描画をつないだ要素の、描画ごとの始まり（字の位置と表示座標の左端）。
     draw_starts: Vec<DrawStarts>,
+    /// Pdfium の要素の、字ごとの原点。
+    glyph_origins: Vec<GlyphOrigins>,
+}
+
+/// 一つの要素の、字ごとの原点。
+struct GlyphOrigins {
+    /// ページ、範囲、文字サイズ（[`DrawStarts::key`] と同じ）。
+    key: (usize, [u32; 5]),
+    /// 要素の字数。
+    chars: u32,
+    /// 空白以外の字の位置と、表示座標の原点（大きさの無い矩形）。
+    origins: Vec<(u32, crate::ParsedBounds)>,
 }
 
 /// 複数の描画をつないだ一つの要素と、描画ごとの始まり。
@@ -259,9 +271,68 @@ impl SourceCharacterSpacing {
         crate::metadata_workspace::try_push(budget, &mut self.draw_starts, entry)
     }
 
-    /// 描画の始まりを二分探索できる順序にする。
+    /// 描画の始まりと字ごとの原点を二分探索できる順序にする。
     pub(crate) fn sort_draw_starts(&mut self) {
         self.draw_starts.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        self.glyph_origins
+            .sort_unstable_by(|a, b| a.key.cmp(&b.key));
+    }
+
+    /// 座標と字数が原本と一致する Pdfium の要素の、空白以外の字の位置と、表示座標の字の原点
+    /// （大きさの無い矩形）を返す。
+    ///
+    /// 要素の範囲は Pdfium では字面の範囲で、始め括弧で始まる要素は半 em 内側から始まる。原点の
+    /// 間隔は字の送りなので、その影響を受けない。
+    pub fn glyph_origins(
+        &self,
+        element: &ParsedTextElement,
+    ) -> Option<&[(u32, crate::ParsedBounds)]> {
+        let key = draw_key(element);
+        let index = self.glyph_origins.partition_point(|entry| entry.key < key);
+        let entry = self.glyph_origins.get(index)?;
+        let chars = u32::try_from(element.text.chars().count()).ok()?;
+        (entry.key == key
+            && entry.chars == chars
+            && self
+                .glyph_origins
+                .get(index + 1)
+                .is_none_or(|next| next.key != key))
+        .then_some(entry.origins.as_slice())
+    }
+
+    /// 字ごとの原点だけを持つ根拠を作る（座標を移した要素に、移した原点を添えるため）。
+    pub fn from_glyph_origins<'a>(
+        elements: impl IntoIterator<Item = (&'a ParsedTextElement, Vec<(u32, crate::ParsedBounds)>)>,
+    ) -> Self {
+        let mut spacing = Self::default();
+        spacing.glyph_origins = elements
+            .into_iter()
+            .filter_map(|(element, origins)| {
+                Some(GlyphOrigins {
+                    key: draw_key(element),
+                    chars: u32::try_from(element.text.chars().count()).ok()?,
+                    origins,
+                })
+            })
+            .collect();
+        spacing.sort_draw_starts();
+        spacing
+    }
+
+    /// 正規化後の要素へ字ごとの原点を記録する。
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn push_glyph_origins(
+        &mut self,
+        budget: &DecodeBudget,
+        element: &ParsedTextElement,
+        origins: Vec<(u32, crate::ParsedBounds)>,
+    ) -> Option<()> {
+        let entry = GlyphOrigins {
+            key: draw_key(element),
+            chars: u32::try_from(element.text.chars().count()).ok()?,
+            origins,
+        };
+        crate::metadata_workspace::try_push(budget, &mut self.glyph_origins, entry)
     }
 
     /// 座標・本文・fontが原本と一致する要素の明示字間を返す。

@@ -6,6 +6,7 @@
 //! （0103）も原本より長くなり、セルの中で折り返したり、横倒しのページで段の境の罫線に
 //! かかったりする。字形は変えずに、行の字間だけで原本の長さにそろえる。
 use super::*;
+use source_line::SourceLine;
 
 /// ヒラギノ明朝 ProN W3 の数字の送り（em）。
 const HIRAGINO_DIGIT_EM: f32 = 0.588;
@@ -30,16 +31,20 @@ const FRAGMENT_MIN_EXCESS_EMS: f32 = 0.4;
 /// 「。」など）で、詰めると縦書きの section の約物の詰め（字間の無い段落だけを詰める）が外れる（0518）。
 const FULL_WIDTH_MIN_EXCESS_EMS: f32 = 0.4;
 
-/// 明朝の本文の行が、ヒラギノ明朝で原本の行の両端より長くなる分を、行のすべての run に
-/// 同じ字間で詰める。文字片ごとではなく行で合わせるのは、原本が継ぎ目の約物を半角に詰めて
+/// 明朝の本文の行が、ヒラギノ明朝で原本の行の両端より長くなる分を詰める。行の字に均しても字が
+/// 原本から大きくずれない行はすべての run に同じ字間を付け、ずれる行は原本が詰めた所に字間を
+/// 寄せる（[`SourceLine::pieces`]）。文字片ごとではなく行で合わせるのは、原本が継ぎ目の約物を半角に詰めて
 /// 次の文字片を前から描くから（0818）。行で合わせられないとき（欧文や字の大きさの違う文字片の
 /// ある行）は、[`fragment_spacing`] の字間が残る。本文の行だけに使う。表のセルは文字片ごとに
 /// 組み、段落の約物の詰め（`compress_horizontal_sections`）は字間の無い段落だけを詰めるので、
 /// セルの一つの文字片に字間を付けると、同じセルの他の文字片が詰まらなくなる。
-pub(super) fn fit(row: &[&ParsedTextElement], runs: &mut [StructuredTextRun]) {
+pub(super) fn fit(
+    row: &[&ParsedTextElement],
+    runs: &mut [StructuredTextRun],
+    source: &SourceCharacterSpacing,
+) {
     if runs.iter().any(|run| {
-        run.style.source_spacing.is_some()
-            || run.style.placement.is_some()
+        run.style.placement.is_some()
             || run.style.ruby.is_some()
             || run.style.source_stretch.is_some()
             || run.style.synthetic_separator
@@ -50,24 +55,87 @@ pub(super) fn fit(row: &[&ParsedTextElement], runs: &mut [StructuredTextRun]) {
     {
         return;
     }
-    let Some(spacing) = spacing(row, 1, 0.).or_else(|| spacing(row, 0, FULL_WIDTH_MIN_EXCESS_EMS))
+    let evened = runs.first().and_then(|run| run.style.source_spacing);
+    if runs.iter().any(|run| run.style.source_spacing != evened)
+        || evened.is_some()
+            && (!compressed_at_punctuation(row)
+                || row.iter().any(|text| source.get(text).is_some()))
+    {
+        return;
+    }
+    let Some(line) = mincho_line(row, source) else {
+        return;
+    };
+    // 継ぎ目の約物を詰めた行は、詰めた幅をもう行に均してある（[`fit_to_source_extent`]）。
+    // 均すと字がずれる行だけ、詰めた所に寄せる。
+    if let Some(evened) = evened {
+        if let Some(pieces) = line.pieces(evened) {
+            for (run, pieces) in runs.iter_mut().zip(pieces) {
+                run.style.spacing_pieces = pieces;
+            }
+        }
+        return;
+    }
+    let Some(spacing) =
+        spacing(&line, 1, 0.).or_else(|| spacing(&line, 0, FULL_WIDTH_MIN_EXCESS_EMS))
     else {
         return;
     };
-    for run in runs {
+    let pieces = line.pieces(spacing);
+    for (index, run) in runs.iter_mut().enumerate() {
         run.style.half_em_digit_spacing = Some(spacing);
+        run.style.spacing_pieces = pieces
+            .as_ref()
+            .map(|pieces| pieces[index].clone())
+            .unwrap_or_default();
     }
 }
 
 /// 一つの文字片を、その文字片の両端に合わせる字間（はみ出しの大きいものだけ）。
-pub(super) fn fragment_spacing(text: &ParsedTextElement) -> Option<i32> {
-    spacing(&[text], FRAGMENT_MIN_DIGITS, FRAGMENT_MIN_EXCESS_EMS)
+pub(super) fn fragment_spacing(
+    text: &ParsedTextElement,
+    source: &SourceCharacterSpacing,
+) -> Option<i32> {
+    spacing(
+        &mincho_line(&[text], source)?,
+        FRAGMENT_MIN_DIGITS,
+        FRAGMENT_MIN_EXCESS_EMS,
+    )
+}
+
+/// 字ごとの字間 `spacing_pieces` を持つ run を、字間ごとの run に分ける。持たない run は `None`。
+pub(super) fn split_pieces(run: &StructuredTextRun) -> Option<Vec<StructuredTextRun>> {
+    let pieces = &run.style.spacing_pieces;
+    if pieces.is_empty()
+        || run.style.font_embedded && run.style.source_spacing.is_none()
+        || pieces.iter().map(|(count, _)| count).sum::<usize>() != run.text.chars().count()
+    {
+        return None;
+    }
+    let mut chars = run.text.chars();
+    Some(
+        pieces
+            .iter()
+            .map(|&(count, spacing)| {
+                let mut piece = run.clone();
+                piece.text = chars.by_ref().take(count).collect();
+                let spacing = (spacing != 0).then_some(spacing);
+                if run.style.source_spacing.is_some() {
+                    piece.style.source_spacing = spacing;
+                } else {
+                    piece.style.half_em_digit_spacing = spacing;
+                }
+                piece.style.spacing_pieces = Vec::new();
+                piece
+            })
+            .collect(),
+    )
 }
 
 /// ヒラギノ明朝 ProN W3 で組んだ字の送り（em）と、そのうち原本の明朝の送りとの差で説明できる
 /// 分（em）。送りを見積もれない字（欧文の字など）は None。全角の記号（※・Ⅰ・①・□・✓ など）は
 /// ヒラギノで 1em。
-fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
+pub(super) fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
     match ch {
         '0'..='9' => Some((HIRAGINO_DIGIT_EM, HIRAGINO_DIGIT_EM - 0.5)),
         '.' | ',' => Some((HIRAGINO_POINT_EM, HIRAGINO_POINT_EM - SOURCE_POINT_EM)),
@@ -82,10 +150,8 @@ fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
     }
 }
 
-/// 文字片の並びを詰める字間（twips、負）。`min_digits` 字以上の数字があり、はみ出しが字の
-/// 大きさの `min_excess_ems` 倍以上の時だけ。全角の字は一emで見積もる（官報は行末や継ぎ目の
-/// 読点を半角に詰めて組むので、原本はさらに短い）。
-fn spacing(row: &[&ParsedTextElement], min_digits: usize, min_excess_ems: f32) -> Option<i32> {
+/// 大きさのそろった、太くない明朝の文字片の並びを、原本の位置と一緒に読む。
+fn mincho_line(row: &[&ParsedTextElement], source: &SourceCharacterSpacing) -> Option<SourceLine> {
     let size = row.first()?.font_size;
     if !size.is_finite()
         || size <= 0.
@@ -99,27 +165,25 @@ fn spacing(row: &[&ParsedTextElement], min_digits: usize, min_excess_ems: f32) -
     {
         return None;
     }
+    Some(SourceLine::read(row, size, source))
+}
+
+/// 行を詰める字間（twips、負）。`min_digits` 字以上の数字があり、はみ出しが字の
+/// 大きさの `min_excess_ems` 倍以上の時だけ。全角の字は一emで見積もる（官報は行末や継ぎ目の
+/// 読点を半角に詰めて組むので、原本はさらに短い）。
+fn spacing(line: &SourceLine, min_digits: usize, min_excess_ems: f32) -> Option<i32> {
+    let size = line.size();
     // 行の両端の半角空白は文字片の外接に入らない（「ＪＤ5702 」）ので、見積もりに数えない。
     // 全角空白は外接に入る（0077 の「生第67084号　　」）。
-    let body = row
-        .iter()
-        .map(|text| text.text.as_str())
-        .collect::<String>();
     let (mut count, mut digits, mut estimate_ems, mut explained_ems) = (0usize, 0usize, 0., 0.);
-    for ch in body.trim_matches(' ').chars() {
+    for ch in line.text() {
         let (advance, explained) = hiragino_advance(ch)?;
         count += 1;
         digits += usize::from(ch.is_ascii_digit());
         estimate_ems += advance;
         explained_ems += explained;
     }
-    let (x0, x1) = row
-        .iter()
-        .map(|text| normalized_bounds(text.bounds))
-        .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), bounds| {
-            (x0.min(bounds.x0), x1.max(bounds.x1))
-        });
-    let extent = x1 - x0;
+    let extent = line.extent();
     let estimate = size * estimate_ems;
     let excess = estimate - extent;
     let per_char = excess * 20. / count as f32;
@@ -172,6 +236,11 @@ mod tests {
             .iter()
             .map(|run| run.style.half_em_digit_spacing)
             .collect()
+    }
+
+    /// 一つの文字片の字間。
+    fn own_spacing(text: &ParsedTextElement) -> Option<i32> {
+        fragment_spacing(text, &SourceCharacterSpacing::default())
     }
 
     /// 14 字の半em数字と 6 字の全角（8pt）は原本で 104pt。ヒラギノでは 9.9pt 長くなるので、
@@ -282,7 +351,7 @@ mod tests {
     /// 見積もりに数えると、原本どおりの長さの文字片を詰めてしまう。
     #[test]
     fn a_trailing_space_outside_the_fragment_bounds_is_not_counted() {
-        assert_eq!(fragment_spacing(&text("ＪＤ5702 ", 429., 32.)), None);
+        assert_eq!(own_spacing(&text("ＪＤ5702 ", 429., 32.)), None);
     }
 
     /// 末尾の全角空白は文字片の外接に入るので数える（0077 の「生第67084号　　」は 3 字・5 桁・
@@ -290,7 +359,7 @@ mod tests {
     #[test]
     fn a_trailing_ideographic_space_inside_the_fragment_bounds_is_counted() {
         assert_eq!(
-            fragment_spacing(&text("生第67084号\u{3000}\u{3000}", 100., 60.)),
+            own_spacing(&text("生第67084号\u{3000}\u{3000}", 100., 60.)),
             Some(-8)
         );
     }

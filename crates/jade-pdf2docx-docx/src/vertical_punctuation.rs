@@ -19,11 +19,13 @@ const CLOSING: [char; 13] = [
     '）', '」', '』', '〕', '］', '】', '〉', '》', '｝', '、', '。', '，', '．',
 ];
 
-fn is_opening(ch: char) -> bool {
+/// 始め括弧か。
+pub(crate) fn is_opening(ch: char) -> bool {
     OPENING.contains(&ch)
 }
 
-fn is_closing(ch: char) -> bool {
+/// 終わり括弧か句読点か。
+pub(crate) fn is_closing(ch: char) -> bool {
     CLOSING.contains(&ch)
 }
 
@@ -80,6 +82,11 @@ pub(crate) fn is_tate_chu_yoko(text: &str) -> bool {
             .chars()
             .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '.' | ',' | ':' | '%' | '/' | '-'))
         && text.chars().any(|ch| ch.is_ascii_alphanumeric())
+}
+
+/// 縦中横に組む文字列の始まりか終わりの印か。
+pub(crate) fn is_tate_mark(ch: char) -> bool {
+    matches!(ch, TATE_CHU_YOKO_OPEN | TATE_CHU_YOKO_CLOSE)
 }
 
 /// 縦中横に組む印を付けた文字列。

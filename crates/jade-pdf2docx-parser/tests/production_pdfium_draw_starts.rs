@@ -86,3 +86,34 @@ fn native_fragments_keep_spaced_draw_starts() {
         assert_eq!(starts.len(), 2, "{rotation}: {starts:?}");
     }
 }
+
+/// Pdfium の文字片の字ごとの原点を、字の位置と表示座標で記録する。原点の間隔は字の送りと同じ。
+#[test]
+fn native_fragments_keep_glyph_origins() {
+    for rotation in [0, 270] {
+        let path = temp_file_path(&format!("native_glyph_origins_{rotation}"));
+        std::fs::write(&path, page_pdf(rotation, content(rotation))).unwrap();
+        let (parsed, spacing) =
+            parse_pdf_for_word_with_spacing(&path, &ParseOptions::default()).unwrap();
+        let _ = std::fs::remove_file(&path);
+        let element = parsed
+            .text_elements
+            .iter()
+            .find(|element| element.text.contains("NN"))
+            .unwrap();
+        let origins = spacing.glyph_origins(element).unwrap();
+        let offsets = origins.iter().map(|(offset, _)| *offset);
+        let inked = (0u32..).zip(element.text.chars());
+        let inked = inked.filter(|(_, ch)| !ch.is_whitespace());
+        assert!(offsets.eq(inked.map(|(offset, _)| offset)), "{origins:?}");
+        // 「NN」の送り（Helvetica の N は 0.722em）と、3pt の空き。
+        let starts = origins.iter().map(|(_, at)| at.x0).collect::<Vec<_>>();
+        for (index, expected) in [(1, 7.22), (2, 2. * 7.22 + 3.)] {
+            let advance = starts[index] - starts[0];
+            assert!((advance - expected).abs() < 0.1, "{rotation}: {starts:?}");
+        }
+        let mut moved = element.clone();
+        moved.bounds.x0 += 1.;
+        assert!(spacing.glyph_origins(&moved).is_none());
+    }
+}
