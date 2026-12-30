@@ -408,127 +408,8 @@ pub(crate) fn display_size(page: &ParsedPage) -> (f32, f32) {
     (band_height(page), page.width)
 }
 
-/// 見出しの囲み（両側の長い罫線の間の、端の帯に短い線を並べた網掛け）とみなす罫線の長さの
-/// 下限、両側の罫線の間隔の範囲、端の帯の短い線の数の下限。
-const FRAME_MIN_LENGTH: f32 = 60.0;
-const FRAME_SPAN: (f32, f32) = (8.0, 40.0);
-const FRAME_MIN_HATCHES: usize = 4;
-
-/// 縦書きのページの網掛けの見出しの囲み（「省令」「法規的告示」など）を、閉じた枠にする。
-///
-/// 囲みは見出しの両側の長い罫線（外の太線と内の細線）と、両端の帯に並べた短い線で描かれ、
-/// 端を閉じる線が無い。そのままでは表の枠とみなされず、短い線は段落の罫線になる。両側の
-/// 外の罫線の間の線（内の細線・短い線）を除き、両端を閉じる線を足して、目次の囲みと同じく
-/// 枠のある表にする。
-pub(super) fn close_hatched_frames(parsed: &mut ParsedDocument) {
-    let pages = parsed
-        .pages
-        .iter()
-        .filter(|page| !is_vertical(page) && page_is_vertical(parsed, page.page_number))
-        .map(|page| page.page_number)
-        .collect::<Vec<_>>();
-    for page in pages {
-        // 表示座標の縦の長い罫線（x、下端、上端、太さ）。
-        let long = parsed
-            .graphics
-            .iter()
-            .filter(|graphic| graphic.page == page && !graphic.dashed)
-            .map(|graphic| (normalized_bounds(graphic.bounds), graphic.stroke_width))
-            .filter(|(bounds, _)| {
-                bounds.x1 - bounds.x0 <= 0.5 && bounds.y1 - bounds.y0 >= FRAME_MIN_LENGTH
-            })
-            .map(|(bounds, stroke)| (bounds.x0, bounds.y0, bounds.y1, stroke))
-            .collect::<Vec<_>>();
-        let mut frames = Vec::new();
-        for &(left, y0, y1, stroke) in &long {
-            let Some(&(right, ..)) = long
-                .iter()
-                .filter(|&&(x, b0, b1, width)| {
-                    x - left >= FRAME_SPAN.0
-                        && x - left <= FRAME_SPAN.1
-                        && (b0 - y0).abs() <= 1.0
-                        && (b1 - y1).abs() <= 1.0
-                        && (width - stroke).abs() <= 0.1
-                })
-                .min_by(|a, b| a.0.total_cmp(&b.0))
-            else {
-                continue;
-            };
-            let inside = |bounds: &ParsedBounds| {
-                bounds.x0 > left + 0.25
-                    && bounds.x1 < right - 0.25
-                    && bounds.y0 >= y0 - 1.0
-                    && bounds.y1 <= y1 + 1.0
-            };
-            let hatches = parsed
-                .graphics
-                .iter()
-                .filter(|graphic| graphic.page == page)
-                .map(|graphic| normalized_bounds(graphic.bounds))
-                .filter(|bounds| {
-                    inside(bounds)
-                        && bounds.x1 - bounds.x0 <= 0.5
-                        && bounds.y1 - bounds.y0 < 0.5 * (y1 - y0)
-                })
-                .collect::<Vec<_>>();
-            // 網掛けの帯は両端の 2 本だけ（字の間にも帯がある囲みは、帯で区切った表のままにする）。
-            let mut bands = hatches
-                .iter()
-                .map(|bounds| bounds.y0.round() as i32)
-                .collect::<Vec<_>>();
-            bands.sort_unstable();
-            bands.dedup();
-            let ends = bands.len() == 2
-                && bands[0] <= (y0 + 1.0).round() as i32
-                && hatches.iter().any(|bounds| bounds.y1 >= y1 - 1.0);
-            let hatches = if ends { hatches.len() } else { 0 };
-            let titled = parsed.text_elements.iter().any(|text| {
-                let bounds = normalized_bounds(text.bounds);
-                let (x, y) = ((bounds.x0 + bounds.x1) / 2.0, (bounds.y0 + bounds.y1) / 2.0);
-                text.page == page && x > left && x < right && y > y0 && y < y1
-            });
-            if hatches >= FRAME_MIN_HATCHES && titled {
-                frames.push((left, right, y0, y1, stroke));
-            }
-        }
-        // 外の太線の囲みの中の、内の細線どうしの組は囲みにしない。
-        let outer = frames
-            .iter()
-            .filter(|&&(left, right, ..)| {
-                !frames
-                    .iter()
-                    .any(|&(outer_left, outer_right, ..)| outer_left < left && right < outer_right)
-            })
-            .copied()
-            .collect::<Vec<_>>();
-        for (left, right, y0, y1, stroke) in outer {
-            parsed.graphics.retain(|graphic| {
-                let bounds = normalized_bounds(graphic.bounds);
-                graphic.page != page
-                    || !(bounds.x0 > left + 0.25
-                        && bounds.x1 < right - 0.25
-                        && bounds.y0 >= y0 - 1.0
-                        && bounds.y1 <= y1 + 1.0)
-            });
-            for y in [y0, y1] {
-                parsed.graphics.push(ParsedGraphicElement {
-                    page,
-                    bounds: ParsedBounds {
-                        x0: left,
-                        y0: y,
-                        x1: right,
-                        y1: y,
-                    },
-                    stroke_width: stroke,
-                    dashed: false,
-                });
-            }
-        }
-    }
-}
-
 /// 表示座標（左下原点）の矩形を時計回りに 90 度回す（`display_height` は回す前の表示の高さ）。
-fn rotate_bounds(bounds: ParsedBounds, display_height: f32) -> ParsedBounds {
+pub(crate) fn rotate_bounds(bounds: ParsedBounds, display_height: f32) -> ParsedBounds {
     let bounds = normalized_bounds(bounds);
     ParsedBounds {
         x0: display_height - bounds.y1,
@@ -3176,7 +3057,7 @@ pub(crate) fn section_tiers(
 }
 
 /// 縦書きのページの段ごとの字の左右の範囲（回した座標、pt。字の無い段は無限大の空の範囲）。
-fn text_tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
+pub(crate) fn text_tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
     let mut tiers = vec![(f32::INFINITY, f32::NEG_INFINITY); tier_count(page)];
     for text in parsed
         .text_elements
@@ -5111,79 +4992,6 @@ mod tests {
             xml.contains("<w:spacing w:line=\"240\" w:lineRule=\"exact\" />"),
             "{xml}"
         );
-    }
-
-    /// 両端だけを網掛けした見出しの囲みは、中の線を除いて両端を閉じた枠にする。字の間にも
-    /// 網掛けの帯がある囲み（目次）はそのまま残す。
-    #[test]
-    fn hatched_heading_frames_are_closed() {
-        let line = |x: f32, y0: f32, y1: f32, stroke_width: f32| ParsedGraphicElement {
-            page: 0,
-            bounds: ParsedBounds {
-                x0: x,
-                y0,
-                x1: x,
-                y1,
-            },
-            stroke_width,
-            dashed: false,
-        };
-        let frame = |bands: &[(f32, f32)]| {
-            let mut graphics = vec![
-                line(524.0, 123.0, 363.0, 1.08),
-                line(526.0, 123.0, 363.0, 0.36),
-                line(542.0, 123.0, 363.0, 0.36),
-                line(544.0, 123.0, 363.0, 1.08),
-            ];
-            for &(y0, y1) in bands {
-                graphics.extend((0..7).map(|step| line(528.0 + 2.0 * step as f32, y0, y1, 0.36)));
-            }
-            graphics
-        };
-        // 縦書きのページにするための縦の行と、囲みの中の見出し。
-        let body = (0..8)
-            .map(|column| {
-                text(
-                    "縦の行の本文",
-                    100.0 + 12.0 * column as f32,
-                    400.0,
-                    108.0 + 12.0 * column as f32,
-                    700.0,
-                )
-            })
-            .chain([
-                text("省", 530.0, 300.0, 538.0, 308.0),
-                text("令", 530.0, 170.0, 538.0, 178.0),
-            ])
-            .collect::<Vec<_>>();
-
-        let mut parsed = document(body.clone());
-        parsed.graphics = frame(&[(123.0, 155.0), (331.0, 363.0)]);
-        close_hatched_frames(&mut parsed);
-        let mut edges = parsed
-            .graphics
-            .iter()
-            .map(|graphic| {
-                let bounds = graphic.bounds;
-                (bounds.x0, bounds.y0, bounds.x1, bounds.y1)
-            })
-            .collect::<Vec<_>>();
-        edges.sort_by(|a, b| a.partial_cmp(b).unwrap());
-        assert_eq!(
-            edges,
-            [
-                (524.0, 123.0, 524.0, 363.0),
-                (524.0, 123.0, 544.0, 123.0),
-                (524.0, 363.0, 544.0, 363.0),
-                (544.0, 123.0, 544.0, 363.0),
-            ]
-        );
-
-        let mut divided = document(body);
-        divided.graphics = frame(&[(123.0, 155.0), (220.0, 260.0), (331.0, 363.0)]);
-        let before = divided.graphics.len();
-        close_hatched_frames(&mut divided);
-        assert_eq!(divided.graphics.len(), before);
     }
 
     /// 浮かせた図の直下の横組みの添え書きは、行ごとに上から外す。

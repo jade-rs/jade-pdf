@@ -16,7 +16,7 @@ mod mixed_notice_panels;
 /// 接点の罫線の丸め誤差を吸収する幅（pt）。
 const EDGE_TOLERANCE: f32 = 1.0;
 /// 原本グラフと重複しない、横書き枠用のDrawingML IDの始点。
-const FIRST_DRAWING_ID: u32 = 1_100_000_000;
+pub(super) const FIRST_DRAWING_ID: u32 = 1_100_000_000;
 
 /// 回転前の座標で表と見出しを組み、復元できた囲みだけを縦書き本文から取り除く。
 pub(super) fn extract(

@@ -5,9 +5,7 @@
 //! 帯は表にも枠にもならず、縦組みの section の段落罫線は LibreOffice と Word で向きが違いうるので、
 //! ページの縁の罫線（[`crate::page_frame_rules`]）と同じく用紙に固定した線で出す。
 //!
-//! 字の無い所を短い縦の線で埋めた網掛けは出さない。網掛けは原本の字の送りに合わせて切れ目を
-//! 空けるが、出力の字は原本の字間を保たない（0964 の「目　次」は詰まって組まれる）ので、
-//! 網掛けが字に重なる。
+//! 字の無い所を短い縦の線で埋めた網掛けの帯は [`crate::hatched_bands`] が扱う。
 
 use crate::page_frame_rules::{AxisRule, lines};
 use crate::{ParsedDocument, ParsedPage, ParsedTextElement, normalized_bounds};

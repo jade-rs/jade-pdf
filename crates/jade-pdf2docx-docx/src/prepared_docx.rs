@@ -37,8 +37,8 @@ pub(super) struct PreparedDocx {
     pub(super) header_media: Vec<(String, Vec<u8>)>,
     /// 横書きの section の約物の連なりを詰めるか（原本が約物を半角に詰めて組んでいるとき）。
     pub(super) compress_punctuation: bool,
-    /// 原本のページごとの、ページの縁と段の境の罫線の描画。
-    pub(super) page_frame_rules: crate::source_chart_package::Drawings,
+    /// 原本のページの縁・段の境・見出しの帯の罫線の描画。
+    pub(super) page_frame_rules: crate::page_frame_rule_package::RuleDrawings,
     /// 原本のページ数（ページの縁の罫線を置く section を数えるのに使う）。
     pub(super) source_page_count: usize,
 }
@@ -86,10 +86,14 @@ impl PreparedDocx {
     /// 原本の `page_count` ページの、ページの縁と段の境の罫線の描画を添える。
     pub(super) fn with_page_frame_rules(
         mut self,
-        rules: crate::source_chart_package::Drawings,
+        rules: &crate::page_frame_rules::PageFrameRules,
         page_count: usize,
     ) -> Self {
-        self.page_frame_rules = rules;
+        self.page_frame_rules = crate::page_frame_rule_package::RuleDrawings {
+            pages: rules.drawings(),
+            tier_pages: rules.tier_pages(),
+            titles: rules.title_drawings(),
+        };
         self.source_page_count = page_count;
         self
     }
