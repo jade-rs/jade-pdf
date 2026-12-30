@@ -3609,6 +3609,46 @@ pub(super) mod tests {
         assert!(selected(&parsed).is_none(), "ambiguous prose dividers");
     }
 
+    /// 決算公告の枠が下端に一行だけ並び、上の縦書き本文より字数が多いページ（官報 0285・0366）も、
+    /// 枠のすぐ上の境界罫で本文と分ける。
+    #[test]
+    fn vertical_prose_above_one_row_of_horizontal_notices() {
+        let prose = "縦書き".repeat(20);
+        let mut parsed = document(vec![text(&prose, 530., 610., 538., 781.)]);
+        let rule = |x0, y0, x1, y1| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            stroke_width: 0.5,
+            dashed: false,
+        };
+        for x in [48., 218., 388.] {
+            let (right, top) = (x + 160., 228.);
+            parsed.graphics.extend([
+                rule(x, 54., x, top),
+                rule(right, 54., right, top),
+                rule(x, 54., right, 54.),
+                rule(x, top, right, top),
+            ]);
+            let notice = "横書き".repeat(12);
+            let notice = text(&notice, x + 10., 64., right - 10., 72.);
+            parsed.text_elements.push(notice);
+        }
+        let selected = |parsed: &ParsedDocument| {
+            vertical_mixed_layout::source_divider(
+                parsed,
+                &parsed.pages[0],
+                (595., 842.),
+                writing_counts(parsed, 0, |_| true),
+            )
+        };
+        for y in [417., 601.] {
+            parsed.graphics.push(rule(46., y, 549., y));
+        }
+        assert!(selected(&parsed).is_none(), "no rule above the notices");
+        parsed.graphics.push(rule(46., 233., 549., 233.));
+        assert_eq!(selected(&parsed).map(|b| b.y0), Some(233.));
+    }
+
     /// 横長のページ（回して見るページ）の左の余白の縦罫線より左に縦に組んだ柱は、上端近くの
     /// 横の行にする（官報 0959 の座標）。本文の字はそのまま。
     #[test]

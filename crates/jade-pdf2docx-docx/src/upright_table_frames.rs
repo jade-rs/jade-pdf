@@ -121,7 +121,7 @@ pub(super) fn extract(
                 bounds,
                 page_size,
                 id,
-                (border, false),
+                (border, require_all),
             );
             std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
             if let Some(xml) = xml {
