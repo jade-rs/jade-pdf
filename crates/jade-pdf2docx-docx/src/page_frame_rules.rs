@@ -14,6 +14,8 @@ use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStrok
 const MIN_SPAN_RATIO: f32 = 0.8;
 /// 縦書きのページの段の境の罫線とみなす長さの下限（pt。見出しの帯をよけて途中から始まる線も含む）。
 const MIN_TIER_RULE_PT: f32 = 90.0;
+/// 2 つの段を 1 段として組むページで、段の中にあっても段の境とみなす罫線の長さの下限（pt）。
+const MIN_FULL_TIER_RULE_PT: f32 = 300.0;
 /// 段の境の罫線が、前後の段の字の範囲に入ってよい距離（pt）。段の終わりの字の枠と、枠の外に下げた
 /// 句読点は、罫線を 3.5pt まで越える（官報 0012・0062）。
 const TIER_SLACK_PT: f32 = 4.0;
@@ -73,6 +75,9 @@ pub(crate) struct AxisRule {
     pub(crate) width: f32,
     /// 縦長のページで、上下の帯の外にある（段の境の）罫線か。
     inner: bool,
+    /// `inner` の罫線が十分に長く、原本のどの字も横切らないか（字の段の境を求められなくても、段の境に
+    /// 引いた線とみなせる）。
+    clear: bool,
 }
 
 /// 原本のページの縁と段の境の罫線（ページ番号ごと）。
@@ -159,7 +164,8 @@ impl PageFrame {
 impl PageFrameRules {
     /// 縦長のページの罫線を、ページの組み方に合わせる。
     ///
-    /// 縦書きに回したページは、段と段の間にある罫線を原本の長さのまま段の境の罫線にする。段組みの
+    /// 縦書きに回したページは、段と段の間にある罫線（字の少ない段を隣の段と合わせて組むページでは、
+    /// 段の中の、字を横切らない長い罫線も）を原本の長さのまま段の境の罫線にする。段組みの
     /// 境界線（`w:cols w:sep`）は、すべての境に罫線のあるページにしか引けず、段の一部だけの罫線も
     /// 表せない。境界線の引かれるページで一つでも境の罫線を選べないときは、境界線に任せる。横書きのまま組むページは字の前面に置く。LibreOffice は回していないページの
     /// 背景の画像（不透明）を、`relativeHeight` によらず字の背面の図形より後に描くので、背面の
@@ -182,7 +188,7 @@ impl PageFrameRules {
                     |rule: &AxisRule, gap: &(f32, f32)| (gap.0..=gap.1).contains(&(top - rule.at));
                 frame
                     .tiers
-                    .retain(|rule| gaps.iter().any(|gap| inside(rule, gap)));
+                    .retain(|rule| rule.clear || gaps.iter().any(|gap| inside(rule, gap)));
                 let covered = gaps
                     .iter()
                     .all(|gap| frame.tiers.iter().any(|rule| inside(rule, gap)));
@@ -367,9 +373,26 @@ fn inner_rules(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<AxisRule> {
         .filter(|rule| !touches_end(rule, &across))
         .map(|rule| AxisRule {
             inner: true,
+            clear: rule.to - rule.from >= MIN_FULL_TIER_RULE_PT
+                && !crosses_text(parsed, page, &rule),
             ..rule
         })
         .collect()
+}
+
+/// 横の罫線 `rule` が、ページ `page` の字の枠を端から [`TIER_SLACK_PT`] より深く横切るか。
+fn crosses_text(parsed: &ParsedDocument, page: &ParsedPage, rule: &AxisRule) -> bool {
+    parsed
+        .text_elements
+        .iter()
+        .filter(|text| text.page == page.page_number && !text.text.trim().is_empty())
+        .map(|text| normalized_bounds(text.bounds))
+        .any(|b| {
+            b.x1 > rule.from
+                && b.x0 < rule.to
+                && b.y0 + TIER_SLACK_PT < rule.at
+                && rule.at < b.y1 - TIER_SLACK_PT
+        })
 }
 
 /// 段の字の範囲 `text_tiers`（回した座標の x）の境ごとの、前の段の字の終わりから次の段の字の
@@ -457,6 +480,7 @@ pub(crate) fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) 
                     to,
                     width: graphic.stroke_width.max(across),
                     inner: false,
+                    clear: false,
                 },
             )
         })
@@ -564,6 +588,24 @@ mod tests {
         }
     }
 
+    /// テスト用の字。
+    fn text(x0: f32, y0: f32, x1: f32, y1: f32) -> crate::ParsedTextElement {
+        crate::ParsedTextElement {
+            page: 0,
+            bounds: ParsedBounds { x0, y0, x1, y1 },
+            baseline_y: None,
+            font_size: 8.0,
+            horizontal_scale: None,
+            underline: None,
+            font_name: None,
+            fill_color: None,
+            text: "字の行".into(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
     /// 横に倒した（/Rotate 270）横長のページ。
     fn sideways(graphics: Vec<ParsedGraphicElement>) -> ParsedDocument {
         let mut parsed = document(graphics);
@@ -644,13 +686,14 @@ mod tests {
             .fit_to_page_layouts(&rotated)
             .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
-        assert_eq!(shapes, 3);
+        // 段の境の罫線も含む。
+        assert_eq!(shapes, 4);
         // 左は 37.5pt、上は柱の下の罫線（842 - 785 = 57pt）。
         assert_eq!(offsets, vec![476_250, 723_900]);
     }
 
-    /// 横書きのまま組む縦長のページ（官報 1106 の決算公告）は、`w:cols w:sep` の段の境が無いので、
-    /// 段の境の全幅の罫線も出す。縦書きのページ（`w:cols w:sep` が受け持つ）は上下の帯の罫線だけ。
+    /// 横書きのまま組む縦長のページ（官報 1106 の決算公告）も縦書きのページも、
+    /// 段の境の全幅の罫線を出す。
     #[test]
     fn horizontal_portrait_page_also_draws_tier_rules() {
         let parsed = document(vec![
@@ -667,7 +710,7 @@ mod tests {
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
         let vertical = plan(&parsed, &HatchedBands::new()).fit_to_page_layouts(&rotated);
         let xml = &vertical.drawings()[&0];
-        assert_eq!(placement(xml).1, 1);
+        assert_eq!(placement(xml).1, 3);
         assert!(xml.contains(r#"behindDoc="1""#));
     }
 
@@ -675,7 +718,7 @@ mod tests {
     /// をよけて途中から始まる線（官報 0044）も含み、段の中の線と表の辺は含まない。
     #[test]
     fn vertical_page_draws_the_rules_between_its_tiers() {
-        let parsed = document(vec![
+        let mut parsed = document(vec![
             line(37.5, 785.0, 557.5, 785.0, 0.6),
             // 1 段目と 2 段目の間（上から 241pt。1 段目の字の枠は 244pt まで）。見出しの帯の横から始まる。
             line(222.0, 601.0, 549.0, 601.0, 0.36),
@@ -685,27 +728,11 @@ mod tests {
             line(46.0, 417.0, 300.0, 417.0, 0.36),
             line(46.0, 417.0, 46.0, 500.0, 0.36),
         ]);
+        // 2 段目の中の線を横切る縦の行。
+        parsed.text_elements.push(text(300.0, 440.0, 308.0, 590.0));
         let mut rotated = parsed.clone();
         rotated.text_elements = [(68.0, 1290.0), (245.0, 695.0), (429.0, 100.0)]
-            .map(|(x0, y0)| crate::ParsedTextElement {
-                page: 0,
-                bounds: ParsedBounds {
-                    x0,
-                    y0,
-                    x1: x0 + 176.0,
-                    y1: y0 + 10.0,
-                },
-                baseline_y: None,
-                font_size: 8.0,
-                horizontal_scale: None,
-                underline: None,
-                font_name: None,
-                fill_color: None,
-                text: "字の行".into(),
-                source_background: None,
-                fill_stroke_width: None,
-                font_weight: None,
-            })
+            .map(|(x0, y0)| text(x0, y0, x0 + 176.0, y0 + 10.0))
             .to_vec();
         rotated.pages[0].width = 842.0;
         rotated.pages[0].height = 3.0 * 595.0;
@@ -714,6 +741,24 @@ mod tests {
         assert_eq!(rules.tier_pages(), std::collections::BTreeSet::from([0]));
         assert_eq!(placement(&rules.drawings()[&0]).1, 2);
         assert_eq!(rules.pages[&0].tiers[0].from, 222.0);
+    }
+
+    /// 下の段に字が少なく 2 つの段を 1 段として組むページ（官報 0012）でも、字を横切らない長い罫線を
+    /// 段の境の罫線として出す。短い線と、字を横切る線は出さない。
+    #[test]
+    fn long_rules_clear_of_text_are_drawn_inside_a_merged_tier() {
+        let mut parsed = document(vec![
+            line(37.5, 785.0, 557.5, 785.0, 0.6),
+            line(46.0, 601.0, 549.0, 601.0, 0.36),
+            line(46.0, 500.0, 549.0, 500.0, 0.36),
+            line(46.0, 233.0, 200.0, 233.0, 0.36),
+        ]);
+        parsed.text_elements.push(text(300.0, 440.0, 308.0, 590.0));
+        let mut rotated = parsed.clone();
+        rotated.pages[0].rotation = crate::vertical_pages::MARK + 360;
+        let rules = plan(&parsed, &HatchedBands::new()).fit_to_page_layouts(&rotated);
+        let drawn: Vec<f32> = rules.pages[&0].tiers.iter().map(|rule| rule.at).collect();
+        assert_eq!(drawn, [601.0]);
     }
 
     /// 横に倒した横長のページは、左右の柱・欄外の縦の罫線と段の境の縦の罫線を出す。
@@ -858,10 +903,10 @@ mod tests {
         );
     }
 
-    /// 段の境の罫線しかない縦書きのページには描画を作らない。
+    /// 段の境と決められない短い罫線しかない縦書きのページには描画を作らない。
     #[test]
-    fn vertical_page_with_only_tier_rules_has_no_drawing() {
-        let parsed = document(vec![line(46.0, 601.0, 549.0, 601.0, 0.36)]);
+    fn vertical_page_with_only_a_short_inner_rule_has_no_drawing() {
+        let parsed = document(vec![line(46.0, 601.0, 200.0, 601.0, 0.36)]);
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
         assert!(
