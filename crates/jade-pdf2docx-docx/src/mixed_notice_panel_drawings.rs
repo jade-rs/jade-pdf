@@ -237,6 +237,16 @@ fn plan<'a>(
     }) {
         return None;
     }
+    // 区画・公告・外枠と内側の細い枠・仕切り線の図形が、1 ページ分の ID に収まるか。
+    let drawings = panels
+        .iter()
+        .map(|panel| panel.slots.len() + panel.notices.len())
+        .sum::<usize>()
+        + 2 * frames.len()
+        + separators.len();
+    if drawings > DRAWINGS_PER_PAGE as usize {
+        return None;
+    }
     Some(PanelPlan {
         frames,
         panels,

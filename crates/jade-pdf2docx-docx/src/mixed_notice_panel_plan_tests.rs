@@ -279,6 +279,18 @@ fn a_frame_divided_by_a_separator_is_planned_cell_by_cell() {
         .expect("公告の区画");
     assert!(upper.slots.is_empty());
     assert_eq!(upper.notices[0].1.len(), 2, "署名の列も公告に含める");
+    // 仕切り線が多く、1 ページ分の図形の ID に収まらないページは、従来の組版に任せる。
+    parsed.graphics.extend(std::iter::repeat_n(separator, 300));
+    assert!(
+        super::plan(
+            &parsed,
+            &SourceCharacterSpacing::default(),
+            0,
+            (WIDTH, HEIGHT),
+            &notices,
+        )
+        .is_none()
+    );
 }
 
 /// 官報 0197・0445 の形。二重罫の囲みの外に縦書きの公告があるページは、囲みだけを図形にする。一重の

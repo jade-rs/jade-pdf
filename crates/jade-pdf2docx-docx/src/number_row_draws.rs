@@ -57,7 +57,11 @@ pub(super) fn split(
         .collect::<Vec<_>>();
     let crossings = texts
         .iter()
-        .map(|(text, _)| crossings(text, rules))
+        .zip(&groups)
+        .map(|((text, _), groups)| match groups {
+            Some(_) => crossings(text, rules),
+            None => Vec::new(),
+        })
         .collect::<Vec<_>>();
     let mut rows = BTreeMap::<usize, Vec<ParsedBounds>>::new();
     for (((text, _), groups), crossings) in texts.iter().zip(&groups).zip(&crossings) {
@@ -132,21 +136,24 @@ fn is_over_rows(text: &ParsedTextElement, rows: &[ParsedBounds]) -> bool {
         >= MIN_NUMBER_ROWS
 }
 
-/// 文字片を横切る縦罫線の x。
+/// 同じ罫線とみなす x の差（pt）。
+const SAME_RULE_PT: f32 = 0.1;
+
+/// 文字片を横切る縦罫線の x（昇順）。同じ位置に重ねて引いた罫線は一度だけ調べる。
 fn crossings(text: &ParsedTextElement, rules: &BTreeMap<usize, Vec<table_grid::Rule>>) -> Vec<f32> {
     let bounds = normalized_bounds(text.bounds);
     let Some(rules) = rules.get(&text.page) else {
         return Vec::new();
     };
-    rules
+    let mut positions = rules
         .iter()
         .map(|rule| rule.at)
-        .filter(|&at| {
-            at > bounds.x0 + 1.
-                && at < bounds.x1 - 1.
-                && table_grid::is_ruled(rules, at, bounds.y0, bounds.y1)
-        })
-        .collect()
+        .filter(|&at| at > bounds.x0 + 1. && at < bounds.x1 - 1.)
+        .collect::<Vec<_>>();
+    positions.sort_by(f32::total_cmp);
+    positions.dedup_by(|at, kept| *at - *kept < SAME_RULE_PT);
+    positions.retain(|&at| table_grid::is_ruled(rules, at, bounds.y0, bounds.y1));
+    positions
 }
 
 /// 描画の組の字の種類。
@@ -533,6 +540,11 @@ mod tests {
         };
         assert_eq!(crossings(&text, &rule(117.)), [117.]);
         assert!(crossings(&text, &rule(180.)).is_empty());
+        // 重ねて引いた罫線は一度だけ調べる。
+        let mut repeated = rule(117.);
+        let same = repeated[&text.page][0];
+        repeated.insert(text.page, vec![same; 50]);
+        assert_eq!(crossings(&text, &repeated), [117.]);
     }
 
     /// 官報 0673 の囲みの一行。中央の罫線の左右それぞれの金額を見出しから分け、罫線の所は分けない。
