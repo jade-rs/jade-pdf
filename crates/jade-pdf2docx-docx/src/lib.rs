@@ -1245,10 +1245,10 @@ fn circled_number(number: u32) -> Option<char> {
 /// 丸囲みの 2 桁の番号と括弧付きの 2 桁の番号の左右の字が別の文字片で重なるとき（右の字だけの
 /// 文字片が、左の字で終わる文字片と同じ所で終わる）、左の文字片へ右の字を寄せる（丸囲みの
 /// 番号は [`join_circled_twenties`] で 1 字にし、括弧付きの番号は 1 字の枠に組む番号にする）。
-fn join_overlaid_number_halves(parsed: &mut ParsedDocument) {
-    let mut taken = vec![false; parsed.text_elements.len()];
-    for index in 0..parsed.text_elements.len() {
-        let base = &parsed.text_elements[index];
+fn join_overlaid_halves(elements: &mut Vec<ParsedTextElement>) {
+    let mut taken = vec![false; elements.len()];
+    for index in 0..elements.len() {
+        let base = &elements[index];
         // 左の字が丸囲みの十の位なら一の位、括弧付き番号の左の半分なら右の半分を探す。
         let Some(last) = base.text.trim_end().chars().last() else {
             continue;
@@ -1262,35 +1262,43 @@ fn join_overlaid_number_halves(parsed: &mut ParsedDocument) {
         };
         let a = normalized_bounds(base.bounds);
         let em = base.font_size.max(1.0);
+        // 縦の行では、右の字の文字片は左の文字片の最後の 1 字の枠の上端から始まる（字面の上端は
+        // 枠より少し下がる）。
+        let in_vertical_line = |b: &ParsedBounds| {
+            (a.x0 - b.x0).abs() <= 1.0
+                && (a.x1 - b.x1).abs() <= 1.0
+                && (b.y1 - (a.y0 + em)).abs() <= 0.25 * em
+        };
         // 右の字は、左の字の 1 字分の枠に重なる文字片の頭にある（右の字だけの文字片か、
         // 続く字と 1 つの文字片になる）。
-        let partner = parsed
-            .text_elements
-            .iter()
-            .enumerate()
-            .position(|(other, text)| {
-                let b = normalized_bounds(text.bounds);
-                other != index
-                    && !taken[other]
-                    && text.page == base.page
-                    && text.text.trim_start().chars().next().is_some_and(pairs)
-                    && (a.y0 - b.y0).abs() <= 1.0
+        let partner = elements.iter().enumerate().position(|(other, text)| {
+            let b = normalized_bounds(text.bounds);
+            other != index
+                && !taken[other]
+                && text.page == base.page
+                && text.text.trim_start().chars().next().is_some_and(pairs)
+                && ((a.y0 - b.y0).abs() <= 1.0
                     && ((a.x1 - b.x1).abs() <= 1.0 && b.x0 >= a.x0 - 1.0
                         || (b.x0 - (a.x1 - em)).abs() <= 1.0)
-            });
+                    || in_vertical_line(&b))
+        });
         if let Some(other) = partner {
-            let rest = parsed.text_elements[other].text.trim_start().to_string();
+            let rest = elements[other].text.trim_start().to_string();
             let mut chars = rest.chars();
             let unit = chars.next().expect("partner starts with the right half");
             let remainder = chars.as_str().to_string();
             if remainder.trim().is_empty() {
                 taken[other] = true;
             } else {
-                let partner = &mut parsed.text_elements[other];
+                let partner = &mut elements[other];
                 partner.text = remainder;
-                partner.bounds.x0 = partner.bounds.x0.max(a.x1);
+                if in_vertical_line(&normalized_bounds(partner.bounds)) {
+                    partner.bounds.y1 = partner.bounds.y1.min(a.y0);
+                } else {
+                    partner.bounds.x0 = partner.bounds.x0.max(a.x1);
+                }
             }
-            let base = &mut parsed.text_elements[index];
+            let base = &mut elements[index];
             let mut joined = base.text.trim_end().to_string();
             // 括弧付き番号の左右の半分は、重ねた 1 字の枠に組む 1 つの番号にする。
             if let Some((tens, ones)) = ordinal_left_digit(last).zip(ordinal_right_digit(unit)) {
@@ -1305,7 +1313,7 @@ fn join_overlaid_number_halves(parsed: &mut ParsedDocument) {
         }
     }
     let mut index = 0;
-    parsed.text_elements.retain(|_| {
+    elements.retain(|_| {
         let keep = !taken[index];
         index += 1;
         keep
@@ -1402,7 +1410,7 @@ fn dynafont_private_use_glyph(ch: char) -> Option<String> {
 /// 縦書き用の約物を横組みの字へ戻し、既知のフォントの私用領域の字・Unicode の対応が無い字を
 /// Unicode の字へ置き換え、罫線用フォントの字は除く。
 fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
-    join_overlaid_number_halves(parsed);
+    join_overlaid_halves(&mut parsed.text_elements);
     let is_private_use = |ch: char| ('\u{E000}'..='\u{F8FF}').contains(&ch);
     parsed.text_elements.retain_mut(|text| {
         if let Some(normalized) = vertical_forms::normalize(&text.text) {
@@ -13870,6 +13878,50 @@ mod tests {
                 )]
             );
         }
+    }
+
+    /// 縦の行の中で重ねた左右の半分は、右の半分が続く番号と 1 つの文字片になる（官報 0775 の
+    /// 「(39)(i)」）。左の半分の文字片の最後の 1 字の枠に、右の文字片の頭を重ねる。
+    #[test]
+    fn overlaid_ordinal_halves_join_in_a_vertical_line() {
+        let text = |y0: f32, y1: f32, body: &str| ParsedTextElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 338.9,
+                y0,
+                x1: 346.7,
+                y1,
+            },
+            baseline_y: None,
+            underline: None,
+            horizontal_scale: None,
+            font_size: 8.0,
+            font_name: Some("ABCDEF+DFHSMinchoRPro6N-W3".to_string()),
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        };
+        let halves = |right_top: f32| {
+            let mut elements = vec![
+                text(677.5, 684.7, "\u{F661F} "),
+                text(right_top - 14.6, right_top, "\u{F662F}中"),
+            ];
+            join_overlaid_halves(&mut elements);
+            elements
+                .into_iter()
+                .map(|text| (text.text, text.bounds.y1))
+                .collect::<Vec<_>>()
+        };
+        let one_em = vertical_punctuation::mark_tate_chu_yoko;
+        assert_eq!(
+            halves(684.1),
+            [(one_em("(39)"), 684.7), ("中".to_string(), 677.5)]
+        );
+        // 次の行の字の枠にある右の半分は、別の番号なので寄せない。
+        assert_eq!(halves(668.1).len(), 2);
+        assert_eq!(halves(668.1)[0].0, "\u{F661F} ");
     }
 
     /// DynaFont の括弧付き番号・かな・ローマ数字の私用領域の字は、原本では 1 字の枠の字形なので、

@@ -892,19 +892,39 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
         let width = text.bounds.x1 - text.bounds.x0;
         char_count(text) >= 2 && height >= ASPECT * width
     };
+    // 短いローマ数字は文字片が横長と言えない（「(xi)」の「xi」や、字ごとに分かれた「(xvi)」）が、
+    // 左（回した座標の下）に始まりの括弧が接していれば横組みの番号の頭。
+    let starts_numeral = |parsed: &ParsedDocument, text: &ParsedTextElement| {
+        vertical_punctuation::is_roman(&text.text)
+            && parsed.text_elements.iter().any(|open| {
+                let gap = text.bounds.y0 - open.bounds.y1;
+                open.page == page
+                    && matches!(open.text.trim(), "(" | "（")
+                    && gap.abs() < 0.25 * text.font_size.max(1.0)
+                    && open.bounds.x1.min(text.bounds.x1) - open.bounds.x0.max(text.bounds.x0)
+                        >= 0.5 * (text.bounds.x1 - text.bounds.x0)
+            })
+    };
     let mut remove = BTreeSet::new();
     let mut collapsed = Vec::new();
     for index in 0..parsed.text_elements.len() {
-        if parsed.text_elements[index].page != page
-            || remove.contains(&index)
-            || !is_horizontal(&parsed.text_elements[index])
-        {
+        if parsed.text_elements[index].page != page || remove.contains(&index) {
+            continue;
+        }
+        let numeral = starts_numeral(parsed, &parsed.text_elements[index]);
+        if !numeral && !is_horizontal(&parsed.text_elements[index]) {
             continue;
         }
         // 前後（回した座標の下・上）に接する括弧・横組みの文字片を取り込む。
         loop {
             let base = parsed.text_elements[index].clone();
             let size = base.font_size.max(1.0);
+            // ローマ数字の字面は括弧より低い（「xx」は括弧の半分ほど）ので、字面の高さで比べる。
+            let band = if vertical_punctuation::is_roman(&base.text) {
+                size.min(base.bounds.x1 - base.bounds.x0)
+            } else {
+                size
+            };
             let neighbor = (0..parsed.text_elements.len()).find(|&other| {
                 let candidate = &parsed.text_elements[other];
                 let overlap = candidate.bounds.x1.min(base.bounds.x1)
@@ -912,8 +932,10 @@ fn collapse_horizontal_runs(parsed: &mut ParsedDocument, page: usize, tiers: &[(
                 other != index
                     && candidate.page == page
                     && !remove.contains(&other)
-                    && (is_marks(&candidate.text) || is_horizontal(candidate))
-                    && overlap >= 0.5 * (candidate.bounds.x1 - candidate.bounds.x0).min(size)
+                    && (is_marks(&candidate.text)
+                        || is_horizontal(candidate)
+                        || numeral && vertical_punctuation::is_roman(&candidate.text))
+                    && overlap >= 0.5 * (candidate.bounds.x1 - candidate.bounds.x0).min(band)
                     && (candidate.bounds.y0 - base.bounds.y1)
                         .max(base.bounds.y0 - candidate.bounds.y1)
                         < 0.5 * size
@@ -5176,6 +5198,45 @@ pub(super) mod tests {
         assert_eq!(bounds, vec![(110.0, 150.0), (150.0, 238.0)]);
     }
 
+    /// 縦の行の中の括弧付きのローマ数字は、2 字の「(xi)」や字ごとに分かれた「(xvi)」でも 1 字の
+    /// 枠に組む（官報 0775。文字片が横長と言えないので、縦の行の字とみなすと括弧だけが離れる）。
+    #[test]
+    fn a_short_roman_numeral_between_parentheses_takes_one_em() {
+        let mut parsed = document(vec![
+            text("とし、", 65.0, 443.5, 89.0, 451.5),
+            text("(", 89.2, 435.8, 97.6, 439.8),
+            text("xi", 89.9, 440.0, 95.8, 446.9),
+            text(")", 89.2, 447.1, 97.6, 451.1),
+            text("から", 98.0, 439.5, 114.0, 447.5),
+            text("(", 117.2, 435.4, 125.6, 439.4),
+            text("x", 117.9, 439.5, 125.8, 444.5),
+            text("v", 117.9, 444.4, 125.8, 448.9),
+            text("i", 117.9, 448.9, 125.8, 451.4),
+            text(")", 117.2, 451.3, 125.6, 455.3),
+            // 「xx」は括弧の半分より低い。
+            text("(", 133.2, 440.4, 141.6, 444.4),
+            text("xx", 136.0, 444.7, 139.8, 454.1),
+            text(")", 133.2, 454.3, 141.6, 458.3),
+        ]);
+        collapse_horizontal_runs(&mut parsed, 0, &[(60.0, 780.0)]);
+        let one_em = vertical_punctuation::mark_tate_chu_yoko;
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "とし、".to_string(),
+                one_em("(xi)"),
+                "から".into(),
+                one_em("(xvi)"),
+                one_em("(xx)")
+            ]
+        );
+    }
+
     /// 縦の行の中に組んだ縦中横（「MHz」）は、間に縦の字があれば続けて組まずに、それぞれの
     /// 位置に置く（官報 0047 の座標。続けて組むと行が途中で切れる）。
     #[test]
@@ -5686,7 +5747,9 @@ pub(super) mod tests {
             .iter()
             .find(|text| text.text.contains("xvii"))
             .unwrap();
-        assert!(number.text.starts_with("(xvii)"), "{}", number.text);
+        let mut body = number.text.clone();
+        vertical_punctuation::unmark(&mut body);
+        assert!(body.starts_with("(xvii)"), "{body}");
     }
 
     /// 小段の区切りの罫線をまたぐ同じ行の文字片の間は、全角の空白で埋めて 1 行にする（官報
