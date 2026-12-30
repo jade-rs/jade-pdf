@@ -3350,6 +3350,24 @@ pub(crate) fn apply_columns(
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
             let body = vertical_punctuation::compress(&rest[..start], &mut next_tate_id);
             let physical = physical_table_sections.contains(&index);
+            // 段ごとの行の長さ。段に分けない section は、上下の余白の間。
+            let lengths = match tiers.get(index).filter(|tiers| tiers.spans.len() > 1) {
+                Some(tiers) => tiers
+                    .spans
+                    .iter()
+                    .map(|(x0, x1)| (x1 - x0) * 20.0)
+                    .collect::<Vec<_>>(),
+                None => attribute(section, "w:pgSz", "w:h")
+                    .map(|height| {
+                        ["w:top", "w:bottom"]
+                            .iter()
+                            .filter_map(|side| attribute(section, "w:pgMar", side))
+                            .fold(height, |length, margin| length - margin)
+                            as f32
+                    })
+                    .into_iter()
+                    .collect(),
+            };
             if physical {
                 shifted_physical_sections.insert(index + inserted_sections);
             }
@@ -3359,7 +3377,7 @@ pub(crate) fn apply_columns(
                 .and_then(|tiers| region_sections(&body, section, &tiers.spans))
             {
                 Some((body, last)) => {
-                    out.push_str(&body);
+                    out.push_str(&vertical_line_room::open_line_ends(&body, &lengths));
                     out.push_str(&last);
                     inserted_sections += 1;
                 }
@@ -3376,11 +3394,16 @@ pub(crate) fn apply_columns(
                                     attribute(&rewritten[start..], "w:col", "w:w")
                                 })
                                 .collect::<Vec<_>>();
-                            out.push_str(&vertical_punctuation::fit_column_widths(body, &widths));
+                            let body = vertical_punctuation::fit_column_widths(body, &widths);
+                            if physical {
+                                out.push_str(&body);
+                            } else {
+                                out.push_str(&vertical_line_room::open_line_ends(&body, &lengths));
+                            }
                             out.push_str(&rewritten);
                         }
                         None => {
-                            out.push_str(&body);
+                            out.push_str(&vertical_line_room::open_line_ends(&body, &lengths));
                             out.push_str(section);
                         }
                     }

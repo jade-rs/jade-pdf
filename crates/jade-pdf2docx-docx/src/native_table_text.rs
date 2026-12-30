@@ -1573,13 +1573,22 @@ fn positioned_cell(
 /// （官報 0315 の「0140102の項、0140103の項、」、0689 の「北緯35度12分47秒東経139度…」）。
 /// 左揃えの行の終わりの字下げを負にして、わずかな超過を折り返さずに組む。余裕は 1 字分に、
 /// 和文と欧文数字の境目ごとの四分アキを足した長さ。
-fn with_line_end_slack(mut paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
-    let Some(font_size) = line.runs.first().map(|run| run.style.font_size) else {
-        return paragraph;
-    };
+fn with_line_end_slack(paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
     let boundaries = script_boundaries(&line.text).min(MAX_SLACK_BOUNDARIES);
-    let slack = font_size * (1.0 + 0.25 * boundaries as f32);
-    let Some(slack) = pdf_points_to_indent_twips(slack) else {
+    with_line_end_ems(paragraph, line, 1.0 + 0.25 * boundaries as f32)
+}
+
+/// 左揃えの行の終わりの字下げを `ems` 字分だけ負にして、わずかな超過を折り返さずに組む。
+pub(super) fn with_line_end_ems(
+    mut paragraph: Paragraph,
+    line: &StructuredTextLine,
+    ems: f32,
+) -> Paragraph {
+    let Some(slack) = line
+        .runs
+        .first()
+        .and_then(|run| pdf_points_to_indent_twips(ems * run.style.font_size))
+    else {
         return paragraph;
     };
     if !matches!(line.alignment, ParagraphAlignment::Left) || paragraph.property.alignment.is_some()

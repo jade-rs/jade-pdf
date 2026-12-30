@@ -241,6 +241,7 @@ mod vertical_box_quotes;
 mod vertical_comparison_table;
 mod vertical_forms;
 mod vertical_labels;
+mod vertical_line_room;
 mod vertical_mixed_layout;
 mod vertical_notice_cells;
 mod vertical_pages;
