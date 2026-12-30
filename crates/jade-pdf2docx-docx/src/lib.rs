@@ -164,6 +164,7 @@ mod page_frame_rules;
 mod paragraph_anchor;
 mod raster_text_runs;
 mod repeated_body_fields;
+mod running_head_tabs;
 mod section_chrome_package;
 mod separated_box_table;
 mod source_column_tabs;
@@ -5233,6 +5234,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .as_ref()
                     .and_then(split_body_row_tabs::Stops::continuation_position);
                 let source_tabs = tabs.map(|tabs| tabs.paragraph(&line)).or_else(|| {
+                    if column_layout.is_none()
+                        && vertical.is_none()
+                        && let Some(size) = source_page.map(parsed_page_display_size_points)
+                        && let Some(head) =
+                            running_head_tabs::paragraph(&mut line, paragraph_origin_x, size)
+                    {
+                        return Some(head);
+                    }
                     column_layout
                         .filter(|layout| layout.column_rule_x.is_some())
                         .zip(column_origin_twips)
