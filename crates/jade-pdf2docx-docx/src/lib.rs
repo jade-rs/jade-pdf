@@ -544,7 +544,7 @@ fn convert_pdf_file_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
-    vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
@@ -720,7 +720,7 @@ fn convert_pdf_bytes_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
-    vertical_pages::keep_separator_glyphs(&mut parsed);
+    vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
     // 字の置き換え（私用領域の字の展開など）で字数が変わる前に、描画の始まりで罫線ごとに分ける。
