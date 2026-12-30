@@ -7133,7 +7133,19 @@ fn position_structured_paragraph(
     page_width: Option<f32>,
     section_origin_x: Option<f32>,
 ) -> Paragraph {
-    match line.alignment {
+    // 途中で折り返せない URL だけの行は、代わりのフォントの字幅が広くても収まるように、右の余白を
+    // 置かず原本の左端から組む。
+    let alignment = match line.alignment {
+        ParagraphAlignment::Right
+            if ["http://", "https://"]
+                .iter()
+                .any(|scheme| line.text.trim_start().starts_with(scheme)) =>
+        {
+            ParagraphAlignment::Left
+        }
+        alignment => alignment,
+    };
+    match alignment {
         ParagraphAlignment::Center => {
             let paragraph = paragraph.align(AlignmentType::Center);
             if let Some((left, right)) = page_width.and_then(|width| {
