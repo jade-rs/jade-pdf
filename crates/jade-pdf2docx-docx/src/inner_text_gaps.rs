@@ -19,13 +19,15 @@ pub(crate) fn split(
     // ページごとの、空白でない字を描いた矩形（描画の矩形の分かる文字片は描画ごと）と文字片の番号。
     // 描画ごとにみるのは、二つの TJ の描画が互いの空きに交互に入る形（期間の括弧の下半分と
     // 「至令和…日」「（単位：千円）」）のため。
-    let mut on_page = std::collections::BTreeMap::<usize, Vec<(usize, ParsedBounds)>>::new();
+    let mut on_page = std::collections::BTreeMap::<usize, PageDraws>::new();
     for (index, (text, starts)) in texts.iter().enumerate() {
-        on_page.entry(text.page).or_default().extend(
-            drawn(text, starts.as_deref(), spacing.draw_boxes(text))
-                .into_iter()
-                .map(|bounds| (index, bounds)),
-        );
+        let page = on_page.entry(text.page).or_default();
+        for bounds in drawn(text, starts.as_deref(), spacing.draw_boxes(text)) {
+            page.push(index, bounds);
+        }
+    }
+    for page in on_page.values_mut() {
+        page.sort();
     }
     let mut output = Vec::with_capacity(texts.len());
     for (index, (text, starts)) in texts.into_iter().enumerate() {
@@ -33,10 +35,7 @@ pub(crate) fn split(
             let boxes = spacing.draw_boxes(&text)?;
             let others = on_page
                 .get(&text.page)?
-                .iter()
-                .filter(|(other, _)| *other != index)
-                .map(|(_, bounds)| *bounds)
-                .collect::<Vec<_>>();
+                .beside(index, &normalized_bounds(text.bounds));
             split_one(&text, starts, boxes, &others)
         });
         match pieces {
@@ -45,6 +44,66 @@ pub(crate) fn split(
         }
     }
     output
+}
+
+/// ページの描画の矩形と文字片の番号を、矩形の中央の順に並べたもの。文字片の行（縦に並ぶ文字片は列）に
+/// 中央のある描画だけを、ページ全体を走査せずに取り出す。
+#[derive(Default)]
+struct PageDraws {
+    /// 中央の y の順。
+    by_y: Vec<(usize, ParsedBounds)>,
+    /// 中央の x の順。
+    by_x: Vec<(usize, ParsedBounds)>,
+}
+
+impl PageDraws {
+    /// 文字片 `index` の描画の矩形を加える。座標の壊れた矩形はどの行にも入らないので除く。
+    fn push(&mut self, index: usize, bounds: ParsedBounds) {
+        if middle_x(&bounds).is_nan() || middle_y(&bounds).is_nan() {
+            return;
+        }
+        self.by_y.push((index, bounds));
+        self.by_x.push((index, bounds));
+    }
+
+    /// すべての描画を加えた後に、中央の順に並べる。
+    fn sort(&mut self) {
+        self.by_y
+            .sort_by(|(_, a), (_, b)| middle_y(a).total_cmp(&middle_y(b)));
+        self.by_x
+            .sort_by(|(_, a), (_, b)| middle_x(a).total_cmp(&middle_x(b)));
+    }
+
+    /// `whole` を占める文字片 `index` の行（縦に並ぶ文字片は列）に中央のある、別の文字片の描画。
+    fn beside(&self, index: usize, whole: &ParsedBounds) -> Vec<ParsedBounds> {
+        let (draws, middle, from, to): (_, fn(&ParsedBounds) -> f32, _, _) = if is_upright(whole) {
+            (&self.by_x, middle_x, whole.x0, whole.x1)
+        } else {
+            (&self.by_y, middle_y, whole.y0, whole.y1)
+        };
+        let first = draws.partition_point(|(_, bounds)| middle(bounds) < from);
+        draws[first..]
+            .iter()
+            .take_while(|(_, bounds)| middle(bounds) <= to)
+            .filter(|(other, _)| *other != index)
+            .map(|(_, bounds)| *bounds)
+            .collect()
+    }
+}
+
+/// 矩形の中央の x。
+fn middle_x(bounds: &ParsedBounds) -> f32 {
+    (bounds.x0 + bounds.x1) / 2.
+}
+
+/// 矩形の中央の y。
+fn middle_y(bounds: &ParsedBounds) -> f32 {
+    (bounds.y0 + bounds.y1) / 2.
+}
+
+/// 縦に並ぶ文字片（横長のページの左の余白に下から上へ組んだ柱）の矩形か。
+fn is_upright(whole: &ParsedBounds) -> bool {
+    whole.x1 - whole.x0 < whole.y1 - whole.y0
 }
 
 /// 文字片 `text` の空白でない字を描いた矩形。描画の始まり `starts` と描画の矩形 `boxes` が分かり
@@ -99,9 +158,8 @@ fn split_one(
         .copied()
         .map(normalized_bounds)
         .collect::<Vec<_>>();
-    // 縦に並ぶ文字片（横長のページの左の余白に下から上へ組んだ柱）は、x と y を入れ替えて
-    // 横の行と同じく調べる。
-    let along = if whole.x1 - whole.x0 < whole.y1 - whole.y0 {
+    // 縦に並ぶ文字片は、x と y を入れ替えて横の行と同じく調べる。
+    let along = if is_upright(&whole) {
         transposed
     } else {
         std::convert::identity
@@ -300,6 +358,28 @@ mod tests {
         assert_eq!(texts(&pieces), ["\u{EAEE}", "\u{EAF0}"]);
         assert_eq!(pieces[1].0.bounds, boxes[1]);
         assert_eq!(pieces[1].1, None);
+    }
+
+    /// 分ける候補は、横の文字片では同じ行の、縦の文字片では同じ列の、別の文字片の描画だけ。
+    #[test]
+    fn only_draws_beside_the_fragment_are_candidates() {
+        let mut page = PageDraws::default();
+        let own = bounds(0.0, 100.0, 10.0, 110.0);
+        let same_line = bounds(20.0, 101.0, 30.0, 111.0);
+        let same_column = bounds(1.0, 200.0, 9.0, 210.0);
+        let elsewhere = bounds(300.0, 300.0, 310.0, 310.0);
+        let broken = bounds(f32::NAN, 100.0, f32::NAN, 110.0);
+        for (index, draw) in [elsewhere, own, broken, same_column, same_line]
+            .into_iter()
+            .enumerate()
+        {
+            page.push(index, draw);
+        }
+        page.sort();
+        let line = bounds(0.0, 100.0, 60.0, 110.0);
+        assert_eq!(page.beside(1, &line), [same_line]);
+        let column = bounds(0.0, 100.0, 10.0, 260.0);
+        assert_eq!(page.beside(1, &column), [same_column]);
     }
 
     /// 描画の始まりと描画の矩形の数が合わない文字片は、文字片の矩形を描いた矩形とする。
