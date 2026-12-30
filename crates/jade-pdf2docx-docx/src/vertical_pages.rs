@@ -2511,11 +2511,16 @@ pub(super) fn rotate(
             tiers.push((x0 + REGION_OFFSET_PT, x1 + REGION_OFFSET_PT));
         }
         let pitches = Pitches::measure(parsed, page);
-        collapse_horizontal_runs(parsed, page, &tiers);
-        align_sub_tier_rows(parsed, page, &tiers);
+        // 段の一部の行を上下に分けた小段は、別の公告なので別々に行を組む（官報 0152・0288）。
+        let sub_tiers = vertical_sub_tiers::find(parsed, page, &tiers);
+        let mut row_tiers = tiers.clone();
+        vertical_sub_tiers::park(parsed, page, &sub_tiers, &mut row_tiers);
+        collapse_horizontal_runs(parsed, page, &row_tiers);
+        align_sub_tier_rows(parsed, page, &row_tiers);
         vertical_box_quotes::center_on_boxes(parsed, page);
-        join_line_fragments(parsed, page, &tiers, &pitches);
-        pad_row_gaps(parsed, page, &tiers, &pitches);
+        join_line_fragments(parsed, page, &row_tiers, &pitches);
+        pad_row_gaps(parsed, page, &row_tiers, &pitches);
+        vertical_sub_tiers::unpark(parsed, page);
         vertical_blocks::restore_upright(parsed, page, &upright, |bounds| {
             rotate_bounds(bounds, display_height)
         });
@@ -3442,7 +3447,7 @@ fn section_with_columns(section: &str, tiers: &[(f32, f32)], rules: &[f32]) -> O
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     #[test]
@@ -3512,7 +3517,7 @@ mod tests {
     }
 
     /// テスト用の文字片。
-    pub(super) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
+    pub(crate) fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
             horizontal_scale: None,
             underline: None,
@@ -3530,7 +3535,7 @@ mod tests {
     }
 
     /// テスト用の解析結果（A4 縦 1 ページ）。
-    pub(super) fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
+    pub(crate) fn document(text_elements: Vec<ParsedTextElement>) -> ParsedDocument {
         ParsedDocument {
             quality: QualityReport::default(),
             path: std::path::PathBuf::new(),

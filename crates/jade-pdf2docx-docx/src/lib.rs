@@ -246,6 +246,7 @@ mod vertical_punctuation;
 mod vertical_row_pieces;
 mod vertical_shared_rows;
 mod vertical_side_prose;
+mod vertical_sub_tiers;
 mod vertical_table_lanes;
 mod vertical_table_pairs;
 mod vertical_table_prose;
@@ -4730,6 +4731,11 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         let count = vertical_notice_cells::join_source_columns(&mut blocks, origin_x, width);
         blocks.truncate(count);
     }
+    let sub_tiers = if vertical.is_some() && section_refs.band.is_none() {
+        vertical_sub_tiers::stacked(parsed, page.page, positioned_tables)
+    } else {
+        Vec::new()
+    };
     if section_refs.band.is_none()
         && text_column_layout.is_none()
         && !page.has_charts
@@ -4738,13 +4744,17 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     {
         vertical_shared_rows::align(&mut blocks, vertical, page_rules, origin_x);
         if let Some(tiers) = vertical_tiers.as_deref() {
-            vertical_row_pieces::join(
-                &mut blocks,
-                vertical,
-                tiers,
-                origin_x,
-                page_rules.rules(vertical.page_number),
-            );
+            // 小段の区切りの罫線の上下は別の本文で、一つの行の断片ではない。
+            let rules = page_rules
+                .rules(vertical.page_number)
+                .iter()
+                .copied()
+                .filter(|rule| {
+                    let bounds = normalized_bounds(rule.bounds);
+                    !sub_tiers.iter().any(|split| split.rule == bounds)
+                })
+                .collect::<Vec<_>>();
+            vertical_row_pieces::join(&mut blocks, vertical, tiers, origin_x, &rules);
         }
     }
     // 同じ高さの科目と金額（間を大きく空けて分けた行の断片）は、1 つの段落にして金額を右揃えの
@@ -4883,6 +4893,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 直前の段落に引いた帯。下の罫線が広げる分を次の段落の前の空きから引く。
     let mut previous_band: Option<ruled_bands::Band> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
+    // 直前にまとめて出した表の、原本の下端。続く表との空きは、段落前の空きでは置けない。
+    let mut planned_table_bottom: Option<f32> = None;
     // 原本で前の行と縦に重なった行も Word では 1 行分を取る。はみ出た分をこの後の行間から返す。
     let mut overlap_debt = 0u32;
     // 縦書きの段の、最後に組んだ表・画像の下端（その後の段落を組んでも残す）。
@@ -4965,6 +4977,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             }
         }
     }
+    if let Some(page) = vertical {
+        tier_table_lanes.extend(vertical_sub_tiers::plans(
+            &blocks,
+            page,
+            &sub_tiers,
+            tier_origin,
+            |tier| vertical_pages::tier_top(page, vertical_top, tier),
+        ));
+    }
     if let Some(band) = section_refs.band.filter(|band| !band.flat)
         && row_amounts.is_empty()
         && section_refs.raster_text.is_empty()
@@ -5004,6 +5025,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         if pending_vertical_table.is_none()
             && let Some(plan) = tier_table_lanes.remove(&block_index)
         {
+            leading_tier_gap = false;
             // 次の段で始まる一行の表（段の頭の囲みと、その行の前後の本文）は、先に改段する。
             if let Some(vertical) = vertical {
                 let tier = vertical_pages::tier_of(vertical, block.top_y());
@@ -5027,8 +5049,15 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             }
             previous_line = None;
             previous_nonparagraph_bottom_y = Some(plan.bottom);
+            planned_table_bottom = Some(plan.bottom);
             continue;
         }
+        let planned_bottom = planned_table_bottom.take().filter(|&bottom| {
+            vertical.is_some_and(|page| {
+                vertical_pages::tier_of(page, bottom)
+                    == vertical_pages::tier_of(page, block.top_y())
+            })
+        });
         // 縦書きの最初の段が、ほかの段より下から始まるときは（題字の図の下から始まる目次など）、
         // その空きを空きの高さの空の段落で置く（LibreOffice は縦書きの section の最初の段落の
         // 段落前の空きを、ほかの段の頭にも足してしまう）。
@@ -5428,6 +5457,14 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 }
             }
             StructuredBlock::Table { mut table, .. } => {
+                if let Some(gap) = planned_bottom
+                    .and_then(|bottom| {
+                        pdf_vertical_blank_gap_between_y(bottom, normalized_bounds(table.bounds).y1)
+                    })
+                    .filter(|&gap| gap > 0)
+                {
+                    container = container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+                }
                 // 段の頭の見出しの枠は、帯の線を用紙に固定して描くので、段の上端からの原本の空きを
                 // 置く（置かないと字が帯の線にかかる。官報 0006 の「政令」）。
                 if let Some(vertical) = vertical
@@ -6650,7 +6687,13 @@ fn text_lines_with_source_layout<'a>(
             let (band_edges, band_extent) =
                 column_bands::column_band_edges_and_extent(parsed, page, positioned_tables);
             // 一部の高さだけの区切り（一列に並んだ囲みの間の溝など）も、その高さの中では行を分ける。
-            let partial_rules = column_bands::gutter_rules(parsed, page, positioned_tables);
+            let mut partial_rules = column_bands::gutter_rules(parsed, page, positioned_tables);
+            // 縦書きの段の中の小段も、上の小段を読み終えてから下の小段を読む。
+            partial_rules.extend(
+                vertical_sub_tiers::stacked(parsed, page, positioned_tables)
+                    .into_iter()
+                    .map(|split| split.rule),
+            );
             let text_band = |text: &ParsedTextElement| {
                 let x = (text.bounds.x0 + text.bounds.x1) / 2.0;
                 let y = (text.bounds.y0 + text.bounds.y1) / 2.0;
