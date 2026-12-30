@@ -163,6 +163,16 @@ pub(crate) fn open_frames(
     }
 }
 
+/// [`open_frames`] で罫線を外した、見出しの枠の表（罫線の無い 1 つのセル）か。
+pub(crate) fn is_heading_frame(table: &PositionedTable) -> bool {
+    let Some([row]) = table.docx_table.as_ref().map(|model| model.rows.as_slice()) else {
+        return false;
+    };
+    matches!(row.as_slice(), [cell] if cell.borders.as_ref().is_some_and(|borders| {
+        !(borders.top || borders.left || borders.bottom || borders.right)
+    }))
+}
+
 /// `page` の網掛けの帯。
 fn on_page(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<HatchedBand> {
     let (width, height) = crate::parsed_page_display_size_points(page);

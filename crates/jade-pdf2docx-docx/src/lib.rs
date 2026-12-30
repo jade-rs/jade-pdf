@@ -5425,6 +5425,24 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 }
             }
             StructuredBlock::Table { mut table, .. } => {
+                // 段の頭の見出しの枠は、帯の線を用紙に固定して描くので、段の上端からの原本の空きを
+                // 置く（置かないと字が帯の線にかかる。官報 0006 の「政令」）。
+                if let Some(vertical) = vertical
+                    && block_index != 0
+                    && previous_line.is_none()
+                    && previous_nonparagraph_bottom_y.is_none()
+                    && hatched_bands::is_heading_frame(&table)
+                {
+                    let top = normalized_bounds(table.bounds).y1;
+                    let tier = vertical_pages::tier_of(vertical, top);
+                    let tier_top = vertical_pages::tier_top(vertical, vertical_top, tier);
+                    if let Some(gap) =
+                        pdf_vertical_blank_gap_between_y(tier_top, top).filter(|&gap| gap > 0)
+                    {
+                        container =
+                            container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+                    }
+                }
                 previous_line = None;
                 let placement = adjacent_tables[block_index];
                 carries_table_bottom = false;

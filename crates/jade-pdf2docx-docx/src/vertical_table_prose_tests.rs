@@ -280,3 +280,66 @@ fn a_lower_line_just_past_the_upper_table_end_stays_beside_it() {
     let plans = vertical_table_prose::plans(&blocks, &parsed.pages[0], &page_rules, |_| 0., false);
     assert_eq!(plans.get(&0).map(|plan| plan.last_line), Some(2));
 }
+
+/// 段の頭の見出しの枠（帯の線を用紙に固定して描く「政令」など）は、段の上端からの原本の空きの後に
+/// 置く。置かないと見出しの字が帯の線にかかる（官報 0006）。
+#[test]
+fn a_heading_frame_at_the_head_of_a_tier_keeps_its_source_gap() {
+    let gap_before_heading = |borders: bool| {
+        let mut parsed = page();
+        let glyphs = |text: &str, top: f32| ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 10.,
+                x1: 200.,
+                y0: top - 8.,
+                y1: top,
+            },
+            font_size: 8.,
+            font_name: None,
+            fill_color: None,
+            text: text.into(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        };
+        // 1 段目は上端 790 から始まるので、2 段目の上端は 390。
+        parsed.text_elements = vec![
+            glyphs("一段目の本文の一行目の字の並び", 790.),
+            glyphs("一段目の本文の二行目の字の並び", 778.),
+            glyphs("二段目の見出しの後の本文の並び", 350.),
+        ];
+        let mut heading = table(300., 420., 364., 384.);
+        heading.column_widths_twips = vec![2400];
+        heading.row_heights_twips = vec![400.];
+        heading.table = OcrTable::new(vec![vec!["政令".into()]]);
+        heading.cell_underlines = vec![vec![None]];
+        heading.cell_alignments = vec![vec![ParagraphAlignment::Left]];
+        heading.native_cells = vec![vec![None]];
+        let mut model = docx_table_model_from_ocr_table(&heading.table);
+        for edges in model.rows[0][0].borders.iter_mut() {
+            (edges.top, edges.left, edges.bottom, edges.right) =
+                (borders, borders, borders, borders);
+        }
+        heading.docx_table = Some(model);
+        let docx = build_structured_docx_from_owned_images(
+            &mut parsed,
+            &None,
+            &[heading],
+            &Default::default(),
+        )
+        .unwrap();
+        let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        std::io::Read::read_to_string(&mut archive.by_name("word/document.xml").unwrap(), &mut xml)
+            .unwrap();
+        let (_, tier) = xml.split_once(r#"<w:br w:type="column""#).unwrap();
+        tier[..tier.find("<w:tbl>").unwrap()].contains(r#"w:line="120""#)
+    };
+    assert!(gap_before_heading(false));
+    assert!(!gap_before_heading(true));
+}
