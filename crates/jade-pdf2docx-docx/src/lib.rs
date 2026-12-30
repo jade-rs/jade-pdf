@@ -3974,37 +3974,41 @@ fn add_band_columns<C: StructuredPageContainer>(
     // ページ全体の白くない画像に本文を描いたページでは、段の字を画像の上の原本の位置に置く。段の
     // セルの最初の行の空きは、段の上が全幅の行（横長のページの柱など）だけならその下端から、
     // そうでなければどの段よりも上で始まる行の上端から測る（段の上の表の高さは DOCX で原本と
-    // 変わり、段の中の表の範囲は原本の罫線の外まで延びることがあるので使わない）。字で組んだページは、下で始まる段も詰めて組む（財務表の段では原本の位置
-    // まで下げると、原本より高く組まれた行がページからあふれる）。
-    let band_top = (has_background && column_bands::inked_background(parsed, page.page))
-        .then(|| {
-            // 横長のページの柱は、本文の上に 1 行分の空きがあればページの上端の少し上（字の並びの
-            // ずれの分まで）に、無ければ 1 行分上に置かれる（vertical_pages）。段の無いページの行の
-            // 空きと同じく前者の位置から測り、後者はページの上端から組まれる位置から測る。
-            let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
-            let bottoms = layout
-                .above
-                .iter()
-                .filter(|_| !has_table_in(&above_range))
-                .map(|&index| {
-                    let line = &page.lines[index];
-                    let size = structured_line_max_font_size(line);
-                    let top = if line.top_y > page_top + size / 2.0 {
-                        page_top
-                    } else {
-                        line.top_y
-                    };
-                    top - size
-                });
-            let tops = page
-                .lines
-                .iter()
-                .enumerate()
-                .filter(|(index, _)| !taken.contains(index))
-                .map(|(_, line)| line.top_y);
-            bottoms.reduce(f32::min).or_else(|| tops.reduce(f32::max))
-        })
-        .flatten();
+    // 変わり、段の中の表の範囲は原本の罫線の外まで延びることがあるので使わない）。字で組んだ横長のページは、
+    // 下で始まる段も詰めて組む（財務表の段では原本の位置まで下げると、原本より高く組まれた行が
+    // ページからあふれる）。縦長のページの段は原本と同じ高さに組めるので、背景が真っ白でも空きを
+    // 置く（置かないと、段の最初の行が柱の下の罫線にかかる。官報 0191）。
+    let portrait = page_height(parsed, page.page).is_some_and(|height| height > page_width);
+    let band_top = (has_background
+        && (portrait || column_bands::inked_background(parsed, page.page)))
+    .then(|| {
+        // 横長のページの柱は、本文の上に 1 行分の空きがあればページの上端の少し上（字の並びの
+        // ずれの分まで）に、無ければ 1 行分上に置かれる（vertical_pages）。段の無いページの行の
+        // 空きと同じく前者の位置から測り、後者はページの上端から組まれる位置から測る。
+        let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
+        let bottoms = layout
+            .above
+            .iter()
+            .filter(|_| !has_table_in(&above_range))
+            .map(|&index| {
+                let line = &page.lines[index];
+                let size = structured_line_max_font_size(line);
+                let top = if line.top_y > page_top + size / 2.0 {
+                    page_top
+                } else {
+                    line.top_y
+                };
+                top - size
+            });
+        let tops = page
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| !taken.contains(index))
+            .map(|(_, line)| line.top_y);
+        bottoms.reduce(f32::min).or_else(|| tops.reduce(f32::max))
+    })
+    .flatten();
     let twips = |points: f32| (points * 20.0).round().max(0.0) as usize;
     let band_edges = bands
         .iter()
@@ -5447,6 +5451,17 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     .table
                     .validate()
                     .map_err(ConvertError::InvalidOcrTable)?;
+                // 段の最初が表（縦書きの公告のセルなど）でも、最初の行と同じく原本の空きを置く。
+                if block_index == 0
+                    && placement.is_none()
+                    && !landscape
+                    && let Some(gap) = section_refs
+                        .band_top
+                        .and_then(|top| pdf_vertical_blank_gap_between_y(top, table_bounds.y1))
+                        .filter(|&gap| gap > 0)
+                {
+                    container = container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+                }
                 if let Some(pending) =
                     pending_vertical_table.take_if(|pending| block_index == pending.plan.last_line)
                 {
@@ -6138,6 +6153,14 @@ fn flows_as_block(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
     !image.floating && vertical_page(parsed, image.page).is_none()
 }
 
+/// 上余白を決める本文の上端に数える画像か。
+///
+/// ページ全体を覆う画像は用紙に浮かせて置き、本文の行の送りに入らない。数えると上余白が 0 に
+/// なり、本文が原本より上に組まれる。
+fn sets_flow_top(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+    flows_as_block(parsed, image) && !is_page_sized_image(parsed, image)
+}
+
 /// 見出し・画像・図形も含め、実際のセクション左余白に使う最小座標を返す。
 fn structured_page_left_x(
     parsed: &ParsedDocument,
@@ -6206,7 +6229,7 @@ fn structured_page_layout(
                 parsed
                     .image_elements
                     .iter()
-                    .filter(|image| image.page == page.page && flows_as_block(parsed, image))
+                    .filter(|image| image.page == page.page && sets_flow_top(parsed, image))
                     .map(|image| image.bounds.y1),
             )
             .filter(|value| value.is_finite())
@@ -6221,6 +6244,12 @@ fn structured_page_layout(
             .fold(f32::NEG_INFINITY, f32::max)
     } else {
         display_height
+    };
+    // 本文がページ全体の画像だけなら、上端は用紙の上端。
+    let max_y = if max_y == f32::NEG_INFINITY && has_flow {
+        display_height
+    } else {
+        max_y
     };
     if !min_x.is_finite() || !max_y.is_finite() {
         return None;
