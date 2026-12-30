@@ -984,21 +984,30 @@ pub(crate) fn normalize_native_page_text(
     viewports: &[ParsedPageViewport],
     page: usize,
     text: &mut Vec<ParsedTextElement>,
-    boxes: &mut Vec<Option<Vec<(u32, ParsedBounds)>>>,
+    boxes: &mut Vec<Option<crate::pdfium_text::CharBoxes>>,
 ) {
     let Some(viewport) = viewport_for_page(viewports, page) else {
         return;
     };
-    boxes.resize(text.len(), None);
+    boxes.resize_with(text.len(), || None);
     let mut kept = Vec::with_capacity(text.len());
     for (text, boxes) in text.iter_mut().zip(boxes.iter_mut()) {
         kept.push(normalize_text_for_viewport(text, viewport));
         if boxes.as_mut().is_some_and(|boxes| {
             !boxes
+                .glyphs
                 .iter_mut()
                 .all(|(_, bounds)| normalize_bounds_for_viewport(bounds, viewport))
         }) {
             *boxes = None;
+        }
+        if let Some(boxes) = boxes
+            && !boxes
+                .origins
+                .iter_mut()
+                .all(|(_, origin)| normalize_bounds_for_viewport(origin, viewport))
+        {
+            boxes.origins.clear();
         }
     }
     let mut retained = kept.iter().copied();

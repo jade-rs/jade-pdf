@@ -11,7 +11,7 @@ pub(crate) mod centers;
 #[path = "pdfium_text_char_boxes.rs"]
 mod char_boxes;
 use centers::PageCenters;
-pub(crate) use char_boxes::char_boxes;
+pub(crate) use char_boxes::{CharBoxes, char_boxes};
 
 #[cfg(test)]
 #[path = "pdfium_text_budget_tests.rs"]
@@ -172,6 +172,8 @@ struct CharInfo {
     fill_color: Option<String>,
     /// 回転のない水平な文字のベースライン y。
     baseline_y: Option<f32>,
+    /// 文字を描いた原点（ページのユーザー空間）。
+    origin: Option<(f32, f32)>,
 }
 
 /// 大きな字間で分けた segment の一部。
@@ -414,6 +416,11 @@ fn chars_in_rect(
             font_name: (!name.is_empty()).then_some(name),
             fill_color: character.fill_color().ok().map(|color| color.to_hex()),
             baseline_y: horizontal_baseline(&character),
+            origin: character
+                .origin()
+                .ok()
+                .map(|(x, y)| (x.value, y.value))
+                .filter(|(x, y)| x.is_finite() && y.is_finite()),
         });
     }
     Some(infos)
@@ -740,6 +747,7 @@ mod split_tests {
             font_name: Some("F".into()),
             fill_color: None,
             baseline_y: None,
+            origin: None,
         }
     }
 

@@ -163,6 +163,7 @@ mod section_chrome_package;
 mod separated_box_table;
 mod source_column_tabs;
 mod source_image_rows;
+mod source_line;
 mod source_prose_columns;
 mod table_monospace_spacing;
 mod table_rule_topology;
@@ -6934,7 +6935,7 @@ fn structured_text_line_with_guides(
         character_spacing,
         chart_layout,
     );
-    half_em_digits::fit(&segment.texts, &mut runs);
+    half_em_digits::fit(&segment.texts, &mut runs, character_spacing);
     if runs.is_empty() {
         return None;
     }
@@ -6942,7 +6943,7 @@ fn structured_text_line_with_guides(
     let left_x = segment
         .texts
         .iter()
-        .map(|text| text.bounds.x0)
+        .map(|text| text.bounds.x0 - source_line::leading_inset(text, character_spacing))
         .fold(f32::INFINITY, f32::min);
     let right_x = segment
         .texts
@@ -7067,8 +7068,14 @@ fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
             None => (paragraph, std::borrow::Cow::Borrowed(run)),
         };
         let run = run.as_ref();
+        let times = accounting_times && native_table_text::has_times_compatible_amount_advance(run);
+        if !times && let Some(pieces) = half_em_digits::split_pieces(run) {
+            return pieces.iter().fold(paragraph, |paragraph, piece| {
+                paragraph.add_run(docx_run_from_structured_run(piece))
+            });
+        }
         let mut docx_run = docx_run_from_structured_run(run);
-        if accounting_times && native_table_text::has_times_compatible_amount_advance(run) {
+        if times {
             docx_run = docx_run.fonts(run_fonts("Times New Roman"));
         }
         let paragraph = paragraph.add_run(docx_run);
@@ -7297,6 +7304,7 @@ fn structured_text_runs_with_guides(
             let gap = text.bounds.x0 - right;
             let avg_height = height_sum / index as f32;
             if (gap > avg_height * 0.8
+                && !source_line::adjoins_at_mark(previous, text, character_spacing)
                 || numeric_word_gap::needs_separator(previous, text, gap)
                 || numeric_word_gap::split_by_rule(previous, text, page_graphics)
                 || table_monospace_spacing::between(previous, text)
@@ -7330,7 +7338,7 @@ fn structured_text_runs_with_guides(
             value.truncate(value.trim_end().len());
         }
         let half_em_digit_spacing = (value == text.text)
-            .then(|| half_em_digits::fragment_spacing(text))
+            .then(|| half_em_digits::fragment_spacing(text, character_spacing))
             .flatten();
         runs.push(StructuredTextRun {
             text: value,
@@ -7350,6 +7358,7 @@ fn structured_text_runs_with_guides(
                 .then_some(TextUnderline::Single)),
                 ruled_band: ruled_bands::band_around(text, page_graphics, page_texts),
                 half_em_digit_spacing,
+                spacing_pieces: Vec::new(),
                 source_bounds: text
                     .baseline_y
                     .filter(|y| {
@@ -8325,6 +8334,8 @@ struct StructuredTextStyle {
     ruled_band: Option<ruled_bands::Band>,
     /// 半em送りの原本の数字をヒラギノ明朝で組むときに、run全体の長さを原本にそろえる字間（twips）。
     half_em_digit_spacing: Option<i32>,
+    /// 原本が行の中の一部の約物だけを詰めたときの、続く字の数と字間（twips）。均して詰める行は空。
+    spacing_pieces: source_line::Pieces,
     /// 正立baselineとem高が確認できた、未加工のsource glyph矩形。
     source_bounds: Option<ParsedBounds>,
     /// 原本断片の表示座標での矩形。正立baselineの確認を求めない。
@@ -8360,6 +8371,7 @@ impl Default for StructuredTextStyle {
             underline: None,
             ruled_band: None,
             half_em_digit_spacing: None,
+            spacing_pieces: Vec::new(),
             source_bounds: None,
             source_rect: None,
             source_accounting_width: None,

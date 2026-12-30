@@ -279,7 +279,7 @@ pub(crate) fn parse_pdf_with_source_spacing(
         // Unicode の対応が無く Pdfium が文字コードをそのまま返した字は、文字矩形と同じユーザー空間の
         // うちに私用面へ移す。
         // 字ごとの矩形は、私用面へ移す前の本文（Pdfium の字と同じ）で照合する。
-        let (mut boxes, before) = if decode_budget.capture_character_spacing {
+        let (mut chars, before) = if decode_budget.capture_character_spacing {
             (
                 elements
                     .iter()
@@ -294,20 +294,33 @@ pub(crate) fn parse_pdf_with_source_spacing(
             (Vec::new(), Vec::new())
         };
         crate::pdfium_raw_cid::tag_elements(&raw_cids, &mut elements);
-        for ((element, count), boxes) in elements.iter().zip(before).zip(boxes.iter_mut()) {
+        for ((element, count), chars) in elements.iter().zip(before).zip(chars.iter_mut()) {
             if element.text.chars().count() != count {
-                *boxes = None;
+                *chars = None;
             }
         }
-        normalize_native_page_text(&viewports, page_number, &mut elements, &mut boxes);
-        for (element, boxes) in elements.iter().zip(&boxes) {
-            if let Some((starts, boxes)) = boxes.as_deref().and_then(|boxes| {
-                let starts = draw_starts::spaced_starts(element, boxes)?;
-                let boxes = draw_starts::draw_boxes(element, &starts, boxes);
-                Some((starts, boxes))
-            }) && spacing
-                .push_draw_starts(decode_budget, element, starts, boxes)
-                .is_none()
+        normalize_native_page_text(&viewports, page_number, &mut elements, &mut chars);
+        for (element, chars) in elements.iter().zip(&mut chars) {
+            let Some(crate::pdfium_text::CharBoxes {
+                glyphs: boxes,
+                origins,
+            }) = chars.take()
+            else {
+                continue;
+            };
+            if !origins.is_empty()
+                && spacing
+                    .push_glyph_origins(decode_budget, element, origins)
+                    .is_none()
+            {
+                decode_budget.check()?;
+                return Err(pdfium_error(path, "glyph origin aggregation failed"));
+            }
+            if let Some(starts) = draw_starts::spaced_starts(element, &boxes)
+                && let boxes = draw_starts::draw_boxes(element, &starts, &boxes)
+                && spacing
+                    .push_draw_starts(decode_budget, element, starts, boxes)
+                    .is_none()
             {
                 decode_budget.check()?;
                 return Err(pdfium_error(path, "draw start aggregation failed"));
