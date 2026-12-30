@@ -9410,7 +9410,11 @@ fn docx_table_from_model_with_row_height_and_nested(
                             position_to_source,
                         )
                         .map(|(before, after)| {
-                            let origin = if position_to_source {
+                            // 縦書きのページの子表は、セルの中に収まるなら原本の左端（用紙の上では
+                            // 上の辺）に置く。セルの行の終わりには余裕があり、右端の字は折り返さない。
+                            let origin = if position_to_source
+                                || native_table_text::holds_on_vertical_page(cell, child)
+                            {
                                 native_table_text::left(cell)
                             } else {
                                 child.bounds.x0
