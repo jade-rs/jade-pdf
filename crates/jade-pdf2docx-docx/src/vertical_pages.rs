@@ -1125,11 +1125,13 @@ fn join_line_fragments(
         b.y1.total_cmp(&a.y1).then(a.x0.total_cmp(&b.x0))
     });
     let mut remove = BTreeSet::new();
+    let mut continued = Vec::new();
     for position in 0..indices.len() {
         let current = indices[position];
         if remove.contains(&current) {
             continue;
         }
+        let mut stacked = false;
         loop {
             let base = &parsed.text_elements[current];
             let size = base.font_size.max(1.0);
@@ -1234,6 +1236,17 @@ fn join_line_fragments(
                     )
                 })
             {
+                let inner = note.len();
+                let note = half_line_offsets::with_stacked_rows(
+                    &parsed.text_elements,
+                    (
+                        parsed.text_elements[current].bounds,
+                        &parsed.text_elements[current],
+                    ),
+                    note,
+                    &pool,
+                );
+                stacked |= note.len() > inner;
                 // 割注は行の幅を広げない。広げると、割注の前の行の字（「対内直接投資等に関する命令」）が
                 // 行の高さの違いで割注を含む文字片を続きとみなくなる（官報 0787）。
                 let mut text = parsed.text_elements[current].text.trim_end().to_string();
@@ -1296,6 +1309,16 @@ fn join_line_fragments(
             };
             remove.insert(next);
         }
+        if stacked {
+            let tier = nearest_tier(
+                tiers,
+                parsed.text_elements[current].bounds.x0,
+                parsed.text_elements[current].bounds.x1,
+            );
+            continued.extend(tiers.get(tier).and_then(|&span| {
+                half_line_offsets::split_at_line_end(&mut parsed.text_elements[current], span)
+            }));
+        }
     }
     let mut index = 0;
     parsed.text_elements.retain(|_| {
@@ -1303,6 +1326,7 @@ fn join_line_fragments(
         index += 1;
         keep
     });
+    parsed.text_elements.extend(continued);
 }
 
 /// 回した座標の同じ行で、文字片 `index` の後に続く文字片の始まり（最も近いもの）。
@@ -4855,6 +4879,40 @@ pub(super) mod tests {
             .map(|text| text.text.as_str())
             .collect::<Vec<_>>();
         assert_eq!(texts, vec!["（昭和五十五年厚生省、運輸省、令第一号）"]);
+    }
+
+    /// 4 行に積んだ連名の省名は、割注の外側の行も右の行から順に読む（「（昭和五十五年［総理府、／
+    /// 厚生省、／運輸省、／建設省］令第一号）」、官報 0785）。隣の本文の行は加えない。
+    #[test]
+    fn rows_stacked_outside_a_split_note_are_read_with_the_note() {
+        let mut parsed = document(vec![
+            piece("前の本文の行がここまで続く", 0.0, 104.0, 122.7, 130.5),
+            piece("総理府、", 51.0, 82.0, 112.0, 119.8),
+            piece("厚生省、", 51.0, 82.0, 104.0, 111.8),
+            piece("（昭和五十五年", 0.0, 50.0, 100.0, 107.8),
+            piece("令第一号）", 83.0, 122.0, 100.0, 107.8),
+            piece("運輸省、", 51.0, 82.0, 96.0, 103.8),
+            piece("建", 51.0, 58.8, 88.0, 95.8),
+            piece("設", 59.0, 66.8, 88.0, 95.8),
+            piece("省", 67.0, 74.8, 88.0, 95.8),
+            piece("次の本文の行がここまで続く", 0.0, 104.0, 77.2, 85.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "前の本文の行がここまで続く",
+                "（昭和五十五年総理府、厚生省、運輸省、建設省令第一号）",
+                "次の本文の行がここまで続く"
+            ]
+        );
     }
 
     /// 行の初めに割注があり、前に行の字が無いもの（官報 1321 の「五）／第二十五条の十五の三）」」の
