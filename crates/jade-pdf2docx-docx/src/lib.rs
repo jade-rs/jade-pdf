@@ -156,6 +156,7 @@ mod output;
 mod package;
 mod page_chrome;
 mod page_chrome_anchor;
+mod page_cut_frame;
 mod page_frame_rule_package;
 mod page_frame_rules;
 mod paragraph_anchor;
@@ -10192,15 +10193,77 @@ pub fn infer_ocr_table_from_pdf_graphics(parsed: &ParsedDocument) -> Option<OcrT
         .map(|table| table.table)
 }
 
-/// 指定 page の PDF 罫線 graphics を位置付き `OcrTable` 群へ変換する。
+/// 指定 page の PDF 罫線 graphics を位置付き `OcrTable` 群へ変換する。ページの端で切れた表は、
+/// 端を閉じて推定し直し、ほかの表を失わないときだけ採る。
 fn infer_positioned_tables_from_pdf_graphics_page(
     page: usize,
     table_text: &native_table_text::TableTextSource<'_>,
     type3_pairs: &[[ParsedGraphicElement; 2]],
 ) -> Vec<PositionedTable> {
+    let infer =
+        |ends: &[_]| infer_page_tables_with_closed_ends(page, table_text, type3_pairs, ends);
+    let mut tables = infer(&[]);
+    // 縦書きのページの段は、回したあとの別の仕組みで組む。
+    let Some(source) = table_text
+        .parsed
+        .pages
+        .iter()
+        .find(|source| source.page_number == page && !vertical_pages::is_vertical(source))
+    else {
+        return tables;
+    };
+    let texts = table_text
+        .nonempty_texts(page)
+        .map(|text| {
+            let b = normalized_bounds(text.bounds);
+            ParsedBounds {
+                y0: b.y0.min(b.y1 - text.font_size),
+                ..b
+            }
+        })
+        .collect::<Vec<_>>();
+    let mut ends = Vec::new();
+    for end in page_cut_frame::closed_ends(
+        &table_text.rules.projected(page),
+        &texts,
+        display_page_size(source).1,
+    ) {
+        // 同じ幅の 2 欄の半分以上の行が欄の幅いっぱいに流れる対照表（官報 0305）は、セルに入れると
+        // 行の端の字が切れる。
+        if let [left, middle, right] = end.columns[..]
+            && ((middle - left) - (right - middle)).abs() <= 2
+        {
+            let (bottom, top) = end.gained();
+            let (wide, lines) =
+                full_width_lines(table_text.parsed, page, &end.columns, bottom, top);
+            if wide * 2 >= lines {
+                continue;
+            }
+        }
+        ends.push(end.clone());
+        let closed = infer(&ends);
+        if page_cut_frame::extends(&tables, &closed, &end) {
+            tables = closed;
+        } else {
+            ends.pop();
+        }
+    }
+    tables
+}
+
+/// 指定 page の罫線を、切れた端 `closed_ends` で閉じて表を推定する。
+fn infer_page_tables_with_closed_ends(
+    page: usize,
+    table_text: &native_table_text::TableTextSource<'_>,
+    type3_pairs: &[[ParsedGraphicElement; 2]],
+    closed_ends: &[page_cut_frame::ClosedEnd],
+) -> Vec<PositionedTable> {
     let parsed = table_text.parsed;
     // 上下の枠・表が共有する外側の縦罫線は、表ごとに切り分けてから連結成分を求める。
     let mut page_graphics = table_text.rules.projected(page);
+    for end in closed_ends {
+        end.align_rules(&mut page_graphics);
+    }
     if let Some(table) =
         separated_box_table::infer_with_table_text(parsed, page, &page_graphics, table_text)
     {
@@ -10209,7 +10272,8 @@ fn infer_positioned_tables_from_pdf_graphics_page(
     let closing = column_ruled_frame::closing_edges(&page_graphics);
     page_graphics.extend(closing);
     // 欄の縦罫線だけの表の後ろの半分は、原本に無い上下の辺で閉じ、その辺は引かない（官報 0324）。
-    let undrawn = bare_column_frame::page_closing_edges(table_text, page, &page_graphics);
+    let mut undrawn = bare_column_frame::page_closing_edges(table_text, page, &page_graphics);
+    undrawn.extend(closed_ends.iter().map(|end| end.edge.clone()));
     page_graphics.extend(undrawn.iter().cloned());
     // 縦書きの段の端で切れて次の行へ続く囲みは、段の罫線の手前で閉じる（官報 1321）。
     if parsed
@@ -11105,22 +11169,9 @@ fn rows_past_open_ends(
                 y > low && y < high
             })
             .collect::<Vec<_>>();
-        let across = |x: f32| {
-            glyphs.iter().any(|left| {
-                let height = left.y1 - left.y0;
-                (left.x0 < x - RUN_ACROSS_RULE_PT && left.x1 > x + RUN_ACROSS_RULE_PT)
-                    || (left.x0 < x
-                        && left.x1 <= x + RUN_ACROSS_RULE_PT
-                        && glyphs.iter().any(|right| {
-                            right.x1 > x
-                                && right.x0 >= x - RUN_ACROSS_RULE_PT
-                                && right.x0 - left.x1 < RUN_GLYPH_GAP_RATIO * height
-                                && ((right.y0 + right.y1) - (left.y0 + left.y1)).abs()
-                                    < height / 2.0
-                        }))
-            })
-        };
-        !xs[1..xs.len() - 1].iter().any(|&x| across(x as f32))
+        !xs[1..xs.len() - 1]
+            .iter()
+            .any(|&x| runs_across(&glyphs, x as f32))
     };
     // 列の罫線をまたぐ字（表の下の見出しなど）のある範囲は、どの場合も表の行にしない
     // （官報 1242 の、clip で隠れた縦罫線の先にある「財務諸表の概要」の見出し）。
@@ -11318,6 +11369,23 @@ const MAX_OPEN_END_ROWS: f32 = 1.5;
 const MAX_CONTINUED_END_ROWS: f32 = 6.0;
 /// 用紙の端まで引いた罫線とみなす、用紙の端からの距離（pt）。
 const PAPER_EDGE_PT: f32 = 10.0;
+/// 字の範囲 `glyphs` に、縦罫線 `x` をまたいで続く文があるか。罫線の位置で切り分けた字も、同じ行で
+/// 間を空けずに並べば続きとみる。
+fn runs_across(glyphs: &[ParsedBounds], x: f32) -> bool {
+    glyphs.iter().any(|left| {
+        let height = left.y1 - left.y0;
+        (left.x0 < x - RUN_ACROSS_RULE_PT && left.x1 > x + RUN_ACROSS_RULE_PT)
+            || (left.x0 < x
+                && left.x1 <= x + RUN_ACROSS_RULE_PT
+                && glyphs.iter().any(|right| {
+                    right.x1 > x
+                        && right.x0 >= x - RUN_ACROSS_RULE_PT
+                        && right.x0 - left.x1 < RUN_GLYPH_GAP_RATIO * height
+                        && ((right.y0 + right.y1) - (left.y0 + left.y1)).abs() < height / 2.0
+                }))
+    })
+}
+
 /// 列の罫線をまたぐ字とみなす、罫線を越えた幅（pt）。
 const RUN_ACROSS_RULE_PT: f32 = 2.0;
 /// 同じ文の続きとみなす、隣の字との間の、字の高さに対する割合。罫線の位置で切った字の間に
@@ -11693,7 +11761,10 @@ fn infer_positioned_table_from_graphics_with_table_text(
         OcrTable::new(cells)
     };
     let physical_grid = (!horizontal_only && !text_augmented_columns)
-        .then(|| fractional_table_rules::physical_grid(&parsed.graphics, &xs, &ys, Some(page)))
+        .then(|| {
+            let rules = table_rules.for_measuring(&parsed.graphics);
+            fractional_table_rules::physical_grid(&rules, &xs, &ys, Some(page))
+        })
         .flatten();
     // ページの下端で切れた表は、下端のほかの境界を原本の罫線で測る。縦書きのページの段の下端で
     // 切れた表は対象外（行が伸びて段からあふれる。官報 1241）。
@@ -12351,8 +12422,20 @@ fn holds_figures(parsed: &ParsedDocument, page: usize, xs: &[i32], bottom: f32, 
 
 /// 列の中の文の行の 4 分の 1 以上が、いちばん狭い列の幅いっぱいまで続くか。
 fn prose_columns(parsed: &ParsedDocument, page: usize, xs: &[i32], bottom: f32, top: f32) -> bool {
+    let (wide, lines) = full_width_lines(parsed, page, xs, bottom, top);
+    lines > 0 && wide * 4 >= lines
+}
+
+/// 列の中の文の行のうち、いちばん狭い列の幅いっぱいまで続く行の数と、すべての行の数。
+fn full_width_lines(
+    parsed: &ParsedDocument,
+    page: usize,
+    xs: &[i32],
+    bottom: f32,
+    top: f32,
+) -> (usize, usize) {
     let (Some(&left), Some(&right)) = (xs.first(), xs.last()) else {
-        return false;
+        return (0, 0);
     };
     let narrow = xs.windows(2).map(|w| w[1] - w[0]).min().unwrap_or(0) as f32;
     let mut lines = BTreeMap::<(usize, i32), (f32, f32)>::new();
@@ -12374,7 +12457,7 @@ fn prose_columns(parsed: &ParsedDocument, page: usize, xs: &[i32], bottom: f32, 
         .values()
         .filter(|(x0, x1)| x1 - x0 >= 0.85 * narrow)
         .count();
-    !lines.is_empty() && wide * 4 >= lines.len()
+    (wide, lines.len())
 }
 
 /// 前のページから続く表の、ページの頭で切れた本体の上端を返す。行罫線は下端の 1 本だけで、
