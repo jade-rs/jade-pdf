@@ -5,7 +5,7 @@
 //! 倒した横長のページは同じ罫線を左右の縦の線として引き、さらに段の境に縦の罫線を引く。どれも
 //! 本文の流れ（段組み・表・枠）の外にあるので、これまで DOCX に残らなかった。
 
-use crate::hatched_bands::HatchedBands;
+use crate::hatched_bands::{HatchedBand, HatchedBands};
 use crate::source_chart_package::{self, Drawings};
 use crate::{ParsedDocument, ParsedPage, normalized_bounds, parsed_page_display_size_points};
 use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
@@ -39,6 +39,26 @@ const ABOVE_BACKGROUND: u32 = 190_600;
 const _: () = assert!(ABOVE_BACKGROUND > crate::vertical_pages::FLOATING_PICTURE_MARK);
 /// ページの罫線の個々の線の DrawingML ID の始まり。
 const SHAPE_ID_START: usize = 100_000_000;
+
+/// 見出しの帯の図形の DrawingML ID の始まり（ページの罫線の範囲と重ならない値）。
+const TITLE_ID_START: usize = PAGE_ID_START + 10_000_000;
+/// 見出しの帯の個々の線の DrawingML ID の始まり。
+const TITLE_SHAPE_ID_START: usize = SHAPE_ID_START + 10_000_000;
+
+/// 見出しの段落に付ける描画。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct TitleDrawing {
+    /// 原本のページ番号。
+    pub(crate) page: usize,
+    /// 見出しの字（空白を除く）。
+    pub(crate) title: String,
+    /// 見出しの字の大きさ（pt）。
+    pub(crate) size: f32,
+    /// 見出しの字の左上から帯の左上まで（右と下が正、pt）。
+    pub(crate) offset: [f32; 2],
+    /// 帯を用紙の原本の位置に描く run の XML。
+    pub(crate) xml: String,
+}
 
 /// 軸に沿った 1 本の罫線（表示の座標、pt、y は上向き）。
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -80,8 +100,8 @@ struct PageFrame {
     tiers: Vec<AxisRule>,
     /// 縦長のページの見出しの帯の縦の罫線（[`crate::vertical_band_rules`]）。
     bands: Vec<AxisRule>,
-    /// 網掛けの見出しの帯の線（[`crate::hatched_bands`]）。帯の太さごとに 1 つの図形にする。
-    hatched: Vec<Vec<AxisRule>>,
+    /// 網掛けの見出しの帯（[`crate::hatched_bands`]）。
+    hatched: Vec<HatchedBand>,
 }
 
 /// 原本のページごとに、ページの縁と段の境の罫線を選ぶ。
@@ -105,15 +125,10 @@ pub(crate) fn plan(parsed: &ParsedDocument, hatched: &HatchedBands) -> PageFrame
             } else {
                 inner_rules(parsed, page)
             };
-            let hatched: Vec<Vec<AxisRule>> = hatched
-                .get(&page.page_number)
-                .into_iter()
-                .flatten()
-                .flat_map(crate::hatched_bands::HatchedBand::strokes_by_width)
-                .collect();
+            let hatched = hatched.get(&page.page_number).cloned().unwrap_or_default();
             let bands: Vec<AxisRule> = bands
                 .into_iter()
-                .filter(|rule| !hatched.iter().flatten().any(|stroke| stroke == rule))
+                .filter(|rule| !hatched.iter().any(|band| band.strokes.contains(rule)))
                 .collect();
             let frame = PageFrame {
                 rotation: page.rotation,
@@ -246,7 +261,8 @@ impl PageFrameRules {
                     frame
                         .hatched
                         .iter()
-                        .filter_map(|strokes| path(number, strokes, !frame.landscape)),
+                        .filter(|band| band.title.is_none())
+                        .flat_map(|band| band_paths(number, band, frame.landscape)),
                 )
                 .collect();
             if let Some(xml) = source_chart_package::group(
@@ -258,21 +274,70 @@ impl PageFrameRules {
                 "PDF page frame rule",
             ) {
                 // 字の背面に置くときは、同じ背面のページの背景の画像より前に描く。
-                let xml = xml.replacen(
-                    r#"relativeHeight="0" behindDoc="1""#,
-                    &format!(
-                        r#"relativeHeight="{}" behindDoc="{}""#,
-                        ABOVE_BACKGROUND,
-                        u8::from(!frame.in_front)
-                    ),
-                    1,
-                );
-                drawings.insert(number, xml);
+                drawings.insert(number, above_background(&xml, 0, frame.in_front));
             }
             shape_start += paths.len();
         }
         drawings
     }
+
+    /// 横長のページの網掛けの見出しの帯の、見出しの段落に付ける描画。
+    ///
+    /// 本文は原本の位置から少しずれて組まれることがあるので、帯は用紙でなく見出しの段落からの
+    /// 高さで置く（用紙に固定すると、ずれた見出しや本文に帯の線がかかる）。
+    pub(crate) fn title_drawings(&self) -> Vec<TitleDrawing> {
+        let mut drawings = Vec::new();
+        let mut shape_start = TITLE_SHAPE_ID_START;
+        for (&number, frame) in &self.pages {
+            for band in &frame.hatched {
+                let Some(title) = &band.title else {
+                    continue;
+                };
+                let paths = band_paths(number, band, frame.landscape);
+                let Some(xml) = source_chart_package::group(
+                    paths.iter(),
+                    frame.height,
+                    TITLE_ID_START + drawings.len(),
+                    shape_start,
+                    "PDF heading band",
+                    "PDF heading band rule",
+                ) else {
+                    continue;
+                };
+                shape_start += paths.len();
+                drawings.push(TitleDrawing {
+                    page: number,
+                    title: title.text.clone(),
+                    size: title.size,
+                    offset: [band.bounds.x0 - title.left, title.top - band.bounds.y1],
+                    // 同じ重なり順の図形が 2 つあると、LibreOffice は片方を背景の画像の下に描く。
+                    xml: above_background(&xml, drawings.len() + 1, false),
+                });
+            }
+        }
+        drawings
+    }
+}
+
+/// 描画 `xml` を、ページの背景の画像より前の `order` 番目に置く。`in_front` なら字の前面にも置く。
+fn above_background(xml: &str, order: usize, in_front: bool) -> String {
+    xml.replacen(
+        r#"relativeHeight="0" behindDoc="1""#,
+        &format!(
+            r#"relativeHeight="{}" behindDoc="{}""#,
+            ABOVE_BACKGROUND as usize + order,
+            u8::from(!in_front)
+        ),
+        1,
+    )
+}
+
+/// 帯の線の図形（太さごとに 1 つ）。
+fn band_paths(page: usize, band: &HatchedBand, landscape: bool) -> Vec<SourceChartPath> {
+    band.strokes_by_width()
+        .iter()
+        .filter_map(|strokes| path(page, strokes, !landscape))
+        .collect()
 }
 
 /// 表の範囲 `table` が罫線 `rule`（`vertical` なら縦の線）を辺か中の線として持つか。

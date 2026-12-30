@@ -28,6 +28,19 @@ const SNAPPED_PT: f32 = 1.5;
 /// 一塊の網掛けの線の数の下限。
 const MIN_STROKES: usize = 4;
 
+/// 帯の見出しの字。
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct BandTitle {
+    /// 左からの並びの字（空白を除く）。
+    pub(crate) text: String,
+    /// 字の大きさ（pt）。
+    pub(crate) size: f32,
+    /// 字の左端（表示の座標、pt）。
+    pub(crate) left: f32,
+    /// 字の上端（表示の座標、pt）。
+    pub(crate) top: f32,
+}
+
 /// 1 つの網掛けの帯（表示の座標、pt）。
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct HatchedBand {
@@ -37,6 +50,8 @@ pub(crate) struct HatchedBand {
     pub(crate) strokes: Vec<AxisRule>,
     /// 縦書きのページの、字の間に網掛けの無い見出しを枠の表で組むか。
     framed: bool,
+    /// 横長のページの帯の見出し。帯はこの字の段落に付けて描く。
+    pub(crate) title: Option<BandTitle>,
 }
 
 impl HatchedBand {
@@ -254,7 +269,7 @@ fn band_between(
             y1: second.at,
         }
     };
-    let mut titled = false;
+    let mut title: Vec<(f32, f32, &str, f32)> = Vec::new();
     for text in parsed
         .text_elements
         .iter()
@@ -265,7 +280,7 @@ fn band_between(
         if x <= bounds.x0 || x >= bounds.x1 || y <= bounds.y0 || y >= bounds.y1 {
             continue;
         }
-        titled = true;
+        title.push((b.x0, b.y1, text.text.as_str(), text.font_size));
         let along = if vertical { y } else { x };
         if text.text.trim().chars().count() == 1
             && blocks
@@ -275,10 +290,21 @@ fn band_between(
             return None;
         }
     }
-    titled.then_some(HatchedBand {
+    title.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (!title.is_empty()).then(|| HatchedBand {
         bounds,
         strokes: inside,
         framed: vertical && blocks.iter().all(|block| ends_at(block)),
+        title: (!vertical).then(|| BandTitle {
+            text: title
+                .iter()
+                .flat_map(|(_, _, text, _)| text.chars())
+                .filter(|ch| !ch.is_whitespace())
+                .collect(),
+            size: title[0].3,
+            left: title[0].0,
+            top: title.iter().map(|text| text.1).fold(f32::MIN, f32::max),
+        }),
     })
 }
 

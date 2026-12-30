@@ -9,6 +9,7 @@
 //! 図形なので、字の位置は変わらない。
 
 use crate::ConvertError;
+use crate::page_frame_rules::TitleDrawing;
 use crate::source_chart_package::Drawings;
 
 /// 本文 XML の 1 つの section（`w:sectPr` で終わる範囲）。
@@ -34,19 +35,38 @@ enum Target {
     Header(usize),
 }
 
+/// 描画の挿入先と XML。
+type Placement = (Target, String);
+
+/// 梱包した DOCX へ置く罫線の描画。
+#[derive(Debug, Clone, Default)]
+pub(crate) struct RuleDrawings {
+    /// ページごとの、用紙に固定した描画。
+    pub(crate) pages: Drawings,
+    /// `pages` に段の境の罫線を含むページ。
+    pub(crate) tier_pages: std::collections::BTreeSet<usize>,
+    /// 見出しの段落に付ける描画。
+    pub(crate) titles: Vec<TitleDrawing>,
+}
+
 /// 原本のページ `drawings` の描画を、`page_count` ページの文書の DOCX 部品へ挿入する。
 ///
-/// `tier_pages` は `drawings` に段の境の罫線を含むページ。header に置けたページは、段組みの境界線
-/// （`w:cols w:sep`）を外し、同じ罫線を二重に引かない。
+/// 段の境の罫線を header に置けたページは、段組みの境界線（`w:cols w:sep`）を外し、同じ罫線を
+/// 二重に引かない。見出しの帯は、同じ字だけの段落に付け、段落が無ければ（「公」と「告」が
+/// 別の段落の見出しなど）用紙の原本の位置に置く。
 /// ページは改ページで始まる section の並びで数える。原本のページ数と合わない文書（1 ページの
 /// 文書を除く）や、置く段落・header の無いページは描画を出さない。
 pub(crate) fn apply(
     package: &mut docx_rs::XMLDocx,
-    drawings: &Drawings,
-    tier_pages: &std::collections::BTreeSet<usize>,
+    drawings: &RuleDrawings,
     page_count: usize,
 ) -> Result<(), ConvertError> {
-    if drawings.is_empty() {
+    let RuleDrawings {
+        pages: drawings,
+        tier_pages,
+        titles,
+    } = drawings;
+    if drawings.is_empty() && titles.is_empty() {
         return Ok(());
     }
     let document = std::str::from_utf8(&package.document)
@@ -67,9 +87,11 @@ pub(crate) fn apply(
             *header_users.entry(header).or_default() += 1;
         }
     }
-    let mut placements: Vec<(Target, &str)> = Vec::new();
+    let mut placements: Vec<Placement> = Vec::new();
     // 段組みの境界線を外す `w:sectPr` の範囲。
     let mut without_separators: Vec<std::ops::Range<usize>> = Vec::new();
+    // 同じ長さで書き換える範囲と、書き換えた後の XML。
+    let mut blanked: Vec<(std::ops::Range<usize>, String)> = Vec::new();
     for (&page, xml) in drawings {
         let Some(index) = page_of(page) else {
             continue;
@@ -92,7 +114,7 @@ pub(crate) fn apply(
             None
         };
         if let Some(target) = target {
-            placements.push((target, xml));
+            placements.push((target, xml.clone()));
             if matches!(target, Target::Header(_)) && tier_pages.contains(&page) {
                 let next = pages.get(index + 1).copied().unwrap_or(sections.len());
                 without_separators.extend(
@@ -103,16 +125,59 @@ pub(crate) fn apply(
             }
         }
     }
+    let mut used = std::collections::BTreeSet::new();
+    for title in titles {
+        let Some((index, &first)) =
+            page_of(title.page).and_then(|index| Some((index, pages.get(index)?)))
+        else {
+            continue;
+        };
+        let last = pages.get(index + 1).map_or(sections.len(), |&next| next) - 1;
+        let range = sections[first].start..sections[last].end;
+        let Some(at) = titled_paragraph(document, range, title, &used) else {
+            let section = sections[first];
+            if let Some(at) = paragraph_content_start(document, section.start, section.end) {
+                placements.push((Target::Body(at), title.xml.clone()));
+            }
+            continue;
+        };
+        used.insert(at);
+        let properties = paragraph_properties(document, at);
+        if properties.contains("<w:framePr") {
+            // 用紙の原本の位置に固定した段落の見出し。
+            placements.push((Target::Body(at), title.xml.clone()));
+            continue;
+        }
+        placements.push((
+            Target::Body(at),
+            from_paragraph(&title.xml, left_indent(properties), title.offset),
+        ));
+        // 段落の前の空きは、段落の上端の数え方が Word と LibreOffice で違いうるので、同じ高さの
+        // 空の段落に分ける。
+        if let Some((start, spacing, before)) = space_before(document, at) {
+            placements.push((
+                Target::Body(start),
+                format!(
+                    r#"<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="{before}" w:lineRule="exact" /></w:pPr></w:p>"#
+                ),
+            ));
+            let zero = format!("{:<width$}", r#"w:before="0""#, width = spacing.len());
+            blanked.push((spacing, zero));
+        }
+    }
     placements.sort_by(|a, b| b.0.cmp(&a.0));
     let mut document = document.to_owned();
-    // 本文への挿入の位置がずれないように、後ろから空白で置き換える（属性の間の空白は意味を持たない）。
+    // 本文への挿入の位置がずれないように、空白で同じ長さにする（属性の間の空白は意味を持たない）。
     for range in without_separators {
         let blank = document[range.clone()].replace(SEPARATOR, &" ".repeat(SEPARATOR.len()));
         document.replace_range(range, &blank);
     }
+    for (range, xml) in blanked {
+        document.replace_range(range, &xml);
+    }
     for (target, xml) in placements {
         match target {
-            Target::Body(at) => document.insert_str(at, xml),
+            Target::Body(at) => document.insert_str(at, &xml),
             Target::Header(index) => {
                 let Some(part) = package.headers.get_mut(index) else {
                     continue;
@@ -120,7 +185,7 @@ pub(crate) fn apply(
                 let header = String::from_utf8_lossy(part).into_owned();
                 if let Some(at) = paragraph_content_start(&header, 0, header.len()) {
                     let mut header = header;
-                    header.insert_str(at, xml);
+                    header.insert_str(at, &xml);
                     *part = header.into_bytes();
                 }
             }
@@ -128,6 +193,108 @@ pub(crate) fn apply(
     }
     package.document = document.into_bytes();
     Ok(())
+}
+
+/// 見出しの段落の字の大きさと原本の字の大きさの差の上限（pt）。
+const TITLE_SIZE_TOLERANCE_PT: f32 = 1.0;
+
+/// `range` にある、字と字の大きさが見出し `title` と同じ（`used` に無い）最初の段落の、段落の書式の直後の位置。
+fn titled_paragraph(
+    document: &str,
+    range: std::ops::Range<usize>,
+    title: &TitleDrawing,
+    used: &std::collections::BTreeSet<usize>,
+) -> Option<usize> {
+    let mut cursor = range.start;
+    while let Some(at) = paragraph_content_start(document, cursor, range.end) {
+        let end = at + document[at..].find("</w:p>")?;
+        let text: String = document[at..end]
+            .split("<w:t")
+            .skip(1)
+            .filter(|run| run.starts_with('>') || run.starts_with(' '))
+            .filter_map(|run| Some(run.split_once('>')?.1.split_once('<')?.0))
+            .flat_map(str::chars)
+            .filter(|ch| !ch.is_whitespace())
+            .collect();
+        // `w:sz` は半ポイント単位。
+        let same_size = document[at..end]
+            .split("<w:sz")
+            .nth(1)
+            .and_then(|rest| {
+                attribute(rest.split('>').next()?, "w:val")?
+                    .parse::<f32>()
+                    .ok()
+            })
+            .is_some_and(|size| (size / 2.0 - title.size).abs() <= TITLE_SIZE_TOLERANCE_PT);
+        if text == title.title && same_size && !used.contains(&at) {
+            return Some(at);
+        }
+        cursor = end;
+    }
+    None
+}
+
+/// 書式が `content` で終わる段落の、段落の始まりから書式の終わりまで。
+fn paragraph_properties(document: &str, content: usize) -> &str {
+    let start = document[..content]
+        .rfind("<w:p ")
+        .max(document[..content].rfind("<w:p>"))
+        .unwrap_or(content);
+    &document[start..content]
+}
+
+/// 段落の書式 `properties` の字下げ（`w:ind w:left`、pt）。左寄せでない段落は字の左端が字下げから
+/// 決まらないので `None`。
+fn left_indent(properties: &str) -> Option<f32> {
+    (!properties.contains("<w:jc ")).then(|| {
+        properties
+            .split("<w:ind")
+            .nth(1)
+            .and_then(|rest| rest.split('>').next())
+            .and_then(|tag| attribute(tag, "w:left")?.parse::<f32>().ok())
+            .map_or(0.0, |twips| twips / 20.0)
+    })
+}
+
+/// 用紙基準の描画 `xml` を、段落の字の左上から `offset`（pt）の位置に変える。
+///
+/// 縦の位置は段落の上端から測る。横の位置は、左寄せの段落（字下げ `indent`）では段（表のセルの中
+/// ではセル）の左端から測り、ほかの段落では用紙の原本の位置のままにする。
+fn from_paragraph(xml: &str, indent: Option<f32>, offset: [f32; 2]) -> String {
+    let emu = |points: f32| (f64::from(points) * 12_700.0).round() as i64;
+    let mut xml = xml.to_owned();
+    let mut positions = vec![("V", "paragraph", emu(offset[1]))];
+    if let Some(indent) = indent {
+        xml = xml.replacen(r#"layoutInCell="0""#, r#"layoutInCell="1""#, 1);
+        positions.push(("H", "column", emu(indent + offset[0])));
+    }
+    for (name, from, value) in positions {
+        let open = format!(r#"<wp:position{name} relativeFrom="page"><wp:posOffset>"#);
+        let Some(at) = xml.find(&open) else {
+            continue;
+        };
+        let digits = at + open.len();
+        let Some(length) = xml[digits..].find('<') else {
+            continue;
+        };
+        xml.replace_range(
+            at..digits + length,
+            &format!(r#"<wp:position{name} relativeFrom="{from}"><wp:posOffset>{value}"#),
+        );
+    }
+    xml
+}
+
+/// 書式が `content` で終わる段落の始まりと、段落の前の空き（`w:before`）の属性の範囲と値（twips）。
+/// 空きが 0 か、無ければ `None`。
+fn space_before(document: &str, content: usize) -> Option<(usize, std::ops::Range<usize>, u32)> {
+    const NAME: &str = r#"w:before=""#;
+    let start = content - paragraph_properties(document, content).len();
+    let at = start + document[start..content].find(NAME)?;
+    let digits = &document[at + NAME.len()..content];
+    let digits = &digits[..digits.find('"')?];
+    let before = digits.parse().ok().filter(|&before| before > 0)?;
+    Some((start, at..at + NAME.len() + digits.len() + 1, before))
 }
 
 /// 本文 XML の section の並び。
@@ -269,7 +436,6 @@ fn paragraph_content_start(xml: &str, start: usize, end: usize) -> Option<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::BTreeSet;
 
     /// 本文と header から XMLDocx を作る。
     fn package(document: &str, headers: &[&str], rels: &str) -> docx_rs::XMLDocx {
@@ -281,8 +447,19 @@ mod tests {
     }
 
     /// 1 ページの描画。
-    fn drawing(page: usize, xml: &str) -> Drawings {
-        Drawings::from([(page, xml.to_owned())])
+    fn drawing(page: usize, xml: &str) -> RuleDrawings {
+        RuleDrawings {
+            pages: Drawings::from([(page, xml.to_owned())]),
+            ..Default::default()
+        }
+    }
+
+    /// 段の境の罫線を含む最初のページの描画。
+    fn with_tiers(drawings: RuleDrawings) -> RuleDrawings {
+        RuleDrawings {
+            tier_pages: std::collections::BTreeSet::from([0]),
+            ..drawings
+        }
     }
 
     const RELS: &str = r#"<Relationships><Relationship Id="rIdHeader1" Type="h" Target="header1.xml" /><Relationship Id="rIdHeader2" Type="h" Target="header2.xml" /></Relationships>"#;
@@ -296,7 +473,7 @@ mod tests {
             "w:orient=\"landscape\" /></w:sectPr></w:body></w:document>"
         );
         let mut package = package(document, &[], RELS);
-        apply(&mut package, &drawing(0, "<RULES/>"), &BTreeSet::new(), 1).unwrap();
+        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
         assert_eq!(
             String::from_utf8(package.document).unwrap(),
             document.replace("</w:pPr><w:r>", "</w:pPr><RULES/><w:r>")
@@ -313,7 +490,7 @@ mod tests {
             "<w:pgMar w:top=\"0\" w:left=\"0\" /></w:sectPr></w:body>"
         );
         let mut package = package(document, &[], RELS);
-        apply(&mut package, &drawing(0, "<RULES/>"), &BTreeSet::new(), 1).unwrap();
+        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
         assert_eq!(String::from_utf8(package.document).unwrap(), document);
     }
 
@@ -327,7 +504,7 @@ mod tests {
             "<w:pgMar w:top=\"826\" w:left=\"760\" /></w:sectPr></w:body>"
         );
         let mut package = package(document, &[], RELS);
-        apply(&mut package, &drawing(0, "<RULES/>"), &BTreeSet::new(), 1).unwrap();
+        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
         assert_eq!(
             String::from_utf8(package.document).unwrap(),
             document.replace("<w:p><w:r>", "<w:p><RULES/><w:r>")
@@ -346,8 +523,11 @@ mod tests {
         );
         let headers = ["<w:hdr><w:p><w:r/></w:p></w:hdr>"; 2];
         let mut package = package(document, &headers, RELS);
-        let drawings = Drawings::from([(0, "<A/>".to_owned()), (1, "<B/>".to_owned())]);
-        apply(&mut package, &drawings, &BTreeSet::new(), 2).unwrap();
+        let drawings = RuleDrawings {
+            pages: Drawings::from([(0, "<A/>".to_owned()), (1, "<B/>".to_owned())]),
+            ..Default::default()
+        };
+        apply(&mut package, &drawings, 2).unwrap();
         assert_eq!(String::from_utf8(package.document).unwrap(), document);
         assert_eq!(package.headers[0], b"<w:hdr><w:p><B/><w:r/></w:p></w:hdr>");
         assert_eq!(package.headers[1], b"<w:hdr><w:p><A/><w:r/></w:p></w:hdr>");
@@ -364,10 +544,10 @@ mod tests {
         );
         let headers = ["<w:hdr><w:p><w:r/></w:p></w:hdr>"];
         let mut shared = package(document, &headers, RELS);
-        apply(&mut shared, &drawing(0, "<A/>"), &BTreeSet::new(), 2).unwrap();
+        apply(&mut shared, &drawing(0, "<A/>"), 2).unwrap();
         assert_eq!(shared.headers[0], headers[0].as_bytes());
         let mut unmatched = package(document, &headers, RELS);
-        apply(&mut unmatched, &drawing(0, "<A/>"), &BTreeSet::new(), 3).unwrap();
+        apply(&mut unmatched, &drawing(0, "<A/>"), 3).unwrap();
         assert_eq!(unmatched.headers[0], headers[0].as_bytes());
     }
 
@@ -381,17 +561,86 @@ mod tests {
         );
         let header = "<w:hdr><w:p><w:r/></w:p></w:hdr>";
         let mut placed = package(document, &[header], RELS);
-        apply(&mut placed, &drawing(0, "<A/>"), &BTreeSet::from([0]), 1).unwrap();
+        apply(&mut placed, &with_tiers(drawing(0, "<A/>")), 1).unwrap();
         assert!(
             !String::from_utf8(placed.document)
                 .unwrap()
                 .contains("w:sep")
         );
         let mut unmatched = package(document, &[header], RELS);
-        apply(&mut unmatched, &drawing(0, "<A/>"), &BTreeSet::from([0]), 3).unwrap();
+        apply(&mut unmatched, &with_tiers(drawing(0, "<A/>")), 3).unwrap();
         assert_eq!(String::from_utf8(unmatched.document).unwrap(), document);
         let mut edges = package(document, &[header], RELS);
-        apply(&mut edges, &drawing(0, "<A/>"), &BTreeSet::new(), 1).unwrap();
+        apply(&mut edges, &drawing(0, "<A/>"), 1).unwrap();
         assert_eq!(String::from_utf8(edges.document).unwrap(), document);
+    }
+
+    /// 見出しの帯は、同じ字だけの段落の書式の後に付ける。同じ見出しが 2 つあれば順に付け、段落の無い
+    /// 帯はページの最初の段落に置く。
+    #[test]
+    fn heading_bands_follow_their_title_paragraphs() {
+        let document = concat!(
+            "<w:body><w:p><w:r><w:t>公告する。</w:t></w:r></w:p>",
+            "<w:p><w:pPr><w:jc /></w:pPr><w:r><w:rPr><w:sz w:val=\"28\" /></w:rPr><w:t xml:space=\"preserve\">公　</w:t></w:r><w:r><w:t>告</w:t></w:r></w:p>",
+            "<w:p><w:pPr><w:spacing w:before=\"329\" /></w:pPr><w:r><w:rPr><w:sz w:val=\"28\" /></w:rPr><w:t>公告</w:t></w:r></w:p>",
+            // 字の大きさの違う、本文の中の同じ字。
+            "<w:p><w:r><w:rPr><w:sz w:val=\"16\" /></w:rPr><w:t>公告</w:t></w:r></w:p>",
+            "<w:sectPr><w:pgSz w:w=\"16840\" w:h=\"11900\" /></w:sectPr></w:body>"
+        );
+        let title = |xml: &str| TitleDrawing {
+            page: 0,
+            title: "公告".into(),
+            size: 14.0,
+            offset: [0.0, 0.0],
+            xml: xml.into(),
+        };
+        let drawings = RuleDrawings {
+            titles: vec![title("<A/>"), title("<B/>"), title("<C/>")],
+            ..Default::default()
+        };
+        let mut package = package(document, &[], RELS);
+        apply(&mut package, &drawings, 1).unwrap();
+        assert_eq!(
+            String::from_utf8(package.document).unwrap(),
+            document
+                .replace("<w:p><w:r><w:t>公告する", "<w:p><C/><w:r><w:t>公告する")
+                .replace("<w:jc /></w:pPr>", "<w:jc /></w:pPr><A/>")
+                .replace(
+                    "<w:p><w:pPr><w:spacing w:before=\"329\" /></w:pPr>",
+                    concat!(
+                        "<w:p><w:pPr><w:spacing w:before=\"0\" w:after=\"0\" w:line=\"329\" ",
+                        "w:lineRule=\"exact\" /></w:pPr></w:p>",
+                        "<w:p><w:pPr><w:spacing w:before=\"0\"   /></w:pPr><B/>"
+                    )
+                )
+        );
+    }
+
+    /// 帯は、段（セル）の左端と段落の上端から、字下げを足した位置に置く。
+    #[test]
+    fn heading_band_position_follows_the_paragraph() {
+        let document = "<w:p><w:pPr><w:ind w:left=\"2000\" w:right=\"0\" /></w:pPr><w:r/></w:p>";
+        let properties = |document: &str| {
+            left_indent(paragraph_properties(
+                document,
+                document.find("<w:r/>").unwrap(),
+            ))
+        };
+        assert_eq!(properties(document), Some(100.0));
+        let centred = document.replace("<w:ind", "<w:jc w:val=\"center\" /><w:ind");
+        assert_eq!(properties(&centred), None);
+        let xml = concat!(
+            "<wp:anchor layoutInCell=\"0\">",
+            "<wp:positionH relativeFrom=\"page\"><wp:posOffset>5</wp:posOffset></wp:positionH>",
+            "<wp:positionV relativeFrom=\"page\"><wp:posOffset>7</wp:posOffset></wp:positionV>",
+        );
+        assert_eq!(
+            from_paragraph(xml, Some(100.0), [-50.0, -4.0]),
+            concat!(
+                "<wp:anchor layoutInCell=\"1\">",
+                "<wp:positionH relativeFrom=\"column\"><wp:posOffset>635000</wp:posOffset></wp:positionH>",
+                "<wp:positionV relativeFrom=\"paragraph\"><wp:posOffset>-50800</wp:posOffset></wp:positionV>",
+            )
+        );
     }
 }
