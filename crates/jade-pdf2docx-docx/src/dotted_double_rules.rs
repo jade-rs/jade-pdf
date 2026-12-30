@@ -7,7 +7,10 @@
 //! 「本号で公布された法令のあらまし」などの囲み（官報 0219・0650）は、同じ二重線を縦の辺の字・角の字と
 //! 組み合わせた枠なので、四つの辺をそれぞれ 1 本の罫線として描く。
 
-use crate::{ParsedBounds, ParsedDocument, normalized_bounds, parsed_page_display_size_points};
+use crate::{
+    ParsedBounds, ParsedDocument, ParsedTextElement, normalized_bounds,
+    parsed_page_display_size_points,
+};
 use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 use std::collections::BTreeMap;
 
@@ -60,10 +63,7 @@ pub(crate) fn find(parsed: &ParsedDocument) -> DottedRules {
             .iter()
             .filter(|text| {
                 text.page == page.page_number
-                    && text
-                        .font_name
-                        .as_deref()
-                        .is_some_and(|font| font.contains(RULE_FONT))
+                    && is_rule_font(text)
                     && !text.text.trim().is_empty()
                     && text.text.trim().chars().all(|ch| ch == DOTTED_DOUBLE)
                     && text.font_size > 0.0
@@ -84,6 +84,13 @@ pub(crate) fn find(parsed: &ParsedDocument) -> DottedRules {
     found
 }
 
+/// 罫線用フォントで組んだ文字片か。
+fn is_rule_font(text: &ParsedTextElement) -> bool {
+    text.font_name
+        .as_deref()
+        .is_some_and(|font| font.contains(RULE_FONT))
+}
+
 /// ページ `page` の枠の字で囲んだ一つの枠の、四つの辺。辺の途切れた枠と、枠の字の無いページは空。
 fn frame_sides(parsed: &ParsedDocument, page: usize) -> Vec<DottedRule> {
     let glyphs = parsed
@@ -92,6 +99,7 @@ fn frame_sides(parsed: &ParsedDocument, page: usize) -> Vec<DottedRule> {
         .filter(|text| {
             let glyphs = text.text.trim();
             text.page == page
+                && is_rule_font(text)
                 && text.font_size > 0.0
                 && !glyphs.is_empty()
                 && glyphs
@@ -330,6 +338,12 @@ mod tests {
         (parsed.pages[0].width, parsed.pages[0].height) = (595.0, 842.0);
         for glyph in &mut parsed.text_elements {
             glyph.font_size = 8.0;
+            glyph.font_name = Some("Symbols".into());
+        }
+        // 記号フォントの同じ字の枠は、罫線の枠ではない。
+        assert!(find(&parsed).is_empty());
+        for glyph in &mut parsed.text_elements {
+            glyph.font_name = Some("MFHSLine-W3".into());
         }
         let sides = &find(&parsed)[&0];
         assert_eq!(sides.iter().filter(|side| side.vertical).count(), 2);
