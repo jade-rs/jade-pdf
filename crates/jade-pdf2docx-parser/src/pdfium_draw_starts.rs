@@ -54,25 +54,22 @@ pub(super) fn draw_boxes(
         element.bounds.y0.min(element.bounds.y1),
         element.bounds.y0.max(element.bounds.y1),
     );
-    let mut out = Vec::with_capacity(starts.len());
-    for (index, &(from, x)) in starts.iter().enumerate() {
-        let to = starts.get(index + 1).map_or(u32::MAX, |next| next.0);
-        let right = boxes
-            .iter()
-            .filter(|(offset, _)| (from..to).contains(offset))
-            .map(|(_, bounds)| bounds.x0.max(bounds.x1))
-            .reduce(f32::max);
-        let Some(right) = right else {
-            return Vec::new();
+    // 始まりは字の位置の順に並ぶ。字ごとに描画を二分探索し、矩形を一度だけ走査する。
+    let mut rights = vec![None::<f32>; starts.len()];
+    for (offset, bounds) in boxes {
+        let draw = starts.partition_point(|start| start.0 <= *offset);
+        let Some(right) = draw.checked_sub(1).and_then(|draw| rights.get_mut(draw)) else {
+            continue;
         };
-        out.push(ParsedBounds {
-            x0: x,
-            y0,
-            x1: right,
-            y1,
-        });
+        let end = bounds.x0.max(bounds.x1);
+        *right = Some(right.map_or(end, |right| right.max(end)));
     }
-    out
+    starts
+        .iter()
+        .zip(rights)
+        .map(|(&(_, x0), right)| right.map(|x1| ParsedBounds { x0, y0, x1, y1 }))
+        .collect::<Option<Vec<_>>>()
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -136,6 +133,26 @@ mod tests {
         assert_eq!(
             draw_boxes(&text, &starts, &boxes),
             vec![rect(617.0, 625.0), rect(705.0, 713.0)]
+        );
+    }
+
+    /// 描画の右端は、描画の中で最も右にある字の右端。字の矩形の無い描画が一つでもあれば、どの描画の
+    /// 矩形も返さない。
+    #[test]
+    fn draw_boxes_take_the_rightmost_character_or_nothing() {
+        let text = element("令和8年", 10.0, 60.0);
+        let boxes = [
+            (0, rect(10.0, 18.0)),
+            (1, rect(17.0, 17.5)),
+            (3, rect(52.0, 60.0)),
+        ];
+        assert_eq!(
+            draw_boxes(&text, &[(0, 10.0), (3, 52.0)], &boxes),
+            vec![rect(10.0, 18.0), rect(52.0, 60.0)]
+        );
+        assert_eq!(
+            draw_boxes(&text, &[(0, 10.0), (2, 40.0), (3, 52.0)], &boxes),
+            Vec::new()
         );
     }
 
