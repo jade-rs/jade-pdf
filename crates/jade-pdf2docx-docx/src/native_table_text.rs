@@ -1702,10 +1702,12 @@ fn mixed_mincho_amount_stretch(
     (1..100).contains(&percent).then_some(percent)
 }
 
-/// ゴシックの原本で半em送りの数字・四分em送りの区切りを Noto Sans CJK JP で出すときの字間
-/// （twips）。Noto の数字は 0.555em・区切りは 0.278em と原本より広く、詰まった金額がセルの中で
-/// 折り返すので、字形は変えずに字間だけ原本の送りまで詰める。
-pub(super) fn noto_accounting_spacing(run: &StructuredTextRun) -> Option<i32> {
+/// ゴシックの原本で半em送りの数字・四分em送りの区切りを Noto Sans CJK JP で出すときの横倍率
+/// （%）。Noto の数字は 0.555em・区切りは 0.278em と原本より広く、詰まった金額がセルの中で
+/// 折り返すので、原本の送りまで細くする。字間で詰めると、LibreOffice は run の最後の字を
+/// 詰めないので、3 桁ごとに run の切れる金額の最後の桁が次の行へ折り返し、固定の高さの行に
+/// 隠れる（官報 0207 の「20,133,824」）。
+pub(super) fn noto_accounting_stretch(run: &StructuredTextRun) -> Option<i32> {
     let style = &run.style;
     let name = style.font_name.as_deref()?;
     if docx_font_name_from_pdf_font_name(name) != "Noto Sans CJK JP"
@@ -1737,8 +1739,7 @@ pub(super) fn noto_accounting_spacing(run: &StructuredTextRun) -> Option<i32> {
     let expected = style.font_size * run.text.len() as f32 * source;
     measured
         .is_none_or(|width| (width - expected).abs() <= 0.025)
-        .then(|| (-(noto - source) * style.font_size * 20.0).round() as i32)
-        .filter(|spacing| *spacing < 0)
+        .then(|| (100.0 * source / noto).floor() as i32)
 }
 
 /// Timesと標準送りが一致する、未埋め込みの会計用数字・区切りだけを照合する。
@@ -1981,7 +1982,7 @@ mod unplaced_amount_tests {
 }
 
 #[cfg(test)]
-mod noto_accounting_spacing_tests {
+mod noto_accounting_stretch_tests {
     use super::*;
 
     fn run(text: &str, font: &str, width: Option<f32>) -> StructuredTextRun {
@@ -2002,19 +2003,22 @@ mod noto_accounting_spacing_tests {
     }
 
     /// ゴシックの鉄道数字（官報 0189 の貸借対照表）は、Noto の 0.555em から原本の半emまで
-    /// 字間を詰める（8pt で 0.44pt = 9 twips）。
+    /// 細くする。字間は使わない（LibreOffice が run の最後の字を詰めない）。
     #[test]
     fn railway_digits_in_noto_are_tightened_to_half_em() {
         let digits = run("891", "ONCMNP+MFGothicRailwayNum", None);
-        assert_eq!(noto_accounting_spacing(&digits), Some(-9));
+        assert_eq!(noto_accounting_stretch(&digits), Some(90));
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&cell_run(&digits))).unwrap();
+        assert!(xml.contains(r#"<w:w w:val="90" />"#), "{xml}");
+        assert!(!xml.contains("<w:spacing"), "{xml}");
         // 測った送りが半emでない数字や、数字以外の字は詰めない。
         let wide = run("891", "ONCMNP+MFGothicRailwayNum", Some(14.0));
-        assert_eq!(noto_accounting_spacing(&wide), None);
+        assert_eq!(noto_accounting_stretch(&wide), None);
         let words = run("合計", "ONCMNP+MFGothicRailwayNum", None);
-        assert_eq!(noto_accounting_spacing(&words), None);
+        assert_eq!(noto_accounting_stretch(&words), None);
         // 明朝（ヒラギノ明朝で出す字）は対象外。
         let mincho = run("891", "DFHSMinchoRPro6N-W3", Some(12.0));
-        assert_eq!(noto_accounting_spacing(&mincho), None);
+        assert_eq!(noto_accounting_stretch(&mincho), None);
     }
 }
 
@@ -2105,7 +2109,7 @@ mod fallback_width_tests {
 
     /// 別のフォントに使う混在金額の幅を記録しても、ゴシックの既定の半em詰めを変えない。
     #[test]
-    fn measuring_mincho_does_not_change_the_noto_digit_spacing() {
+    fn measuring_mincho_does_not_change_the_noto_digit_stretch() {
         let mut parsed = source_grid_selection_tests::source();
         let raw = &mut parsed.text_elements[0];
         raw.text = "891".into();
@@ -2121,10 +2125,10 @@ mod fallback_width_tests {
                 ..Default::default()
             },
         };
-        let spacing = noto_accounting_spacing(&run);
-        assert_eq!(spacing, Some(-9));
+        let stretch = noto_accounting_stretch(&run);
+        assert_eq!(stretch, Some(90));
         record_source_accounting_width(&mut run, raw);
-        assert_eq!(noto_accounting_spacing(&run), spacing);
+        assert_eq!(noto_accounting_stretch(&run), stretch);
     }
 
     /// Timesで出す既存の符号付き金額には、ヒラギノ明朝の幅補正を重ねない。
@@ -3006,6 +3010,20 @@ mod vertical_nested_text_tests {
             tier_cut_edges: [None; 2],
             vertical_notice: None,
         }
+    }
+
+    /// 字の無いセルは表の既定の上余白を持たない。Word と LibreOffice は行の中の最大の上余白を
+    /// 行の全部のセルに使うので、余白が残ると同じ行の字が下がり、行の下で切れる（官報 0330 の
+    /// 「賞与引当金」の行）。
+    #[test]
+    fn blank_cells_do_not_push_down_the_text_in_their_row() {
+        use docx_rs::BuildXML;
+        let mut table = child();
+        table.table = OcrTable::new(vec![vec!["賞与引当金".into(), String::new()]]);
+        let output = docx_table_from_structured_table(&table, 100., TablePlacement::Inline);
+        let xml = String::from_utf8(output.build()).unwrap();
+        let blank = xml.rsplit("<w:tc>").next().unwrap();
+        assert!(blank.contains(r#"<w:tcMar><w:top w:w="0""#), "{blank}");
     }
 
     /// 縦書きのページの字は正立baselineを持たない（官報 1096 の対照表）。原本の字の矩形で

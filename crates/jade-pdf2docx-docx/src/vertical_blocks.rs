@@ -237,7 +237,59 @@ fn with_signature_columns(parsed: &ParsedDocument, clusters: Vec<Vec<usize>>) ->
             kept[target].extend(members);
         }
     }
-    kept
+    joined_signatures(parsed, kept, extent, size)
+}
+
+/// すぐ右の集まりの高さに収まる集まりを、右の集まりに入れる。
+///
+/// 公告の終わりの署名（（甲）の代表者から（乙）の住所・社名・代表者まで）は、右の列が天付きの
+/// 短い行だと、どの列とも高さが重ならず、範囲とみなす数の列と字のある別の集まりになる（官報
+/// 0457）。別々に組み直すと、狭い範囲で行が折り返して右の本文と混ざる。間に縦の罫線があれば
+/// 別の公告。
+fn joined_signatures(
+    parsed: &ParsedDocument,
+    mut clusters: Vec<Vec<usize>>,
+    extent: impl Fn(&[usize]) -> Option<ParsedBounds>,
+    size: impl Fn(&[usize]) -> f32,
+) -> Vec<Vec<usize>> {
+    let continues = |left: &[usize], right: &[usize]| {
+        let (Some(l), Some(r)) = (extent(left), extent(right)) else {
+            return false;
+        };
+        let page = parsed.text_elements[left[0]].page;
+        let divided = || {
+            parsed
+                .graphics
+                .iter()
+                .filter(|graphic| graphic.page == page)
+                .map(|graphic| normalized_bounds(graphic.bounds))
+                .any(|rule| {
+                    rule.x1 - rule.x0 < 1.0
+                        && rule.x0 > l.x1 - BLOCK_MARGIN_PT
+                        && rule.x1 < r.x0 + BLOCK_MARGIN_PT
+                        && rule.y0 < l.y1
+                        && rule.y1 > l.y0
+                })
+        };
+        l.x1 <= r.x0
+            && r.x0 - l.x1 <= COLUMN_GAP_RATIO * size(left)
+            && l.y0 >= r.y0 - BLOCK_MARGIN_PT
+            && l.y1 <= r.y1 + BLOCK_MARGIN_PT
+            && !divided()
+    };
+    let mut index = 0;
+    while index < clusters.len() {
+        let target = (0..clusters.len())
+            .find(|&other| other != index && continues(&clusters[index], &clusters[other]));
+        if let Some(target) = target {
+            let members = clusters.remove(index);
+            clusters[if target > index { target - 1 } else { target }].extend(members);
+            index = 0;
+        } else {
+            index += 1;
+        }
+    }
+    clusters
 }
 
 /// 集まりの字片が横に重ならない 2 つ以上の列にあるか。
@@ -949,11 +1001,12 @@ mod tests {
         assert!((signature..signature + 4).all(|index| blocks[0].members.contains(&index)));
     }
 
-    /// 左の公告の列のすぐ下にある署名の名前（官報 0457 の「山崎」「陽子」。「代表取締役」だけが
-    /// 左の公告の列と高さが重なる）は、右の公告の範囲には入れない。
+    /// 右の列が天付きの短い行（「グス」）で、高さの重ならない署名の列（（甲）の「代表取締役
+    /// 山崎 陽子」から（乙）の代表者まで）は、列と字の数が足りても、右の公告の続き（官報
+    /// 0457 の吸収分割公告）。間に縦の罫線があれば別の公告。
     #[test]
-    fn a_name_under_the_left_notice_stays_out_of_the_right_notice() {
-        let parsed = document(vec![
+    fn signature_columns_continue_the_notice_on_their_right() {
+        let mut parsed = document(vec![
             text(
                 "（甲）株式会社オハヨホールディン",
                 325.7,
@@ -977,10 +1030,21 @@ mod tests {
             text("（乙）リンク＆リンケ", 271.2, 293.5, 278.8, 367.3),
             text("代表取締役", 257.5, 293.4, 265.2, 332.7),
         ]);
-        let blocks = blocks(&parsed, 0);
-        assert_eq!(blocks.len(), 2);
-        let right = blocks.iter().find(|block| block.bounds.x1 > 350.0).unwrap();
-        assert!(right.bounds.x0 > 310.0, "{:?}", right.bounds);
+        let found = blocks(&parsed, 0);
+        assert_eq!(found.len(), 1);
+        assert!((0..10).all(|index| found[0].members.contains(&index)));
+        parsed.graphics.push(ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 309.0,
+                y0: 240.0,
+                x1: 309.0,
+                y1: 400.0,
+            },
+            stroke_width: 0.5,
+            dashed: false,
+        });
+        assert_eq!(blocks(&parsed, 0).len(), 2);
     }
 
     /// 縦書きのページの横書きの字の囲みを見つけ、縦の字の多い囲みは見つけない。

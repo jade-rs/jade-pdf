@@ -486,27 +486,35 @@ pub(crate) fn apply_to_document_xml(document: &mut Vec<u8>) {
         rest = &rest[end..];
     }
     out.push_str(rest);
-    // ルビを含む段落の行の高さと表の行の高さは、ルビの分だけ伸ばせるようにする。
-    let out = loosen_heights(
-        &out,
-        "<w:p ",
-        "</w:p>",
-        "w:lineRule=\"exact\"",
-        "w:lineRule=\"atLeast\"",
-    );
-    let out = loosen_heights(
-        &out,
-        "<w:tr>",
-        "</w:tr>",
-        "w:hRule=\"exact\"",
-        "w:hRule=\"atLeast\"",
-    );
     // 書き換えられなかった記号は括弧書きにする。
-    *document = plain(&out).into_bytes();
+    let mut out = plain(&out).into_bytes();
+    loosen_ruby_lines(&mut out);
+    *document = out;
 }
 
-/// `open`〜`close` の要素のうちルビを含むものだけ、`from` を `to` に置き換える。
-fn loosen_heights(xml: &str, open: &str, close: &str, from: &str, to: &str) -> String {
+/// ルビを含む段落の行の高さと表の行の高さを、ルビの分だけ伸ばせるようにする。原本の位置に
+/// 置いた枠の行は、上へ広げる（[`crate::ruby_frames`]）。
+pub(crate) fn loosen_ruby_lines(document: &mut Vec<u8>) {
+    let Ok(xml) = std::str::from_utf8(document) else {
+        return;
+    };
+    let out = map_ruby_elements(xml, "<w:p ", "</w:p>", |paragraph| {
+        crate::ruby_frames::expand_upward(paragraph)
+            .unwrap_or_else(|| paragraph.replace("w:lineRule=\"exact\"", "w:lineRule=\"atLeast\""))
+    });
+    let out = map_ruby_elements(&out, "<w:tr>", "</w:tr>", |row| {
+        row.replace("w:hRule=\"exact\"", "w:hRule=\"atLeast\"")
+    });
+    *document = out.into_bytes();
+}
+
+/// `open`〜`close` の要素のうちルビを含むものだけを書き換える。
+fn map_ruby_elements(
+    xml: &str,
+    open: &str,
+    close: &str,
+    rewrite: impl Fn(&str) -> String,
+) -> String {
     let mut out = String::with_capacity(xml.len());
     let mut rest = xml;
     while let Some(start) = rest.find(open) {
@@ -517,7 +525,7 @@ fn loosen_heights(xml: &str, open: &str, close: &str, from: &str, to: &str) -> S
         out.push_str(&rest[..start]);
         let element = &rest[start..end];
         if element.contains("<w:ruby>") {
-            out.push_str(&element.replace(from, to));
+            out.push_str(&rewrite(element));
         } else {
             out.push_str(element);
         }

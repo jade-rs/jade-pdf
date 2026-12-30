@@ -586,7 +586,8 @@ fn detect_tiers(
         }
     }
     spans.retain(|(x0, x1, _)| x0.is_finite() && x1.is_finite());
-    let separators = separators(parsed, page, height);
+    let mut separators = separators(parsed, page, height);
+    drop_straddled_edges(&mut separators, &spans);
     if !separators.is_empty() {
         let table_spans = spans
             .iter()
@@ -649,6 +650,33 @@ fn detect_tiers(
         .map(|(x0, x1, _)| (x0, x1))
         .collect();
     (tiers, false)
+}
+
+/// 区切りの罫線のうち、隣の帯の字がどれも罫線をまたいでいるものを除く。
+///
+/// 表の端の罫線より行の頭が少し外へ出ただけで、その帯に段は無い。`spans` は字・図形の左右の
+/// 範囲と、字かどうか。
+fn drop_straddled_edges(separators: &mut Vec<f32>, spans: &[(f32, f32, bool)]) {
+    let texts = spans
+        .iter()
+        .filter(|(_, _, has_text)| *has_text)
+        .map(|&(x0, x1, _)| (x0, x1))
+        .collect::<Vec<_>>();
+    let all = separators.clone();
+    separators.retain(|&rule| {
+        let cell = all.partition_point(|&other| other < rule);
+        let low = cell.checked_sub(1).map_or(f32::MIN, |index| all[index]);
+        let high = all.get(cell + 1).copied().unwrap_or(f32::MAX);
+        let straddled = |(low, high): (f32, f32)| {
+            let mut members = texts
+                .iter()
+                .filter(|(x0, x1)| (low..high).contains(&((x0 + x1) / 2.0)))
+                .peekable();
+            members.peek().is_some()
+                && members.all(|&(x0, x1)| x0 < rule - CROSSING_PT && x1 > rule + CROSSING_PT)
+        };
+        !straddled((low, rule)) && !straddled((rule, high))
+    });
 }
 
 /// 段の中で、罫線の表（図形）だけが両側にある、字の無い [`TABLE_TIER_GAP_PT`] 以上の空きで
@@ -2254,8 +2282,9 @@ fn sub_tier_row_center(parsed: &ParsedDocument, index: usize) -> f32 {
 
 /// 上から並んだ文字片を横の位置 `gap` で分けた、左右の小段の行。
 ///
-/// `gap` を横切る文字片の無い高さの範囲で、左右どちらにも [`MIN_SUB_TIER_ROWS`] 行以上あり、
-/// 行の位置がそろっていない（そろっていれば行の組み立てでつながる）範囲を探す。
+/// `gap` を横切る文字片のある行の無い高さの範囲で、左右どちらにも [`MIN_SUB_TIER_ROWS`] 行以上
+/// あり、行の位置がそろっていない（そろっていれば行の組み立てでつながる）範囲を探す。`gap` の
+/// 右の字がどれも区切りの罫線の先にあれば、罫線の行の範囲の外の行は小段の行ではない。
 fn sub_tier_rows(
     parsed: &ParsedDocument,
     page: usize,
@@ -2263,13 +2292,42 @@ fn sub_tier_rows(
     ordered: &[usize],
     gap: f32,
 ) -> Option<(Vec<(f32, Vec<usize>)>, Vec<(f32, Vec<usize>)>)> {
-    let crossing = |index: usize| {
-        let bounds = parsed.text_elements[index].bounds;
-        bounds.x0 < gap - 1.0 && bounds.x1 > gap + 1.0
-    };
     let separators = sub_tier_separators(parsed, page);
+    // `gap` の右の字がどれも罫線の先にある、区切りの罫線。
+    let separator = separators.iter().find(|rule| {
+        rule.x0 >= gap - 1.0
+            && ordered.iter().all(|&index| {
+                let bounds = parsed.text_elements[index].bounds;
+                let y = (bounds.y0 + bounds.y1) / 2.0;
+                bounds.x1 <= gap + 1.0
+                    || y < rule.y0
+                    || y > rule.y1
+                    || bounds.x0 >= rule.x0 - CROSSING_PT
+            })
+    });
+    let crossing = |bounds: &ParsedBounds| bounds.x0 < gap - 1.0 && bounds.x1 > gap + 1.0;
+    let crossing_pieces = ordered
+        .iter()
+        .map(|&index| &parsed.text_elements[index])
+        .filter(|text| crossing(&text.bounds))
+        .collect::<Vec<_>>();
+    // 1 行が「・」などで文字片に切れていると、区切りをまたぐのはその一部だけ（官報 0677）。
+    // 離れた文字片（表の見出しの行。官報 0526）は、中心がほぼ同じ高さなら同じ行。たまたま
+    // 近い高さのもう片方の小段の行は含めない（官報 0268）。
+    let outside = |index: usize| {
+        let text = &parsed.text_elements[index];
+        let y = sub_tier_row_center(parsed, index);
+        let em = text.font_size.max(1.0);
+        crossing_pieces.iter().any(|piece| {
+            let (a, b) = (&text.bounds, &piece.bounds);
+            let offset = ((b.y0 + b.y1) / 2.0 - y).abs();
+            let adjoining = a.x0 < b.x1 + em && a.x1 > b.x0 - em;
+            offset <= if adjoining { 0.4 * em } else { 0.1 * em }
+        }) || separator
+            .is_some_and(|rule| y < rule.y0 - REGION_SLACK_PT || y > rule.y1 + REGION_SLACK_PT)
+    };
     let mut best: Option<(Vec<(f32, Vec<usize>)>, Vec<(f32, Vec<usize>)>)> = None;
-    for run in ordered.split(|&index| crossing(index)) {
+    for run in ordered.split(|&index| outside(index)) {
         let rows = |left: bool| {
             let mut rows: Vec<(f32, Vec<usize>)> = Vec::new();
             for &index in run {
@@ -2572,8 +2630,8 @@ pub(super) fn rotate(
             tiers.push((x0 + REGION_OFFSET_PT, x1 + REGION_OFFSET_PT));
         }
         let pitches = Pitches::measure(parsed, page);
-        align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
+        align_sub_tier_rows(parsed, page, &tiers);
         vertical_box_quotes::center_on_boxes(parsed, page);
         join_line_fragments(parsed, page, &tiers, &pitches);
         pad_row_gaps(parsed, page, &tiers, &pitches);
@@ -5194,6 +5252,39 @@ mod tests {
         );
     }
 
+    /// 段の端の外に、端の罫線をまたぐ字しか無ければ、その罫線は段を区切らない（官報 0530。
+    /// 表の上端の罫線の外へ行の頭「則九」が半分出て、その 2 字だけの段ができた）。
+    #[test]
+    fn a_line_head_across_a_table_edge_is_not_a_tier() {
+        let mut parsed = document(vec![
+            piece("則九", 61.5, 76.4, 529.0, 537.0),
+            piece("人事院は、一般職の職員", 69.6, 228.0, 541.0, 549.0),
+            piece("下の段の本文", 430.0, 780.0, 541.0, 549.0),
+        ]);
+        for x in [57.0, 69.5, 425.0] {
+            parsed.graphics.push(ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: x,
+                    y0: 46.0,
+                    x1: x,
+                    y1: 549.0,
+                },
+                stroke_width: 0.36,
+                dashed: false,
+            });
+        }
+        assert_eq!(
+            detect_tiers(&parsed, 0, 842.0, 595.0).0,
+            vec![(61.5, 228.0), (430.0, 780.0)]
+        );
+        // 罫線の外にまるごと置いた字があれば、段の区切り。
+        parsed
+            .text_elements
+            .push(piece("柱", 58.0, 66.0, 100.0, 108.0));
+        assert_eq!(detect_tiers(&parsed, 0, 842.0, 595.0).0.len(), 3);
+    }
+
     /// 原本の半角の括弧・漢数字も全角で組まれるので、行末のページ番号の前の空白は、
     /// 組んだ行が段の終わりを越えない数にする。
     #[test]
@@ -5662,6 +5753,82 @@ mod tests {
             .map(|text| (text.bounds.y0 + text.bounds.y1) / 2.0)
             .collect::<Vec<_>>();
         assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
+    }
+
+    /// 小段の行のそろえは、区切りの罫線の行の範囲で止め、区切りをまたぐ文字片のある行も
+    /// 含めない（官報 0677。区切りの罫線の先の「〇国土交通省告示…」と、「・」で文字片の切れた
+    /// 「独立行政法人…保有」「・債務返済機構に…」の行が、下の小段の行の位置へ動いて重なった）。
+    #[test]
+    fn rows_past_the_partial_separator_rule_are_not_sub_tier_rows() {
+        let mut texts = Vec::new();
+        for row in 0..5 {
+            let y = 500.0 - 14.0 * row as f32;
+            texts.push(piece("上の小段の行", 0.0, 170.0, y - 4.0, y + 4.0));
+        }
+        texts.push(piece("〇国土交通省告示", 0.0, 100.0, 416.0, 424.0));
+        texts.push(piece("独立行政法人の保有", 0.0, 110.0, 402.0, 410.0));
+        texts.push(piece("・債務返済機構において", 110.0, 350.0, 402.0, 410.0));
+        for row in 0..6 {
+            let y = 507.0 - 12.0 * row as f32;
+            texts.push(piece("下の小段の行", 180.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts.clone());
+        parsed.graphics.push(vertical_rule(175.0, 430.0, 700.0));
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        let center = |text: &ParsedTextElement| (text.bounds.y0 + text.bounds.y1) / 2.0;
+        let upper = parsed.text_elements[..5]
+            .iter()
+            .map(center)
+            .collect::<Vec<_>>();
+        assert_eq!(upper, [507.0, 495.0, 483.0, 471.0, 459.0]);
+        let below = parsed.text_elements[5..8]
+            .iter()
+            .map(center)
+            .collect::<Vec<_>>();
+        assert_eq!(below, [420.0, 406.0, 406.0]);
+    }
+
+    /// 縦の行の中の横組みの番号「(xvii)」は、小段の行をそろえる前に括弧とつなぐ。括弧は番号の
+    /// 右と左にあって行の中心がずれているので、先にそろえると別の行として動き、番号から離れる
+    /// （官報 0775）。
+    #[test]
+    fn upright_numbers_join_their_brackets_before_rows_are_aligned() {
+        let mut texts = vec![piece("段の全高の行の本文", 556.0, 564.0, 420.0, 780.0)];
+        for x in [500.0, 480.0, 460.0, 415.0, 395.0] {
+            texts.push(piece(
+                "上の小段の行の本文です",
+                x - 4.0,
+                x + 4.0,
+                630.0,
+                780.0,
+            ));
+        }
+        for row in 0..9 {
+            let x = 507.0 - 20.0 * row as f32;
+            texts.push(piece(
+                "下の小段の行の本文です",
+                x - 4.0,
+                x + 4.0,
+                420.0,
+                590.0,
+            ));
+        }
+        for (body, x0, x1) in [
+            ("(", 427.0, 431.0),
+            ("xvii", 431.0, 449.0),
+            (")", 449.0, 453.0),
+        ] {
+            texts.push(piece(body, x0, x1, 612.0, 618.0));
+        }
+        let mut parsed = document(texts);
+        rotate(&mut parsed, None);
+        assert!(is_vertical(&parsed.pages[0]));
+        let number = parsed
+            .text_elements
+            .iter()
+            .find(|text| text.text.contains("xvii"))
+            .unwrap();
+        assert!(number.text.starts_with("(xvii)"), "{}", number.text);
     }
 
     /// 小段の区切りの罫線をまたぐ同じ行の文字片の間は、全角の空白で埋めて 1 行にする（官報

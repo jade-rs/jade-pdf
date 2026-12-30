@@ -188,6 +188,7 @@ mod page_table_bottom;
 mod page_top_lines;
 mod positioned_ocr;
 mod region_ocr;
+mod ruby_frames;
 mod ruby_package;
 mod whole_page_ocr;
 mod word_page_fit;
@@ -1409,11 +1410,7 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
             .chars()
             .any(|ch| raw_cid_glyphs::raw_cid(ch).is_some())
         {
-            let rule_font = text
-                .font_name
-                .as_deref()
-                .is_some_and(|font| font.contains("Line"));
-            text.text = raw_cid_glyphs::restore(&text.text, rule_font);
+            text.text = raw_cid_glyphs::restore(&text.text, text.font_name.as_deref());
             if text.text.trim().is_empty() {
                 return false;
             }
@@ -1460,6 +1457,9 @@ fn map_known_private_use_glyphs(parsed: &mut ParsedDocument) {
 
 /// 2 桁の括弧付き番号の左の半分の字なら、その十の位の数字。
 fn ordinal_left_digit(ch: char) -> Option<char> {
+    if let Some(digit) = raw_cid_glyphs::ordinal_left_digit(ch) {
+        return Some(digit);
+    }
     let (start, count) = DYNAFONT_ORDINAL_LEFT_HALVES;
     let code = (ch as u32)
         .checked_sub(start)
@@ -1469,6 +1469,9 @@ fn ordinal_left_digit(ch: char) -> Option<char> {
 
 /// 2 桁の括弧付き番号の右の半分の字なら、その一の位の数字。
 fn ordinal_right_digit(ch: char) -> Option<char> {
+    if let Some(digit) = raw_cid_glyphs::ordinal_right_digit(ch) {
+        return Some(digit);
+    }
     let (start, count) = DYNAFONT_ORDINAL_RIGHT_HALVES;
     let code = (ch as u32)
         .checked_sub(start)
@@ -6994,15 +6997,15 @@ fn is_pdf_page_number_line(
     !rotated_body_digit::is_between_body_glyphs(parsed, page, line)
 }
 
-/// ページ番号として無視してよい文字列か判定する。
+/// ページ番号として無視してよい文字列か判定する。飾りの線は「－23－」のように数字の両側に
+/// 付くものだけで、片側だけの「－23」（折り返した番号の後半）は本文として残す。
 fn is_page_number_text(text: &str) -> bool {
     let trimmed = text.trim();
-    if trimmed.is_empty() {
+    let mark = |ch: char| matches!(ch, '-' | '－');
+    if trimmed.is_empty() || trimmed.starts_with(mark) != trimmed.ends_with(mark) {
         return false;
     }
-    let normalized = trimmed
-        .trim_matches(|ch: char| ch == '-' || ch == '－' || ch.is_whitespace())
-        .trim();
+    let normalized = trimmed.trim_matches(|ch: char| mark(ch) || ch.is_whitespace());
     !normalized.is_empty()
         && normalized
             .chars()
@@ -7524,9 +7527,9 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     {
         run = run.character_spacing(spacing);
     }
-    // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで字間を詰める。
-    else if let Some(spacing) = native_table_text::noto_accounting_spacing(structured_run) {
-        run = run.character_spacing(spacing);
+    // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで細くする。
+    else if let Some(stretch) = native_table_text::noto_accounting_stretch(structured_run) {
+        run = run.stretch(stretch);
     }
     // 明朝の原本の半em数字をヒラギノ明朝（数字 0.588em）で出すときは、run の長さを原本にそろえる。
     else if !structured_run.style.font_embedded
@@ -9457,6 +9460,11 @@ fn docx_table_from_model_with_row_height_and_nested(
                             .property
                             .margin_top(0, WidthType::Dxa)
                             .margin_bottom(0, WidthType::Dxa);
+                    }
+                    // 行の中の最大の上余白が行の全部のセルに効くので、字の無いセルに既定の余白を
+                    // 残すと、余白を 0 にした隣のセルの字が下がって行の下で切れる（官報 0330）。
+                    if parent.is_some() && after_nested.is_none() && text.trim().is_empty() {
+                        table_cell.property = table_cell.property.margin_top(0, WidthType::Dxa);
                     }
                     let anchor = row_anchor.filter(|_| cell.vertical_merge.is_none());
                     let bottom_rule = cell.borders.is_some_and(|borders| borders.bottom);
@@ -13683,9 +13691,22 @@ mod tests {
         assert_eq!(texts, vec!["－㊵", "－", "48488"]);
     }
 
+    /// ページ番号の飾りの線は数字の両側に付く。片側だけの「－23」は、折り返した番号の後半
+    /// （官報 0739 の「2026－ＧＥ0002／－23」）で、ページの端に近くてもページ番号ではない。
+    #[test]
+    fn a_number_with_a_mark_on_one_side_is_not_a_page_number() {
+        for text in ["23", "－23－", "- 23 -", " １２ "] {
+            assert!(is_page_number_text(text), "{text}");
+        }
+        for text in ["－23", "-23", "23－", "－", "２－３"] {
+            assert!(!is_page_number_text(text), "{text}");
+        }
+    }
+
     /// 1 字の枠に重ねて組んだ 2 桁の括弧付き番号の左右の半分は、別の文字片でも 1 つの番号に
     /// して 1 字の枠に組む（官報 0766 の縦書きの「⑴～(29)」。右の半分を別の字として後ろに置くと、
-    /// 番号が 2 つに割れて間に空白が入る）。
+    /// 番号が 2 つに割れて間に空白が入る）。Unicode の対応の無い CID の字の組（官報 1311 の
+    /// 「備考２(18)」。左の半分の後に空白が付く）も同じに組む。
     #[test]
     fn overlaid_ordinal_halves_join_into_one_em() {
         let text = |x0: f32, x1: f32, body: &str| ParsedTextElement {
@@ -13707,38 +13728,37 @@ mod tests {
             fill_stroke_width: None,
             font_weight: None,
         };
-        let mut parsed = ParsedDocument {
-            quality: Default::default(),
-            path: "ordinal.pdf".into(),
-            byte_len: 0,
-            header: "%PDF-1.7".to_string(),
-            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
-            page_count: 1,
-            pages: Vec::new(),
-            graphics: Vec::new(),
-            fills: Vec::new(),
-            text_elements: vec![
-                text(100.0, 124.0, "～\u{EAC2}"),
-                text(116.0, 124.0, "\u{EAD3}"),
-            ],
-            image_elements: Vec::new(),
-            embedded_fonts: Vec::new(),
-            text_preview: String::new(),
-            source_diagonals: Vec::new(),
-        };
-        map_known_private_use_glyphs(&mut parsed);
-        let texts = parsed
-            .text_elements
-            .iter()
-            .map(|text| text.text.clone())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            texts,
-            vec![format!(
-                "～{}",
-                vertical_punctuation::mark_tate_chu_yoko("(29)")
-            )]
-        );
+        for (left, right) in [("～\u{EAC2}", "\u{EAD3}"), ("～\u{F661E} ", "\u{F662F}")] {
+            let mut parsed = ParsedDocument {
+                quality: Default::default(),
+                path: "ordinal.pdf".into(),
+                byte_len: 0,
+                header: "%PDF-1.7".to_string(),
+                version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+                page_count: 1,
+                pages: Vec::new(),
+                graphics: Vec::new(),
+                fills: Vec::new(),
+                text_elements: vec![text(100.0, 124.0, left), text(116.0, 124.0, right)],
+                image_elements: Vec::new(),
+                embedded_fonts: Vec::new(),
+                text_preview: String::new(),
+                source_diagonals: Vec::new(),
+            };
+            map_known_private_use_glyphs(&mut parsed);
+            let texts = parsed
+                .text_elements
+                .iter()
+                .map(|text| text.text.clone())
+                .collect::<Vec<_>>();
+            assert_eq!(
+                texts,
+                vec![format!(
+                    "～{}",
+                    vertical_punctuation::mark_tate_chu_yoko("(29)")
+                )]
+            );
+        }
     }
 
     /// DynaFont の括弧付き番号・かな・ローマ数字の私用領域の字は、原本では 1 字の枠の字形なので、
