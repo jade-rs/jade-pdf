@@ -2268,6 +2268,28 @@ fn sub_tier_rows(
         // 行の位置の大半がそろい、ずれた行も少なければ、行の組み立てでつながる。半分の行が
         // そろっても、残りの行が交互に並べば段からあふれる。
         let shorter = right.len().min(left.len());
+        // もう片方の行の無い空きに置いた行は、行の並びに割り込まない。割り込む行が少なければ、
+        // 原本の位置のまま組める（官報 0785 の、制定文の後に並ぶ大臣の連名）。
+        let interleaved = |rows: &[(f32, Vec<usize>)], others: &[(f32, Vec<usize>)]| {
+            rows.iter()
+                .filter(|(y, _)| {
+                    let near = others
+                        .iter()
+                        .map(|(other, _)| (other - y).abs())
+                        .fold(f32::INFINITY, f32::min);
+                    near > 0.3 * size && near < size
+                })
+                .count()
+        };
+        // 動かすのは行の少ない方（[`align_sub_tier_rows`]）。
+        let moved = if left.len() >= right.len() {
+            interleaved(&right, &left)
+        } else {
+            interleaved(&left, &right)
+        };
+        if moved < MIN_INTERLEAVED_ROWS {
+            continue;
+        }
         if aligned * 2 >= shorter && shorter.saturating_sub(aligned) < MIN_SUB_TIER_ROWS {
             continue;
         }
@@ -2300,6 +2322,9 @@ fn sub_tier_rows(
 
 /// 小段とみなす、左右それぞれの行の数の下限。
 const MIN_SUB_TIER_ROWS: usize = 4;
+
+/// 小段の行をそろえる、もう片方の行と交互に並ぶ（少ない方の）行の数の下限。
+const MIN_INTERLEAVED_ROWS: usize = 2;
 
 /// 縦書きのページを時計回りに 90 度回し、段を上から下へ積んだ座標にして、ページに縦書きの
 /// 印と段の数を付ける。
@@ -5611,6 +5636,24 @@ pub(super) mod tests {
             .map(|row| 500.0 - 12.0 * row as f32)
             .collect::<Vec<_>>();
         assert_eq!(upper, lower);
+    }
+
+    /// もう片方の小段の行の無い空きに置いた行（制定文の後に並ぶ大臣の連名、官報 0785）は、
+    /// 行の番号が違っても動かさない。
+    #[test]
+    fn rows_beside_blank_rows_of_the_other_side_stay_in_place() {
+        let mut texts = [500.0, 489.0, 478.0, 380.0, 369.0, 358.0, 347.0, 336.0]
+            .iter()
+            .map(|y| piece("本文の行", 0.0, 170.0, y - 4.0, y + 4.0))
+            .collect::<Vec<_>>();
+        for row in 0..7 {
+            let y = 478.0 - 10.7 * row as f32;
+            texts.push(piece("総務大臣", 280.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        let before = parsed.text_elements.clone();
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        assert_eq!(parsed.text_elements, before);
     }
 
     /// 幅の異なる行で区切り位置の候補が複数あっても、段の行順は一度だけ求める。
