@@ -203,7 +203,7 @@ fn single_rules_around_a_table_row_make_a_single_band() {
         rule(613.0, 789.0, 132.0, 0.36),
         rule(613.0, 789.0, 149.0, 0.36),
     ];
-    let band = ruled_bands::band_around(&text("誤", 676.0, 136.0, 9.0), &graphics)
+    let band = ruled_bands::band_around(&text("誤", 676.0, 136.0, 9.0), &graphics, &[])
         .expect("errata header band");
     assert!(!band.top.double && !band.bottom.double);
     assert_eq!((band.x0, band.x1), (613.0, 789.0));

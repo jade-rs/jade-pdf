@@ -6696,6 +6696,7 @@ fn text_lines_with_source_layout<'a>(
                                 structured_text_line_with_guides(
                                     &segment,
                                     &page_graphics,
+                                    &page_texts,
                                     page_width,
                                     Some(&guides),
                                     character_spacing,
@@ -6907,6 +6908,7 @@ fn structured_text_line_from_segment(
     structured_text_line_with_guides(
         segment,
         page_graphics,
+        &segment.texts,
         page_width,
         None,
         &SourceCharacterSpacing::default(),
@@ -6918,6 +6920,7 @@ fn structured_text_line_from_segment(
 fn structured_text_line_with_guides(
     segment: &TextRowSegment<'_>,
     page_graphics: &[ParsedGraphicElement],
+    page_texts: &[&ParsedTextElement],
     page_width: f32,
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
@@ -6926,6 +6929,7 @@ fn structured_text_line_with_guides(
     let mut runs = structured_text_runs_with_guides(
         &segment.texts,
         page_graphics,
+        page_texts,
         guides,
         character_spacing,
         chart_layout,
@@ -7258,16 +7262,19 @@ fn structured_text_runs_from_row(
     structured_text_runs_with_guides(
         row,
         page_graphics,
+        row,
         None,
         &SourceCharacterSpacing::default(),
         None,
     )
 }
 
-/// 各要素の書式を復元し、対応するルビがあれば親文字runへ付ける。
+/// 各要素の書式を復元し、対応するルビがあれば親文字runへ付ける。`page_texts` は下線と帯の線を
+/// 見分けるための、行の上下を含むページの文字片。
 fn structured_text_runs_with_guides(
     row: &[&ParsedTextElement],
     page_graphics: &[ParsedGraphicElement],
+    page_texts: &[&ParsedTextElement],
     guides: Option<&inline_ruby::Guides>,
     character_spacing: &SourceCharacterSpacing,
     chart_layout: Option<(&source_chart_labels::Layout, bool)>,
@@ -7335,11 +7342,13 @@ fn structured_text_runs_with_guides(
                 font_embedded: false,
                 embedded_face: None,
                 fill_color: text.fill_color.clone(),
-                underline: text
-                    .underline
-                    .or(parsed_text_has_underline(text, page_graphics)
-                        .then_some(TextUnderline::Single)),
-                ruled_band: ruled_bands::band_around(text, page_graphics),
+                underline: text.underline.or(parsed_text_has_underline(
+                    text,
+                    page_graphics,
+                    page_texts,
+                )
+                .then_some(TextUnderline::Single)),
+                ruled_band: ruled_bands::band_around(text, page_graphics, page_texts),
                 half_em_digit_spacing,
                 source_bounds: text
                     .baseline_y
@@ -10623,7 +10632,8 @@ fn positioned_table_with_cell_underlines(
         .collect::<Vec<_>>();
     ys.reverse();
     let y_edges = float_edges_to_i32(&ys);
-    for text in table_text.nonempty_texts(table.page) {
+    let page_texts = table_text.nonempty_texts(table.page).collect::<Vec<_>>();
+    for &text in &page_texts {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let Some(col) = column_index_for_x(center_x, &x_edges) else {
@@ -10639,7 +10649,8 @@ fn positioned_table_with_cell_underlines(
         {
             let line = text
                 .underline
-                .or(parsed_text_has_underline(text, graphics).then_some(TextUnderline::Single));
+                .or(parsed_text_has_underline(text, graphics, &page_texts)
+                    .then_some(TextUnderline::Single));
             *cell = (*cell).max(line);
         }
     }
@@ -11467,7 +11478,8 @@ fn infer_positioned_table_from_graphics_with_table_text(
         &ys,
         page_graphics,
     );
-    for text in table_text.nonempty_texts(page) {
+    let page_texts = table_text.nonempty_texts(page).collect::<Vec<_>>();
+    for &text in &page_texts {
         let center_x = (text.bounds.x0 + text.bounds.x1) / 2.0;
         let center_y = (text.bounds.y0 + text.bounds.y1) / 2.0;
         let Some(row) = row_index_for_y(center_y, &ys) else {
@@ -11502,10 +11514,11 @@ fn infer_positioned_table_from_graphics_with_table_text(
             append_cell_fragment(&mut cells[row][col], text.text.trim());
         }
         source_texts.push(text.clone());
-        let line = text
-            .underline
-            .or(parsed_text_has_underline(text, &underline_graphics)
-                .then_some(TextUnderline::Single));
+        let line =
+            text.underline.or(
+                parsed_text_has_underline(text, &underline_graphics, &page_texts)
+                    .then_some(TextUnderline::Single),
+            );
         cell_underlines[row][col] = cell_underlines[row][col].max(line);
         let bounds = normalized_bounds(text.bounds);
         cell_text_bounds[row][col] = Some(match cell_text_bounds[row][col] {
@@ -11772,8 +11785,12 @@ const ONE_LINE_MAX_HEIGHT_EM: f32 = 1.5;
 const UNDERLINE_MAX_DROP: f32 = 0.45;
 
 /// PDF text の直下にある短い水平線を文字下線として扱う。縦の線と接する表・枠の罫線と、
-/// 字を上下から挟む帯の線は除く。
-fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphicElement]) -> bool {
+/// 字を上下から挟む帯の線は除く。`page_texts` は帯が挟む字と続く行の下線を調べるための、ページの文字片。
+fn parsed_text_has_underline(
+    text: &ParsedTextElement,
+    graphics: &[ParsedGraphicElement],
+    page_texts: &[&ParsedTextElement],
+) -> bool {
     let text_bounds = normalized_bounds(text.bounds);
     if (text_bounds.y1 - text_bounds.y0).abs() > text.font_size.max(1.0) * ONE_LINE_MAX_HEIGHT_EM {
         return false;
@@ -11805,8 +11822,8 @@ fn parsed_text_has_underline(text: &ParsedTextElement, graphics: &[ParsedGraphic
             && text_center_x <= bounds.x1 + x_tolerance
             && lies_under(&bounds, &text_bounds)
             && !joined_rules::is_joined(&bounds, text.page, graphics)
-            && !ruled_bands::is_band_bottom(&bounds, text, graphics)
-            && !ruled_bands::is_band_top(&bounds, text, graphics)
+            && !ruled_bands::is_band_bottom(&bounds, text, graphics, page_texts)
+            && !ruled_bands::is_band_top(&bounds, text, graphics, page_texts)
     })
 }
 

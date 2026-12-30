@@ -248,7 +248,7 @@ fn is_caption_underline(
         let text_bounds = normalized_bounds(text.bounds);
         text_bounds.y0 >= b.y0
             && (above || text_bounds.y1 <= frame.bounds.y0)
-            && parsed_text_has_underline(text, std::slice::from_ref(graphic))
+            && parsed_text_has_underline(text, std::slice::from_ref(graphic), &[])
     })
 }
 

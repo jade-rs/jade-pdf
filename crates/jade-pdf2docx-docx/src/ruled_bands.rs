@@ -17,6 +17,12 @@ use docx_rs::{
 /// 帯の上下の線の端がそろうとみなす距離（pt）。
 const EDGE_ALIGN_PT: f32 = 1.5;
 
+/// 下線の両端を、その線の上の行の両端とそろうとみなす距離（字の大きさに対する比）。
+const LINE_END_SLACK_EM: f32 = 0.5;
+
+/// 線の上の行を線から探す距離（字の大きさに対する比）。線は字の下端の少し上に重なることもある。
+const UNDER_OVERLAP_EM: f32 = 0.35;
+
 /// 帯の上の線を字の上端から探す距離（字の大きさに対する比）。見出しの帯は 0.2 倍、正誤表の行は 0.6 倍ほど。
 const ABOVE_REACH_EM: f32 = 0.7;
 
@@ -96,28 +102,33 @@ impl Edge {
 /// 字の下の横の線 `rule` が、`text` を上下から挟む帯の下の辺か。
 ///
 /// `rule` と同じ幅の線が字の上端のすぐ上にあれば帯とみなす。左右の端に 1 行の囲みの縦の辺が
-/// あれば帯にしない。
+/// あるときと、2 本とも行の下線のとき（[`underlines_both_lines`]）は帯にしない。`page_texts` は
+/// `text` と同じ座標の、ページの文字片。
 pub(super) fn is_band_bottom(
     rule: &ParsedBounds,
     text: &ParsedTextElement,
     graphics: &[ParsedGraphicElement],
+    page_texts: &[&ParsedTextElement],
 ) -> bool {
     let text_bounds = normalized_bounds(text.bounds);
     let Some(top) = top_rule(rule, &text_bounds, text, graphics) else {
         return false;
     };
     !is_boxed(rule, &top, text.page, graphics)
+        && !underlines_both_lines(&top, rule, text.page, page_texts)
 }
 
 /// 字の下の横の線 `rule` が、字と反対の側（下）にある帯の上の辺か。
 ///
 /// 帯の辺に接して組んだ隣の行・列の字（官報 0434 の正誤表の「正　誤」の帯の隣の署名）の下に
-/// 線が来る。`rule` と端のそろう線が帯の高さだけ下にあり、2 本が細長い帯を作り、両端に縦の辺が
-/// 無ければ帯とみなす。上下に積んだ分数の線（官報 0482 の ρair）は線の長さが間隔ほどで、帯にしない。
+/// 線が来る。`rule` と端のそろう線が帯の高さだけ下にあり、2 本が細長い帯を作って 1 行の字を挟み、
+/// 両端に縦の辺が無ければ帯とみなす。挟む字の無い 2 本（書き込み欄の線）と、続く行の下線は帯に
+/// しない。上下に積んだ分数の線（官報 0482 の ρair）は線の長さが間隔ほどで、帯にしない。
 pub(super) fn is_band_top(
     rule: &ParsedBounds,
     text: &ParsedTextElement,
     graphics: &[ParsedGraphicElement],
+    page_texts: &[&ParsedTextElement],
 ) -> bool {
     let em = text.font_size.max(1.0);
     page_lines(graphics, text.page).any(|other| {
@@ -128,6 +139,62 @@ pub(super) fn is_band_top(
             && height <= em * MAX_BAND_HEIGHT_EM
             && rule.x1 - rule.x0 >= height * MIN_BAND_ASPECT
             && !is_boxed(&other, rule, text.page, graphics)
+            && page_texts
+                .iter()
+                .any(|inner| inner.page == text.page && lies_between(inner, rule, &other))
+            && !underlines_both_lines(rule, &other, text.page, page_texts)
+    })
+}
+
+/// 1 行の字 `text` が、上の線 `top` と下の線 `bottom` の間に組まれているか。
+///
+/// 上下の空きはどちらも字の大きさの [`ABOVE_REACH_EM`] 倍まで（官報 0349 の「改正後欄」の帯は 0.6 倍
+/// ずつ）。広い空きの下で下の線にだけ載る字は、帯の字ではなく、次の書き込み欄に書いた字とみる。
+fn lies_between(text: &ParsedTextElement, top: &ParsedBounds, bottom: &ParsedBounds) -> bool {
+    let bounds = normalized_bounds(text.bounds);
+    let gaps = -EDGE_ALIGN_PT..=text.font_size.max(1.0) * ABOVE_REACH_EM;
+    !text.text.trim().is_empty()
+        && bounds.x1 > bottom.x0
+        && bounds.x0 < bottom.x1
+        && gaps.contains(&(top.y0 - bounds.y1))
+        && gaps.contains(&(bounds.y0 - bottom.y0))
+}
+
+/// 端のそろう上下の線が、どちらもすぐ上の行の下線か。
+///
+/// 段落の続く行に引いた下線は、行の幅がそろえば端のそろう 2 本の線になり、下の行を上下から
+/// 挟む。帯の線は挟んだ字より長く、下線は上の行の字の両端で終わるので、2 本とも上の行の両端に
+/// そろえば下線とみなす。
+fn underlines_both_lines(
+    top: &ParsedBounds,
+    bottom: &ParsedBounds,
+    page: usize,
+    page_texts: &[&ParsedTextElement],
+) -> bool {
+    ends_with_line_above(top, page, page_texts) && ends_with_line_above(bottom, page, page_texts)
+}
+
+/// 横の線 `rule` の両端が、すぐ上に載る 1 行の字の両端とそろうか。
+fn ends_with_line_above(
+    rule: &ParsedBounds,
+    page: usize,
+    page_texts: &[&ParsedTextElement],
+) -> bool {
+    let line = page_texts
+        .iter()
+        .filter(|text| text.page == page && !text.text.trim().is_empty())
+        .map(|text| (normalized_bounds(text.bounds), text.font_size.max(1.0)))
+        .filter(|(bounds, em)| {
+            bounds.x1 > rule.x0
+                && bounds.x0 < rule.x1
+                && rule.y0 >= bounds.y0 - em * BELOW_REACH_EM
+                && rule.y0 <= bounds.y0 + em * UNDER_OVERLAP_EM
+        })
+        .map(|(bounds, em)| (bounds.x0, bounds.x1, em))
+        .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1), a.2.max(b.2)));
+    line.is_some_and(|(x0, x1, em)| {
+        let slack = em * LINE_END_SLACK_EM;
+        (x0 - rule.x0).abs() <= slack && (x1 - rule.x1).abs() <= slack
     })
 }
 
@@ -183,10 +250,11 @@ fn same_ends(a: &ParsedBounds, b: &ParsedBounds) -> bool {
 
 /// 1 行の字 `text` を上下から挟む帯。字の下の線のうち最も字に近い線を下の辺、それと端のそろう
 /// 字の上の線のうち最も字に近い線を上の辺とし、それぞれの外側に端のそろう線があれば二重の線とする。
-/// 字の両端まで届かない線、破線、両端に縦の辺のある囲みは帯にしない。
+/// 字の両端まで届かない線、破線、両端に縦の辺のある囲み、続く行の下線は帯にしない。
 pub(super) fn band_around(
     text: &ParsedTextElement,
     graphics: &[ParsedGraphicElement],
+    page_texts: &[&ParsedTextElement],
 ) -> Option<Band> {
     let text_bounds = normalized_bounds(text.bounds);
     let em = text.font_size.max(1.0);
@@ -216,7 +284,9 @@ pub(super) fn band_around(
                 && same_ends(rule, &bottom)
         })
         .min_by(|a, b| a.0.y0.total_cmp(&b.0.y0))?;
-    if is_boxed(&bottom, &top, text.page, graphics) {
+    if is_boxed(&bottom, &top, text.page, graphics)
+        || underlines_both_lines(&top, &bottom, text.page, page_texts)
+    {
         return None;
     }
     let edge = |inner: &ParsedBounds, width: f32, outward: f32| {

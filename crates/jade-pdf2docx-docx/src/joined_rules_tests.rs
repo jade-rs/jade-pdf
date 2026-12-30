@@ -38,7 +38,8 @@ fn standalone_rule_under_text_is_an_underline() {
     let graphics = [line(100.0, 99.0, 160.0, 99.0, false)];
     assert!(parsed_text_has_underline(
         &text("改正部分", 100.0, 160.0, 100.0),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
 
@@ -58,7 +59,8 @@ fn table_rule_met_by_column_rules_is_not_an_underline() {
             380.0,
             100.0
         ),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
 
@@ -73,7 +75,8 @@ fn dashed_field_border_is_not_an_underline() {
     ];
     assert!(!parsed_text_has_underline(
         &text("申請者の連絡先", 219.0, 275.0, 58.4),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
 
@@ -88,7 +91,8 @@ fn one_line_enclosure_bottom_stays_an_underline() {
     ];
     assert!(parsed_text_has_underline(
         &text("支払基金委託金", 101.0, 159.0, 100.0),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
 
@@ -104,7 +108,8 @@ fn one_line_enclosure_inside_a_cell_border_stays_an_underline() {
     ];
     assert!(parsed_text_has_underline(
         &text("支払基金委託金", 480.5, 536.5, 157.9),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
 
@@ -117,7 +122,8 @@ fn rule_one_point_short_of_a_rotated_column_rule_is_not_an_underline() {
     ];
     assert!(!parsed_text_has_underline(
         &text("複数事業労働者障害年金前払一時金", 429.0, 788.0, 330.0),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
 
@@ -133,7 +139,8 @@ fn stroke_one_point_above_a_child_table_top_stays_an_underline() {
     ];
     assert!(parsed_text_has_underline(
         &text("Body Right", 104.0, 150.0, 140.0),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
 
@@ -144,6 +151,7 @@ fn stroke_beside_the_text_is_not_an_underline() {
     let graphics = [line(192.0, 746.0, 195.0, 746.0, false)];
     assert!(!parsed_text_has_underline(
         &text("利", 184.0, 192.0, 743.4),
-        &graphics
+        &graphics,
+        &[]
     ));
 }
