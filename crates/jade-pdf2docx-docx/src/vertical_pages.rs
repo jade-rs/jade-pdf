@@ -2630,8 +2630,8 @@ pub(super) fn rotate(
             tiers.push((x0 + REGION_OFFSET_PT, x1 + REGION_OFFSET_PT));
         }
         let pitches = Pitches::measure(parsed, page);
-        align_sub_tier_rows(parsed, page, &tiers);
         collapse_horizontal_runs(parsed, page, &tiers);
+        align_sub_tier_rows(parsed, page, &tiers);
         vertical_box_quotes::center_on_boxes(parsed, page);
         join_line_fragments(parsed, page, &tiers, &pitches);
         pad_row_gaps(parsed, page, &tiers, &pitches);
@@ -5786,6 +5786,49 @@ mod tests {
             .map(center)
             .collect::<Vec<_>>();
         assert_eq!(below, [420.0, 406.0, 406.0]);
+    }
+
+    /// 縦の行の中の横組みの番号「(xvii)」は、小段の行をそろえる前に括弧とつなぐ。括弧は番号の
+    /// 右と左にあって行の中心がずれているので、先にそろえると別の行として動き、番号から離れる
+    /// （官報 0775）。
+    #[test]
+    fn upright_numbers_join_their_brackets_before_rows_are_aligned() {
+        let mut texts = vec![piece("段の全高の行の本文", 556.0, 564.0, 420.0, 780.0)];
+        for x in [500.0, 480.0, 460.0, 415.0, 395.0] {
+            texts.push(piece(
+                "上の小段の行の本文です",
+                x - 4.0,
+                x + 4.0,
+                630.0,
+                780.0,
+            ));
+        }
+        for row in 0..9 {
+            let x = 507.0 - 20.0 * row as f32;
+            texts.push(piece(
+                "下の小段の行の本文です",
+                x - 4.0,
+                x + 4.0,
+                420.0,
+                590.0,
+            ));
+        }
+        for (body, x0, x1) in [
+            ("(", 427.0, 431.0),
+            ("xvii", 431.0, 449.0),
+            (")", 449.0, 453.0),
+        ] {
+            texts.push(piece(body, x0, x1, 612.0, 618.0));
+        }
+        let mut parsed = document(texts);
+        rotate(&mut parsed, None);
+        assert!(is_vertical(&parsed.pages[0]));
+        let number = parsed
+            .text_elements
+            .iter()
+            .find(|text| text.text.contains("xvii"))
+            .unwrap();
+        assert!(number.text.starts_with("(xvii)"), "{}", number.text);
     }
 
     /// 小段の区切りの罫線をまたぐ同じ行の文字片の間は、全角の空白で埋めて 1 行にする（官報
