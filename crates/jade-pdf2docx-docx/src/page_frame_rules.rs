@@ -33,8 +33,9 @@ const END_CONTACT_PT: f32 = 1.5;
 const EDGE_CLEARANCE_PT: f32 = 1.0;
 /// 表が罫線を持つとみなす、罫線と表の範囲の重なりの下限（罫線に沿った表の寸法との比）。
 const TABLE_OVERLAP_RATIO: f32 = 0.5;
-/// ページの罫線の図形の DrawingML ID の始まり（グラフ・本文罫線の範囲と重ならない値）。
-const PAGE_ID_START: usize = 100_000_000;
+/// ページの罫線の図形の DrawingML ID の始まり（グラフ・本文罫線・横組みの表の枠・
+/// 図入りの様式の範囲と重ならない値）。
+const PAGE_ID_START: usize = 140_000_000;
 /// 罫線の図形の重なり順（字の背面に置くページの背景の画像より前）。190_518 は梱包のときに
 /// 図を探す印（`image_anchor`・header の背景）に使われているので避ける。
 const ABOVE_BACKGROUND: u32 = 190_600;
@@ -741,6 +742,26 @@ mod tests {
         assert_eq!(rules.tier_pages(), std::collections::BTreeSet::from([0]));
         assert_eq!(placement(&rules.drawings()[&0]).1, 2);
         assert_eq!(rules.pages[&0].tiers[0].from, 222.0);
+    }
+
+    /// ページの罫線の図形の ID は、横組みの表の枠の ID の範囲と重ならない（官報 0012 は 1 ページに
+    /// 両方を持ち、重なると Word が ID の重複とみなす）。
+    #[test]
+    fn page_rule_ids_stay_clear_of_upright_table_ids() {
+        let parsed = document(vec![line(37.5, 785.0, 557.5, 785.0, 0.6)]);
+        let mut rotated = parsed.clone();
+        rotated.pages[0].rotation = crate::vertical_pages::MARK + 360;
+        let drawings = plan(&parsed, &HatchedBands::new())
+            .fit_to_page_layouts(&rotated)
+            .drawings();
+        let xml = &drawings[&0];
+        let id: u32 = xml
+            .split_once("<wp:docPr id=\"")
+            .and_then(|(_, rest)| rest.split_once('"'))
+            .and_then(|(id, _)| id.parse().ok())
+            .expect("docPr id");
+        let tables = crate::upright_table_frames::FIRST_DRAWING_ID;
+        assert!(!(tables..tables + 10_000_000).contains(&id), "{id}");
     }
 
     /// 下の段に字が少なく 2 つの段を 1 段として組むページ（官報 0012）でも、字を横切らない長い罫線を
