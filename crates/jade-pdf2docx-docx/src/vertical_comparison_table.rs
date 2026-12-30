@@ -11,7 +11,7 @@ mod mixed_tier;
 mod nested;
 pub(super) use full_height::region_plan;
 
-/// 完結した表の縦書きセルを折り返す際、読み手による字送りの差に備えて行に取る余裕。
+/// 完結した表に、セルの長さを超えて折り返す行があるとき、行に取る余裕。
 const COMPLETE_TABLE_ROW_CLEARANCE_TWIPS: u32 = 100;
 
 /// 原本の各段を占める対照表・本文と、その前の用紙上の空きを求める。
@@ -85,7 +85,7 @@ pub(super) fn page_plan(
                         &table.column_widths_twips,
                         height,
                         limit.checked_sub(top)?,
-                        COMPLETE_TABLE_ROW_CLEARANCE_TWIPS,
+                        row_clearance(table),
                     )?;
                 }
                 (top, height, output)
@@ -164,6 +164,31 @@ fn complete_table_row_clearance(
             std::mem::take(&mut row.property).row_height(source as f32 + clearance_per_row as f32);
     }
     Some(height)
+}
+
+/// 表の行に足す余裕（twips）。セルの行は終わりの字下げで 1 字まで折り返さずに収まるので、
+/// 罫線を原本の位置に置くために余裕を取らない（官報 0097・0497）。原本が約物を詰めた行などで
+/// 字の数がそれを超えるときだけ、折り返した行がセルに隠れないように取る（官報 0498）。
+fn row_clearance(table: &PositionedTable) -> u32 {
+    if table
+        .native_cells
+        .iter()
+        .flatten()
+        .flatten()
+        .any(native_table_text::has_overlong_line)
+    {
+        COMPLETE_TABLE_ROW_CLEARANCE_TWIPS
+    } else {
+        0
+    }
+}
+
+/// 用紙の上の余白の後の、表の上端までの原本の空き（twips）。
+pub(super) fn leading_gap(bounds: ParsedBounds, margin: &PageMargin) -> Option<u32> {
+    let top = i32::try_from(pdf_points_to_twips(bounds.x0)?).ok()?;
+    u32::try_from(top.checked_sub(margin.top)?)
+        .ok()
+        .filter(|gap| *gap > 0)
 }
 
 /// 各段に完結した表が一つずつあり、原本の左右の罫線位置がそろうことを確かめる。
@@ -1196,11 +1221,12 @@ mod tests {
         let layout = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         assert_eq!(layout.len(), 2);
         assert!(layout.iter().all(|(_, table)| table.grid == [5020, 5000]));
-        assert_eq!(layout[1].0, 300);
+        // 行は原本の高さのままにし、下の段の表を原本の位置に置く（官報 0497）。
+        assert_eq!(layout[1].0, 500);
         assert!(
             String::from_utf8(layout[0].1.build())
                 .unwrap()
-                .contains(r#"<w:trHeight w:val="3520""#)
+                .contains(r#"<w:trHeight w:val="3420""#)
         );
 
         let StructuredBlock::Table { table, .. } = &mut blocks[0] else {
@@ -1269,7 +1295,7 @@ mod tests {
         assert_eq!(layout.len(), 2);
         assert_eq!(xml.matches("上段の本文").count(), 1);
         assert_eq!(xml.matches("対象").count(), 1);
-        assert!(xml.contains(r#"<w:trHeight w:val="3504""#));
+        assert!(xml.contains(r#"<w:trHeight w:val="3420""#));
         assert_eq!(layout[1].0, 330);
     }
 
@@ -1538,5 +1564,8 @@ mod tests {
         assert_eq!(xml.matches("w:val=\"tbRlV\"").count(), 2);
         assert!(xml.find("改正後").unwrap() < xml.find("改正前").unwrap());
         assert!(restore(&source, bounds, 842.0, 0.0, None, &[]).is_none());
+        // 本文領域の上端（57pt）から表の上端までの原本の空きを、表の前に置く（官報 0347）。
+        assert_eq!(leading_gap(bounds, &PageMargin::new().top(1140)), Some(250));
+        assert_eq!(leading_gap(bounds, &PageMargin::new().top(1390)), None);
     }
 }

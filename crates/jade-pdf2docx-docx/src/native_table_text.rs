@@ -303,6 +303,26 @@ pub(super) fn left(cell: &Cell) -> f32 {
     cell.left
 }
 
+/// 字を字の大きさの送り（欧文は半分）で組むと、セルの長さと行の終わりの余裕（1 字）を超える行が
+/// あるか。原本が約物を詰めた行（「「呉市Ａ」、「東広島市」、」）は、詰めずに組むと折り返す。
+pub(super) fn has_overlong_line(cell: &Cell) -> bool {
+    cell.lines.iter().any(|line| {
+        let size = structured_line_max_font_size(line);
+        let ems = line
+            .text
+            .chars()
+            .map(|ch| if (ch as u32) < 0x2E80 { 0.5 } else { 1.0 })
+            .sum::<f32>();
+        line.left_x + size * (ems - 1.0) > cell.right
+    })
+}
+
+/// 縦書きのページのセルが、子表を原本の左右の位置のまま収めるか。
+pub(super) fn holds_on_vertical_page(cell: &Cell, child: &PositionedTable) -> bool {
+    let bounds = normalized_bounds(positioned_table_layout_bounds(child));
+    cell.on_vertical_page && bounds.x0 >= cell.left && bounds.x1 <= cell.right + 1.0
+}
+
 /// 従来の整数gridを用いるprivate結合回帰の入口を保持する。
 #[cfg(test)]
 pub(super) fn cells(
@@ -1573,13 +1593,22 @@ fn positioned_cell(
 /// （官報 0315 の「0140102の項、0140103の項、」、0689 の「北緯35度12分47秒東経139度…」）。
 /// 左揃えの行の終わりの字下げを負にして、わずかな超過を折り返さずに組む。余裕は 1 字分に、
 /// 和文と欧文数字の境目ごとの四分アキを足した長さ。
-fn with_line_end_slack(mut paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
-    let Some(font_size) = line.runs.first().map(|run| run.style.font_size) else {
-        return paragraph;
-    };
+fn with_line_end_slack(paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
     let boundaries = script_boundaries(&line.text).min(MAX_SLACK_BOUNDARIES);
-    let slack = font_size * (1.0 + 0.25 * boundaries as f32);
-    let Some(slack) = pdf_points_to_indent_twips(slack) else {
+    with_line_end_ems(paragraph, line, 1.0 + 0.25 * boundaries as f32)
+}
+
+/// 左揃えの行の終わりの字下げを `ems` 字分だけ負にして、わずかな超過を折り返さずに組む。
+pub(super) fn with_line_end_ems(
+    mut paragraph: Paragraph,
+    line: &StructuredTextLine,
+    ems: f32,
+) -> Paragraph {
+    let Some(slack) = line
+        .runs
+        .first()
+        .and_then(|run| pdf_points_to_indent_twips(ems * run.style.font_size))
+    else {
         return paragraph;
     };
     if !matches!(line.alignment, ParagraphAlignment::Left) || paragraph.property.alignment.is_some()
@@ -3138,5 +3167,93 @@ mod vertical_nested_text_tests {
             Some("別表")
         );
         assert_eq!(text_outside_nested_tables(&cell, &[&child], false), None);
+    }
+
+    /// 縦書きのページの対照表の子表は、行の高さが分からなくても、セルに収まるなら原本の左端
+    /// （用紙の上では親の罫線から下がった位置）に置く。セルからはみ出る子表と横書きのページの
+    /// 子表は動かさない（官報 0111・0776）。
+    #[test]
+    fn a_nested_table_on_a_vertical_page_keeps_its_inset() {
+        use docx_rs::BuildXML;
+        let xml = |right: f32, vertical: bool| {
+            let mut parent = child();
+            parent.bounds = ParsedBounds {
+                x0: 50.,
+                y0: 50.,
+                x1: right,
+                y1: 260.,
+            };
+            parent.column_widths_twips = vec![(20. * (right - 50.)) as usize];
+            parent.row_heights_twips = Vec::new();
+            parent.table = OcrTable::new(vec![vec![String::new()]]);
+            parent.cell_underlines = vec![vec![None]];
+            parent.cell_alignments = vec![vec![ParagraphAlignment::Left]];
+            parent.native_cells = vec![vec![Some(Cell {
+                background: None,
+                left: 50.,
+                right,
+                top: 260.,
+                bottom: 50.,
+                lines: vec![StructuredTextLine {
+                    top_y: 150.,
+                    left_x: 110.,
+                    right_x: 190.,
+                    alignment: ParagraphAlignment::Left,
+                    runs: vec![run("略新設", 110., 150.)],
+                    split_from_row: false,
+                    text: "略新設".into(),
+                    tab_baseline: None,
+                    algorithm_marker_baseline: None,
+                }],
+                single_line_runs: Vec::new(),
+                fallback_runs: Vec::new(),
+                logical_row_right_anchor: None,
+                source_tabs: None,
+                fitted_source_width: None,
+                closes_at_tier_edge: false,
+                on_vertical_page: vertical,
+            })]];
+            parent.nested_tables = vec![child()];
+            let table = docx_table_from_structured_table(&parent, 50., TablePlacement::Inline);
+            let xml = String::from_utf8(table.build()).unwrap();
+            xml.rsplit("<w:tbl>").next().unwrap().to_string()
+        };
+        let inset = r#"<w:tblInd w:w="1000""#;
+        assert!(xml(250., true).contains(inset));
+        assert!(!xml(190., true).contains(inset));
+        assert!(!xml(250., false).contains(inset));
+    }
+
+    /// 行の終わりの余裕に入る行は長すぎず、原本が約物を詰めた行は長すぎる（官報 0498）。
+    #[test]
+    fn a_line_past_the_cell_and_its_slack_is_overlong() {
+        let cell = |text: &str| Cell {
+            background: None,
+            left: 100.,
+            right: 180.,
+            top: 260.,
+            bottom: 50.,
+            lines: vec![StructuredTextLine {
+                top_y: 150.,
+                left_x: 104.,
+                right_x: 178.,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![run(text, 104., 150.)],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            }],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+            closes_at_tier_edge: false,
+            on_vertical_page: true,
+        };
+        assert!(!has_overlong_line(&cell("「福山交通圏」、「")));
+        assert!(!has_overlong_line(&cell("2026年10月1日から")));
+        assert!(has_overlong_line(&cell("「呉市」、「津山市」、「")));
     }
 }

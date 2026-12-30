@@ -1125,11 +1125,13 @@ fn join_line_fragments(
         b.y1.total_cmp(&a.y1).then(a.x0.total_cmp(&b.x0))
     });
     let mut remove = BTreeSet::new();
+    let mut continued = Vec::new();
     for position in 0..indices.len() {
         let current = indices[position];
         if remove.contains(&current) {
             continue;
         }
+        let mut stacked = false;
         loop {
             let base = &parsed.text_elements[current];
             let size = base.font_size.max(1.0);
@@ -1234,6 +1236,17 @@ fn join_line_fragments(
                     )
                 })
             {
+                let inner = note.len();
+                let note = half_line_offsets::with_stacked_rows(
+                    &parsed.text_elements,
+                    (
+                        parsed.text_elements[current].bounds,
+                        &parsed.text_elements[current],
+                    ),
+                    note,
+                    &pool,
+                );
+                stacked |= note.len() > inner;
                 // 割注は行の幅を広げない。広げると、割注の前の行の字（「対内直接投資等に関する命令」）が
                 // 行の高さの違いで割注を含む文字片を続きとみなくなる（官報 0787）。
                 let mut text = parsed.text_elements[current].text.trim_end().to_string();
@@ -1296,6 +1309,16 @@ fn join_line_fragments(
             };
             remove.insert(next);
         }
+        if stacked {
+            let tier = nearest_tier(
+                tiers,
+                parsed.text_elements[current].bounds.x0,
+                parsed.text_elements[current].bounds.x1,
+            );
+            continued.extend(tiers.get(tier).and_then(|&span| {
+                half_line_offsets::split_at_line_end(&mut parsed.text_elements[current], span)
+            }));
+        }
     }
     let mut index = 0;
     parsed.text_elements.retain(|_| {
@@ -1303,6 +1326,7 @@ fn join_line_fragments(
         index += 1;
         keep
     });
+    parsed.text_elements.extend(continued);
 }
 
 /// 回した座標の同じ行で、文字片 `index` の後に続く文字片の始まり（最も近いもの）。
@@ -2268,6 +2292,28 @@ fn sub_tier_rows(
         // 行の位置の大半がそろい、ずれた行も少なければ、行の組み立てでつながる。半分の行が
         // そろっても、残りの行が交互に並べば段からあふれる。
         let shorter = right.len().min(left.len());
+        // もう片方の行の無い空きに置いた行は、行の並びに割り込まない。割り込む行が少なければ、
+        // 原本の位置のまま組める（官報 0785 の、制定文の後に並ぶ大臣の連名）。
+        let interleaved = |rows: &[(f32, Vec<usize>)], others: &[(f32, Vec<usize>)]| {
+            rows.iter()
+                .filter(|(y, _)| {
+                    let near = others
+                        .iter()
+                        .map(|(other, _)| (other - y).abs())
+                        .fold(f32::INFINITY, f32::min);
+                    near > 0.3 * size && near < size
+                })
+                .count()
+        };
+        // 動かすのは行の少ない方（[`align_sub_tier_rows`]）。
+        let moved = if left.len() >= right.len() {
+            interleaved(&right, &left)
+        } else {
+            interleaved(&left, &right)
+        };
+        if moved < MIN_INTERLEAVED_ROWS {
+            continue;
+        }
         if aligned * 2 >= shorter && shorter.saturating_sub(aligned) < MIN_SUB_TIER_ROWS {
             continue;
         }
@@ -2300,6 +2346,9 @@ fn sub_tier_rows(
 
 /// 小段とみなす、左右それぞれの行の数の下限。
 const MIN_SUB_TIER_ROWS: usize = 4;
+
+/// 小段の行をそろえる、もう片方の行と交互に並ぶ（少ない方の）行の数の下限。
+const MIN_INTERLEAVED_ROWS: usize = 2;
 
 /// 縦書きのページを時計回りに 90 度回し、段を上から下へ積んだ座標にして、ページに縦書きの
 /// 印と段の数を付ける。
@@ -3301,6 +3350,24 @@ pub(crate) fn apply_columns(
         if section.contains(&format!("w:textDirection w:val=\"{TEXT_DIRECTION}\"")) {
             let body = vertical_punctuation::compress(&rest[..start], &mut next_tate_id);
             let physical = physical_table_sections.contains(&index);
+            // 段ごとの行の長さ。段に分けない section は、上下の余白の間。
+            let lengths = match tiers.get(index).filter(|tiers| tiers.spans.len() > 1) {
+                Some(tiers) => tiers
+                    .spans
+                    .iter()
+                    .map(|(x0, x1)| (x1 - x0) * 20.0)
+                    .collect::<Vec<_>>(),
+                None => attribute(section, "w:pgSz", "w:h")
+                    .map(|height| {
+                        ["w:top", "w:bottom"]
+                            .iter()
+                            .filter_map(|side| attribute(section, "w:pgMar", side))
+                            .fold(height, |length, margin| length - margin)
+                            as f32
+                    })
+                    .into_iter()
+                    .collect(),
+            };
             if physical {
                 shifted_physical_sections.insert(index + inserted_sections);
             }
@@ -3310,7 +3377,7 @@ pub(crate) fn apply_columns(
                 .and_then(|tiers| region_sections(&body, section, &tiers.spans))
             {
                 Some((body, last)) => {
-                    out.push_str(&body);
+                    out.push_str(&vertical_line_room::open_line_ends(&body, &lengths));
                     out.push_str(&last);
                     inserted_sections += 1;
                 }
@@ -3327,11 +3394,16 @@ pub(crate) fn apply_columns(
                                     attribute(&rewritten[start..], "w:col", "w:w")
                                 })
                                 .collect::<Vec<_>>();
-                            out.push_str(&vertical_punctuation::fit_column_widths(body, &widths));
+                            let body = vertical_punctuation::fit_column_widths(body, &widths);
+                            if physical {
+                                out.push_str(&body);
+                            } else {
+                                out.push_str(&vertical_line_room::open_line_ends(&body, &lengths));
+                            }
                             out.push_str(&rewritten);
                         }
                         None => {
-                            out.push_str(&body);
+                            out.push_str(&vertical_line_room::open_line_ends(&body, &lengths));
                             out.push_str(section);
                         }
                     }
@@ -4832,6 +4904,40 @@ pub(super) mod tests {
         assert_eq!(texts, vec!["（昭和五十五年厚生省、運輸省、令第一号）"]);
     }
 
+    /// 4 行に積んだ連名の省名は、割注の外側の行も右の行から順に読む（「（昭和五十五年［総理府、／
+    /// 厚生省、／運輸省、／建設省］令第一号）」、官報 0785）。隣の本文の行は加えない。
+    #[test]
+    fn rows_stacked_outside_a_split_note_are_read_with_the_note() {
+        let mut parsed = document(vec![
+            piece("前の本文の行がここまで続く", 0.0, 104.0, 122.7, 130.5),
+            piece("総理府、", 51.0, 82.0, 112.0, 119.8),
+            piece("厚生省、", 51.0, 82.0, 104.0, 111.8),
+            piece("（昭和五十五年", 0.0, 50.0, 100.0, 107.8),
+            piece("令第一号）", 83.0, 122.0, 100.0, 107.8),
+            piece("運輸省、", 51.0, 82.0, 96.0, 103.8),
+            piece("建", 51.0, 58.8, 88.0, 95.8),
+            piece("設", 59.0, 66.8, 88.0, 95.8),
+            piece("省", 67.0, 74.8, 88.0, 95.8),
+            piece("次の本文の行がここまで続く", 0.0, 104.0, 77.2, 85.0),
+        ]);
+        let tiers = vec![(0.0, 300.0)];
+        let pitches = Pitches::measure(&parsed, 0);
+        join_line_fragments(&mut parsed, 0, &tiers, &pitches);
+        let texts = parsed
+            .text_elements
+            .iter()
+            .map(|text| text.text.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            texts,
+            [
+                "前の本文の行がここまで続く",
+                "（昭和五十五年総理府、厚生省、運輸省、建設省令第一号）",
+                "次の本文の行がここまで続く"
+            ]
+        );
+    }
+
     /// 行の初めに割注があり、前に行の字が無いもの（官報 1321 の「五）／第二十五条の十五の三）」」の
     /// 後に「に、…」が続く行）も、右の行・左の行の順に読み、行の字へ続ける。
     #[test]
@@ -5611,6 +5717,24 @@ pub(super) mod tests {
             .map(|row| 500.0 - 12.0 * row as f32)
             .collect::<Vec<_>>();
         assert_eq!(upper, lower);
+    }
+
+    /// もう片方の小段の行の無い空きに置いた行（制定文の後に並ぶ大臣の連名、官報 0785）は、
+    /// 行の番号が違っても動かさない。
+    #[test]
+    fn rows_beside_blank_rows_of_the_other_side_stay_in_place() {
+        let mut texts = [500.0, 489.0, 478.0, 380.0, 369.0, 358.0, 347.0, 336.0]
+            .iter()
+            .map(|y| piece("本文の行", 0.0, 170.0, y - 4.0, y + 4.0))
+            .collect::<Vec<_>>();
+        for row in 0..7 {
+            let y = 478.0 - 10.7 * row as f32;
+            texts.push(piece("総務大臣", 280.0, 350.0, y - 4.0, y + 4.0));
+        }
+        let mut parsed = document(texts);
+        let before = parsed.text_elements.clone();
+        align_sub_tier_rows(&mut parsed, 0, &[(0.0, 360.0)]);
+        assert_eq!(parsed.text_elements, before);
     }
 
     /// 幅の異なる行で区切り位置の候補が複数あっても、段の行順は一度だけ求める。

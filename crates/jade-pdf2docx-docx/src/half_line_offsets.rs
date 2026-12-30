@@ -152,6 +152,110 @@ pub(crate) fn split_note(
     Some(note)
 }
 
+/// 行の中の割注 `note`（[`split_note`]）の外側に、字の大きさの送りで続けて積んだ行の文字片を加え、右の
+/// 行から読む順に並べ直す。
+///
+/// 官報は 4 つの行に割った連名の省名を、行の字を中央にして積む（「（昭和五十五年［総理府、…／厚生省、…／
+/// 運輸省、…／建設省］令第一号）」、官報 0785・0787・0788）。割注は中央の 2 行だけなので、外側の行は
+/// 別の段落になり、省名の順が崩れて下の行に重なっていた。外側の行とみるのは、割注と始まりがそろい、割注の
+/// 終わりより先へ出ず、行の字 `host` の側に同じ行の字が無いもの（割注の前から続く本文の行ではないもの）。
+pub(crate) fn with_stacked_rows(
+    elements: &[ParsedTextElement],
+    (host, style): (ParsedBounds, &ParsedTextElement),
+    note: Vec<usize>,
+    pool: &[usize],
+) -> Vec<usize> {
+    let size = style.font_size.max(1.0);
+    let center = |bounds: &ParsedBounds| (bounds.y0 + bounds.y1) / 2.0;
+    let (start, end) = note
+        .iter()
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(x0, x1), &index| {
+            let bounds = &elements[index].bounds;
+            (x0.min(bounds.x0), x1.max(bounds.x1))
+        });
+    let middle = center(&host);
+    let mut rows = vec![note];
+    for side in [1.0, -1.0] {
+        // 割注の側の行から外へ、字の大きさの送りで続く行。
+        for step in 1..=MAX_STACKED_ROWS {
+            let row_center = middle + side * (0.5 + step as f32) * size;
+            let on_row = |bounds: &ParsedBounds| {
+                (center(bounds) - row_center).abs() <= STACKED_ROW_SHIFT_RATIO * size
+            };
+            let mut row = Vec::new();
+            let mut row_start = f32::INFINITY;
+            let mut alone = true;
+            for &index in pool {
+                let bounds = &elements[index].bounds;
+                if !on_row(bounds) || bounds.x1 <= host.x0 {
+                    continue;
+                }
+                let inside = bounds.x0 >= start - 0.5 * size && bounds.x1 <= end + 0.5 * size;
+                if inside
+                    && (elements[index].font_size - style.font_size).abs() <= 0.25
+                    && same_face(&elements[index], style)
+                {
+                    row.push(index);
+                    row_start = row_start.min(bounds.x0);
+                } else if bounds.x0 < end + size {
+                    alone = false;
+                }
+            }
+            if !alone || row.is_empty() || (row_start - start).abs() > 0.5 * size {
+                break;
+            }
+            row.sort_by(|&a, &b| elements[a].bounds.x0.total_cmp(&elements[b].bounds.x0));
+            let at = if side > 0.0 { 0 } else { rows.len() };
+            rows.insert(at, row);
+        }
+    }
+    rows.into_iter().flatten().collect()
+}
+
+/// 積んだ行（[`with_stacked_rows`]）をつないで段 `(start, end)` より長くなった行の文字片 `line` を、
+/// 段の終わりで 2 行に分け、続きの文字片を返す。段に収まれば None。
+///
+/// 描画側の折り返しに任せると後の行が 1 行分ずれる。積んだ行は本文の行の上下に 1 行ずつ場所を取って
+/// いたので、2 行を行の中央の上下に半行ずつずらして置けば、前後の行は原本の位置に残る（官報 0787）。
+pub(crate) fn split_at_line_end(
+    line: &mut ParsedTextElement,
+    (start, end): (f32, f32),
+) -> Option<ParsedTextElement> {
+    let size = line.font_size.max(1.0);
+    let chars = line.text.trim_end().chars().collect::<Vec<_>>();
+    let mut fit = ((end - line.bounds.x0) / size + 0.25).floor() as usize;
+    if chars.len() <= fit
+        || chars
+            .iter()
+            .copied()
+            .any(vertical_punctuation::is_tate_mark)
+    {
+        return None;
+    }
+    // 行の初めに終わりの約物を置かない。
+    while fit > 1 && vertical_punctuation::is_closing(chars[fit]) {
+        fit -= 1;
+    }
+    let mut next = line.clone();
+    line.text = chars[..fit].iter().collect();
+    next.text = chars[fit..].iter().collect();
+    line.bounds.x1 = line.bounds.x0 + fit as f32 * size;
+    next.bounds.x0 = start;
+    next.bounds.x1 = start + (chars.len() - fit) as f32 * size;
+    line.bounds.y0 += 0.5 * size;
+    line.bounds.y1 += 0.5 * size;
+    next.bounds.y0 -= 0.5 * size;
+    next.bounds.y1 -= 0.5 * size;
+    Some(next)
+}
+
+/// 割注の外側に積む行の、片側の数の上限。
+const MAX_STACKED_ROWS: usize = 2;
+
+/// 積んだ行の中心の、字の大きさの送りからのずれの上限（字の大きさ比）。本文の行送りは約 1.3 で、
+/// 割注の隣の本文の行は 1.8 以上離れる。
+const STACKED_ROW_SHIFT_RATIO: f32 = 0.2;
+
 /// 文字片 `piece` が `style` と同じ書体（subset の印「ABCDEF+」を除いた名前）・色・傍線か。
 /// 傍線の違う字は、run を分けるために一つの文字片へつながない。
 fn same_face(piece: &ParsedTextElement, style: &ParsedTextElement) -> bool {
@@ -282,6 +386,30 @@ mod tests {
             x1: 8.0,
             y1,
         }
+    }
+
+    /// 段より長くなった行は、段の終わりで 2 行に分けて、元の行の上下に半行ずつずらす。行の初めに
+    /// 終わりの約物は置かない。段に収まる行は分けない。
+    #[test]
+    fn a_line_longer_than_the_tier_is_split_around_its_place() {
+        let mut line = ParsedTextElement {
+            text: "一二三四五六、八九".into(),
+            font_size: 8.0,
+            bounds: ParsedBounds {
+                x0: 16.0,
+                x1: 88.0,
+                ..bounds(100.0, 108.0)
+            },
+            ..vertical_pages::tests::text("", 0.0, 0.0, 0.0, 0.0)
+        };
+        assert_eq!(split_at_line_end(&mut line.clone(), (0.0, 88.0)), None);
+        let next = split_at_line_end(&mut line, (0.0, 64.0)).unwrap();
+        assert_eq!(
+            (line.text.as_str(), next.text.as_str()),
+            ("一二三四五", "六、八九")
+        );
+        assert_eq!((line.bounds.x1, line.bounds.y0), (56.0, 104.0));
+        assert_eq!((next.bounds.x0, next.bounds.y0), (0.0, 96.0));
     }
 
     /// 半行ずれた全角の字は別の行、同じ中心の字と、隅に寄った句点は同じ行の候補のまま。

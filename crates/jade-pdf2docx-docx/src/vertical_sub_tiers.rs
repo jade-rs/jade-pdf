@@ -17,9 +17,11 @@ const EDGE_PT: f32 = 2.0;
 const MIN_JOINT_PT: f32 = 8.0;
 /// 小段とみなす、上下それぞれの行の数の下限。
 const MIN_ROWS: usize = 2;
-/// 下の小段の行の終わりに残す余り（pt）。段の範囲は字の終わりまでで、次の段の字は区切りの罫線の
+/// 小段の行の終わりに残す余り（pt）。段の範囲は字の終わりまでで、次の段の字は区切りの罫線の
 /// 4pt ほど先から始まる。余りが無いと、数字と和文の間の空きで長くなった行が折り返す（官報 0288）。
 const LINE_END_ROOM_PT: f32 = 4.0;
+/// 小段の行の終わりに開ける余裕（字の大きさ比）。[`vertical_line_room`] と同じ 1 字分。
+const LINE_END_ROOM_EM: f32 = 1.0;
 /// 小段の字を、行を組み立てる間だけ寄せておく距離（pt）。全高の範囲の寄せ先より先に置く。
 const PARK_PT: f32 = 20_000.0;
 
@@ -363,14 +365,27 @@ fn plan(
         return None;
     }
     let end = split.tier.1 + LINE_END_ROOM_PT;
+    // 上のセルは下の小段の字の始まりまで広げる。LibreOffice はセルの外の字を切るので、数字と和文の間の
+    // 空きで長くなった行の最後の字が、罫線の位置のセルの端で欠ける（官報 0645）。
+    let cut = lower
+        .iter()
+        .filter_map(|block| match block {
+            StructuredBlock::Paragraph { line, .. } => Some(line.left_x),
+            StructuredBlock::Table { table, .. } => {
+                Some(normalized_bounds(positioned_table_layout_bounds(table)).x0)
+            }
+            StructuredBlock::Image { .. } => None,
+        })
+        .fold(split.x() + LINE_END_ROOM_PT, f32::min)
+        .max(split.x());
     let widths = [
-        pdf_points_to_twips(split.x() - origin)?,
-        pdf_points_to_twips(end - split.x())?,
+        pdf_points_to_twips(cut - origin)?,
+        pdf_points_to_twips(end - cut)?,
     ];
     let cell = |index: usize| TableCell::new().width(widths[index], WidthType::Dxa);
     let cells = vec![
-        prose(cell(0), upper, (origin, split.x()), top)?,
-        prose(cell(1), lower, (split.x(), end), top)?,
+        prose(cell(0), upper, (origin, cut), top)?,
+        prose(cell(1), lower, (cut, end), top)?,
     ];
     let above = first
         .checked_sub(1)
@@ -440,8 +455,9 @@ fn prose(
         .unwrap_or(0);
         let before = ruby::absorb_space_before(before, &line.runs);
         let spacing = native_line_pitch::spacing(structured_line_max_font_size(&line), before, 0)?;
+        let paragraph = position_structured_paragraph(paragraph, &line, origin, None, None);
         cell = cell.add_paragraph(
-            position_structured_paragraph(paragraph, &line, origin, None, None)
+            native_table_text::with_line_end_ems(paragraph, &line, LINE_END_ROOM_EM)
                 .line_spacing(spacing),
         );
         previous = Some(line);

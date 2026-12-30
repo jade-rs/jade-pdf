@@ -386,7 +386,7 @@ pub(super) fn fit_column_widths(body: String, widths: &[i64]) -> String {
 }
 
 /// 入れ子の表も含めて、先頭の `w:tbl` の終わりの位置を返す。
-fn table_end(xml: &str) -> Option<usize> {
+pub(super) fn table_end(xml: &str) -> Option<usize> {
     let mut depth = 0usize;
     let mut at = 0;
     loop {
