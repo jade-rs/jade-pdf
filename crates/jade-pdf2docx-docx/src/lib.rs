@@ -184,6 +184,7 @@ mod page_end;
 mod page_ocr;
 mod page_ocr_budget;
 mod page_table_bottom;
+mod page_top_lines;
 mod positioned_ocr;
 mod region_ocr;
 mod ruby_package;
@@ -3978,9 +3979,6 @@ fn add_band_columns<C: StructuredPageContainer>(
     // まで下げると、原本より高く組まれた行がページからあふれる）。
     let band_top = (has_background && column_bands::inked_background(parsed, page.page))
         .then(|| {
-            // 横長のページの柱は、本文の上に 1 行分の空きがあればページの上端の少し上（字の並びの
-            // ずれの分まで）に、無ければ 1 行分上に置かれる（vertical_pages）。段の無いページの行の
-            // 空きと同じく前者の位置から測り、後者はページの上端から組まれる位置から測る。
             let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
             let bottoms = layout
                 .above
@@ -3988,13 +3986,7 @@ fn add_band_columns<C: StructuredPageContainer>(
                 .filter(|_| !has_table_in(&above_range))
                 .map(|&index| {
                     let line = &page.lines[index];
-                    let size = structured_line_max_font_size(line);
-                    let top = if line.top_y > page_top + size / 2.0 {
-                        page_top
-                    } else {
-                        line.top_y
-                    };
-                    top - size
+                    page_top_lines::flow_top(line, page_top) - structured_line_max_font_size(line)
                 });
             let tops = page
                 .lines
@@ -4468,14 +4460,21 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         .into_iter()
         .cloned()
         .collect::<Vec<_>>();
+    let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
     let mut blocks = ordered_lines
         .iter()
         .enumerate()
-        .map(|(flow_index, line)| StructuredBlock::Paragraph {
-            top_y: line.top_y,
-            flow_index,
-            line: line.clone(),
-            tabs: None,
+        .map(|(flow_index, line)| {
+            let top_y = page_top_lines::flow_top(line, page_top);
+            StructuredBlock::Paragraph {
+                top_y,
+                flow_index,
+                line: StructuredTextLine {
+                    top_y,
+                    ..line.clone()
+                },
+                tabs: None,
+            }
         })
         .collect::<Vec<_>>();
     for table in positioned_tables.iter().filter(|table| {
