@@ -183,6 +183,14 @@ fn row_clearance(table: &PositionedTable) -> u32 {
     }
 }
 
+/// 用紙の上の余白の後の、表の上端までの原本の空き（twips）。
+pub(super) fn leading_gap(bounds: ParsedBounds, margin: &PageMargin) -> Option<u32> {
+    let top = i32::try_from(pdf_points_to_twips(bounds.x0)?).ok()?;
+    u32::try_from(top.checked_sub(margin.top)?)
+        .ok()
+        .filter(|gap| *gap > 0)
+}
+
 /// 各段に完結した表が一つずつあり、原本の左右の罫線位置がそろうことを確かめる。
 fn aligned_complete_tables<'a>(
     groups: impl Iterator<Item = &'a [StructuredBlock]>,
@@ -1556,5 +1564,8 @@ mod tests {
         assert_eq!(xml.matches("w:val=\"tbRlV\"").count(), 2);
         assert!(xml.find("改正後").unwrap() < xml.find("改正前").unwrap());
         assert!(restore(&source, bounds, 842.0, 0.0, None, &[]).is_none());
+        // 本文領域の上端（57pt）から表の上端までの原本の空きを、表の前に置く（官報 0347）。
+        assert_eq!(leading_gap(bounds, &PageMargin::new().top(1140)), Some(250));
+        assert_eq!(leading_gap(bounds, &PageMargin::new().top(1390)), None);
     }
 }

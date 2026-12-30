@@ -5666,6 +5666,13 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     {
                         output = physical;
                         placed.set(true);
+                        // 段をまたぐ一つの表も、用紙の上端からの原本の空きの後に置く。
+                        if let Some(gap) =
+                            vertical_comparison_table::leading_gap(table_bounds, margin)
+                        {
+                            container =
+                                container.add_structured_paragraph(vertical_table_lanes::gap(gap));
+                        }
                     }
                     for attachment in section_refs.raster_text {
                         attachment.add_to_table(&table, &mut output, parsed, image_payloads)?;
