@@ -7509,9 +7509,9 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     {
         run = run.character_spacing(spacing);
     }
-    // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで字間を詰める。
-    else if let Some(spacing) = native_table_text::noto_accounting_spacing(structured_run) {
-        run = run.character_spacing(spacing);
+    // ゴシックの原本の半em数字を Noto で出すときは、原本の送りまで細くする。
+    else if let Some(stretch) = native_table_text::noto_accounting_stretch(structured_run) {
+        run = run.stretch(stretch);
     }
     // 明朝の原本の半em数字をヒラギノ明朝（数字 0.588em）で出すときは、run の長さを原本にそろえる。
     else if !structured_run.style.font_embedded
