@@ -811,6 +811,45 @@ mod tests {
         assert_eq!(indents, [(Some(297), Some(323)), (Some(457), Some(483))]);
     }
 
+    /// 枠の端まで届く欧文だけの行は、日付と同じく字の幅を詰めて折り返しを防ぐ（官報 1260 の住所）。
+    /// 和文の混じる行はそのままにする。
+    #[test]
+    fn a_latin_line_reaching_the_frame_edge_is_narrowed() {
+        let narrowed = |text: &str| {
+            let line = crate::StructuredTextLine {
+                top_y: 0.,
+                left_x: 10.,
+                right_x: 95.,
+                alignment: crate::ParagraphAlignment::Left,
+                runs: vec![crate::StructuredTextRun {
+                    text: text.into(),
+                    style: Default::default(),
+                }],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            };
+            let page = crate::StructuredTextPage {
+                page: 0,
+                lines: vec![line],
+                band_split_lines: None,
+                landscape_prose: None,
+                column_rule_x: None,
+                has_charts: false,
+                positioned_report: false,
+            };
+            let mut body = Docx::new().add_paragraph(
+                docx_rs::Paragraph::new().add_run(docx_rs::Run::new().add_text(text)),
+            );
+            fit_headings(&mut body, &page, 100.);
+            let xml = String::from_utf8(docx_rs::BuildXML::build(&body.document)).unwrap();
+            xml.contains(r#"<w:w w:val="90""#)
+        };
+        assert!(narrowed("13－23, Shibaura 4-Chome, Minato-ku,"));
+        assert!(!narrowed("東京都港区 Shibaura ビル"));
+    }
+
     /// 左右に離れた公告を、左から右の順で独立して返す。
     #[test]
     fn separate_notices_are_returned_from_left_to_right() {
@@ -915,6 +954,11 @@ pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, ri
             if paragraph.children.len() != line.runs.len() {
                 continue;
             }
+            let latin_line = has_latin_word(&line.text)
+                && !line
+                    .text
+                    .chars()
+                    .any(|ch| matches!(ch, '\u{3041}'..='\u{9fff}'));
             let matched = paragraph
                 .children
                 .iter_mut()
@@ -931,13 +975,15 @@ pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, ri
                 .collect::<Option<Vec<_>>>();
             for (run, source) in matched.into_iter().flatten() {
                 let text = source.text.trim();
-                if !source.style.font_embedded
-                    && source.style.placement.is_none()
-                    && (text.starts_with('(') || text.starts_with('（'))
+                let date = (text.starts_with('(') || text.starts_with('（'))
                     && text.contains('年')
                     && text.contains('月')
                     && text.contains('日')
-                    && text.bytes().any(|byte| byte.is_ascii_digit())
+                    && text.bytes().any(|byte| byte.is_ascii_digit());
+                // 欧文だけの行（官報 1260 の住所）も、代替フォントが広く、折り返して表を押し下げる。
+                if !source.style.font_embedded
+                    && source.style.placement.is_none()
+                    && (date || latin_line)
                 {
                     run.run_property = run.run_property.clone().stretch(90);
                 }
