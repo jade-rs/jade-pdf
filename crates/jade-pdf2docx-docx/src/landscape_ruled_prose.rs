@@ -107,7 +107,13 @@ pub(super) fn plan<'a>(parsed: &'a ParsedDocument, text: &StructuredTextPage) ->
     let page = quarter_turn_page(parsed, text.page)?;
     let (width, height) = parsed_page_display_size_points(page);
     let lines = prepared.lines.as_deref().unwrap_or(&text.lines);
-    let paragraphs = landscape_positioned_page::paragraphs(lines, width, height, |_| false)?;
+    let paragraphs = landscape_positioned_page::paragraphs(
+        lines,
+        width,
+        height,
+        &numeric_row_tabs::rule_edges(parsed, text.page),
+        |_| false,
+    )?;
     Some(Plan {
         page,
         images: vec![prepared.image],
@@ -123,6 +129,8 @@ mod tests {
     /// 行の分割を確認する幅と高さの文字片を作る。
     fn fragment(text: &str, x0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             page: 0,
             text: text.to_owned(),
             bounds: ParsedBounds {

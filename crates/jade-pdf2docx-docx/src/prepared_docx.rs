@@ -29,7 +29,7 @@ pub(super) struct PreparedDocx {
     /// 本文XMLに出現する二段section順の実段領域。
     pub(super) column_frames: Vec<crate::column_frame::Frame>,
     /// 本文XMLに出現する縦書きsection順の段の範囲（回した座標、pt）。
-    pub(super) vertical_tiers: Vec<Vec<(f32, f32)>>,
+    pub(super) vertical_tiers: Vec<crate::vertical_pages::tier_rules::SectionTiers>,
     /// 物理用紙の向きで表を置いた縦書き section の番号。
     pub(super) physical_table_sections: BTreeSet<usize>,
     /// 途中の section の header に置いた図の関係 ID と中身（docx-rs は最終 section の header の
@@ -37,6 +37,12 @@ pub(super) struct PreparedDocx {
     pub(super) header_media: Vec<(String, Vec<u8>)>,
     /// 横書きの section の約物の連なりを詰めるか（原本が約物を半角に詰めて組んでいるとき）。
     pub(super) compress_punctuation: bool,
+    /// 原本のページの縁・段の境・見出しの帯の罫線の描画。
+    pub(super) page_frame_rules: crate::page_frame_rule_package::RuleDrawings,
+    /// 原本のページ数（ページの縁の罫線を置く section を数えるのに使う）。
+    pub(super) source_page_count: usize,
+    /// 横長のページの左の余白の、原本の位置に置く柱。
+    pub(super) running_heads: crate::landscape_head_boxes::RunningHeads,
 }
 
 impl PreparedDocx {
@@ -57,13 +63,16 @@ impl PreparedDocx {
             physical_table_sections: BTreeSet::new(),
             header_media: Vec::new(),
             compress_punctuation: false,
+            page_frame_rules: Default::default(),
+            source_page_count: 0,
+            running_heads: Default::default(),
         }
     }
 
     /// 縦書きのsectionの段の範囲を添える。
     pub(super) fn with_vertical_tiers(
         mut self,
-        vertical_tiers: Vec<Vec<(f32, f32)>>,
+        vertical_tiers: Vec<crate::vertical_pages::tier_rules::SectionTiers>,
         physical_table_sections: BTreeSet<usize>,
     ) -> Self {
         self.vertical_tiers = vertical_tiers;
@@ -74,6 +83,30 @@ impl PreparedDocx {
     /// 横書きの section の約物の連なりを詰めるかを添える。
     pub(super) fn with_punctuation_compression(mut self, compress: bool) -> Self {
         self.compress_punctuation = compress;
+        self
+    }
+
+    /// 原本の `page_count` ページの、ページの縁と段の境の罫線の描画を添える。
+    pub(super) fn with_page_frame_rules(
+        mut self,
+        rules: &crate::page_frame_rules::PageFrameRules,
+        page_count: usize,
+    ) -> Self {
+        self.page_frame_rules = crate::page_frame_rule_package::RuleDrawings {
+            pages: rules.drawings(),
+            tier_pages: rules.tier_pages(),
+            titles: rules.title_drawings(),
+        };
+        self.source_page_count = page_count;
+        self
+    }
+
+    /// 横長のページの左の余白の柱を添える。
+    pub(super) fn with_running_heads(
+        mut self,
+        heads: crate::landscape_head_boxes::RunningHeads,
+    ) -> Self {
+        self.running_heads = heads;
         self
     }
 

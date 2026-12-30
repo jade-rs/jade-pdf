@@ -214,6 +214,8 @@ mod tests {
                 [80., 260., 438.].map(move |x| {
                     let y = 500. - row as f32 * 17.;
                     ParsedTextElement {
+                        horizontal_scale: None,
+                        underline: None,
                         page: 0,
                         baseline_y: Some(y),
                         bounds: ParsedBounds {

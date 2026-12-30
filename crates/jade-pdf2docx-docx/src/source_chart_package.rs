@@ -142,7 +142,7 @@ fn separates_body_lines(rule: &SourceChartPath, lines: &[StructuredTextLine]) ->
 }
 
 /// 重なり順を保持し、一つの用紙anchorに図形を束ねる。
-fn group<'a>(
+pub(crate) fn group<'a>(
     paths: impl Iterator<Item = &'a SourceChartPath> + Clone,
     height: f32,
     page_id: usize,

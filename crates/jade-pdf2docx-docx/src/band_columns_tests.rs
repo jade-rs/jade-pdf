@@ -69,6 +69,8 @@ fn banded_source_with(
         for row in 0..6 {
             let y = 505. + row as f32 * 9.;
             parsed.text_elements.push(ParsedTextElement {
+                horizontal_scale: None,
+                underline: None,
                 baseline_y: Some(y),
                 page: 0,
                 bounds: ParsedBounds {
@@ -89,6 +91,8 @@ fn banded_source_with(
     }
     if full_width_below {
         parsed.text_elements.push(ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             baseline_y: Some(120.),
             page: 0,
             bounds: ParsedBounds {
@@ -145,6 +149,8 @@ fn labels_beside_a_table_do_not_repeat_the_table_height_before_body_text() {
         ("FORM INSTRUCTIONS", 52., 475.),
     ] {
         parsed.text_elements.push(ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -270,6 +276,8 @@ fn a_floating_picture_keeps_its_page_anchor_outside_the_bands() {
 fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
     let (mut parsed, mut tables) = banded_source(false);
     parsed.text_elements.push(ParsedTextElement {
+        horizontal_scale: None,
+        underline: None,
         baseline_y: Some(600.),
         page: 0,
         bounds: ParsedBounds {
@@ -287,6 +295,8 @@ fn a_note_spanning_below_side_by_side_tables_keeps_them_side_by_side() {
         font_weight: None,
     });
     parsed.text_elements.push(ParsedTextElement {
+        horizontal_scale: None,
+        underline: None,
         baseline_y: Some(450.),
         page: 0,
         bounds: ParsedBounds {
@@ -337,6 +347,8 @@ fn fragments_at_an_unused_partial_rule_stay_in_the_same_paragraph() {
     /// 原本の行に短い文字片を置く。
     fn text(body: String, x0: f32, x1: f32, y: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             baseline_y: Some(y),
             page: 0,
             bounds: ParsedBounds {
@@ -389,6 +401,57 @@ fn a_page_background_is_not_repeated_below_the_bands() {
     parsed.image_elements[0].first_page_paint = true;
     let xml = packaged(parsed, &tables);
     assert_eq!(xml.matches("<w:drawing>").count(), 1);
+}
+
+/// 用紙に浮かせるページ全体の背景の画像は本文の上端に数えず、上余白は背景の無いときと同じにする
+/// （官報 0259 の決算公告は、上余白が 0 になって本文が原本より 50pt 上に組まれた）。
+#[test]
+fn a_page_background_does_not_remove_the_top_margin() {
+    let top_margin = |background: Option<ParsedBounds>| {
+        let (mut parsed, tables) = banded_source_with(true, background, false);
+        for image in &mut parsed.image_elements {
+            image.first_page_paint = true;
+        }
+        let xml = packaged(parsed, &tables);
+        let (_, rest) = xml.split_once("<w:pgMar w:top=\"").unwrap();
+        rest.split('"').next().unwrap().parse::<i32>().unwrap()
+    };
+    let without = top_margin(None);
+    assert!(without > 0, "{without}");
+    let background = ParsedBounds {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 600.0,
+        y1: 800.0,
+    };
+    assert_eq!(top_margin(Some(background)), without);
+}
+
+/// 縦長のページは、背景の画像が真っ白でも、下で始まる段の最初の行に原本の空きを置く（置かないと
+/// 段の最初の行が柱の下の罫線にかかる。官報 0191）。
+#[test]
+fn a_lower_band_keeps_its_source_gap_on_a_portrait_page() {
+    let background = ParsedBounds {
+        x0: 0.0,
+        y0: 0.0,
+        x1: 600.0,
+        y1: 800.0,
+    };
+    let (mut parsed, _) = banded_source_with(true, Some(background), false);
+    for text in &mut parsed.text_elements {
+        if text.text.starts_with('L') {
+            text.bounds.y0 -= 30.0;
+            text.bounds.y1 -= 30.0;
+            text.baseline_y = text.baseline_y.map(|y| y - 30.0);
+        }
+    }
+    let xml = packaged(parsed, &[]);
+    let paragraph = xml
+        .split("</w:p>")
+        .find(|paragraph| paragraph.contains(">L5<"))
+        .unwrap();
+    let (_, before) = paragraph.rsplit_once("w:before=\"").unwrap();
+    assert_eq!(before.split('"').next(), Some("600"), "{paragraph}");
 }
 
 /// 段の上下にある全幅行に同じ日付が近くても、日付を両方へ割り当てない。
@@ -934,6 +997,8 @@ fn text_below_a_vertical_notice_cell_is_spaced_from_the_cell_bottom() {
     ])));
     notice.row_heights_twips = vec![1500.];
     parsed.text_elements.push(ParsedTextElement {
+        horizontal_scale: None,
+        underline: None,
         baseline_y: None,
         page: 0,
         bounds: ParsedBounds {

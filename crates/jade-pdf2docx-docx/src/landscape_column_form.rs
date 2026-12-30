@@ -52,9 +52,13 @@ pub(super) fn plan<'a>(
     if !notes_beside_picture(&text.lines, b, divider, height) {
         return None;
     }
-    let paragraphs = landscape_positioned_page::paragraphs(&text.lines, width, height, |bounds| {
-        source_image_rows::overlap(bounds, b)
-    })?;
+    let paragraphs = landscape_positioned_page::paragraphs(
+        &text.lines,
+        width,
+        height,
+        &numeric_row_tabs::rule_edges(parsed, text.page),
+        |bounds| source_image_rows::overlap(bounds, b),
+    )?;
     Some(Plan {
         page,
         images: vec![background, index],

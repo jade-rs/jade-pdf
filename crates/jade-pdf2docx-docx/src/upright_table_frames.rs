@@ -16,7 +16,7 @@ mod mixed_notice_panels;
 /// 接点の罫線の丸め誤差を吸収する幅（pt）。
 const EDGE_TOLERANCE: f32 = 1.0;
 /// 原本グラフと重複しない、横書き枠用のDrawingML IDの始点。
-const FIRST_DRAWING_ID: u32 = 1_100_000_000;
+pub(super) const FIRST_DRAWING_ID: u32 = 1_100_000_000;
 
 /// 回転前の座標で表と見出しを組み、復元できた囲みだけを縦書き本文から取り除く。
 pub(super) fn extract(
@@ -113,7 +113,10 @@ pub(super) fn extract(
             {
                 tables = inner_tables;
             }
-            let border = frame_border(&region, &tables, bounds);
+            let border = frame_border(&region, &tables, bounds).map(|stroke| FrameBorder {
+                stroke,
+                ring: mixed_notice_panels::inner_ring(source, page, bounds),
+            });
             let xml = drawing(
                 &mut region,
                 spacing,
@@ -121,7 +124,7 @@ pub(super) fn extract(
                 bounds,
                 page_size,
                 id,
-                (border, false),
+                (border, require_all),
             );
             std::mem::swap(&mut source.embedded_fonts, &mut region.embedded_fonts);
             if let Some(xml) = xml {
@@ -351,6 +354,18 @@ fn geometry(
     ))
 }
 
+/// 囲みの飾り罫。
+#[derive(Debug, Clone, Copy)]
+struct FrameBorder {
+    /// 外罫の線幅（pt）。
+    stroke: f32,
+    /// 二重罫の内線の範囲と線幅（pt）。
+    ring: Option<(ParsedBounds, f32)>,
+}
+
+/// 内線の図形に使う DrawingML ID の、外罫の図形からの差。
+const RING_ID_OFFSET: u32 = 5_000_000;
+
 /// 通常の横書き推定で組んだ本文要素をテキストボックスに入れる。
 fn drawing(
     region: &mut ParsedDocument,
@@ -359,7 +374,7 @@ fn drawing(
     bounds: ParsedBounds,
     (page_width, page_height): (f32, f32),
     id: u32,
-    (border, fit_headings): (Option<f32>, bool),
+    (border, fit_headings): (Option<FrameBorder>, bool),
 ) -> Option<String> {
     super::ruby::attach(region);
     if tables.iter().any(|table| table.table.validate().is_err()) {
@@ -424,15 +439,29 @@ fn drawing(
     if width <= 0 || height <= 0 || inset_left < 0 || inset_top < 0 || inset_right < 0 {
         return None;
     }
-    let geometry = geometry(bounds, page_height, anchor, width, height, border)?;
-    Some(anchored_box(
+    let stroke = border.map(|border| border.stroke);
+    let outline = geometry(bounds, page_height, anchor, width, height, stroke)?;
+    let mut xml = anchored_box(
         id,
         [offset; 2],
         [width, height],
         [inset_left, inset_top, inset_right],
-        &geometry,
+        &outline,
         &content,
-    ))
+    );
+    // 内線は外罫と線幅が違うので、同じ位置・同じ大きさの字の無い図形に分ける。
+    if let Some((ring, stroke)) = border.and_then(|border| border.ring) {
+        let ring = geometry(ring, page_height, anchor, width, height, Some(stroke))?;
+        xml.push_str(&anchored_box(
+            id + RING_ID_OFFSET,
+            [offset; 2],
+            [width, height],
+            [0; 3],
+            &ring,
+            std::str::from_utf8(&super::page_end::empty_page(None).build()).ok()?,
+        ));
+    }
+    Some(xml)
 }
 
 /// テキストと罫線を原本の座標に置く、ページにアンカーしたテキストボックス。

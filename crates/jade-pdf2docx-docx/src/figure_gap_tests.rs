@@ -19,6 +19,8 @@ fn a_line_beside_a_figure_does_not_add_the_figure_height_before_the_next_figure(
     let mut parsed = source(2, &[]);
     parsed.text_elements.retain(|text| text.page != 0);
     parsed.text_elements.push(ParsedTextElement {
+        horizontal_scale: None,
+        underline: None,
         source_background: None,
         fill_stroke_width: None,
         font_weight: None,

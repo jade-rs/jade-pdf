@@ -136,7 +136,7 @@ pub use limits::ParseLimits;
 pub use model::{
     ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedFillElement,
     ParsedGraphicElement, ParsedImageElement, ParsedPage, ParsedSourceDiagonal,
-    ParsedTextBackground, ParsedTextElement, PdfVersion,
+    ParsedTextBackground, ParsedTextElement, PdfVersion, TextUnderline,
 };
 /// ToUnicode の無い Identity 符号化の CID フォントの字を移す私用面の先頭（U+F0000 + CID）。
 pub const RAW_CID_BASE: u32 = 0xF0000;
@@ -150,6 +150,7 @@ pub use quality::{
     ImageReplacementReason, ParseOptions, QualityIssue, QualityReport, UnsupportedFontReason,
     UnsupportedXObjectReason, image_requires_ocr, text_is_visible,
 };
+pub use registered_cid::adobe_japan1_unicode;
 pub use source_character_spacing::{
     SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
 };

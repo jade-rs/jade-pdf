@@ -30,6 +30,13 @@ const OFFSETS: &[u8] = include_bytes!("../resources/adobe-japan1-ucs2.offsets");
 /// Adobe-Japan1仕様のSupplement 0〜7が含むCID終端。
 const LAST_CIDS: [u16; 8] = [8283, 8358, 8719, 9353, 15443, 20316, 23057, 23059];
 
+/// Adobe-Japan1 の CID に対応する文字列。ToUnicode も登録情報も無いフォントの CID が
+/// Adobe-Japan1 と確かめられたときに使う（CID 0 と、定義の無い CID は None）。
+pub fn adobe_japan1_unicode(cid: u16) -> Option<&'static str> {
+    let last = LAST_CIDS[LAST_CIDS.len() - 1];
+    Collection { last }.lookup(cid)
+}
+
 /// 完全な辞書の直下に一度だけ現れる属性を借用する。
 fn unique<'a>(dictionary: &'a [u8], key: &[u8], budget: &DecodeBudget) -> Option<&'a [u8]> {
     if budget.is_stopped() || !metadata::dictionary_entries_complete(dictionary) {

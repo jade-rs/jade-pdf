@@ -51,15 +51,15 @@ fn independent_body_underline_survives_next_to_the_table_frame() {
     assert!(run(&output, "Heading").contains("<w:u "));
 }
 
-/// 四辺の根拠が揃わない枠には、新しい除去を適用しない。
+/// 四辺の揃わない枠でも、縦の罫線と接する上辺は見出しの下線にしない。
 #[test]
-fn an_unconfirmed_open_frame_keeps_the_previous_underline_route() {
+fn an_open_frame_top_edge_is_not_the_heading_underline() {
     let output = xml(convert_minimum_pdf_bytes_to_docx_bytes(
         "owned-incomplete-frame.pdf",
         &transformed_source(false, false, 0., 0., 1.),
     )
     .unwrap());
-    assert!(run(&output, "Heading").contains("<w:u "));
+    assert!(!run(&output, "Heading").contains("<w:u "));
 }
 
 /// native file経路でも偽の下線を除き、実線の対照と元の入力を保持する。

@@ -50,7 +50,12 @@ pub(super) fn source_divider(
     // 決算公告が段の下に並ぶページでは、表の上の境界罫と本文の段間罫が両方ある。
     let right = boxes.iter().map(|b| b.x1).reduce(f32::max)?;
     let full_width = rules.filter(|b| (b.x1 - right).abs() <= 8. && b.x1 - b.x0 >= 0.8 * width);
-    if !full_width.clone().any(|b| b.y0 - upper <= 12.) || !aligned_notice_grid(&boxes) {
+    let boundary = full_width.clone().find(|b| b.y0 - upper <= 12.)?;
+    // 枠が一行だけなら、枠の上はどこも縦書きの本文か、画像だけの段。
+    if one_notice_row(&boxes) {
+        return Some(boundary);
+    }
+    if !aligned_notice_grid(&boxes) {
         return None;
     }
     let mut dividers = full_width.filter(|b| b.y0 - upper > 12. && divides_prose(b));
@@ -58,6 +63,13 @@ pub(super) fn source_divider(
     dividers
         .all(|b| (b.y0 - rule.y0).abs() < 1.)
         .then_some(rule)
+}
+
+/// 横書き枠が、上端と下端をそろえて一行に並んでいるか確かめる。
+fn one_notice_row(boxes: &[ParsedBounds]) -> bool {
+    boxes
+        .windows(2)
+        .all(|pair| (pair[0].y0 - pair[1].y0).abs() <= 1. && (pair[0].y1 - pair[1].y1).abs() <= 1.)
 }
 
 /// 横書き枠が同じ列境界を持つ複数の行に並んでいるか確かめる。

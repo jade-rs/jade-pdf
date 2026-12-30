@@ -195,6 +195,8 @@ impl<'a> Form<'a> {
                 alignment,
             },
             text: ParsedTextElement {
+                horizontal_scale: None,
+                underline: None,
                 page,
                 text: value,
                 font_name,

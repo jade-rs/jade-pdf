@@ -16,6 +16,9 @@ const EDGE_MARGIN_RATIO: f32 = 0.05;
 const RULE_CLUSTER_PT: f32 = 25.0;
 /// 区切りの両側に必要な文字片の数。
 const MIN_TEXTS_PER_SIDE: usize = 5;
+/// ページ全体を覆う画像に本文を描いたページで、区切りの両側に必要な文字片の数（段の本文は画像で、
+/// 字は段の見出しだけのことがある。官報 0817）。
+const MIN_TEXTS_PER_SIDE_OVER_IMAGE: usize = 1;
 
 /// 段の区切りになる縦罫線（枠の間の溝を含む）。表の中の罫線は区切りにしない。
 fn edge_rules(
@@ -133,6 +136,10 @@ pub(super) fn column_band_edges_and_extent(
 }
 
 /// 検出した区切り線をまとめ、文字が両側にある段の境界を求める。
+///
+/// 両側の文字片は、区切りの縦罫線の通る高さに中心のある文字片だけを数える。その外の行
+/// （横長のページの柱を組み直した、ページの上端の上の行など）は区切りの左右の段の中身ではなく、
+/// その字片の数（柱を語ごとに分けるかどうか）で段の組み方が変わってはならない（官報 0914）。
 fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> Vec<f32> {
     let landscape_height = parsed
         .pages
@@ -140,38 +147,62 @@ fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> V
         .find(|source| source.page_number == page)
         .filter(|source| matches!(source.rotation.rem_euclid(360), 90 | 270))
         .map(|source| parsed_page_display_size_points(source).1);
+    // 本文を画像で描いたページ（見出しだけが字）は、区切りの脇の字が少なくても段の区切り。
+    let raster_body = std::cell::OnceCell::new();
     let mut sorted = rules.to_vec();
     sorted.sort_by(|a, b| a.x0.total_cmp(&b.x0));
     sorted
         .chunk_by(|a, b| b.x0 - a.x0 <= RULE_CLUSTER_PT)
-        .map(|group| {
-            if let Some(height) = landscape_height
-                && let Some(long) = group.iter().find(|candidate| {
-                    let span = candidate.y1 - candidate.y0;
-                    span >= height * 0.75
-                        && group.iter().all(|other| {
-                            std::ptr::eq(*candidate, other)
-                                || span - (other.y1 - other.y0) >= height * 0.15
-                        })
-                })
-            {
-                return long.x0;
-            }
-            group.iter().map(|bounds| bounds.x0).sum::<f32>() / group.len() as f32
-        })
-        .filter(|edge| {
+        .filter_map(|group| {
+            let edge = group_edge(group, landscape_height);
+            let (low, high) = edge_extent(group)?;
             let (mut left, mut right) = (0usize, 0usize);
             for text in parsed.text_elements.iter().filter(|text| text.page == page) {
                 let bounds = normalized_bounds(text.bounds);
-                if bounds.x1 <= *edge {
+                if !(low..=high).contains(&((bounds.y0 + bounds.y1) / 2.0)) {
+                    continue;
+                }
+                if bounds.x1 <= edge {
                     left += 1;
-                } else if bounds.x0 >= *edge {
+                } else if bounds.x0 >= edge {
                     right += 1;
                 }
             }
-            left >= MIN_TEXTS_PER_SIDE && right >= MIN_TEXTS_PER_SIDE
+            let least = left.min(right);
+            (least >= MIN_TEXTS_PER_SIDE
+                || least >= MIN_TEXTS_PER_SIDE_OVER_IMAGE
+                    && *raster_body.get_or_init(|| inked_background(parsed, page)))
+            .then_some(edge)
         })
         .collect()
+}
+
+/// ページ全体を覆う、白だけではない画像（本文を画像で描いたページ）があるか。白いだけの画像を
+/// 敷いたページ（官報 0326・1218 の財務表）は、字で組んだページと同じに扱う。DOCX へ移して
+/// バイト列が空になった画像は、描いた画像（白いだけの画像は移す前に見分けて残す）。
+pub(super) fn inked_background(parsed: &ParsedDocument, page: usize) -> bool {
+    parsed.image_elements.iter().any(|image| {
+        image.page == page
+            && is_page_sized_image(parsed, image)
+            && !jade_pdf2docx_parser::png_is_blank_white(&image.png_bytes)
+    })
+}
+
+/// 近い区切り線（二重線など）をまとめた区切りの x 座標。横長のページで 1 本だけ際立って長い線が
+/// あればその線、それ以外は平均。
+fn group_edge(group: &[ParsedBounds], landscape_height: Option<f32>) -> f32 {
+    if let Some(height) = landscape_height
+        && let Some(long) = group.iter().find(|candidate| {
+            let span = candidate.y1 - candidate.y0;
+            span >= height * 0.75
+                && group.iter().all(|other| {
+                    std::ptr::eq(*candidate, other) || span - (other.y1 - other.y0) >= height * 0.15
+                })
+        })
+    {
+        return long.x0;
+    }
+    group.iter().map(|bounds| bounds.x0).sum::<f32>() / group.len() as f32
 }
 
 /// ページの一部の高さだけを縦に区切る罫線（上半分だけ 2 段組のページなど）の最小の長さ
@@ -840,6 +871,8 @@ mod frame_gutter_tests {
 
     fn text(body: &str, x0: f32, y0: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {
@@ -1104,6 +1137,8 @@ mod gutter_above_table_tests {
 
     fn text(body: &str, x0: f32, y0: f32, x1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             page: 0,
@@ -1163,5 +1198,90 @@ mod gutter_above_table_tests {
             y1: 500.,
         };
         assert!(gutter_above_table(&parsed, &page, &[table, upper], 842.).is_none());
+    }
+}
+
+#[cfg(test)]
+mod landscape_head_tests {
+    use super::*;
+
+    /// テスト用の 8pt の文字片（字の幅は 8pt、`x0`・`y0` から本文の字数分）。
+    fn text(body: &str, x0: f32, y0: f32) -> ParsedTextElement {
+        ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0,
+                y0,
+                x1: x0 + 8.0 * body.chars().count() as f32,
+                y1: y0 + 8.0,
+            },
+            font_size: 8.0,
+            font_name: None,
+            fill_color: None,
+            text: body.to_string(),
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+        }
+    }
+
+    /// 横長のページ（官報 0914 の座標）。区切りの縦罫線（x 241）の左に `left` 行、右に `right` 行の
+    /// 本文と、ページの上端の上に組み直した柱の 4 片（「21」「令和8年8月19日水曜日」が左、
+    /// 「官報」「第1771号」が右）。
+    fn page(left: usize, right: usize) -> ParsedDocument {
+        let mut texts = (0..left)
+            .map(|line| text("左の段の行", 60.0, 500.0 - 12.0 * line as f32))
+            .chain((0..right).map(|line| text("右の段の行", 300.0, 500.0 - 12.0 * line as f32)))
+            .collect::<Vec<_>>();
+        for (body, x0) in [
+            ("21", 47.5),
+            ("令和8年8月19日水曜日", 87.5),
+            ("官報", 267.5),
+            ("第1771号", 392.5),
+        ] {
+            texts.push(text(body, x0, 589.0));
+        }
+        ParsedDocument {
+            quality: Default::default(),
+            path: "landscape.pdf".into(),
+            byte_len: 0,
+            header: "%PDF-1.7".to_string(),
+            version: jade_pdf2docx_parser::PdfVersion { major: 1, minor: 7 },
+            page_count: 1,
+            pages: vec![jade_pdf2docx_parser::ParsedPage {
+                page_number: 0,
+                width: 595.0,
+                height: 842.0,
+                rotation: 270,
+            }],
+            graphics: vec![ParsedGraphicElement {
+                page: 0,
+                bounds: ParsedBounds {
+                    x0: 241.0,
+                    y0: 46.0,
+                    x1: 241.0,
+                    y1: 549.0,
+                },
+                stroke_width: 0.36,
+                dashed: false,
+            }],
+            fills: Vec::new(),
+            text_elements: texts,
+            image_elements: Vec::new(),
+            embedded_fonts: Vec::new(),
+            text_preview: String::new(),
+            source_diagonals: Vec::new(),
+        }
+    }
+
+    /// 区切りの縦罫線の高さの外にある柱の字片は、区切りの左右の本文に数えない。右の段の本文が
+    /// 3 行だけのページ（右の段は画像）は、柱を語ごとに分けても段に分けない。
+    #[test]
+    fn running_head_outside_the_rule_does_not_count_as_column_text() {
+        assert_eq!(column_band_edges(&page(38, 3), 0, &[]), Vec::<f32>::new());
+        assert_eq!(column_band_edges(&page(38, 6), 0, &[]), vec![241.0]);
     }
 }

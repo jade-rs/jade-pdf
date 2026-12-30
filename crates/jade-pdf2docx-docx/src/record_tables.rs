@@ -35,6 +35,8 @@ pub(super) struct Glyph {
     pub(super) top: f32,
     pub(super) bottom: f32,
     pub(super) size: f32,
+    /// 字に添えた下線・傍線（文字片の `underline`）。
+    pub(super) underline: Option<TextUnderline>,
 }
 
 /// 同じ高さの字の並び。
@@ -78,6 +80,7 @@ pub(super) fn glyphs(text: &ParsedTextElement) -> Vec<Glyph> {
                 top: bounds.y1,
                 bottom: bounds.y0,
                 size,
+                underline: text.underline,
             });
         }
         x += width;
@@ -502,6 +505,8 @@ mod tests {
     /// 回した座標の文字片。
     fn text(body: &str, x0: f32, y: f32, x1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds {

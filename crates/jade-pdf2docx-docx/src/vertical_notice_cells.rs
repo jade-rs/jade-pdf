@@ -86,13 +86,14 @@ pub(super) fn extract(
         {
             continue;
         }
-        let notices = vertical_blocks::notices(parsed, page);
+        let mut notices = vertical_blocks::notices(parsed, page);
         if let Some(drawings) = drawings.as_deref_mut()
             && upright_table_frames::extract_mixed_notice_panels(
                 parsed, spacing, page, &notices, drawings,
             )
         {
-            continue;
+            // 囲みは図形にした。囲みの外の公告は、残った字から求め直して本文に組む。
+            notices = vertical_blocks::notices(parsed, page);
         }
         if notices.is_empty() {
             continue;
@@ -397,7 +398,7 @@ fn band_of_notices(
 /// 公告の字片が縦書きの字か（一字か、縦に長い字片）。半角の括弧と数字の二字（「（１」）や、
 /// 左右の半分を重ねた括弧付きの番号（「(15)」）は、縦書きでもほぼ正方形の 1 字の枠の字片に
 /// なる（官報 0695）。
-fn vertical_fragment(text: &ParsedTextElement) -> bool {
+pub(super) fn vertical_fragment(text: &ParsedTextElement) -> bool {
     let b = normalized_bounds(text.bounds);
     text.text.trim().chars().count() < 2
         || b.y1 - b.y0 >= b.x1 - b.x0
@@ -489,11 +490,14 @@ pub(super) fn notice_table(
         y0: bounds.y0 - size,
         ..bounds
     };
-    let (width, height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    let width = bounds.x1 - bounds.x0;
     let width_twips = pdf_points_to_twips(width)?;
     // 文字送りの差で途中の列が折り返すと、後ろの列がセルから切れる。本文を取り込む
-    // 範囲と段落の組み方は保ち、縦書きセルの行長だけにさらに一字半の余裕を足す。
-    let height_twips = pdf_points_to_twips(height + size * 1.5)?;
+    // 範囲は保ち、縦書きセルの行長にさらに一字半の余裕を足す。下（右）や中央に寄せた列の
+    // 字下げはセルの行長から測るので、回した範囲のページの幅もセルの行長にする（ページの幅
+    // のままだと、下端にそろえた署名の列が一字ほど原本の下端より下へ出る。1164）。
+    let height = bounds.y1 - bounds.y0 + size * 1.5;
+    let height_twips = pdf_points_to_twips(height)?;
     if width_twips == 0 || height_twips == 0 {
         return None;
     }
@@ -526,6 +530,18 @@ pub(super) fn notice_table(
         embedded_fonts: Vec::new(),
         text_preview: String::new(),
     };
+    // 字ごとの原点も範囲と一緒に回す（文字片の範囲は字面の範囲で、詰めた約物の位置は字の原点で
+    // しか分からない）。
+    let spacing = &SourceCharacterSpacing::from_glyph_origins(
+        members
+            .iter()
+            .zip(&region.text_elements)
+            .filter_map(|(&index, rotated)| {
+                let origins = spacing.glyph_origins(&parsed.text_elements[index])?;
+                let rotate = |&(at, origin)| (at, vertical_blocks::rotate_into(bounds, origin));
+                Some((rotated, origins.iter().map(rotate).collect()))
+            }),
+    );
     // 範囲の字も、本文と同じ埋め込みフォントを使う。
     std::mem::swap(&mut parsed.embedded_fonts, &mut region.embedded_fonts);
     let cell = notice_cell(&region, spacing, height);
@@ -711,6 +727,8 @@ mod tests {
 
     fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             baseline_y: None,
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
@@ -806,6 +824,65 @@ mod tests {
         let mut parsed = page_with_notice(vec![text("代表取締役", 400.0, 650.0, 480.0, 658.0)]);
         let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
         assert!(tables.regular.is_empty() && tables.framed.is_empty());
+    }
+
+    /// 半角に詰めた「）」の後ろに文字抽出が作った半角空白（0084 の「（一〇二） に対して」）は、公告と
+    /// 一緒に回した字の原点で見分けて除く。
+    #[test]
+    fn a_space_generated_at_a_squeezed_mark_is_removed_from_the_notice() {
+        let mut parsed = page_with_notice(Vec::new());
+        let body = "記の（一〇二） に対して異議";
+        let column = parsed.text_elements.last_mut().unwrap();
+        column.text = body.into();
+        column.font_name = Some("DFHSMinchoRPro6N-W3".into());
+        column.bounds.y0 = 604.0;
+        // 「）」（7 字目）の後ろだけを半 em 詰め、空白（8 字目）には原点が無い。
+        let origins = (0..14u32)
+            .filter(|&at| at != 7)
+            .map(|at| {
+                let y = 704.0 - 8.0 * at as f32 + if at > 7 { 12.0 } else { 0.0 };
+                let x = column.bounds.x0 + 4.0;
+                (
+                    at,
+                    ParsedBounds {
+                        x0: x,
+                        y0: y,
+                        x1: x,
+                        y1: y,
+                    },
+                )
+            })
+            .collect();
+        let spacing = SourceCharacterSpacing::from_glyph_origins([(&column.clone(), origins)]);
+        let tables = extract(&mut parsed, &spacing, None);
+        let xml = String::from_utf8(tables.regular[0].vertical_notice.as_ref().unwrap().build());
+        let text = xml
+            .unwrap()
+            .split('<')
+            .filter_map(|tag| tag.strip_prefix("w:t").and_then(|tag| tag.split_once('>')))
+            .map(|(_, text)| text.to_string())
+            .collect::<String>();
+        assert!(text.contains("（一〇二）に対して異議"), "{text}");
+    }
+
+    /// 範囲の下端にそろえた列（署名の社名）は、延ばしたセルの行長（124pt）からではなく原本の
+    /// 下端から測って右（下）に寄せる。下端の 600pt で終わる列は、セルの頭から 104pt で終わるよう
+    /// 右の字下げを 124 − 104 − 半字 = 16pt（320 twips）にする（1164 の「新宿観光株式会社」）。
+    #[test]
+    fn a_column_aligned_to_the_notice_bottom_ends_at_the_source_bottom() {
+        let mut parsed = page_with_notice(vec![text("新宿観光", 460.0, 600.0, 468.0, 632.0)]);
+        let tables = extract(&mut parsed, &SourceCharacterSpacing::default(), None);
+        let [table] = tables.regular.as_slice() else {
+            panic!("expected one notice table, got {}", tables.regular.len());
+        };
+        let xml = String::from_utf8(table.vertical_notice.as_ref().unwrap().build()).unwrap();
+        let name = xml.find("新宿観光").expect("signature column");
+        let paragraph = &xml[xml[..name].rfind("<w:pPr>").expect("paragraph")..name];
+        assert!(
+            paragraph.contains(r#"<w:jc w:val="right" />"#),
+            "{paragraph}"
+        );
+        assert!(paragraph.contains(r#"w:right="320""#), "{paragraph}");
     }
 
     #[test]
@@ -920,6 +997,8 @@ mod clear_area_tests {
 
     fn text(body: &str, x0: f32, y0: f32, x1: f32, y1: f32) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             source_background: None,
             fill_stroke_width: None,
             page: 0,

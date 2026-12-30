@@ -572,6 +572,8 @@ mod tests {
             fills: Vec::new(),
             embedded_fonts: Vec::new(),
             text_elements: vec![jade_pdf2docx_parser::ParsedTextElement {
+                horizontal_scale: None,
+                underline: None,
                 source_background: None,
                 fill_stroke_width: None,
                 font_weight: None,
@@ -625,6 +627,8 @@ mod tests {
             embedded_fonts: Vec::new(),
             text_elements: vec![
                 jade_pdf2docx_parser::ParsedTextElement {
+                    horizontal_scale: None,
+                    underline: None,
                     source_background: None,
                     fill_stroke_width: None,
                     font_weight: None,
@@ -642,6 +646,8 @@ mod tests {
                     text: "page one text".to_string(),
                 },
                 jade_pdf2docx_parser::ParsedTextElement {
+                    horizontal_scale: None,
+                    underline: None,
                     source_background: None,
                     fill_stroke_width: None,
                     font_weight: None,

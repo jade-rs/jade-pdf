@@ -11,7 +11,7 @@ mod mixed_tier;
 mod nested;
 pub(super) use full_height::region_plan;
 
-/// 完結した表の縦書きセルを折り返す際、読み手による字送りの差に備えて行に取る余裕。
+/// 完結した表に、セルの長さを超えて折り返す行があるとき、行に取る余裕。
 const COMPLETE_TABLE_ROW_CLEARANCE_TWIPS: u32 = 100;
 
 /// 原本の各段を占める対照表・本文と、その前の用紙上の空きを求める。
@@ -85,7 +85,7 @@ pub(super) fn page_plan(
                         &table.column_widths_twips,
                         height,
                         limit.checked_sub(top)?,
-                        COMPLETE_TABLE_ROW_CLEARANCE_TWIPS,
+                        row_clearance(table),
                     )?;
                 }
                 (top, height, output)
@@ -164,6 +164,31 @@ fn complete_table_row_clearance(
             std::mem::take(&mut row.property).row_height(source as f32 + clearance_per_row as f32);
     }
     Some(height)
+}
+
+/// 表の行に足す余裕（twips）。セルの行は終わりの字下げで 1 字まで折り返さずに収まるので、
+/// 罫線を原本の位置に置くために余裕を取らない（官報 0097・0497）。原本が約物を詰めた行などで
+/// 字の数がそれを超えるときだけ、折り返した行がセルに隠れないように取る（官報 0498）。
+fn row_clearance(table: &PositionedTable) -> u32 {
+    if table
+        .native_cells
+        .iter()
+        .flatten()
+        .flatten()
+        .any(native_table_text::has_overlong_line)
+    {
+        COMPLETE_TABLE_ROW_CLEARANCE_TWIPS
+    } else {
+        0
+    }
+}
+
+/// 用紙の上の余白の後の、表の上端までの原本の空き（twips）。
+pub(super) fn leading_gap(bounds: ParsedBounds, margin: &PageMargin) -> Option<u32> {
+    let top = i32::try_from(pdf_points_to_twips(bounds.x0)?).ok()?;
+    u32::try_from(top.checked_sub(margin.top)?)
+        .ok()
+        .filter(|gap| *gap > 0)
 }
 
 /// 各段に完結した表が一つずつあり、原本の左右の罫線位置がそろうことを確かめる。
@@ -844,6 +869,7 @@ mod tests {
             rows: (110.0, 549.0),
             first: false,
             frame: None,
+            tier_frame: None,
         };
         let layout = region_plan(&blocks, &parsed.pages[0], &margin, &rules, region)
             .expect("both tables and the full-height prose fit on one physical page");
@@ -853,6 +879,202 @@ mod tests {
         assert_eq!(xml.matches("対象").count(), 2);
         assert_eq!(xml.matches("両段にまたがる本文").count(), 1);
         assert!(xml.contains(r#"w:val="tbRlV""#));
+    }
+
+    /// 全高の領域の横で上下の段を原本の枠（上端は 61.5pt、下端は 784pt）が囲む対照表と、
+    /// 両段にまたがる本文。
+    fn framed_region_fixture() -> (
+        ParsedDocument,
+        Vec<StructuredBlock>,
+        PageMargin,
+        vertical_pages::FullHeightRegion,
+    ) {
+        let (mut parsed, mut blocks) = comparison_fixture();
+        parsed.pages[0].height = 1785.0;
+        parsed.pages[0].rotation = vertical_pages::MARK + 1080;
+        parsed.graphics.clear();
+        for (index, block) in blocks.iter_mut().enumerate() {
+            let StructuredBlock::Table { table, top_y, .. } = block else {
+                unreachable!();
+            };
+            let offset = 595.0 * (2 - index) as f32;
+            table.bounds.y0 = offset + 120.0;
+            table.bounds.y1 = offset + 540.0;
+            *top_y = table.bounds.y1;
+            table.tier_cut_edges = [None; 2];
+            table.row_heights_twips = vec![4200.0, 4200.0];
+            table.table = OcrTable::new(vec![
+                vec!["対象".into(), "件数".into()],
+                vec!["報告".into(), "一".into()],
+            ]);
+            for x in [table.bounds.x0, table.bounds.x1] {
+                parsed.graphics.push(ParsedGraphicElement {
+                    page: 0,
+                    bounds: ParsedBounds {
+                        x0: x,
+                        x1: x,
+                        ..table.bounds
+                    },
+                    stroke_width: 0.36,
+                    dashed: false,
+                });
+            }
+        }
+        let rule = |x0: f32, x1: f32, y0: f32, y1: f32| ParsedGraphicElement {
+            page: 0,
+            bounds: ParsedBounds { x0, x1, y0, y1 },
+            stroke_width: 0.36,
+            dashed: false,
+        };
+        // 段の側（表示の横 110〜549）の上端は上の段、区切りと下端は下の段の座標に描かれる。
+        // 57 と 793 は段ごとに切られた柱と欄外の罫線。
+        parsed.graphics.extend([
+            rule(57.0, 57.0, 1300.0, 1739.0),
+            rule(61.5, 61.5, 1300.0, 1739.0),
+            rule(425.0, 425.0, 705.0, 1144.0),
+            rule(784.0, 784.0, 705.0, 1144.0),
+            rule(793.0, 793.0, 705.0, 1144.0),
+            rule(61.5, 784.0, 705.0, 705.0),
+        ]);
+        blocks.push(StructuredBlock::Paragraph {
+            flow_index: 0,
+            top_y: 580.0,
+            line: StructuredTextLine {
+                top_y: 580.0,
+                left_x: 82.0,
+                right_x: 464.0,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![StructuredTextRun {
+                    text: "両段にまたがる本文".into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.0,
+                        ..StructuredTextStyle::default()
+                    },
+                }],
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+                split_from_row: false,
+                text: "両段にまたがる本文".into(),
+            },
+            tabs: None,
+        });
+        let margin = PageMargin::new().top(1140).right(108).bottom(0).left(0);
+        let region = vertical_pages::FullHeightRegion {
+            rule_x: 425.0,
+            rows: (110.0, 549.0),
+            first: false,
+            frame: None,
+            tier_frame: None,
+        };
+        (parsed, blocks, margin, region)
+    }
+
+    /// 下の段の側の段の表（下の段の表）の行の高さ（twips）。
+    fn lower_tier_height(layout: &[(u32, Table)]) -> String {
+        let TableChild::TableRow(row) = &layout[0].1.rows[0];
+        let TableRowChild::TableCell(split) = &row.cells[1];
+        let lower = split
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                docx_rs::TableCellContent::Table(table) => Some(table.as_ref()),
+                _ => None,
+            })
+            .nth(1)
+            .expect("the split side keeps a lower tier");
+        let xml = String::from_utf8(lower.build()).unwrap();
+        let start = xml.find("<w:trHeight w:val=\"").unwrap() + 19;
+        xml[start..start + xml[start..].find('"').unwrap()].to_string()
+    }
+
+    /// 下の段の行が枠の下端ちょうどで終わるとき（官報 1323 の 27 ページ。行の終わり 781pt、枠
+    /// 780.5pt）は、最後の字が折り返さないよう、段を行の終わりから字の大きさの半分先まで
+    /// 広げる（下の罫線もそこに引く）。行の終わりが枠より半字以上手前なら枠の位置のまま。
+    #[test]
+    fn a_lower_line_ending_at_the_frame_keeps_room_for_its_last_character() {
+        let lower_line = |right_x: f32| StructuredBlock::Paragraph {
+            flow_index: 0,
+            top_y: 1170.0,
+            line: StructuredTextLine {
+                top_y: 1170.0,
+                left_x: 450.0,
+                right_x,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![StructuredTextRun {
+                    text: "下の段の行".into(),
+                    style: StructuredTextStyle {
+                        font_size: 8.0,
+                        ..StructuredTextStyle::default()
+                    },
+                }],
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+                split_from_row: false,
+                text: "下の段の行".into(),
+            },
+            tabs: None,
+        };
+        let height = |right_x: f32| {
+            let (parsed, mut blocks, margin, region) = framed_region_fixture();
+            blocks.insert(1, lower_line(right_x));
+            let rules = table_rule_topology::PageRules::new(&parsed);
+            let layout = region_plan(&blocks, &parsed.pages[0], &margin, &rules, region)
+                .expect("the framed tiers fit beside the full-height prose");
+            lower_tier_height(&layout)
+        };
+        // 枠の下端は 784pt（15680）、段の区切りは 425pt（8500）。
+        assert_eq!(height(784.0), (15680 + 80 - 8500).to_string());
+        assert_eq!(height(776.0), (15680 - 8500).to_string());
+    }
+
+    /// 全高の領域の横で上下の段を囲む原本の枠（上端・段の区切り・下端・境の縦の罫線）を、
+    /// 段の表のセルの罫線として原本の位置に引く。柱と欄外の罫線は枠にしない。
+    #[test]
+    fn a_region_draws_the_source_frame_around_the_split_tiers() {
+        let (parsed, blocks, margin, region) = framed_region_fixture();
+        let rules = table_rule_topology::PageRules::new(&parsed);
+        let layout = region_plan(&blocks, &parsed.pages[0], &margin, &rules, region)
+            .expect("the framed tiers fit beside the full-height prose");
+        let TableChild::TableRow(row) = &layout[0].1.rows[0];
+        let TableRowChild::TableCell(split) = &row.cells[1];
+        let tiers = split
+            .children
+            .iter()
+            .filter_map(|child| match child {
+                docx_rs::TableCellContent::Table(table) => Some(table.as_ref()),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        let [upper, lower] = tiers.as_slice() else {
+            panic!("the split side keeps an upper and a lower tier");
+        };
+        let xml = |table: &Table| String::from_utf8(table.build()).unwrap();
+        let first_cell = |table: &Table| {
+            let TableChild::TableRow(row) = &table.rows[0];
+            let TableRowChild::TableCell(cell) = &row.cells[0];
+            String::from_utf8(cell.build()).unwrap()
+        };
+        // 枠の上端（61.5pt）までの空きを置き、上の段は枠の上端から区切りまで、下の段は枠の下端まで。
+        let docx_rs::TableCellContent::Paragraph(lead) = &split.children[0] else {
+            panic!("the split side starts with the space above the frame");
+        };
+        assert!(
+            String::from_utf8(lead.build())
+                .unwrap()
+                .contains(r#"w:line="90""#)
+        );
+        assert!(xml(upper).contains(r#"<w:trHeight w:val="7269" w:hRule="exact" />"#));
+        assert!(xml(lower).contains(r#"<w:trHeight w:val="7180" w:hRule="exact" />"#));
+        let upper_cell = first_cell(upper);
+        let lower_cell = first_cell(lower);
+        for border in ["top", "left", "bottom"] {
+            assert!(upper_cell.contains(&format!(r#"<w:{border} w:val="single""#)));
+        }
+        for border in ["left", "bottom"] {
+            assert!(lower_cell.contains(&format!(r#"<w:{border} w:val="single""#)));
+        }
+        assert!(!lower_cell.contains(r#"<w:top w:val="single""#));
+        assert!(!upper_cell.contains(r#"<w:right w:val="single""#));
     }
 
     /// 子表は縦書きセルの中で横倒しにせず、原本の左端から正しい向きに置く。
@@ -999,11 +1221,12 @@ mod tests {
         let layout = page_plan(&blocks, &parsed.pages[0], &tiers, &margin, &rules, false).unwrap();
         assert_eq!(layout.len(), 2);
         assert!(layout.iter().all(|(_, table)| table.grid == [5020, 5000]));
-        assert_eq!(layout[1].0, 300);
+        // 行は原本の高さのままにし、下の段の表を原本の位置に置く（官報 0497）。
+        assert_eq!(layout[1].0, 500);
         assert!(
             String::from_utf8(layout[0].1.build())
                 .unwrap()
-                .contains(r#"<w:trHeight w:val="3520""#)
+                .contains(r#"<w:trHeight w:val="3420""#)
         );
 
         let StructuredBlock::Table { table, .. } = &mut blocks[0] else {
@@ -1072,7 +1295,7 @@ mod tests {
         assert_eq!(layout.len(), 2);
         assert_eq!(xml.matches("上段の本文").count(), 1);
         assert_eq!(xml.matches("対象").count(), 1);
-        assert!(xml.contains(r#"<w:trHeight w:val="3504""#));
+        assert!(xml.contains(r#"<w:trHeight w:val="3420""#));
         assert_eq!(layout[1].0, 330);
     }
 
@@ -1341,5 +1564,8 @@ mod tests {
         assert_eq!(xml.matches("w:val=\"tbRlV\"").count(), 2);
         assert!(xml.find("改正後").unwrap() < xml.find("改正前").unwrap());
         assert!(restore(&source, bounds, 842.0, 0.0, None, &[]).is_none());
+        // 本文領域の上端（57pt）から表の上端までの原本の空きを、表の前に置く（官報 0347）。
+        assert_eq!(leading_gap(bounds, &PageMargin::new().top(1140)), Some(250));
+        assert_eq!(leading_gap(bounds, &PageMargin::new().top(1390)), None);
     }
 }

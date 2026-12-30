@@ -30,6 +30,8 @@ fn rectangle(b: ParsedBounds, stroke_width: f32) -> Vec<ParsedGraphicElement> {
 /// 横書きの字片（表のセルの字）。
 fn text(x: f32, y: f32, label: String) -> ParsedTextElement {
     ParsedTextElement {
+        horizontal_scale: None,
+        underline: None,
         source_background: None,
         baseline_y: Some(y),
         page: 0,
@@ -141,8 +143,14 @@ fn unrepeated_frames_with_one_owner_each_are_planned() {
         .collect::<Vec<_>>();
     frames.extend([frame(386., 422., 548., 780.), frame(386., 54., 548., 412.)]);
     let parsed = page(&frames);
-    let plan = plan(&parsed, &SourceCharacterSpacing::default(), 0, WIDTH, &[])
-        .expect("囲みごとに表が一つずつある");
+    let plan = plan(
+        &parsed,
+        &SourceCharacterSpacing::default(),
+        0,
+        (WIDTH, HEIGHT),
+        &[],
+    )
+    .expect("囲みごとに表が一つずつある");
     assert_eq!(plan.panels.len(), 6);
     assert!(plan.panels.iter().all(|panel| panel.slots.len() == 1));
 }
@@ -191,16 +199,154 @@ fn a_raster_rail_on_the_right_edge_with_its_own_image_is_planned() {
         &parsed,
         &SourceCharacterSpacing::default(),
         0,
-        WIDTH,
+        (WIDTH, HEIGHT),
         &notices,
     )
     .expect("右端の囲みは背景の囲み");
     assert!(plan.raster_rail);
     assert_eq!(plan.panels.len(), 6);
-    let rail_panel = plan
+    assert!(plan.frames.contains(&rail), "右端の囲みも描く");
+    assert!(
+        plan.panels
+            .iter()
+            .any(|panel| panel.slots.is_empty() && panel.notices.is_empty())
+    );
+}
+
+/// 縦書きの公告の字を足し、公告の範囲と文字片の番号を返す。
+fn vertical_notice(
+    parsed: &mut ParsedDocument,
+    bounds: ParsedBounds,
+) -> (ParsedBounds, Vec<usize>) {
+    parsed.text_elements.push(ParsedTextElement {
+        baseline_y: None,
+        bounds,
+        ..text(0., 0., "公告の列".into())
+    });
+    (bounds, vec![parsed.text_elements.len() - 1])
+}
+
+/// 官報 0038・0457 の形。囲みの中が仕切り線で上下に分かれ、上の区画に縦書きの公告、下の区画に表が
+/// ある。区画ごとに組み、仕切り線も描く。
+#[test]
+fn a_frame_divided_by_a_separator_is_planned_cell_by_cell() {
+    let mut frames = vec![frame(47., 54., 377., 412.)];
+    frames.extend((0..3).map(|row| {
+        let y1 = 780. - row as f32 * 184.;
+        frame(386., y1 - 174., 548., y1)
+    }));
+    let mut parsed = page(&frames);
+    // 表は囲みの上端から組むので、囲みの下半分へ移して上に公告を置く。
+    for item in &mut parsed.graphics {
+        let b = &mut item.bounds;
+        if b.x1 <= 200. && b.x0 > 50. && b.y1 > 330. {
+            b.y0 -= 180.;
+            b.y1 -= 180.;
+        }
+    }
+    for item in &mut parsed.text_elements {
+        if item.bounds.x1 < 200. {
+            item.bounds.y0 -= 180.;
+            item.bounds.y1 -= 180.;
+        }
+    }
+    let separator = rule(52., 233., 372., 233., 0.36);
+    parsed.graphics.push(separator.clone());
+    let notice = vertical_notice(&mut parsed, frame(150., 250., 160., 400.));
+    // 本文より短い署名の列は公告の候補に入らない。
+    parsed.text_elements.push(ParsedTextElement {
+        baseline_y: None,
+        bounds: frame(100., 260., 108., 290.),
+        ..text(0., 0., "不破".into())
+    });
+    let notices = [notice];
+    let plan = plan(
+        &parsed,
+        &SourceCharacterSpacing::default(),
+        0,
+        (WIDTH, HEIGHT),
+        &notices,
+    )
+    .expect("区画ごとに組める");
+    assert_eq!(plan.frames.len(), 4);
+    assert_eq!(plan.panels.len(), 5);
+    assert_eq!(plan.separators.len(), 1);
+    assert_eq!(plan.separators[0].bounds, separator.bounds);
+    let upper = plan
         .panels
         .iter()
-        .find(|panel| panel.frame == rail)
-        .expect("右端の囲みも描く");
-    assert!(rail_panel.slots.is_empty() && rail_panel.notices.is_empty());
+        .find(|panel| !panel.notices.is_empty())
+        .expect("公告の区画");
+    assert!(upper.slots.is_empty());
+    assert_eq!(upper.notices[0].1.len(), 2, "署名の列も公告に含める");
+    // 仕切り線が多く、1 ページ分の図形の ID に収まらないページは、従来の組版に任せる。
+    parsed.graphics.extend(std::iter::repeat_n(separator, 300));
+    assert!(
+        super::plan(
+            &parsed,
+            &SourceCharacterSpacing::default(),
+            0,
+            (WIDTH, HEIGHT),
+            &notices,
+        )
+        .is_none()
+    );
+}
+
+/// 官報 0197・0445 の形。二重罫の囲みの外に縦書きの公告があるページは、囲みだけを図形にする。一重の
+/// 枠しか無いページは、枠の外に字があれば従来の組版に任せる。
+#[test]
+fn text_outside_double_ruled_frames_stays_in_the_flow() {
+    let mut parsed = page(&[frame(47., 54., 209., 228.), frame(217., 54., 378., 228.)]);
+    let notice = vertical_notice(&mut parsed, frame(300., 422., 310., 780.));
+    let notices = [notice];
+    let planned = |parsed: &ParsedDocument| {
+        plan(
+            parsed,
+            &SourceCharacterSpacing::default(),
+            0,
+            (WIDTH, HEIGHT),
+            &notices,
+        )
+        .map(|plan| plan.panels.len())
+    };
+    // 囲みの上端より下にも、囲みの外の公告がある。
+    parsed.text_elements.push(ParsedTextElement {
+        baseline_y: None,
+        bounds: frame(500., 60., 510., 220.),
+        ..text(0., 0., "囲みの右".into())
+    });
+    assert_eq!(planned(&parsed), Some(2));
+    parsed.graphics.retain(|rule| rule.bounds.x0 != 49.1);
+    assert_eq!(planned(&parsed), None);
+}
+
+/// 官報 0191 の形。表の無い和文の文章だけの囲みも組む。欧文の文章は折り返しが増えるので組まない。
+#[test]
+fn a_prose_frame_is_planned_unless_it_holds_latin_words() {
+    let mut parsed = page(&[frame(47., 606., 377., 780.)]);
+    let prose = frame(47., 422., 377., 596.);
+    double_frame(&mut parsed, prose);
+    parsed
+        .text_elements
+        .push(text(60., 560., "払戻しの公告".into()));
+    let planned = |parsed: &ParsedDocument| {
+        plan(
+            parsed,
+            &SourceCharacterSpacing::default(),
+            0,
+            (WIDTH, HEIGHT),
+            &[],
+        )
+        .is_some_and(|plan| {
+            plan.panels
+                .iter()
+                .any(|panel| panel.slots.iter().any(|slot| !slot.has_table))
+        })
+    };
+    assert!(planned(&parsed));
+    parsed
+        .text_elements
+        .push(text(60., 540., "Summary of the notice".into()));
+    assert!(!planned(&parsed));
 }

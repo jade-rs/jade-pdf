@@ -9,6 +9,8 @@ mod bottom_rule_graze;
 pub(super) mod captions;
 #[path = "nested_table_side_by_side.rs"]
 pub(super) mod side_by_side;
+#[path = "cell_spanning_amount.rs"]
+pub(super) mod spanning_amount;
 #[path = "nested_table_stacked.rs"]
 pub(super) mod stacked;
 
@@ -275,7 +277,11 @@ fn positioned_caption_paragraphs(
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            let before = gap(origin, line.top_y)?;
+            let mut before = gap(origin, line.top_y)?;
+            // 読みの行は Word・LibreOffice が行を広げるので、その分を原本の行間から引く。
+            if index > 0 {
+                before = ruby::reuse_source_space_before(before, &line.runs);
+            }
             let height = structured_line_max_font_size(line);
             origin = line.top_y - height;
             let after = if index + 1 == lines.len() {
@@ -295,6 +301,26 @@ fn positioned_caption_paragraphs(
 /// 子表のインデントを親セル左端から計算する。
 pub(super) fn left(cell: &Cell) -> f32 {
     cell.left
+}
+
+/// 字を字の大きさの送り（欧文は半分）で組むと、セルの長さと行の終わりの余裕（1 字）を超える行が
+/// あるか。原本が約物を詰めた行（「「呉市Ａ」、「東広島市」、」）は、詰めずに組むと折り返す。
+pub(super) fn has_overlong_line(cell: &Cell) -> bool {
+    cell.lines.iter().any(|line| {
+        let size = structured_line_max_font_size(line);
+        let ems = line
+            .text
+            .chars()
+            .map(|ch| if (ch as u32) < 0x2E80 { 0.5 } else { 1.0 })
+            .sum::<f32>();
+        line.left_x + size * (ems - 1.0) > cell.right
+    })
+}
+
+/// 縦書きのページのセルが、子表を原本の左右の位置のまま収めるか。
+pub(super) fn holds_on_vertical_page(cell: &Cell, child: &PositionedTable) -> bool {
+    let bounds = normalized_bounds(positioned_table_layout_bounds(child));
+    cell.on_vertical_page && bounds.x0 >= cell.left && bounds.x1 <= cell.right + 1.0
 }
 
 /// 従来の整数gridを用いるprivate結合回帰の入口を保持する。
@@ -762,15 +788,16 @@ pub(super) fn legacy_runs<'a>(
         });
         // 旧本文へ補った区切り空白は、原本の字面にだけある下線を延長しない。
         let gap = run.text.len() - element.text.trim().len();
-        if run.style.underlined && gap > 0 {
+        if run.style.underline.is_some() && gap > 0 {
             let mut separator = run.clone();
             separator.text = run.text[..gap].to_string();
-            separator.style.underlined = false;
+            separator.style.underline = None;
             separator.style.baseline_offset = None;
             runs.push(separator);
             run.text = element.text.trim().to_string();
         }
-        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text);
+        run.style.source_stretch = table_monospace_spacing::source_stretch(&run, &element.text)
+            .or(run.style.source_stretch);
         record_source_accounting_width(&mut run, element);
         runs.push(run);
     }
@@ -805,6 +832,7 @@ fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) 
         return Paragraph::new().add_run(fitted_cell_run(source, width));
     }
     let mut paragraph = Paragraph::new();
+    let runs = &with_label_font_dots(runs);
     for (index, run) in runs.iter().enumerate() {
         if index > 0 && crate::joined_source_lines::starts_source_line(&runs[index - 1], run) {
             paragraph = paragraph.add_run(Run::new().add_break(BreakType::TextWrapping));
@@ -812,6 +840,35 @@ fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) 
         paragraph = paragraph.add_run(cell_run(run));
     }
     paragraph
+}
+
+/// 帯の見出しの字の大きさの下限（pt）。官報の帯の見出しは 14pt、表の字は 8pt 以下。
+const MIN_BAND_HEADING_PT: f32 = 12.0;
+
+/// 前後の字と違うフォントの中黒だけの run を、前後の字のフォントで組む。
+///
+/// 官報の帯の見出し「府令・省令」は、ゴシックの字の間の中黒だけが明朝。行の高さを固定した段落で
+/// 字面の広いフォントが混ざると行の基線が引かれ、ほかの字が行の中央から 3pt ずれて帯の線にかかる。
+/// 埋め込んだフォントには中黒の字形が無いことがあるので変えない。
+fn with_label_font_dots(runs: &[StructuredTextRun]) -> Vec<StructuredTextRun> {
+    let mut label = runs.to_vec();
+    for index in 1..runs.len().saturating_sub(1) {
+        let [before, dot, after] = &runs[index - 1..=index + 1] else {
+            continue;
+        };
+        if dot.text.trim() == "・"
+            && dot.style.font_size >= MIN_BAND_HEADING_PT
+            && before.style.font_name == after.style.font_name
+            && [before, after]
+                .iter()
+                .all(|run| run.style.font_size == dot.style.font_size && !run.style.font_embedded)
+            && !dot.style.font_embedded
+        {
+            label[index].style.font_name = before.style.font_name.clone();
+            label[index].style.font_weight = before.style.font_weight;
+        }
+    }
+    label
 }
 
 /// 原本で幅を確認したrunを、編集可能な文字とWordの幅指定で表す。
@@ -942,7 +999,12 @@ pub(super) fn unplaced_amount_paragraph(cell: &Cell) -> Option<Paragraph> {
         return None;
     }
     let right_indent = pdf_points_to_twips(cell.right - right)?;
-    let paragraph = accounting_number_runs(&line.runs, percent);
+    // 右にそろえる行の末尾の空白は、その幅だけ金額を原本の右端から左へずらす。
+    let mut runs = line.runs.clone();
+    if let Some(last) = runs.last_mut() {
+        last.text.truncate(last.text.trim_end().len());
+    }
+    let paragraph = accounting_number_runs(&runs, percent);
     let spacing = native_line_pitch::spacing(size, 0, 0)?;
     Some(
         paragraph
@@ -1077,13 +1139,15 @@ fn numeric_right_indent(line: &StructuredTextLine, left: f32, right: f32) -> Opt
 fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Option<(i32, i32)> {
     let text = line_text(line);
     let words = without_outer_parentheses(text.trim())
-        .split(' ')
+        .split(LABEL_SPACES)
         .filter(|word| !word.is_empty())
         .collect::<Vec<_>>();
+    // 中黒は前後の空きが狭く空白を持たないので、その前後の字と分けて数える（「府 令・省 令」）。
     if words.len() < 2
         || !words
             .iter()
-            .all(|word| word.chars().count() == 1 && word.chars().all(|ch| u32::from(ch) >= 0x3000))
+            .flat_map(|word| word.split('・'))
+            .all(|part| part.chars().count() <= 1 && part.chars().all(|ch| u32::from(ch) >= 0x3000))
     {
         return None;
     }
@@ -1097,12 +1161,15 @@ fn distributed_indents(line: &StructuredTextLine, left: f32, right: f32) -> Opti
     ))
 }
 
+/// 均等割りの見出しの字の間の空き。縦書きのページの見出しは全角の空白で持つ（官報 0141）。
+const LABEL_SPACES: [char; 2] = [' ', '\u{3000}'];
+
 /// 均等割りで組む見出しの、空白を落とした run。
 fn without_spaces(runs: &[StructuredTextRun]) -> Vec<StructuredTextRun> {
     runs.iter()
         .map(|run| {
             let mut run = run.clone();
-            run.text = run.text.replace(' ', "");
+            run.text = run.text.replace(LABEL_SPACES, "");
             run
         })
         .filter(|run| !run.text.is_empty())
@@ -1159,7 +1226,8 @@ fn source_line(
     line.runs.last_mut()?.text.push_str(suffix);
     if line.runs.len() == segment.texts.len() {
         for (run, source) in line.runs.iter_mut().zip(segment.texts) {
-            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text);
+            run.style.source_stretch = table_monospace_spacing::source_stretch(run, &source.text)
+                .or(run.style.source_stretch);
             record_source_accounting_width(run, source);
         }
     }
@@ -1285,7 +1353,6 @@ fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
 pub(super) fn table_cell(
     cell: &Cell,
     row_anchor: Option<&Cell>,
-    placement: TablePlacement,
     bottom_rule: bool,
 ) -> Option<TableCell> {
     if cell.lines.is_empty()
@@ -1294,15 +1361,16 @@ pub(super) fn table_cell(
             && cell.source_tabs.is_none()
             && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor))
             && cell.lines.first().is_none_or(|line| {
-                signed_amount_tab::paragraph(line, cell.left, cell.right).is_none()
+                signed_amount_tab::paragraph(line, cell.left, cell.right)
+                    .or_else(|| number_tabs(cell, line, false))
+                    .is_none()
             }))
     {
         return None;
     }
     let spacings = line_spacings(cell)?;
-    positioned_cell(cell, spacings, placement).or_else(|| {
-        tight_cell_spacings(cell, bottom_rule)
-            .and_then(|spacings| positioned_cell(cell, spacings, placement))
+    positioned_cell(cell, spacings).or_else(|| {
+        tight_cell_spacings(cell, bottom_rule).and_then(|spacings| positioned_cell(cell, spacings))
     })
 }
 
@@ -1318,7 +1386,7 @@ pub(super) fn raster_lines(cell: &Cell, bounds: ParsedBounds) -> Option<&[Struct
     {
         return None;
     }
-    let output = table_cell(cell, None, TablePlacement::Inline, false)?;
+    let output = table_cell(cell, None, false)?;
     if output.children.len() != cell.lines.len()
         || output.children.iter().zip(&cell.lines).any(|(paragraph, line)| {
             !matches!(paragraph, docx_rs::TableCellContent::Paragraph(p) if p.children.len() == line.runs.len())
@@ -1370,6 +1438,8 @@ pub(super) fn condensed_beyond(
                 }
                 '\u{FDD1}' => inside = false,
                 _ if inside => {}
+                // 条や項の番号の後の全角の空白（原本の 1 字の空き）は全角 1 字を送る（官報 0349）。
+                '\u{3000}' => count += 1,
                 // 縦中横にしない欧文の字送りは、全角の字数から測れない。
                 _ if (ch as u32) < 0x2E80 || ch.is_whitespace() => return None,
                 _ => count += 1,
@@ -1421,7 +1491,6 @@ const CONDENSE_MAX_EM: f32 = 0.3;
 fn positioned_cell(
     cell: &Cell,
     spacings: impl Iterator<Item = Option<(u32, i32)>>,
-    placement: TablePlacement,
 ) -> Option<TableCell> {
     let mut out = TableCell::new().vertical_align(VAlignType::Top);
     out.property = out
@@ -1436,9 +1505,10 @@ fn positioned_cell(
         .unwrap_or_else(|| {
             native_numeric_alignment::right_anchors(&cell.lines, cell.left, cell.right)
         });
+    let number_rows = numeric_row_tabs::is_table_page(cell.lines.iter());
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
         let (mut before, height) = spacing?;
-        if index > 0 && placement.is_inline() {
+        if index > 0 {
             before = ruby::reuse_source_space_before(before, &line.runs);
         }
         let spacing = native_line_pitch::spacing_twips(height, before, 0)?;
@@ -1450,6 +1520,11 @@ fn positioned_cell(
         let signed_amount = (cell.source_tabs.is_none() && distributed.is_none())
             .then(|| signed_amount_tab::paragraph(line, cell.left, cell.right))
             .flatten();
+        let signed_amount = signed_amount.or_else(|| {
+            (cell.source_tabs.is_none() && distributed.is_none())
+                .then(|| number_tabs(cell, line, number_rows))
+                .flatten()
+        });
         let signed = signed_amount.is_some();
         let paragraph = cell
             .source_tabs
@@ -1521,18 +1596,36 @@ fn positioned_cell(
     Some(out)
 }
 
+/// セルの中の、見出しと離れた金額や離れた数値の行を、原本の位置のタブで組む。回して組む縦書きの
+/// ページの行は字の送りの向きが違うので扱わない。
+fn number_tabs(cell: &Cell, line: &StructuredTextLine, number_rows: bool) -> Option<Paragraph> {
+    if cell.on_vertical_page {
+        return None;
+    }
+    numeric_row_tabs::cell_paragraph(line, cell.left, cell.right, number_rows)
+}
+
 /// 原本の 1 行を 1 段落にしたセルの行は、折り返さない。描画側の字幅や和欧文間の空きの差で行が
 /// セルの長さをわずかに超えると、最後の字が次の行へ折り返して後ろの行をセルの外へ押し出す
 /// （官報 0315 の「0140102の項、0140103の項、」、0689 の「北緯35度12分47秒東経139度…」）。
 /// 左揃えの行の終わりの字下げを負にして、わずかな超過を折り返さずに組む。余裕は 1 字分に、
 /// 和文と欧文数字の境目ごとの四分アキを足した長さ。
-fn with_line_end_slack(mut paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
-    let Some(font_size) = line.runs.first().map(|run| run.style.font_size) else {
-        return paragraph;
-    };
+fn with_line_end_slack(paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
     let boundaries = script_boundaries(&line.text).min(MAX_SLACK_BOUNDARIES);
-    let slack = font_size * (1.0 + 0.25 * boundaries as f32);
-    let Some(slack) = pdf_points_to_indent_twips(slack) else {
+    with_line_end_ems(paragraph, line, 1.0 + 0.25 * boundaries as f32)
+}
+
+/// 左揃えの行の終わりの字下げを `ems` 字分だけ負にして、わずかな超過を折り返さずに組む。
+pub(super) fn with_line_end_ems(
+    mut paragraph: Paragraph,
+    line: &StructuredTextLine,
+    ems: f32,
+) -> Paragraph {
+    let Some(slack) = line
+        .runs
+        .first()
+        .and_then(|run| pdf_points_to_indent_twips(ems * run.style.font_size))
+    else {
         return paragraph;
     };
     if !matches!(line.alignment, ParagraphAlignment::Left) || paragraph.property.alignment.is_some()
@@ -1614,21 +1707,47 @@ pub(super) fn cell_run(source: &StructuredTextRun) -> Run {
     run
 }
 
+/// 半emの数字と四分emの区切りの金額の run を、送りの等しい Times で組む。頭の減の印は元の字体で
+/// 別の run にする。
+pub(super) fn half_em_amount_runs(source: &StructuredTextRun) -> impl Iterator<Item = Run> {
+    let body = source
+        .text
+        .trim_start_matches(|c| is_minus_sign(c) || c == '－');
+    let (sign, body) = source.text.split_at(source.text.len() - body.len());
+    [(sign, false), (body, true)]
+        .into_iter()
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, times)| {
+            let mut run = source.clone();
+            run.text = text.to_owned();
+            // Times の数字は半em送りなので、代替の字体の詰めは付けない。
+            run.style.half_em_digit_spacing = None;
+            let run = docx_run_from_structured_run(&run);
+            if times {
+                run.fonts(run_fonts("Times New Roman"))
+            } else {
+                run
+            }
+        })
+        .collect::<Vec<_>>()
+        .into_iter()
+}
+
 /// 数字と区切り専用の代替字形と既に確認した幅だけを適用する。
 fn cell_run_with_font_fallback(source: &StructuredTextRun) -> Run {
     let mut run = docx_run_from_structured_run(source);
     if has_times_compatible_accounting_advance(source) {
         return run.fonts(run_fonts("Times New Roman"));
     }
+    // 原本の横倍率（source_stretch）は docx_run_from_structured_run が付ける。
     if !source.style.font_embedded
         && source.style.placement.is_none()
-        && let Some(stretch) = source.style.source_stretch.map(i32::from).or_else(|| {
-            source
-                .style
-                .font_name
-                .as_deref()
-                .and_then(docx_font_stretch_from_pdf_font_name)
-        })
+        && source.style.source_stretch.is_none()
+        && let Some(stretch) = source
+            .style
+            .font_name
+            .as_deref()
+            .and_then(docx_font_stretch_from_pdf_font_name)
     {
         run = run.stretch(stretch);
     }
@@ -1687,10 +1806,12 @@ fn mixed_mincho_amount_stretch(
     (1..100).contains(&percent).then_some(percent)
 }
 
-/// ゴシックの原本で半em送りの数字・四分em送りの区切りを Noto Sans CJK JP で出すときの字間
-/// （twips）。Noto の数字は 0.555em・区切りは 0.278em と原本より広く、詰まった金額がセルの中で
-/// 折り返すので、字形は変えずに字間だけ原本の送りまで詰める。
-pub(super) fn noto_accounting_spacing(run: &StructuredTextRun) -> Option<i32> {
+/// ゴシックの原本で半em送りの数字・四分em送りの区切りを Noto Sans CJK JP で出すときの横倍率
+/// （%）。Noto の数字は 0.555em・区切りは 0.278em と原本より広く、詰まった金額がセルの中で
+/// 折り返すので、原本の送りまで細くする。字間で詰めると、LibreOffice は run の最後の字を
+/// 詰めないので、3 桁ごとに run の切れる金額の最後の桁が次の行へ折り返し、固定の高さの行に
+/// 隠れる（官報 0207 の「20,133,824」）。
+pub(super) fn noto_accounting_stretch(run: &StructuredTextRun) -> Option<i32> {
     let style = &run.style;
     let name = style.font_name.as_deref()?;
     if docx_font_name_from_pdf_font_name(name) != "Noto Sans CJK JP"
@@ -1722,8 +1843,7 @@ pub(super) fn noto_accounting_spacing(run: &StructuredTextRun) -> Option<i32> {
     let expected = style.font_size * run.text.len() as f32 * source;
     measured
         .is_none_or(|width| (width - expected).abs() <= 0.025)
-        .then(|| (-(noto - source) * style.font_size * 20.0).round() as i32)
-        .filter(|spacing| *spacing < 0)
+        .then(|| (100.0 * source / noto).floor() as i32)
 }
 
 /// Timesと標準送りが一致する、未埋め込みの会計用数字・区切りだけを照合する。
@@ -1873,7 +1993,7 @@ mod unplaced_amount_tests {
         signed.lines[0].runs.push(amount);
         signed.lines[0].text = "△839,236,580".into();
         signed.lines[0].left_x = 281.0;
-        let out = table_cell(&signed, None, TablePlacement::Inline, false).unwrap();
+        let out = table_cell(&signed, None, false).unwrap();
         let xml = String::from_utf8(docx_rs::BuildXML::build(&out)).unwrap();
         assert!(
             xml.contains(r#"<w:tab w:val="right" w:pos="1130" />"#),
@@ -1921,13 +2041,9 @@ mod unplaced_amount_tests {
             let mut source = cell(100.0, 150.0, 153.0, text);
             source.closes_at_tier_edge = closes_at_tier_edge;
             String::from_utf8(
-                positioned_cell(
-                    &source,
-                    [Some((0, 160))].into_iter(),
-                    TablePlacement::Inline,
-                )
-                .unwrap()
-                .build(),
+                positioned_cell(&source, [Some((0, 160))].into_iter())
+                    .unwrap()
+                    .build(),
             )
             .unwrap()
         };
@@ -1970,7 +2086,7 @@ mod unplaced_amount_tests {
 }
 
 #[cfg(test)]
-mod noto_accounting_spacing_tests {
+mod noto_accounting_stretch_tests {
     use super::*;
 
     fn run(text: &str, font: &str, width: Option<f32>) -> StructuredTextRun {
@@ -1991,19 +2107,22 @@ mod noto_accounting_spacing_tests {
     }
 
     /// ゴシックの鉄道数字（官報 0189 の貸借対照表）は、Noto の 0.555em から原本の半emまで
-    /// 字間を詰める（8pt で 0.44pt = 9 twips）。
+    /// 細くする。字間は使わない（LibreOffice が run の最後の字を詰めない）。
     #[test]
     fn railway_digits_in_noto_are_tightened_to_half_em() {
         let digits = run("891", "ONCMNP+MFGothicRailwayNum", None);
-        assert_eq!(noto_accounting_spacing(&digits), Some(-9));
+        assert_eq!(noto_accounting_stretch(&digits), Some(90));
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&cell_run(&digits))).unwrap();
+        assert!(xml.contains(r#"<w:w w:val="90" />"#), "{xml}");
+        assert!(!xml.contains("<w:spacing"), "{xml}");
         // 測った送りが半emでない数字や、数字以外の字は詰めない。
         let wide = run("891", "ONCMNP+MFGothicRailwayNum", Some(14.0));
-        assert_eq!(noto_accounting_spacing(&wide), None);
+        assert_eq!(noto_accounting_stretch(&wide), None);
         let words = run("合計", "ONCMNP+MFGothicRailwayNum", None);
-        assert_eq!(noto_accounting_spacing(&words), None);
+        assert_eq!(noto_accounting_stretch(&words), None);
         // 明朝（ヒラギノ明朝で出す字）は対象外。
         let mincho = run("891", "DFHSMinchoRPro6N-W3", Some(12.0));
-        assert_eq!(noto_accounting_spacing(&mincho), None);
+        assert_eq!(noto_accounting_stretch(&mincho), None);
     }
 }
 
@@ -2094,7 +2213,7 @@ mod fallback_width_tests {
 
     /// 別のフォントに使う混在金額の幅を記録しても、ゴシックの既定の半em詰めを変えない。
     #[test]
-    fn measuring_mincho_does_not_change_the_noto_digit_spacing() {
+    fn measuring_mincho_does_not_change_the_noto_digit_stretch() {
         let mut parsed = source_grid_selection_tests::source();
         let raw = &mut parsed.text_elements[0];
         raw.text = "891".into();
@@ -2110,10 +2229,10 @@ mod fallback_width_tests {
                 ..Default::default()
             },
         };
-        let spacing = noto_accounting_spacing(&run);
-        assert_eq!(spacing, Some(-9));
+        let stretch = noto_accounting_stretch(&run);
+        assert_eq!(stretch, Some(90));
         record_source_accounting_width(&mut run, raw);
-        assert_eq!(noto_accounting_spacing(&run), spacing);
+        assert_eq!(noto_accounting_stretch(&run), stretch);
     }
 
     /// Timesで出す既存の符号付き金額には、ヒラギノ明朝の幅補正を重ねない。
@@ -2410,8 +2529,13 @@ fn line_spacings_with_capacity(
 fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_ {
     let mut rounding = cell_line_rounding::Accumulator::default();
     let mut previous_bottom = cell.top;
+    // 前の行の箱に重なって始まる行（波括弧の見出し「10種地」は、二つの行の間に組む。官報 1123）の、
+    // 原本より下がった長さ。後の行の前余白から引いて原本の位置へ戻す。
+    let mut behind = 0.0f32;
     cell.lines.iter().map(move |line| {
-        let before = (previous_bottom - line.top_y).max(0.0);
+        let gap = previous_bottom - line.top_y;
+        let before = (gap - behind).max(0.0);
+        behind = (behind - gap).max(0.0);
         let height = structured_line_max_font_size(line);
         let metrics = rounding.line(before, height)?;
         previous_bottom = line.top_y - height;
@@ -2420,33 +2544,53 @@ fn line_boxes(cell: &Cell) -> impl Iterator<Item = Option<(u32, i32, u64)>> + '_
 }
 
 /// 原本行がセル内にあり、行高の積み重ねが1pt以内であふれる場合だけ先頭余白を詰める。
-/// `bottom_rule` のセルは、下の罫線に触れる最後の行もセル内とみなす。
+/// `bottom_rule` のセルと、金額の欄を持つセル（次のページへ続く官報 1128 の「150,000人を超える数
+/// 0.93」）は、下端に触れる最後の行もセル内とみなす。
 fn tight_cell_spacings(
     cell: &Cell,
     bottom_rule: bool,
-) -> Option<impl Iterator<Item = Option<(u32, i32)>> + '_> {
+) -> Option<impl Iterator<Item = Option<(u32, i32)>>> {
+    let amounts = cell
+        .lines
+        .iter()
+        .any(|line| number_tabs(cell, line, false).is_some());
     if cell.lines.len() < 2
         || !cell
             .lines
             .iter()
-            .all(|line| bottom_rule_graze::line_inside(cell, line, bottom_rule))
+            .all(|line| bottom_rule_graze::line_inside(cell, line, bottom_rule || amounts))
     {
         return None;
     }
     let capacity = u64::try_from(pdf_points_to_twips(cell.top - cell.bottom)?).ok()?;
-    let mut boxes = line_boxes(cell);
-    let (first_before, _, first_bottom) = boxes.next()??;
-    let last_bottom = boxes.try_fold(first_bottom, |_, line| line.map(|(_, _, used)| used))?;
-    let excess = u32::try_from(last_bottom.checked_sub(capacity)?).ok()?;
-    if excess == 0 || excess > 20 || excess > first_before {
+    let mut boxes = line_boxes(cell)
+        .map(|line| line.map(|(before, height, _)| (before, height)))
+        .collect::<Option<Vec<_>>>()?;
+    let used = line_boxes(cell).last()??.2;
+    let mut excess = u32::try_from(used.checked_sub(capacity)?).ok()?;
+    if excess == 0 {
         return None;
     }
-    Some(line_boxes(cell).enumerate().map(move |(index, line)| {
-        let (before, height, _) = line?;
-        let correction = if index == 0 { excess } else { 0 };
-        Some((before - correction, height))
-    }))
+    if excess <= 20 && excess <= boxes[0].0 {
+        boxes[0].0 -= excess;
+    } else if amounts && excess <= AMOUNT_EXCESS_TWIPS {
+        // 波括弧の見出しが最後の二行の間にあるセル（官報 1125）は、近い行間から順に詰める。
+        for (before, _) in boxes.iter_mut().rev() {
+            let taken = excess.min(*before);
+            *before -= taken;
+            excess -= taken;
+        }
+        if excess > 0 {
+            return None;
+        }
+    } else {
+        return None;
+    }
+    Some(boxes.into_iter().map(Some))
 }
+
+/// 金額の欄を持つセルの行間から詰めてよい、行の積み重ねのあふれの上限（twips）。
+const AMOUNT_EXCESS_TWIPS: u32 = 120;
 
 /// 原本の行boxが中央から半emを超えて離れ、上下罫線内に収まる一行の前余白を返す。
 pub(super) fn single_line_vertical_spacing(
@@ -2456,7 +2600,8 @@ pub(super) fn single_line_vertical_spacing(
     let [line] = cell.lines.as_slice() else {
         return None;
     };
-    if !borders.top || !borders.bottom {
+    // ページで切れて続く表のセルは、切れた側の辺が無い（官報 1218）。
+    if !borders.top && !borders.bottom {
         return None;
     }
     let height = structured_line_max_font_size(line);
@@ -2468,9 +2613,15 @@ pub(super) fn single_line_vertical_spacing(
         return None;
     }
     // 上下の罫線幅は1/8pt。セルの内側から見た半幅ぶんをそれぞれ予約する。
-    let top = borders.source_side_sizes[0].unwrap_or(borders.size_eighths_pt);
-    let bottom = borders.source_side_sizes[2].unwrap_or(borders.size_eighths_pt);
-    let border_twips = ((top + bottom) as u64 * 5).div_ceil(4);
+    let size = |drawn: bool, side: usize| {
+        if drawn {
+            borders.source_side_sizes[side].unwrap_or(borders.size_eighths_pt)
+        } else {
+            0
+        }
+    };
+    let sides = size(borders.top, 0) + size(borders.bottom, 2);
+    let border_twips = (sides as u64 * 5).div_ceil(4);
     let capacity = u64::try_from(pdf_points_to_twips(capacity)?).ok()?;
     let inner = capacity.checked_sub(border_twips)?;
     let (before, height) = line_spacings_with_capacity(cell, inner).next().flatten()?;
@@ -2566,6 +2717,10 @@ fn indent_inside_cell_rules(
 }
 
 #[cfg(test)]
+#[path = "cell_amount_lines_tests.rs"]
+mod cell_amount_lines_tests;
+
+#[cfg(test)]
 #[path = "native_table_merge_tests.rs"]
 mod merged_tests;
 
@@ -2620,7 +2775,8 @@ mod cell_line_alignment_tests {
         }
     }
 
-    /// 原本に読み一行分の空きがあるときだけ、ルビが占める高さを段落前余白から引く。
+    /// 原本に読み一行分の空きがあるときだけ、ルビが占める高さを段落前余白から引く。子表や
+    /// 浮かせた表のセルも同じ（官報 0894 の子表の「小葉の鋸歯」）。
     #[test]
     fn positioned_ruby_reuses_the_space_above_its_source_line() {
         let annotated = format!(
@@ -2655,28 +2811,56 @@ mod cell_line_alignment_tests {
             closes_at_tier_edge: false,
             on_vertical_page: false,
         };
-        for (placement, ruby_before) in [
-            (TablePlacement::Inline, 20),
-            (TablePlacement::Nested, 100),
-            (TablePlacement::Floating, 100),
-        ] {
-            let native = table_cell(&cell, None, placement, true).unwrap();
-            let table = Table::new(vec![TableRow::new(vec![native])]);
-            let bytes = pack_docx_to_bytes(Docx::new().add_table(table), &[]).unwrap();
-            let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
-            let mut xml = String::new();
-            zip.by_name("word/document.xml")
-                .unwrap()
-                .read_to_string(&mut xml)
-                .unwrap();
-            for (before, rule) in [(ruby_before, "atLeast"), (40, "atLeast"), (100, "exact")] {
-                let spacing = format!(
-                    r#"<w:spacing w:before="{before}" w:after="0" w:line="160" w:lineRule="{rule}""#
-                );
-                assert!(xml.contains(&spacing), "missing {spacing}: {xml}");
-            }
-            assert_eq!(xml.matches("<w:ruby>").count(), 2);
+        let native = table_cell(&cell, None, true).unwrap();
+        let table = Table::new(vec![TableRow::new(vec![native])]);
+        let bytes = pack_docx_to_bytes(Docx::new().add_table(table), &[]).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        for (before, rule) in [(20, "atLeast"), (40, "atLeast"), (100, "exact")] {
+            let spacing = format!(
+                r#"<w:spacing w:before="{before}" w:after="0" w:line="160" w:lineRule="{rule}""#
+            );
+            assert!(xml.contains(&spacing), "missing {spacing}: {xml}");
         }
+        assert_eq!(xml.matches("<w:ruby>").count(), 2);
+    }
+
+    /// 子表の前後に原本の位置で置く行も、読みの行の高さを原本の行間から引く（官報 0420 の
+    /// 「組換え帯状疱疹ワクチン」）。引かないと読みの分だけ行が下がり、枠が用紙の下へ出る。
+    #[test]
+    fn caption_ruby_reuses_the_space_above_its_source_line() {
+        let annotated = format!(
+            "{}疱疹{}ほうしん{}",
+            ruby::ANCHOR,
+            ruby::SEPARATOR,
+            ruby::TERMINATOR
+        );
+        let at = |text: &str, top_y| {
+            let mut line = line(text, 15.0, 50.0);
+            line.top_y = top_y;
+            line.runs[0].style.font_size = 8.0;
+            line
+        };
+        let lines = [at("（略）", 100.0), at(&annotated, 85.0)];
+        let refs = lines.iter().collect::<Vec<_>>();
+        let paragraphs = positioned_caption_paragraphs(&refs, 10.0, 100.0, None).unwrap();
+        let docx = paragraphs
+            .into_iter()
+            .fold(Docx::new(), |docx, paragraph| docx.add_paragraph(paragraph));
+        let bytes = pack_docx_to_bytes(docx, &[]).unwrap();
+        let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut xml = String::new();
+        zip.by_name("word/document.xml")
+            .unwrap()
+            .read_to_string(&mut xml)
+            .unwrap();
+        // 原本の行間 7pt（140 twip）から読みの 4pt（80 twip）を引く。
+        assert!(xml.contains(r#"<w:spacing w:before="60""#), "{xml}");
+        assert!(!xml.contains(r#"<w:spacing w:before="140""#), "{xml}");
     }
 
     /// 右に寄った金額は、原本の右の余白で右寄せにする（官報 0769 の「259」）。左に寄った
@@ -2742,6 +2926,65 @@ mod cell_line_alignment_tests {
         );
         let runs = without_spaces(&label.runs);
         assert_eq!(runs[0].text, "流動資産");
+    }
+
+    /// 縦書きのページの対照表の見出しは、字の間の空きを全角の空白で持つ（官報 0141 の
+    /// 「改　正　後」）。半角の空白と同じく、空白を落として原本の範囲に均等割りで組む。
+    #[test]
+    fn ideographic_spaced_labels_are_distributed_over_their_source_extent() {
+        let label = line("改\u{3000}正\u{3000}後", 227.6, 266.9);
+        assert_eq!(distributed_indents(&label, 70.0, 425.0), Some((3152, 3162)));
+        assert_eq!(without_spaces(&label.runs)[0].text, "改正後");
+    }
+
+    /// 見出しの中黒だけが明朝で、前後の字がゴシックなら、中黒も前後の字のフォントで組む（官報 0762・
+    /// 1184）。前後のフォントが違う中黒と、
+    /// 表の小さい字の中黒は変えない。
+    #[test]
+    fn a_middle_dot_takes_the_font_of_the_label() {
+        let (gothic, mincho) = ("DFHSGothicRPro6N-W5", "DFHSMinchoRPro6N-W3");
+        let run = |text: &str, font: &str, weight: u16| {
+            let mut run = line(text, 120.4, 260.4).runs.remove(0);
+            run.style.font_name = Some(font.into());
+            run.style.font_weight = Some(weight);
+            run.style.font_size = 14.0;
+            run
+        };
+        let dot = run("・", mincho, 300);
+        let label = [
+            run("府令", gothic, 500),
+            dot.clone(),
+            run("省令", gothic, 500),
+        ];
+        let runs = with_label_font_dots(&label);
+        assert_eq!(runs.len(), 3);
+        assert!(runs.iter().all(|run| run.style == label[0].style));
+        let mixed = [
+            run("府令", gothic, 500),
+            dot.clone(),
+            run("省令", mincho, 300),
+        ];
+        assert_eq!(with_label_font_dots(&mixed)[1], dot);
+        let mut small = label.clone();
+        for run in &mut small {
+            run.style.font_size = 8.0;
+        }
+        assert_eq!(with_label_font_dots(&small), small);
+    }
+
+    /// 中黒の前後は字の間より狭く、空白を持たない（官報 0762 の帯の見出し「府　令・省　令」）。
+    /// 中黒も 1 字と数えて均等割りで組む。空きの無い「資産・負債」や「令・省」は割り付けない。
+    #[test]
+    fn labels_joined_by_a_middle_dot_are_distributed() {
+        let label = line("府\u{3000}令・省\u{3000}令", 120.4, 260.4);
+        assert_eq!(distributed_indents(&label, 70.0, 310.0), Some((1008, 992)));
+        assert_eq!(without_spaces(&label.runs)[0].text, "府令・省令");
+        for text in ["令・省", "資産・負債", "資産・負 債"] {
+            assert_eq!(
+                distributed_indents(&line(text, 80.0, 144.0), 70.0, 172.0),
+                None
+            );
+        }
     }
 }
 
@@ -2946,7 +3189,7 @@ mod vertical_nested_text_tests {
             legacy_source_grid_row_heights: None,
             source_row_heights_twips: None,
             table: OcrTable::new(vec![vec!["略".into(), "新設".into()]]),
-            cell_underlines: vec![vec![false; 2]],
+            cell_underlines: vec![vec![None; 2]],
             cell_alignments: vec![vec![ParagraphAlignment::Left; 2]],
             plain_source_grid: false,
             row_heights_are_minimums: false,
@@ -2957,6 +3200,20 @@ mod vertical_nested_text_tests {
             tier_cut_edges: [None; 2],
             vertical_notice: None,
         }
+    }
+
+    /// 字の無いセルは表の既定の上余白を持たない。Word と LibreOffice は行の中の最大の上余白を
+    /// 行の全部のセルに使うので、余白が残ると同じ行の字が下がり、行の下で切れる（官報 0330 の
+    /// 「賞与引当金」の行）。
+    #[test]
+    fn blank_cells_do_not_push_down_the_text_in_their_row() {
+        use docx_rs::BuildXML;
+        let mut table = child();
+        table.table = OcrTable::new(vec![vec!["賞与引当金".into(), String::new()]]);
+        let output = docx_table_from_structured_table(&table, 100., TablePlacement::Inline);
+        let xml = String::from_utf8(output.build()).unwrap();
+        let blank = xml.rsplit("<w:tc>").next().unwrap();
+        assert!(blank.contains(r#"<w:tcMar><w:top w:w="0""#), "{blank}");
     }
 
     /// 縦書きのページの字は正立baselineを持たない（官報 1096 の対照表）。原本の字の矩形で
@@ -2989,5 +3246,93 @@ mod vertical_nested_text_tests {
             Some("別表")
         );
         assert_eq!(text_outside_nested_tables(&cell, &[&child], false), None);
+    }
+
+    /// 縦書きのページの対照表の子表は、行の高さが分からなくても、セルに収まるなら原本の左端
+    /// （用紙の上では親の罫線から下がった位置）に置く。セルからはみ出る子表と横書きのページの
+    /// 子表は動かさない（官報 0111・0776）。
+    #[test]
+    fn a_nested_table_on_a_vertical_page_keeps_its_inset() {
+        use docx_rs::BuildXML;
+        let xml = |right: f32, vertical: bool| {
+            let mut parent = child();
+            parent.bounds = ParsedBounds {
+                x0: 50.,
+                y0: 50.,
+                x1: right,
+                y1: 260.,
+            };
+            parent.column_widths_twips = vec![(20. * (right - 50.)) as usize];
+            parent.row_heights_twips = Vec::new();
+            parent.table = OcrTable::new(vec![vec![String::new()]]);
+            parent.cell_underlines = vec![vec![None]];
+            parent.cell_alignments = vec![vec![ParagraphAlignment::Left]];
+            parent.native_cells = vec![vec![Some(Cell {
+                background: None,
+                left: 50.,
+                right,
+                top: 260.,
+                bottom: 50.,
+                lines: vec![StructuredTextLine {
+                    top_y: 150.,
+                    left_x: 110.,
+                    right_x: 190.,
+                    alignment: ParagraphAlignment::Left,
+                    runs: vec![run("略新設", 110., 150.)],
+                    split_from_row: false,
+                    text: "略新設".into(),
+                    tab_baseline: None,
+                    algorithm_marker_baseline: None,
+                }],
+                single_line_runs: Vec::new(),
+                fallback_runs: Vec::new(),
+                logical_row_right_anchor: None,
+                source_tabs: None,
+                fitted_source_width: None,
+                closes_at_tier_edge: false,
+                on_vertical_page: vertical,
+            })]];
+            parent.nested_tables = vec![child()];
+            let table = docx_table_from_structured_table(&parent, 50., TablePlacement::Inline);
+            let xml = String::from_utf8(table.build()).unwrap();
+            xml.rsplit("<w:tbl>").next().unwrap().to_string()
+        };
+        let inset = r#"<w:tblInd w:w="1000""#;
+        assert!(xml(250., true).contains(inset));
+        assert!(!xml(190., true).contains(inset));
+        assert!(!xml(250., false).contains(inset));
+    }
+
+    /// 行の終わりの余裕に入る行は長すぎず、原本が約物を詰めた行は長すぎる（官報 0498）。
+    #[test]
+    fn a_line_past_the_cell_and_its_slack_is_overlong() {
+        let cell = |text: &str| Cell {
+            background: None,
+            left: 100.,
+            right: 180.,
+            top: 260.,
+            bottom: 50.,
+            lines: vec![StructuredTextLine {
+                top_y: 150.,
+                left_x: 104.,
+                right_x: 178.,
+                alignment: ParagraphAlignment::Left,
+                runs: vec![run(text, 104., 150.)],
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            }],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+            closes_at_tier_edge: false,
+            on_vertical_page: true,
+        };
+        assert!(!has_overlong_line(&cell("「福山交通圏」、「")));
+        assert!(!has_overlong_line(&cell("2026年10月1日から")));
+        assert!(has_overlong_line(&cell("「呉市」、「津山市」、「")));
     }
 }

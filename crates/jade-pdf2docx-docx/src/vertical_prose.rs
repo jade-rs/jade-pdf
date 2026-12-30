@@ -173,6 +173,7 @@ impl<'a> Page<'a> {
                     font_embedded: embedded.is_some(),
                     embedded_face: embedded.and_then(|font| embedded_face::Face::read(&font.bytes)),
                     fill_color: first.fill_color.clone(),
+                    underline: first.underline,
                     ..Default::default()
                 };
                 let text = run.iter().map(|glyph| glyph.text.as_str()).collect();
@@ -282,6 +283,7 @@ fn same_style(a: &ParsedTextElement, b: &ParsedTextElement) -> bool {
         && a.font_weight == b.font_weight
         && a.fill_stroke_width == b.fill_stroke_width
         && a.fill_color == b.fill_color
+        && a.underline == b.underline
 }
 
 /// 外接矩形の横中心座標。
@@ -297,4 +299,77 @@ fn center_y(text: &ParsedTextElement) -> f32 {
 /// 原本の長さを非負のWord単位へ変換する。
 fn twips(value: f32) -> i32 {
     pdf_points_to_indent_twips(value.max(0.)).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use docx_rs::BuildXML;
+
+    /// 縦の列の 1 字（12pt、回転なしのページ座標）。
+    fn glyph(ch: &str, y0: f32, underline: Option<TextUnderline>) -> ParsedTextElement {
+        ParsedTextElement {
+            underline,
+            horizontal_scale: None,
+            source_background: None,
+            fill_stroke_width: None,
+            font_weight: None,
+            baseline_y: None,
+            page: 0,
+            bounds: ParsedBounds {
+                x0: 100.,
+                y0,
+                x1: 112.,
+                y1: y0 + 12.,
+            },
+            font_size: 12.,
+            font_name: None,
+            fill_color: None,
+            text: ch.into(),
+        }
+    }
+
+    /// 一字ずつ描いた縦書きの列で字に添えた傍線は、その字の run の下線として線の本数のまま出る。
+    #[test]
+    fn side_lines_on_single_glyph_columns_reach_the_runs() {
+        let page = ParsedPage {
+            page_number: 0,
+            width: 300.,
+            height: 400.,
+            rotation: 0,
+        };
+        let texts = [
+            glyph("こ", 300., None),
+            glyph("ん", 286., None),
+            glyph("に", 272., Some(TextUnderline::Double)),
+            glyph("ち", 258., Some(TextUnderline::Double)),
+            glyph("は", 244., None),
+        ];
+        let refs = texts.iter().collect::<Vec<_>>();
+        let page = Page::detect(&page, &refs, &[], "Hiragino Mincho ProN").unwrap();
+        let docx = page.add_paragraphs(Docx::new(), &[], None);
+        let xml = String::from_utf8(docx.document.build()).unwrap();
+        let runs = xml
+            .split("<w:r>")
+            .skip(1)
+            .map(|run| {
+                let text = run
+                    .split("<w:t")
+                    .nth(1)
+                    .and_then(|rest| rest.split_once('>'))
+                    .and_then(|(_, rest)| rest.split("</w:t>").next())
+                    .unwrap_or_default()
+                    .to_string();
+                (text, run.contains("<w:u w:val=\"double\""))
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            runs,
+            vec![
+                ("こん".to_string(), false),
+                ("にち".to_string(), true),
+                ("は".to_string(), false),
+            ]
+        );
+    }
 }

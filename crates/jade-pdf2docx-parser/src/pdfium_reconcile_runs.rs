@@ -4,7 +4,8 @@ use super::{Page, ParsedTextElement, nonspace_count};
 /// 原本の `start` 番目から続く、SDKの読順の文字と本文が食い違う文字片の終わり（排他）。
 ///
 /// 食い違う文字片の範囲が、同じ位置に同じ本文を持つSDKの文字片の並べ替えだけでできている
-/// とき（縦書きの段落の行をSDKが別の順に読んだ場合など）に、その範囲の終わりを返す。原本の
+/// とき（縦書きの段落の行をSDKが別の順に読んだ場合など）か、SDKの片がどれも原本の片の中にあり
+/// 片ごとに並べ直すと原本の本文になるとき（[`super::cover::rebuilds`]）に、その範囲の終わりを返す。原本の
 /// 本文はSDKと同じ字なので、読順の字を順に割り当てずに原本の本文を保てる。並べ替えでなければ
 /// `start` を返す。
 pub(super) fn kept_run_end(
@@ -37,7 +38,11 @@ pub(super) fn kept_run_end(
         .unwrap_or_default()
         .iter()
         .filter(|element| element.page == first.page);
-    if end > start && permutes(&source[start..end], natives, page.offset..offset) {
+    let window = page.offset..offset;
+    if end > start
+        && (permutes(&source[start..end], natives.clone(), window.clone())
+            || super::cover::rebuilds(&source[start..end], natives, window))
+    {
         end
     } else {
         start

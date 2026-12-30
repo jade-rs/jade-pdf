@@ -104,7 +104,7 @@ fn guide(
 }
 
 /// PDFのsubset名を取り除き、親文字と読みの元のフォントを照合する。
-fn family(name: &str) -> &str {
+pub(crate) fn family(name: &str) -> &str {
     match name.split_once('+') {
         Some((prefix, family))
             if prefix.len() == 6 && prefix.bytes().all(|byte| byte.is_ascii_uppercase()) =>

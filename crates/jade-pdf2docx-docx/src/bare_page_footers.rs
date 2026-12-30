@@ -248,6 +248,8 @@ mod tests {
                 }],
             });
             parsed.text_elements.push(ParsedTextElement {
+                horizontal_scale: None,
+                underline: None,
                 source_background: None,
                 fill_stroke_width: None,
                 page,
@@ -265,6 +267,8 @@ mod tests {
                 },
             });
             parsed.text_elements.push(ParsedTextElement {
+                horizontal_scale: None,
+                underline: None,
                 source_background: None,
                 fill_stroke_width: None,
                 page,

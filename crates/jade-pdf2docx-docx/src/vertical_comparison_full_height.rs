@@ -1,6 +1,9 @@
 //! 上下の段と、それらの横にある全高の領域を同じ物理用紙に置く。
 use super::*;
 
+#[path = "vertical_region_split_frame.rs"]
+mod split_frame;
+
 /// 表を含む上下の段と全高の領域を、横に並ぶ二つのセルで固定する。
 pub(crate) fn region_plan(
     blocks: &[StructuredBlock],
@@ -107,8 +110,32 @@ pub(crate) fn region_plan(
             mixed_tier::Mode::Region,
         )
     };
-    let full_bottom = content_bottom(full)?;
-    let lower_bottom = content_bottom(lower)?;
+    let full_bottom = content_bottom(full, 1.0)?;
+    let leading = if split_side == 0 { left } else { horizontal };
+    let (upper_span, lower_span) = (content_span(upper)?, content_span(lower)?);
+    let frame = split_frame::split_frame(
+        rules,
+        &split_frame::SplitSide {
+            columns: region.rows,
+            edge: horizontal,
+            offsets: [upper_offset, lower_offset],
+            top,
+            divider_row: vertical,
+            content_top: upper_span.0,
+            content_bottom: lower_span.1,
+        },
+    );
+    // 枠が中身に 1pt まで食い込むときは、中身を切らないよう段の範囲を中身まで広げる。下の段は
+    // 行の終わりから字の大きさの半分までを残す（枠の下端ちょうどで終わる行は、exact の高さの
+    // 行で最後の字が折り返して隠れる。官報 1323 の 27 ページは 4 分の 1 でも折り返す）。
+    let upper_top = frame
+        .top
+        .as_ref()
+        .map_or(top, |crossing| crossing.row.min(upper_span.0));
+    let lower_bottom = match &frame.bottom {
+        Some(crossing) => crossing.row.max(content_bottom(lower, FRAMED_END_ROOM_EM)?),
+        None => content_bottom(lower, 1.0)?,
+    };
     let end = full_bottom.max(lower_bottom).checked_add(1)?;
     let height = end.checked_sub(top)?;
     if end > bottom {
@@ -118,21 +145,34 @@ pub(crate) fn region_plan(
         .width(widths[full_side], WidthType::Dxa)
         .add_table(assemble(full, top..full_bottom, full_offset, full_side)?)
         .add_paragraph(vertical_table_lanes::gap(1));
-    let split = TableCell::new()
-        .width(widths[split_side], WidthType::Dxa)
-        .add_table(assemble(
-            upper,
-            top..vertical - 1,
-            upper_offset,
-            split_side,
-        )?)
+    let divider = frame.divider.map(|size| (horizontal, size));
+    let mut upper = assemble(upper, upper_top..vertical - 1, upper_offset, split_side)?;
+    let limit = if split_side == 0 { horizontal } else { right };
+    split_frame::draw(
+        &mut upper,
+        leading,
+        limit,
+        frame.top.as_ref(),
+        frame.middle.as_ref(),
+        divider,
+    );
+    let mut lower = assemble(lower, vertical..lower_bottom, lower_offset, split_side)?;
+    split_frame::draw(
+        &mut lower,
+        leading,
+        limit,
+        None,
+        frame.bottom.as_ref(),
+        divider,
+    );
+    let mut split = TableCell::new().width(widths[split_side], WidthType::Dxa);
+    if upper_top > top {
+        split = split.add_paragraph(vertical_table_lanes::gap(upper_top - top));
+    }
+    let split = split
+        .add_table(upper)
         .add_paragraph(vertical_table_lanes::gap(1))
-        .add_table(assemble(
-            lower,
-            vertical..lower_bottom,
-            lower_offset,
-            split_side,
-        )?)
+        .add_table(lower)
         .add_paragraph(vertical_table_lanes::gap(1));
     let cells = if region.first {
         vec![split, full]
@@ -175,13 +215,36 @@ fn region_divider(candidate: usize, bands: &[(&[StructuredBlock], f32, usize)]) 
     (edge.abs_diff(candidate) <= 20).then_some(edge)
 }
 
-/// 原本の末端と、縦書きセルで最後の字が折り返さないための一字分の送りを含む下端。
-fn content_bottom(blocks: &[StructuredBlock]) -> Option<u32> {
+/// 段の中身（本文の行と表）の上端と下端（twips）。下端は字の送りの余裕を含まない。
+fn content_span(blocks: &[StructuredBlock]) -> Option<(u32, u32)> {
+    let (mut top, mut bottom) = (f32::INFINITY, 0.0_f32);
+    for block in blocks {
+        let (start, end) = match block {
+            StructuredBlock::Paragraph { line, .. } => (line.left_x, line.right_x),
+            StructuredBlock::Table { table, .. } => {
+                let bounds = positioned_table_layout_bounds(table);
+                (bounds.x0, bounds.x1)
+            }
+            StructuredBlock::Image { .. } => return None,
+        };
+        top = top.min(start);
+        bottom = bottom.max(end);
+    }
+    let twips = |points| u32::try_from(pdf_points_to_twips(points)?).ok();
+    Some((twips(top)?, twips(bottom)?))
+}
+
+/// 枠で閉じた下の段で、行の終わりから枠までに少なくとも残す空き（字の大きさ比）。
+const FRAMED_END_ROOM_EM: f32 = 0.5;
+
+/// 原本の末端と、縦書きセルで最後の字が折り返さないための送り（字の大きさの `room` 倍）を
+/// 含む下端。
+fn content_bottom(blocks: &[StructuredBlock], room: f32) -> Option<u32> {
     let mut bottom = 0.0_f32;
     for block in blocks {
         let right = match block {
             StructuredBlock::Paragraph { line, .. } => {
-                line.right_x + structured_line_max_font_size(line)
+                line.right_x + room * structured_line_max_font_size(line)
             }
             StructuredBlock::Table { table, .. } => positioned_table_layout_bounds(table).x1,
             StructuredBlock::Image { .. } => return None,

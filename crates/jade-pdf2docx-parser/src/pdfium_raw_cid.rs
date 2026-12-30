@@ -133,6 +133,8 @@ mod tests {
     /// テスト用の要素。
     fn element(page: usize, x0: f32, text: &str) -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             baseline_y: None,
             page,
             bounds: ParsedBounds {

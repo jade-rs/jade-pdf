@@ -24,6 +24,9 @@ mod column_flow;
 #[path = "vertical_tier_alignment_tests.rs"]
 mod vertical_tier_alignment;
 
+#[path = "raster_band_tests.rs"]
+mod raster_bands;
+
 #[path = "inline_baseline_tests.rs"]
 mod inline_baselines;
 #[path = "inline_script_gutter_tests.rs"]
@@ -71,6 +74,8 @@ fn source(page_count: usize, image_pages: &[usize]) -> ParsedDocument {
             for row in 0..2 {
                 let y = 695. - row as f32 * 25.;
                 parsed.text_elements.push(ParsedTextElement {
+                    horizontal_scale: None,
+                    underline: None,
                     source_background: None,
                     fill_stroke_width: None,
                     font_weight: None,

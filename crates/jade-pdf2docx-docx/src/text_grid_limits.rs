@@ -50,6 +50,8 @@ mod tests {
     /// 比較用の原本断片。断片数以外の属性は上限の判定に使わない。
     fn source_text() -> ParsedTextElement {
         ParsedTextElement {
+            horizontal_scale: None,
+            underline: None,
             page: 0,
             text: "owned fragment".into(),
             bounds: ParsedBounds {

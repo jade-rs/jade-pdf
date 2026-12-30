@@ -58,14 +58,40 @@ pub(super) fn line_bounds(line: &StructuredTextLine) -> ParsedBounds {
     }
 }
 
-/// 既存の文字runを保持し、柱以外の行を元の位置へ置く。
+/// 1 行の枠が折り返さないように、原本の行の右端の先に足す幅（pt）。
+///
+/// 枠は 1 行ずつ原本の位置に置くので、折り返した語は次の行の字と重なる。和文の字送りは字の
+/// 大きさで決まるが、欧文の字幅は代わりの書体で変わり、行が長いほど延びる（官報 0640 の所在地の
+/// 行の「Russia」）。字の半分以上が欧文の行は、延びる分を行の長さから見積もる。
+fn wrap_slack(line: &StructuredTextLine, size: f32) -> f32 {
+    let latin = line
+        .text
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .count();
+    let minimum = size * 3.;
+    if latin * 2 >= line.text.chars().filter(|ch| !ch.is_whitespace()).count() {
+        minimum.max((line.right_x - line.left_x) * LATIN_GROWTH)
+    } else {
+        minimum
+    }
+}
+
+/// 代わりの書体で欧文の行が延びる割合の上限。
+const LATIN_GROWTH: f32 = 0.2;
+
+/// 既存の文字runを保持し、柱以外の行を元の位置へ置く。`rule_edges` はページの縦罫線の x。
 pub(super) fn paragraphs(
     lines: &[StructuredTextLine],
     width: f32,
     height: f32,
+    rule_edges: &[f32],
     obstructed: impl Fn(ParsedBounds) -> bool,
 ) -> Option<Vec<(f32, Paragraph)>> {
     let mut paragraphs = Vec::new();
+    // 帯の罫線を引いた帯。同じ帯の別の行（「公」「告」）の枠には重ねて引かない。
+    let mut drawn_bands = Vec::new();
+    let table_page = numeric_row_tabs::is_table_page(lines.iter());
     for line in lines {
         let size = structured_line_max_font_size(line);
         let bounds = line_bounds(line);
@@ -78,15 +104,41 @@ pub(super) fn paragraphs(
             if !inside_page(bounds, width, height) || obstructed(bounds) {
                 return None;
             }
-            let right = (bounds.x1 + size * 3.).min(width);
-            source_chart_labels::frame(
-                structured_line_runs(line),
-                bounds.x0,
-                right,
-                bounds.y1 - size * 0.8,
-                size,
-                height,
-            )?
+            let band = ruled_bands::line_band(line)
+                .filter(|band| !drawn_bands.contains(band))
+                .and_then(|band| {
+                    Some((band, ruled_bands::indents(&band, line, band.x0, band.x1)?))
+                });
+            if let Some((band, indents)) = band {
+                // 枠を帯の左右の端に合わせ、上の罫線が広げる分だけ枠を上げて字の位置を保つ。
+                drawn_bands.push(band);
+                let raise = band.top.extent_twips() as f32 / 20.;
+                source_chart_labels::frame(
+                    ruled_bands::bordered(structured_line_runs(line), &band, indents),
+                    band.x0,
+                    band.x1,
+                    bounds.y1 - size * 0.8 + raise,
+                    size,
+                    height,
+                )?
+            } else {
+                let right = (bounds.x1 + wrap_slack(line, size)).min(width);
+                let paragraph = numeric_row_tabs::paragraph(
+                    line,
+                    f64::from(bounds.x0) * 20.,
+                    f64::from(right) * 20.,
+                    table_page,
+                    rule_edges,
+                );
+                source_chart_labels::frame(
+                    paragraph.unwrap_or_else(|| structured_line_runs(line)),
+                    bounds.x0,
+                    right,
+                    bounds.y1 - size * 0.8,
+                    size,
+                    height,
+                )?
+            }
         };
         paragraphs.push((line.top_y, paragraph));
     }
@@ -149,5 +201,31 @@ impl Plan<'_> {
             container = container.add_structured_paragraph(page_end::empty_page(Some(section)));
         }
         container
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 長い欧文の行の枠は、代わりの書体で延びる分まで広げる（官報 0640 の所在地の行）。短い行と
+    /// 和文の行は、字の大きさの 3 倍だけ広げる。
+    #[test]
+    fn long_latin_lines_get_room_for_a_wider_font() {
+        let line = |text: &str, length: f32| StructuredTextLine {
+            top_y: 300.,
+            left_x: 81.,
+            right_x: 81. + length,
+            alignment: ParagraphAlignment::Left,
+            runs: Vec::new(),
+            tab_baseline: None,
+            algorithm_marker_baseline: None,
+            split_from_row: false,
+            text: text.into(),
+        };
+        let address = "所在地：Office 1, Building 1, 61 Lenin Street, Tarusa, Kaluga region";
+        assert_eq!(wrap_slack(&line(address, 300.), 8.), 60.);
+        assert_eq!(wrap_slack(&line("Garantex", 32.), 8.), 24.);
+        assert_eq!(wrap_slack(&line("株式会社プロムテフ", 300.), 8.), 24.);
     }
 }
