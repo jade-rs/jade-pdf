@@ -127,8 +127,14 @@ impl PageFrameRules {
                 frame.in_front = true;
             }
         }
-        self.pages.retain(|_, frame| !frame.rules.is_empty());
+        self.drop_empty_pages();
         self
+    }
+
+    /// 描く線の残っていないページを除く。
+    fn drop_empty_pages(&mut self) {
+        self.pages
+            .retain(|_, frame| !frame.rules.is_empty() || !frame.bands.is_empty());
     }
 
     /// 表 `tables` が辺や中の線として描く罫線を除く。
@@ -156,8 +162,7 @@ impl PageFrameRules {
                     .any(|table| owns(&normalized_bounds(table.bounds), rule, landscape))
             });
         }
-        self.pages
-            .retain(|_, frame| !frame.rules.is_empty() || !frame.bands.is_empty());
+        self.drop_empty_pages();
         self
     }
 
@@ -551,7 +556,10 @@ mod tests {
                 y1: 201.2,
             },
         });
-        let drawings = plan(&parsed).drawings();
+        // 柱の下・欄外の罫線の無いページでも、組み方に合わせた後に帯が残る。
+        let mut rotated = parsed.clone();
+        rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
+        let drawings = plan(&parsed).fit_to_page_layouts(&rotated).drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 2);
         // 左は 132pt、上は 842 - 229 = 613pt。
