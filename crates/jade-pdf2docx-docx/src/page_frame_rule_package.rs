@@ -22,6 +22,9 @@ struct SectionSpan<'a> {
     properties: &'a str,
 }
 
+/// 段組みの境界線を引く `w:cols` の属性（[`crate::vertical_pages`] が書く形）。
+const SEPARATOR: &str = r#" w:sep="1""#;
+
 /// 描画を置く場所。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Target {
@@ -33,11 +36,14 @@ enum Target {
 
 /// 原本のページ `drawings` の描画を、`page_count` ページの文書の DOCX 部品へ挿入する。
 ///
+/// `tier_pages` は `drawings` に段の境の罫線を含むページ。header に置けたページは、段組みの境界線
+/// （`w:cols w:sep`）を外し、同じ罫線を二重に引かない。
 /// ページは改ページで始まる section の並びで数える。原本のページ数と合わない文書（1 ページの
 /// 文書を除く）や、置く段落・header の無いページは描画を出さない。
 pub(crate) fn apply(
     package: &mut docx_rs::XMLDocx,
     drawings: &Drawings,
+    tier_pages: &std::collections::BTreeSet<usize>,
     page_count: usize,
 ) -> Result<(), ConvertError> {
     if drawings.is_empty() {
@@ -62,8 +68,13 @@ pub(crate) fn apply(
         }
     }
     let mut placements: Vec<(Target, &str)> = Vec::new();
+    // 段組みの境界線を外す `w:sectPr` の範囲。
+    let mut without_separators: Vec<std::ops::Range<usize>> = Vec::new();
     for (&page, xml) in drawings {
-        let Some(&first) = page_of(page).and_then(|index| pages.get(index)) else {
+        let Some(index) = page_of(page) else {
+            continue;
+        };
+        let Some(&first) = pages.get(index) else {
             continue;
         };
         let section = sections[first];
@@ -82,10 +93,23 @@ pub(crate) fn apply(
         };
         if let Some(target) = target {
             placements.push((target, xml));
+            if matches!(target, Target::Header(_)) && tier_pages.contains(&page) {
+                let next = pages.get(index + 1).copied().unwrap_or(sections.len());
+                without_separators.extend(
+                    sections[first..next]
+                        .iter()
+                        .map(|section| section.end..section.end + section.properties.len()),
+                );
+            }
         }
     }
     placements.sort_by(|a, b| b.0.cmp(&a.0));
     let mut document = document.to_owned();
+    // 本文への挿入の位置がずれないように、後ろから空白で置き換える（属性の間の空白は意味を持たない）。
+    for range in without_separators {
+        let blank = document[range.clone()].replace(SEPARATOR, &" ".repeat(SEPARATOR.len()));
+        document.replace_range(range, &blank);
+    }
     for (target, xml) in placements {
         match target {
             Target::Body(at) => document.insert_str(at, xml),
@@ -245,6 +269,7 @@ fn paragraph_content_start(xml: &str, start: usize, end: usize) -> Option<usize>
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
 
     /// 本文と header から XMLDocx を作る。
     fn package(document: &str, headers: &[&str], rels: &str) -> docx_rs::XMLDocx {
@@ -271,7 +296,7 @@ mod tests {
             "w:orient=\"landscape\" /></w:sectPr></w:body></w:document>"
         );
         let mut package = package(document, &[], RELS);
-        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
+        apply(&mut package, &drawing(0, "<RULES/>"), &BTreeSet::new(), 1).unwrap();
         assert_eq!(
             String::from_utf8(package.document).unwrap(),
             document.replace("</w:pPr><w:r>", "</w:pPr><RULES/><w:r>")
@@ -288,7 +313,7 @@ mod tests {
             "<w:pgMar w:top=\"0\" w:left=\"0\" /></w:sectPr></w:body>"
         );
         let mut package = package(document, &[], RELS);
-        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
+        apply(&mut package, &drawing(0, "<RULES/>"), &BTreeSet::new(), 1).unwrap();
         assert_eq!(String::from_utf8(package.document).unwrap(), document);
     }
 
@@ -302,7 +327,7 @@ mod tests {
             "<w:pgMar w:top=\"826\" w:left=\"760\" /></w:sectPr></w:body>"
         );
         let mut package = package(document, &[], RELS);
-        apply(&mut package, &drawing(0, "<RULES/>"), 1).unwrap();
+        apply(&mut package, &drawing(0, "<RULES/>"), &BTreeSet::new(), 1).unwrap();
         assert_eq!(
             String::from_utf8(package.document).unwrap(),
             document.replace("<w:p><w:r>", "<w:p><RULES/><w:r>")
@@ -322,7 +347,7 @@ mod tests {
         let headers = ["<w:hdr><w:p><w:r/></w:p></w:hdr>"; 2];
         let mut package = package(document, &headers, RELS);
         let drawings = Drawings::from([(0, "<A/>".to_owned()), (1, "<B/>".to_owned())]);
-        apply(&mut package, &drawings, 2).unwrap();
+        apply(&mut package, &drawings, &BTreeSet::new(), 2).unwrap();
         assert_eq!(String::from_utf8(package.document).unwrap(), document);
         assert_eq!(package.headers[0], b"<w:hdr><w:p><B/><w:r/></w:p></w:hdr>");
         assert_eq!(package.headers[1], b"<w:hdr><w:p><A/><w:r/></w:p></w:hdr>");
@@ -339,10 +364,34 @@ mod tests {
         );
         let headers = ["<w:hdr><w:p><w:r/></w:p></w:hdr>"];
         let mut shared = package(document, &headers, RELS);
-        apply(&mut shared, &drawing(0, "<A/>"), 2).unwrap();
+        apply(&mut shared, &drawing(0, "<A/>"), &BTreeSet::new(), 2).unwrap();
         assert_eq!(shared.headers[0], headers[0].as_bytes());
         let mut unmatched = package(document, &headers, RELS);
-        apply(&mut unmatched, &drawing(0, "<A/>"), 3).unwrap();
+        apply(&mut unmatched, &drawing(0, "<A/>"), &BTreeSet::new(), 3).unwrap();
         assert_eq!(unmatched.headers[0], headers[0].as_bytes());
+    }
+
+    /// 段の境の罫線を header に置いたページは、段組みの境界線を外す。置けないページは残す。
+    #[test]
+    fn tier_rules_replace_the_column_separators() {
+        let document = concat!(
+            "<w:body><w:p><w:r><w:t>字</w:t></w:r></w:p>",
+            "<w:sectPr><w:headerReference w:type=\"default\" r:id=\"rIdHeader1\" />",
+            "<w:cols w:sep=\"1\" w:num=\"2\" /><w:textDirection w:val=\"tbRl\" /></w:sectPr></w:body>"
+        );
+        let header = "<w:hdr><w:p><w:r/></w:p></w:hdr>";
+        let mut placed = package(document, &[header], RELS);
+        apply(&mut placed, &drawing(0, "<A/>"), &BTreeSet::from([0]), 1).unwrap();
+        assert!(
+            !String::from_utf8(placed.document)
+                .unwrap()
+                .contains("w:sep")
+        );
+        let mut unmatched = package(document, &[header], RELS);
+        apply(&mut unmatched, &drawing(0, "<A/>"), &BTreeSet::from([0]), 3).unwrap();
+        assert_eq!(String::from_utf8(unmatched.document).unwrap(), document);
+        let mut edges = package(document, &[header], RELS);
+        apply(&mut edges, &drawing(0, "<A/>"), &BTreeSet::new(), 1).unwrap();
+        assert_eq!(String::from_utf8(edges.document).unwrap(), document);
     }
 }

@@ -2999,7 +2999,7 @@ pub(crate) fn section_tiers(
 }
 
 /// 縦書きのページの段ごとの字の左右の範囲（回した座標、pt。字の無い段は無限大の空の範囲）。
-fn text_tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
+pub(crate) fn text_tiers(parsed: &ParsedDocument, page: &ParsedPage) -> Vec<(f32, f32)> {
     let mut tiers = vec![(f32::INFINITY, f32::NEG_INFINITY); tier_count(page)];
     for text in parsed
         .text_elements

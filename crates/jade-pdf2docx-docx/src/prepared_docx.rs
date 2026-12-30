@@ -39,6 +39,8 @@ pub(super) struct PreparedDocx {
     pub(super) compress_punctuation: bool,
     /// 原本のページごとの、ページの縁と段の境の罫線の描画。
     pub(super) page_frame_rules: crate::source_chart_package::Drawings,
+    /// 段の境の罫線を [`Self::page_frame_rules`] で描く縦書きのページ。
+    pub(super) tier_rule_pages: std::collections::BTreeSet<usize>,
     /// 原本のページ数（ページの縁の罫線を置く section を数えるのに使う）。
     pub(super) source_page_count: usize,
 }
@@ -62,6 +64,7 @@ impl PreparedDocx {
             header_media: Vec::new(),
             compress_punctuation: false,
             page_frame_rules: Default::default(),
+            tier_rule_pages: Default::default(),
             source_page_count: 0,
         }
     }
@@ -86,10 +89,11 @@ impl PreparedDocx {
     /// 原本の `page_count` ページの、ページの縁と段の境の罫線の描画を添える。
     pub(super) fn with_page_frame_rules(
         mut self,
-        rules: crate::source_chart_package::Drawings,
+        rules: &crate::page_frame_rules::PageFrameRules,
         page_count: usize,
     ) -> Self {
-        self.page_frame_rules = rules;
+        self.page_frame_rules = rules.drawings();
+        self.tier_rule_pages = rules.tier_pages();
         self.source_page_count = page_count;
         self
     }

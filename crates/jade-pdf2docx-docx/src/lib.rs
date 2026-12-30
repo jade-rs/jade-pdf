@@ -607,10 +607,9 @@ fn convert_pdf_file_with_check(
             frame_drawings,
         )?
         .with_page_frame_rules(
-            page_frame_rules
+            &page_frame_rules
                 .fit_to_page_layouts(&parsed)
-                .without_table_rules(&parsed, &positioned_tables)
-                .drawings(),
+                .without_table_rules(&parsed, &positioned_tables),
             parsed.page_count,
         )
     } else if request.clean_output && has_body_content(&request.ocr_text_lines, &inferred_table) {
@@ -764,10 +763,9 @@ fn convert_pdf_bytes_with_check(
             frame_drawings,
         )?
         .with_page_frame_rules(
-            page_frame_rules
+            &page_frame_rules
                 .fit_to_page_layouts(&request.parsed)
-                .without_table_rules(&request.parsed, &request.positioned_tables)
-                .drawings(),
+                .without_table_rules(&request.parsed, &request.positioned_tables),
             request.parsed.page_count,
         )
     } else {
