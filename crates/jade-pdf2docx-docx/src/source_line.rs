@@ -72,7 +72,7 @@ pub(super) struct SourceLine {
 pub(super) type Pieces = Vec<(usize, i32)>;
 
 impl SourceLine {
-    /// 字の大きさ `size` の文字片の並びを読む。
+    /// 字の大きさ `size` の文字片の並びを読む。`leads` は文字片ごとの、前に足した空白。
     ///
     /// 字の位置は、Pdfium の字ごとの原点、つないだ描画の始まり、文字片の左端の順で使う。
     /// Pdfium の文字片の範囲は字面の範囲で、始め括弧で始まる文字片は半 em 内側から始まる。範囲の
@@ -85,6 +85,7 @@ impl SourceLine {
     /// 行の終わりは最後の字の原点に送りを足した位置とする。
     pub(super) fn read(
         row: &[&ParsedTextElement],
+        leads: &[&str],
         size: f32,
         source: &SourceCharacterSpacing,
     ) -> Self {
@@ -102,12 +103,14 @@ impl SourceLine {
         let mut chars = Vec::new();
         let (mut start, mut end) = (f32::INFINITY, f32::NEG_INFINITY);
         for (fragment, text) in row.iter().enumerate() {
-            let first = chars.len();
-            chars.extend(text.text.chars().map(|ch| SourceChar {
+            let to_char = |ch| SourceChar {
                 ch,
                 fragment,
                 start: None,
-            }));
+            };
+            chars.extend(leads[fragment].chars().map(to_char));
+            let first = chars.len();
+            chars.extend(text.text.chars().map(to_char));
             let bounds = normalized_bounds(text.bounds);
             let own: &mut [SourceChar] = &mut chars[first..];
             if let Some(origins) = origins.get(fragment) {
@@ -405,28 +408,6 @@ pub(super) fn leading_inset(text: &ParsedTextElement, source: &SourceCharacterSp
     } else {
         0.
     }
-}
-
-/// 約物の字面の余りで離れて見えるが、原本では空けずに続けて描いた文字片か。
-///
-/// 始め括弧の字面は字の箱の半 em 内側から始まるので、文字片の範囲で測ると空きがあるように見える
-/// （官報 0084 の「ＬＩＶＥ」と「（住所」）。
-pub(super) fn adjoins_at_mark(
-    previous: &ParsedTextElement,
-    next: &ParsedTextElement,
-    source: &SourceCharacterSpacing,
-) -> bool {
-    let (Some(last), Some(first)) = (previous.text.chars().last(), next.text.chars().next()) else {
-        return false;
-    };
-    if last.is_ascii() || !is_closing(last) && !is_opening(first) {
-        return false;
-    }
-    let from = source.glyph_origins(previous).and_then(<[_]>::last);
-    let to = source.glyph_origins(next).and_then(<[_]>::first);
-    from.zip(to).is_some_and(|((_, from), (_, to))| {
-        (0. ..=(1. + NO_ROOM_EMS) * previous.font_size).contains(&(to.x0 - from.x0))
-    })
 }
 
 /// Word で字間 `pieces` を付けて組んだ字の、原本の位置からのずれの平均（pt）。Word はどの

@@ -3,13 +3,15 @@
 //! 行の文字片の間が空いていると、run の先頭に空白を足す（`synthetic_separator`）。足した空白に
 //! 原本の字間が付くと空白が広がるので、そうした run は字間を捨てていた。官報の柱の「官　報」は
 //! 字間を空けて描いた一つの文字片で、前の「…水曜日」との間に空白が要る。空白を別の run に
-//! すれば、文字片の字間を保てる。
+//! すれば、文字片の字間を保てる。全角の空きに当たる空白も、原本に無い下線を延ばさないよう分ける。
 use super::StructuredTextRun;
 
-/// 足した空白で始まり原本の字間を持つ run を、空白だけの run と字間を持つ本文の run に分ける。
+/// 足した空白で始まり、原本の字間か、下線と全角の空きを持つ run を、空白だけの run と本文の run に分ける。
 /// 分けない run は `None`。
 pub(super) fn split(run: &StructuredTextRun) -> Option<(StructuredTextRun, StructuredTextRun)> {
-    if !run.style.synthetic_separator || run.style.source_spacing.is_none() {
+    let style = &run.style;
+    let widens = style.separator_ems > 0 && style.underline.is_some();
+    if !style.synthetic_separator || style.source_spacing.is_none() && !widens {
         return None;
     }
     let body = run.text.strip_prefix(' ').filter(|body| !body.is_empty())?;
@@ -22,6 +24,7 @@ pub(super) fn split(run: &StructuredTextRun) -> Option<(StructuredTextRun, Struc
             font_name: run.style.font_name.clone(),
             fill_color: run.style.fill_color.clone(),
             synthetic_separator: true,
+            separator_ems: run.style.separator_ems,
             ..Default::default()
         },
     };
@@ -60,6 +63,18 @@ mod tests {
         assert_eq!(separator.style.font_size, 12.0);
         assert_eq!(body.style.source_spacing, Some(720));
         assert!(!body.style.synthetic_separator);
+        assert!(body.style.underline.is_some());
+    }
+
+    /// 傍線の付いた「第四条の四　法第三条の四」（官報 1279）の空きに、下線を延ばさない。
+    #[test]
+    fn a_full_width_gap_before_an_underlined_run_is_not_underlined() {
+        let mut source = run(" 法", None, true);
+        source.style.separator_ems = 1;
+        let (separator, body) = split(&source).unwrap();
+        assert!(separator.style.underline.is_none());
+        assert_eq!(crate::fragment_gaps::run_text(&separator), "\u{3000}");
+        assert_eq!(body.text, "法");
         assert!(body.style.underline.is_some());
     }
 

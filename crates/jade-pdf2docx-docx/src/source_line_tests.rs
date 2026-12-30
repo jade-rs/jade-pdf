@@ -257,6 +257,24 @@ fn a_space_generated_at_a_squeezed_mark_is_removed() {
     );
 }
 
+/// 文字片の間に空きのある行でも、詰めた約物の後に作られた空白は除き、間の空きは残す（官報 0270）。
+#[test]
+fn a_generated_space_is_removed_from_a_line_with_a_gap() {
+    let bodies = ["風力", "（洋上、 ", "着床式）"];
+    let row = [
+        text(bodies[0], 96., 16.),
+        text(bodies[1], 128., 24.),
+        text(bodies[2], 152., 28.),
+    ];
+    let source = SourceCharacterSpacing::from_glyph_origins([
+        (&row[0], glyphs(bodies[0], 96., &[1.; 2])),
+        (&row[1], glyphs(bodies[1], 124., &[1., 1., 1., 0.5])),
+        (&row[2], glyphs(bodies[2], 152., &[1.; 4])),
+    ]);
+    let (line, ..) = set_line(&row, &source);
+    assert_eq!(line.replace('　', " "), "風力 （洋上、着床式）");
+}
+
 /// 原本が約物の後を半 em 空けた所の空白は残す（官報 0745）。
 #[test]
 fn a_space_the_source_drew_is_kept() {
@@ -393,7 +411,7 @@ fn origins_that_do_not_advance_are_ignored() {
     let extent = |advances: [f32; 8]| {
         let origins = glyphs(body, 100., &advances);
         let source = SourceCharacterSpacing::from_glyph_origins([(&element, origins)]);
-        SourceLine::read(&[&element], 8., &source).extent()
+        SourceLine::read(&[&element], &[""], 8., &source).extent()
     };
     assert_eq!(extent([1.; 8]), 64.);
     assert_eq!(extent([1., 1., 0., 1., 1., 1., 1., 1.]), 60.);
