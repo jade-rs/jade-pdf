@@ -812,6 +812,7 @@ fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) 
         return Paragraph::new().add_run(fitted_cell_run(source, width));
     }
     let mut paragraph = Paragraph::new();
+    let runs = &with_label_font_dots(runs);
     for (index, run) in runs.iter().enumerate() {
         if index > 0 && crate::joined_source_lines::starts_source_line(&runs[index - 1], run) {
             paragraph = paragraph.add_run(Run::new().add_break(BreakType::TextWrapping));
@@ -819,6 +820,35 @@ fn cell_line_paragraph(runs: &[StructuredTextRun], fitted_width: Option<usize>) 
         paragraph = paragraph.add_run(cell_run(run));
     }
     paragraph
+}
+
+/// 帯の見出しの字の大きさの下限（pt）。官報の帯の見出しは 14pt、表の字は 8pt 以下。
+const MIN_BAND_HEADING_PT: f32 = 12.0;
+
+/// 前後の字と違うフォントの中黒だけの run を、前後の字のフォントで組む。
+///
+/// 官報の帯の見出し「府令・省令」は、ゴシックの字の間の中黒だけが明朝。行の高さを固定した段落で
+/// 字面の広いフォントが混ざると行の基線が引かれ、ほかの字が行の中央から 3pt ずれて帯の線にかかる。
+/// 埋め込んだフォントには中黒の字形が無いことがあるので変えない。
+fn with_label_font_dots(runs: &[StructuredTextRun]) -> Vec<StructuredTextRun> {
+    let mut label = runs.to_vec();
+    for index in 1..runs.len().saturating_sub(1) {
+        let [before, dot, after] = &runs[index - 1..=index + 1] else {
+            continue;
+        };
+        if dot.text.trim() == "・"
+            && dot.style.font_size >= MIN_BAND_HEADING_PT
+            && before.style.font_name == after.style.font_name
+            && [before, after]
+                .iter()
+                .all(|run| run.style.font_size == dot.style.font_size && !run.style.font_embedded)
+            && !dot.style.font_embedded
+        {
+            label[index].style.font_name = before.style.font_name.clone();
+            label[index].style.font_weight = before.style.font_weight;
+        }
+    }
+    label
 }
 
 /// 原本で幅を確認したrunを、編集可能な文字とWordの幅指定で表す。
@@ -2797,6 +2827,41 @@ mod cell_line_alignment_tests {
         let label = line("改\u{3000}正\u{3000}後", 227.6, 266.9);
         assert_eq!(distributed_indents(&label, 70.0, 425.0), Some((3152, 3162)));
         assert_eq!(without_spaces(&label.runs)[0].text, "改正後");
+    }
+
+    /// 見出しの中黒だけが明朝で、前後の字がゴシックなら、中黒も前後の字のフォントで組む（官報 0762・
+    /// 1184）。前後のフォントが違う中黒と、
+    /// 表の小さい字の中黒は変えない。
+    #[test]
+    fn a_middle_dot_takes_the_font_of_the_label() {
+        let (gothic, mincho) = ("DFHSGothicRPro6N-W5", "DFHSMinchoRPro6N-W3");
+        let run = |text: &str, font: &str, weight: u16| {
+            let mut run = line(text, 120.4, 260.4).runs.remove(0);
+            run.style.font_name = Some(font.into());
+            run.style.font_weight = Some(weight);
+            run.style.font_size = 14.0;
+            run
+        };
+        let dot = run("・", mincho, 300);
+        let label = [
+            run("府令", gothic, 500),
+            dot.clone(),
+            run("省令", gothic, 500),
+        ];
+        let runs = with_label_font_dots(&label);
+        assert_eq!(runs.len(), 3);
+        assert!(runs.iter().all(|run| run.style == label[0].style));
+        let mixed = [
+            run("府令", gothic, 500),
+            dot.clone(),
+            run("省令", mincho, 300),
+        ];
+        assert_eq!(with_label_font_dots(&mixed)[1], dot);
+        let mut small = label.clone();
+        for run in &mut small {
+            run.style.font_size = 8.0;
+        }
+        assert_eq!(with_label_font_dots(&small), small);
     }
 
     /// 中黒の前後は字の間より狭く、空白を持たない（官報 0762 の帯の見出し「府　令・省　令」）。
