@@ -279,18 +279,26 @@ pub(crate) fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) 
             )
         })
         .collect();
-    pieces.sort_by(|a, b| a.at.total_cmp(&b.at).then(a.from.total_cmp(&b.from)));
+    pieces.sort_by(|a, b| a.at.total_cmp(&b.at));
     let mut joined: Vec<AxisRule> = Vec::new();
-    for piece in pieces {
-        match joined.iter_mut().rev().find(|rule| {
-            (rule.at - piece.at).abs() <= SAME_LINE_PT && piece.from <= rule.to + JOIN_GAP_PT
-        }) {
-            Some(rule) => {
-                rule.to = rule.to.max(piece.to);
-                rule.width = rule.width.max(piece.width);
+    // 位置のほぼ同じ切れ端の組ごとに、線に沿った順につなぐ（切れ端の位置は少しずつずれるので、
+    // 位置の順では沿った順にならない）。
+    let mut rest = pieces.as_mut_slice();
+    while let Some(first) = rest.first().copied() {
+        let count = rest.partition_point(|piece| piece.at - first.at <= SAME_LINE_PT);
+        let (line, next) = rest.split_at_mut(count);
+        line.sort_by(|a, b| a.from.total_cmp(&b.from));
+        let start = joined.len();
+        for &piece in line.iter() {
+            match joined[start..].last_mut() {
+                Some(rule) if piece.from <= rule.to + JOIN_GAP_PT => {
+                    rule.to = rule.to.max(piece.to);
+                    rule.width = rule.width.max(piece.width);
+                }
+                _ => joined.push(piece),
             }
-            None => joined.push(piece),
         }
+        rest = next;
     }
     joined
 }
@@ -548,6 +556,42 @@ mod tests {
         assert_eq!(shapes, 2);
         // 左は 132pt、上は 842 - 229 = 613pt。
         assert_eq!(offsets, vec![1_676_400, 7_785_100]);
+    }
+
+    /// わずかにずれた切れ端は、描いた位置の順によらず両端までつなぎ、離れた切れ端はつながない。
+    #[test]
+    fn slightly_offset_pieces_join_in_either_order() {
+        let joined = |pieces: &[(f32, f32, f32)]| {
+            let parsed = document(
+                pieces
+                    .iter()
+                    .map(|&(y, x0, x1)| line(x0, y, x1, y, 0.36))
+                    .collect(),
+            );
+            let mut spans = lines(&parsed, &parsed.pages[0], false)
+                .iter()
+                .map(|rule| (rule.from, rule.to))
+                .collect::<Vec<_>>();
+            spans.sort_by(|a, b| a.0.total_cmp(&b.0));
+            spans
+        };
+        assert_eq!(
+            joined(&[(57.0, 300.0, 550.0), (57.2, 50.0, 300.0)]),
+            vec![(50.0, 550.0)]
+        );
+        // 後の切れ端が前の二つの間を埋める。
+        assert_eq!(
+            joined(&[
+                (57.0, 50.0, 150.0),
+                (57.0, 400.0, 550.0),
+                (57.2, 150.0, 400.0)
+            ]),
+            vec![(50.0, 550.0)]
+        );
+        assert_eq!(
+            joined(&[(57.0, 300.0, 550.0), (57.2, 50.0, 200.0)]),
+            vec![(50.0, 200.0), (300.0, 550.0)]
+        );
     }
 
     /// 柱の下・欄外の罫線の無いページの全幅の線（グラフの枠など）は段の境とみなさない。
