@@ -131,6 +131,7 @@ mod block_after_spacing;
 mod cell_line_rounding;
 mod column_ruled_frame;
 mod fractional_table_rules;
+mod fragment_gaps;
 mod html_table;
 mod image_anchor;
 mod image_side_labels;
@@ -7071,6 +7072,8 @@ fn structured_text_line_with_guides(
         chart_layout,
     );
     half_em_digits::fit(&segment.texts, &mut runs, character_spacing);
+    fragment_gaps::keep_if_line_fits(&segment.texts, &mut runs);
+    fragment_gaps::widen_extracted_spaces(&segment.texts, &mut runs, character_spacing);
     if runs.is_empty() {
         return None;
     }
@@ -7439,19 +7442,19 @@ fn structured_text_runs_with_guides(
     let baseline_offsets = inline_baseline::offsets(row);
     let mut runs = Vec::new();
     let mut right = first.bounds.x1;
-    let mut height_sum = (first.bounds.y1 - first.bounds.y0).abs().max(1.0);
+    let mut height_sum = 0.0;
     for (index, text) in row.iter().enumerate() {
         let mut value = row_fragment_text(&text.text, index, row.len()).to_string();
         if value.is_empty() {
             continue;
         }
         let mut synthetic_separator = false;
+        let mut separator_ems = 0;
         if index > 0 {
             let previous = row[index - 1];
             let gap = text.bounds.x0 - right;
             let avg_height = height_sum / index as f32;
-            if (gap > avg_height * 0.8
-                && !source_line::adjoins_at_mark(previous, text, character_spacing)
+            if (fragment_gaps::clear_gap(previous, text, gap, character_spacing) > avg_height * 0.8
                 || numeric_word_gap::needs_separator(previous, text, gap)
                 || numeric_word_gap::split_by_rule(previous, text, page_graphics)
                 || table_monospace_spacing::between(previous, text)
@@ -7470,6 +7473,8 @@ fn structured_text_runs_with_guides(
                     last.text.pop();
                     value.insert(0, mark);
                 }
+                separator_ems =
+                    fragment_gaps::full_width_spaces(previous, text, gap, character_spacing);
                 value.insert(0, ' ');
                 synthetic_separator = true;
             }
@@ -7536,6 +7541,7 @@ fn structured_text_runs_with_guides(
                     })
                     .map(Box::new),
                 synthetic_separator,
+                separator_ems,
                 source_stretch: sideways_stretch,
                 baseline_offset: baseline_offsets[index],
                 ruby: guides
@@ -7651,7 +7657,7 @@ fn mark_embedded_fonts_in_line(
 
 /// structured run から DOCX run を作る。
 fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
-    let mut run = text_run(structured_run.text.as_str());
+    let mut run = text_run(fragment_gaps::run_text(structured_run).as_ref());
     if let Some(offset) = structured_run.style.baseline_offset {
         run = run.style(&inline_baseline::marker(offset));
     }
@@ -8497,6 +8503,8 @@ struct StructuredTextStyle {
     source_anchor: Option<Box<StructuredSourceAnchor>>,
     /// 原本の断片間の空隙を補うため、先頭にASCII空白を追加したか。
     synthetic_separator: bool,
+    /// 先頭に足した空白に当たる、原本の全角の空きの数。半角空白のままなら 0。
+    separator_ems: usize,
     /// 原本の長さに合わせる水平倍率（原本と一致した等幅セルrun、行に収めた横倒しの英数字）。
     source_stretch: Option<u16>,
     /// 確認済みbaselineを持つ小さい文字の、通常行に対する符号付きhalf-point位置。
@@ -8526,6 +8534,7 @@ impl Default for StructuredTextStyle {
             source_spacing: None,
             source_anchor: None,
             synthetic_separator: false,
+            separator_ems: 0,
             source_stretch: None,
             baseline_offset: None,
             ruby: None,

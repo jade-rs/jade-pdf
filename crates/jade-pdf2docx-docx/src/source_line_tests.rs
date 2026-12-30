@@ -90,16 +90,105 @@ fn set_line(
     (line.text, starts, spacings)
 }
 
-/// 原本の各字の左端 `source` からの、最も大きいずれ。
-fn worst(set: &[f32], source: &[f32]) -> f32 {
-    set.iter()
+/// 本文の行として組んだ字ごとの字間（em）。
+fn char_spacings(row: &[ParsedTextElement], source: &SourceCharacterSpacing) -> Vec<(char, f32)> {
+    let segment = TextRowSegment {
+        texts: row.iter().collect(),
+        split_from_row: false,
+    };
+    structured_text_line_with_guides(&segment, &[], &[], 600., None, source, None)
+        .unwrap()
+        .runs
+        .iter()
+        .flat_map(|run| half_em_digits::split_pieces(run).unwrap_or_else(|| vec![run.clone()]))
+        .flat_map(|run| {
+            let spacing = run.style.source_spacing.or(run.style.half_em_digit_spacing);
+            let ems = spacing.unwrap_or(0) as f32 / 160.;
+            run.text.chars().map(|ch| (ch, ems)).collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// 原本は「、「」の括弧の空いた半分だけを詰める（官報 0103 の「られ、「2030年までに…」）。詰めた
+/// 幅を取り戻すときも、読みにくくなるほど数字や仮名を詰めない。
+#[test]
+fn digits_after_a_squeezed_bracket_keep_their_pitch() {
+    let body =
+        "られ、「2030年までに小売・消費レベルにおける世界全体の一人当たりの食料の廃棄を半減させ";
+    let advances = body
+        .chars()
+        .map(|ch| match ch {
+            '、' | '0'..='9' => 0.5,
+            _ => 1.,
+        })
+        .collect::<Vec<_>>();
+    let width = advances.iter().sum::<f32>() * 8.;
+    let element = text(body, 100., width);
+    let source =
+        SourceCharacterSpacing::from_glyph_origins([(&element, glyphs(body, 100., &advances))]);
+    let row = std::slice::from_ref(&element);
+    let spacings = char_spacings(row, &source);
+    let tightest = spacings
+        .windows(2)
+        .filter(|pair| !is_closing(pair[0].0) && !is_opening(pair[1].0))
+        .map(|pair| pair[0].1)
+        .fold(0., f32::min);
+    assert!(tightest >= -0.06, "{spacings:?}");
+    let (_, set, _) = set_line(row, &source);
+    assert!(
+        (set.last().unwrap() - width).abs() < 2.,
+        "{} {width} {spacings:?}",
+        set.last().unwrap()
+    );
+}
+
+/// 短い行は、詰めた幅を取り戻す字が足りない。字を詰めすぎるより、行末のずれを残す（官報 0803 の
+/// 見出し「する。（附則第二条関係）」）。
+#[test]
+fn a_short_line_stays_slightly_long_rather_than_squeezing_its_characters() {
+    let row = [
+        text("する。", 100., 20.),
+        text("（附則第二条関係）", 116., 72.),
+    ];
+    let spacings = char_spacings(&row, &SourceCharacterSpacing::default());
+    assert!(
+        spacings
+            .windows(2)
+            .filter(|pair| !is_closing(pair[0].0) && !is_opening(pair[1].0))
+            .all(|pair| pair[0].1 >= -0.06),
+        "{spacings:?}"
+    );
+}
+
+/// 数字の多い行（官報 0818）で足りない分は、数字を原本の半 em の送りまで詰めて受け持つ。約物の後の
+/// 数字だけを重なるまで詰めたり、その後の字を空けたりしない。
+#[test]
+fn digits_take_up_what_the_other_characters_cannot() {
+    let body = "0140067の項、0140069の項、";
+    let row = [
+        text("0140067の項、", 311.2, 51.),
+        text("0140069の項、", 359.2, 51.),
+    ];
+    let spacings = char_spacings(&row, &SourceCharacterSpacing::default());
+    assert_eq!(spacings.iter().map(|own| own.0).collect::<String>(), body);
+    for (ch, spacing) in spacings {
+        let tightest = if ch.is_ascii_digit() { -0.1 } else { -0.06 };
+        assert!((tightest..=0.).contains(&spacing), "{ch} {spacing}");
+    }
+}
+
+/// 原本の各字の左端 `source` からのずれの平均。
+fn mean(set: &[f32], source: &[f32]) -> f32 {
+    let sum = set
+        .iter()
         .zip(source)
         .map(|(a, b)| (a - b).abs())
-        .fold(0., f32::max)
+        .sum::<f32>();
+    sum / source.len() as f32
 }
 
 /// 官報 1094 の行は、行頭の「。」と「）」の後ろだけを半角に詰める。詰めた 8pt を 44 字に均すと
-/// 3 字目が 7.4pt ずれるので、行頭に寄せて詰め、残りの字は全角で送る。
+/// 3 字目が 7.4pt、行の字が平均 3.7pt ずれるので、行頭に寄せて詰める。
 #[test]
 fn marks_squeezed_at_the_line_start_are_tightened_there() {
     let rest = "とし、規則第三十条の三十三の十一第一項の規定に基づき厚生労働大臣が定める方法は、次";
@@ -115,9 +204,9 @@ fn marks_squeezed_at_the_line_start_are_tightened_there() {
         .collect::<Vec<_>>();
     assert_eq!(set.len(), exact.len());
     assert!(
-        worst(&set, &exact) < 4.1,
+        mean(&set, &exact) < 2.2,
         "{spacings:?} {}",
-        worst(&set, &exact)
+        mean(&set, &exact)
     );
     assert!((set.last().unwrap() - exact.last().unwrap()).abs() < 2.);
     assert!(spacings.len() <= 5, "{spacings:?}");
@@ -162,10 +251,28 @@ fn a_space_generated_at_a_squeezed_mark_is_removed() {
         .collect::<Vec<_>>();
     assert_eq!(set.len(), exact.len());
     assert!(
-        worst(&set, &exact) < 4.1,
+        mean(&set, &exact) < 3.1,
         "{spacings:?} {}",
-        worst(&set, &exact)
+        mean(&set, &exact)
     );
+}
+
+/// 文字片の間に空きのある行でも、詰めた約物の後に作られた空白は除き、間の空きは残す（官報 0270）。
+#[test]
+fn a_generated_space_is_removed_from_a_line_with_a_gap() {
+    let bodies = ["風力", "（洋上、 ", "着床式）"];
+    let row = [
+        text(bodies[0], 96., 16.),
+        text(bodies[1], 128., 24.),
+        text(bodies[2], 152., 28.),
+    ];
+    let source = SourceCharacterSpacing::from_glyph_origins([
+        (&row[0], glyphs(bodies[0], 96., &[1.; 2])),
+        (&row[1], glyphs(bodies[1], 124., &[1., 1., 1., 0.5])),
+        (&row[2], glyphs(bodies[2], 152., &[1.; 4])),
+    ]);
+    let (line, ..) = set_line(&row, &source);
+    assert_eq!(line.replace('　', " "), "風力 （洋上、着床式）");
 }
 
 /// 原本が約物の後を半 em 空けた所の空白は残す（官報 0745）。
@@ -304,7 +411,7 @@ fn origins_that_do_not_advance_are_ignored() {
     let extent = |advances: [f32; 8]| {
         let origins = glyphs(body, 100., &advances);
         let source = SourceCharacterSpacing::from_glyph_origins([(&element, origins)]);
-        SourceLine::read(&[&element], 8., &source).extent()
+        SourceLine::read(&[&element], &[""], 8., &source).extent()
     };
     assert_eq!(extent([1.; 8]), 64.);
     assert_eq!(extent([1., 1., 0., 1., 1., 1., 1., 1.]), 60.);

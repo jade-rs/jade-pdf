@@ -47,23 +47,37 @@ pub(super) fn fit(
         run.style.placement.is_some()
             || run.style.ruby.is_some()
             || run.style.source_stretch.is_some()
-            || run.style.synthetic_separator
-    }) || runs
-        .iter()
-        .map(|run| run.text.as_str())
-        .ne(row.iter().map(|text| text.text.as_str()))
+    }) || row.len() != runs.len()
     {
         return;
     }
+    // 文字片の前に足した空白は、書き出す形（全角か半角の空白）で行の字に数える。
+    let texts = runs
+        .iter()
+        .map(|run| fragment_gaps::laid_text(run).into_owned())
+        .collect::<Vec<_>>();
+    let leads = texts
+        .iter()
+        .zip(runs.iter())
+        .zip(row)
+        .map(|((text, run), own)| {
+            let lead = text.strip_suffix(own.text.as_str())?;
+            (lead.is_empty() || run.style.synthetic_separator).then_some(lead)
+        })
+        .collect::<Option<Vec<_>>>();
+    let Some(leads) = leads else {
+        return;
+    };
     let evened = runs.first().and_then(|run| run.style.source_spacing);
     if runs.iter().any(|run| run.style.source_spacing != evened)
         || evened.is_some()
-            && (!compressed_at_punctuation(row)
+            && (leads.iter().any(|lead| !lead.is_empty())
+                || !compressed_at_punctuation(row)
                 || row.iter().any(|text| source.get(text).is_some()))
     {
         return;
     }
-    let Some(mut line) = mincho_line(row, source) else {
+    let Some(mut line) = mincho_line(row, &leads, source) else {
         return;
     };
     // 継ぎ目の約物を詰めた行は、詰めた幅をもう行に均してある（[`fit_to_source_extent`]）。
@@ -76,9 +90,17 @@ pub(super) fn fit(
         }
         return;
     }
-    if let Some(texts) = line.remove_generated_spaces() {
-        for (run, text) in runs.iter_mut().zip(texts) {
-            run.text = text;
+    let tightened = line.remove_generated_spaces();
+    if let Some(texts) = &tightened {
+        for ((run, text), lead) in runs.iter_mut().zip(texts).zip(&leads) {
+            match text.strip_prefix(lead) {
+                Some(body) if !lead.is_empty() => run.text = format!(" {body}"),
+                _ => {
+                    run.text = text.clone();
+                    run.style.synthetic_separator = false;
+                    run.style.separator_ems = 0;
+                }
+            }
         }
     }
     let Some(spacing) =
@@ -87,13 +109,43 @@ pub(super) fn fit(
         return;
     };
     let pieces = line.pieces(spacing);
+    let texts = tightened.unwrap_or(texts);
+    // 下線のある run の前の全角の空きは、後で別の run に分ける（`spaced_separator`）ので残す。
+    let mut split_off = vec![0; runs.len()];
+    for (index, (run, text)) in runs.iter_mut().zip(texts).enumerate() {
+        let ems = run.style.separator_ems;
+        if run.style.synthetic_separator
+            && ems > 0
+            && run.style.underline.is_some()
+            && let Some(body) = text.strip_prefix(&"\u{3000}".repeat(ems))
+        {
+            split_off[index] = ems;
+            run.text = format!(" {body}");
+            continue;
+        }
+        run.text = text;
+        run.style.synthetic_separator = false;
+        run.style.separator_ems = 0;
+    }
     for (index, run) in runs.iter_mut().enumerate() {
         run.style.half_em_digit_spacing = Some(spacing);
         run.style.spacing_pieces = pieces
             .as_ref()
-            .map(|pieces| pieces[index].clone())
+            .map(|pieces| without_leading(&pieces[index], split_off[index]))
             .unwrap_or_default();
     }
+}
+
+/// 字ごとの字間 `pieces` から、先頭の `count` 字の分を除く。
+fn without_leading(pieces: &[(usize, i32)], mut count: usize) -> source_line::Pieces {
+    pieces
+        .iter()
+        .filter_map(|&(own, spacing)| {
+            let dropped = own.min(count);
+            count -= dropped;
+            (own > dropped).then_some((own - dropped, spacing))
+        })
+        .collect()
 }
 
 /// 一つの文字片を、その文字片の両端に合わせる字間（はみ出しの大きいものだけ）。
@@ -102,7 +154,7 @@ pub(super) fn fragment_spacing(
     source: &SourceCharacterSpacing,
 ) -> Option<i32> {
     spacing(
-        &mincho_line(&[text], source)?,
+        &mincho_line(&[text], &[""], source)?,
         FRAGMENT_MIN_DIGITS,
         FRAGMENT_MIN_EXCESS_EMS,
     )
@@ -155,8 +207,13 @@ pub(super) fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
     }
 }
 
-/// 大きさのそろった、太くない明朝の文字片の並びを、原本の位置と一緒に読む。
-fn mincho_line(row: &[&ParsedTextElement], source: &SourceCharacterSpacing) -> Option<SourceLine> {
+/// 大きさのそろった、太くない明朝の文字片の並びを、原本の位置と一緒に読む。`leads` は文字片ごとの、
+/// 前に足した空白。
+fn mincho_line(
+    row: &[&ParsedTextElement],
+    leads: &[&str],
+    source: &SourceCharacterSpacing,
+) -> Option<SourceLine> {
     let size = row.first()?.font_size;
     if !size.is_finite()
         || size <= 0.
@@ -170,7 +227,7 @@ fn mincho_line(row: &[&ParsedTextElement], source: &SourceCharacterSpacing) -> O
     {
         return None;
     }
-    Some(SourceLine::read(row, size, source))
+    Some(SourceLine::read(row, leads, size, source))
 }
 
 /// 行を詰める字間（twips、負）。`min_digits` 字以上の数字があり、はみ出しが字の
