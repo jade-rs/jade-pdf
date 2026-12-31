@@ -277,11 +277,8 @@ fn positioned_caption_paragraphs(
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            let mut before = gap(origin, line.top_y)?;
             // 読みの行は Word・LibreOffice が行を広げるので、その分を原本の行間から引く。
-            if index > 0 {
-                before = ruby::reuse_source_space_before(before, &line.runs);
-            }
+            let before = ruby::reuse_source_space_before(gap(origin, line.top_y)?, &line.runs);
             let height = structured_line_max_font_size(line);
             origin = line.top_y - height;
             let after = if index + 1 == lines.len() {
@@ -1535,10 +1532,9 @@ fn positioned_cell(
         });
     let number_rows = numeric_row_tabs::is_table_page(cell.lines.iter());
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
-        let (mut before, height) = spacing?;
-        if index > 0 {
-            before = ruby::reuse_source_space_before(before, &line.runs);
-        }
+        let (before, height) = spacing?;
+        // 読みの行の分は、セルの最初の行でも上の空きから引く（官報 0062 の「愛花」）。
+        let before = ruby::reuse_source_space_before(before, &line.runs);
         let spacing = native_line_pitch::spacing_twips(height, before, 0)?;
         let distributed = cell
             .source_tabs
@@ -2889,6 +2885,39 @@ mod cell_line_alignment_tests {
         // 原本の行間 7pt（140 twip）から読みの 4pt（80 twip）を引く。
         assert!(xml.contains(r#"<w:spacing w:before="60""#), "{xml}");
         assert!(!xml.contains(r#"<w:spacing w:before="140""#), "{xml}");
+    }
+
+    /// セルの最初の行の読みも、行の上の空きに収める（官報 0062 の「愛花」）。引かないと、行が読みの
+    /// 分だけ下がる。
+    #[test]
+    fn ruby_on_the_first_line_of_a_cell_reuses_the_space_above() {
+        let annotated = format!(
+            "{}愛花{}あいか{}",
+            ruby::ANCHOR,
+            ruby::SEPARATOR,
+            ruby::TERMINATOR
+        );
+        let mut first = line(&annotated, 14.0, 40.0);
+        first.runs[0].style.font_size = 8.0;
+        let cell = Cell {
+            background: None,
+            left: 10.0,
+            right: 80.0,
+            top: 100.0,
+            bottom: 60.0,
+            lines: vec![first],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+            closes_at_tier_edge: false,
+            on_vertical_page: true,
+        };
+        let native = positioned_cell(&cell, [Some((156, 160))].into_iter()).unwrap();
+        let table = Table::new(vec![TableRow::new(vec![native])]);
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&table)).unwrap();
+        assert!(xml.contains(r#"w:before="76""#), "{xml}");
     }
 
     /// 右に寄った金額は、原本の右の余白で右寄せにする（官報 0769 の「259」）。左に寄った
