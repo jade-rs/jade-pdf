@@ -41,7 +41,18 @@ impl<'a> PageRules<'a> {
         if vertical {
             super::notice_frames::without_plain_double_frames(rules)
         } else {
-            super::notice_frames::without_double_frames(rules)
+            let rules = super::notice_frames::without_double_frames(rules);
+            let display = self
+                .parsed
+                .pages
+                .iter()
+                .find(|page| page.page_number == page_number)
+                .map(super::display_page_size)
+                .filter(|(width, height)| width > height);
+            match display {
+                Some((_, height)) => super::page_cut_frame::without_clipped_ends(rules, height),
+                None => rules,
+            }
         }
     }
 

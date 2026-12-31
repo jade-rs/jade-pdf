@@ -46,6 +46,7 @@ mod joined_rules_tests;
 mod mf_roman;
 mod number_row_draws;
 mod numeric_row_tabs;
+mod open_frame_rules;
 mod open_side_headings;
 mod prepared_docx;
 mod rotated_body_digit;
@@ -93,6 +94,8 @@ mod graphic_table_outer_edges;
 mod graphic_table_ownership;
 mod horizontal_rule_table;
 mod identifier_description_tables;
+#[cfg(test)]
+mod landscape_band_gap_tests;
 mod layout_space;
 mod long_text_lists;
 #[cfg(test)]
@@ -238,6 +241,7 @@ mod stacked_vertical_pieces;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
 mod stepped_table_grid;
+mod stretched_braces;
 mod table_cell_text;
 mod table_grid;
 mod tate_chu_yoko_extent;
@@ -549,6 +553,7 @@ fn convert_pdf_file_with_check(
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
     let wavy_hatching = wavy_hatching::find(&parsed);
+    let braces = stretched_braces::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -563,8 +568,13 @@ fn convert_pdf_file_with_check(
     let preserve_frames =
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules =
-        page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules, &wavy_hatching);
+    let page_frame_rules = page_frame_rules::plan(
+        &parsed,
+        &hatched_bands,
+        &dotted_rules,
+        &wavy_hatching,
+        &braces,
+    );
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
@@ -727,6 +737,7 @@ fn convert_pdf_bytes_with_check(
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
     let wavy_hatching = wavy_hatching::find(&parsed);
+    let braces = stretched_braces::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -739,8 +750,13 @@ fn convert_pdf_bytes_with_check(
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules =
-        page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules, &wavy_hatching);
+    let page_frame_rules = page_frame_rules::plan(
+        &parsed,
+        &hatched_bands,
+        &dotted_rules,
+        &wavy_hatching,
+        &braces,
+    );
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
@@ -1726,9 +1742,13 @@ fn move_trailing_minus_signs(parsed: &mut ParsedDocument) {
             continue;
         };
         let body = trimmed[..trimmed.len() - mark.len_utf8()].trim_end();
-        if !body.chars().next_back().is_some_and(is_amount_digit) {
-            continue;
-        }
+        // 金額の無い欄の「－」の後の印は、次の欄の右に寄せた短い金額まで離れることがある（官報 0712 の
+        // 「－△｜297」）。
+        let reach = match body.chars().next_back() {
+            Some(ch) if is_amount_digit(ch) => 2.0,
+            Some('－') => 3.0,
+            _ => continue,
+        };
         let bounds = normalized_bounds(text.bounds);
         let (page, size) = (text.page, text.font_size);
         let Some(next) = (0..count)
@@ -1739,7 +1759,7 @@ fn move_trailing_minus_signs(parsed: &mut ParsedDocument) {
                 other_text.page == page
                     && (b.y0 - bounds.y0).abs() <= 1.0
                     && b.x0 >= bounds.x1 - size
-                    && b.x0 <= bounds.x1 + 2.0 * size
+                    && b.x0 <= bounds.x1 + reach * size
                     && other_text
                         .text
                         .trim_start()
@@ -1792,6 +1812,24 @@ fn spaced_end(chars: &[char], starts: &[(u32, f32)], end: usize, font_size: f32)
         .iter()
         .all(|ch| matches!(ch, '\u{3001}'..='\u{9fff}' | '\u{ff01}'..='\u{ffef}'))
         .then(|| x + font_size * (ink + 1) as f32)
+}
+
+/// 罫線の手前で分けた字片が、桁区切りの無い番号と空白だけを一度に描いたものなら、その番号の終わりの x。
+/// 罫線は番号の後の空白を通る（官報 1137 の座標の表の「108 36°…」）。右端を罫線まで広げると、欄の
+/// 中央の番号が右寄せになる。
+fn lone_number_end(
+    chars: &[char],
+    starts: &[(u32, f32)],
+    first: usize,
+    end: usize,
+    font_size: f32,
+) -> Option<f32> {
+    let (from, x) = starts[first];
+    let to = usize::try_from(starts[end].0).ok()?;
+    let drawn = chars.get(usize::try_from(from).ok()?..to)?;
+    let digits = drawn.iter().take_while(|ch| ch.is_ascii_digit()).count();
+    let spaced = digits < drawn.len() && drawn[digits..].iter().all(|ch| ch.is_whitespace());
+    (first + 1 == end && digits > 0 && spaced).then_some(x + 0.5 * font_size * digits as f32)
 }
 
 fn split_at_draw_starts(
@@ -1869,12 +1907,17 @@ fn split_at_draw_starts(
             starts[first].1
         };
         // 語の後の空白で終わる字片（官報 1120）は、右端を空白の前の字の終わりにし、空白も残す。
-        let spaced = (end < starts.len()
-            && digits_end(&chars, starts, end, text.font_size).is_none())
-        .then(|| spaced_end(&chars, starts, end, text.font_size))
-        .flatten();
+        let number = (end < starts.len())
+            .then(|| {
+                digits_end(&chars, starts, end, text.font_size)
+                    .or_else(|| lone_number_end(&chars, starts, first, end, text.font_size))
+            })
+            .flatten();
+        let spaced = (end < starts.len() && number.is_none())
+            .then(|| spaced_end(&chars, starts, end, text.font_size))
+            .flatten();
         let x1 = if end < starts.len() {
-            digits_end(&chars, starts, end, text.font_size)
+            number
                 .or(spaced)
                 .map_or(crossing[piece], |ink| ink.min(crossing[piece]))
         } else {
@@ -2003,6 +2046,22 @@ mod draw_start_tests {
         let starts = [(0, 457.5), (5, 501.5)];
         let pieces = split_at_draw_starts(&text, &starts, &[499.5]).unwrap();
         assert_eq!(pieces[0].bounds.x1, 499.5);
+    }
+
+    /// 官報 1137：座標の表の番号の後の空白を罫線（92.5）が通る「108 36°…」は、番号の右端を
+    /// 75.1 + 3 字 × 4pt = 87.1 にする（罫線まで広げると、中央の番号が右寄せになる）。
+    #[test]
+    fn a_number_ending_in_a_space_ends_at_its_last_digit() {
+        let mut text = row("108 36°46′");
+        text.bounds.x0 = 75.1;
+        text.bounds.x1 = 155.6;
+        let starts = [(0, 75.1), (4, 107.1)];
+        let pieces = split_at_draw_starts(&text, &starts, &[92.5]).unwrap();
+        assert!(
+            (pieces[0].bounds.x1 - 87.1).abs() < 0.01,
+            "{:?}",
+            pieces[0].bounds
+        );
     }
 
     /// 官報 0324：字片の最後の描画が、罫線の 1.5pt 手前から描く次の欄の減の印だけのとき
@@ -3997,6 +4056,7 @@ fn add_band_columns<C: StructuredPageContainer>(
             None,
             StructuredPageSectionRefs {
                 band: Some(above_range),
+                band_top: section_refs.band_top,
                 ..Default::default()
             },
             None,
@@ -4012,35 +4072,40 @@ fn add_band_columns<C: StructuredPageContainer>(
         .chain(&layout.below)
         .copied()
         .collect::<BTreeSet<_>>();
-    // ページ全体の白くない画像に本文を描いたページでは、段の字を画像の上の原本の位置に置く。段の
-    // セルの最初の行の空きは、段の上が全幅の行（横長のページの柱など）だけならその下端から、
-    // そうでなければどの段よりも上で始まる行の上端から測る（段の上の表の高さは DOCX で原本と
-    // 変わり、段の中の表の範囲は原本の罫線の外まで延びることがあるので使わない）。字で組んだ横長のページは、
-    // 下で始まる段も詰めて組む（財務表の段では原本の位置まで下げると、原本より高く組まれた行が
-    // ページからあふれる）。縦長のページの段は原本と同じ高さに組めるので、背景が真っ白でも空きを
-    // 置く（置かないと、段の最初の行が柱の下の罫線にかかる。官報 0191）。
+    // ページ全体の画像があるページと横長のページでは、段の字を原本の高さに置く（置かないと、段の最初の
+    // 行が柱の下の罫線にかかり、横長のページでは本文が用紙に固定した枠の罫線からずれる。官報 0191・
+    // 0330）。段のセルの最初の行の空きは、段の上が全幅の行（柱など）だけならその下端から、段の中に
+    // 入れ子にした段なら外側の段の上端から、そうでなければどの段よりも上で始まる行の上端から測る
+    // （段の上の表の高さは DOCX で原本と変わり、段の中の表の範囲は原本の罫線の外まで延びることがある
+    // ので使わない）。
     let portrait = page_height(parsed, page.page).is_some_and(|height| height > page_width);
-    let band_top = (has_background
-        && (portrait || column_bands::inked_background(parsed, page.page)))
-    .then(|| {
-        let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
-        let bottoms = layout
-            .above
-            .iter()
-            .filter(|_| !has_table_in(&above_range))
-            .map(|&index| {
-                let line = &page.lines[index];
-                page_top_lines::flow_top(line, page_top) - structured_line_max_font_size(line)
-            });
-        let tops = page
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !taken.contains(index))
-            .map(|(_, line)| line.top_y);
-        bottoms.reduce(f32::min).or_else(|| tops.reduce(f32::max))
-    })
-    .flatten();
+    let band_top = (has_background || !portrait)
+        .then(|| {
+            let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
+            let bottoms = layout
+                .above
+                .iter()
+                .filter(|_| !has_table_in(&above_range))
+                .map(|&index| {
+                    let line = &page.lines[index];
+                    page_top_lines::flow_top(line, page_top) - structured_line_max_font_size(line)
+                });
+            let tops = page
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !taken.contains(index))
+                .map(|(_, line)| line.top_y);
+            bottoms
+                .reduce(f32::min)
+                .or_else(|| {
+                    section_refs
+                        .band_top
+                        .filter(|_| !has_table_in(&above_range))
+                })
+                .or_else(|| tops.reduce(f32::max))
+        })
+        .flatten();
     let twips = |points: f32| (points * 20.0).round().max(0.0) as usize;
     let band_edges = bands
         .iter()
@@ -5577,7 +5642,6 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 段の最初が表（縦書きの公告のセルなど）でも、最初の行と同じく原本の空きを置く。
                 if block_index == 0
                     && placement.is_none()
-                    && !landscape
                     && let Some(gap) = section_refs
                         .band_top
                         .and_then(|top| pdf_vertical_blank_gap_between_y(top, table_bounds.y1))
@@ -10020,6 +10084,23 @@ fn infer_positioned_tables_for_source_pages(
         .into_iter()
         .map(native_table_text::refine_logical_rows)
         .collect::<Vec<_>>();
+    let mut page_rules = BTreeMap::new();
+    tables.retain(|table| {
+        let landscape = parsed
+            .pages
+            .iter()
+            .find(|page| page.page_number == table.page)
+            .map(display_page_size)
+            .is_some_and(|(width, height)| width > height);
+        !(landscape
+            && table.table.row_count() == 1
+            && page_cut_frame::is_unruled_row(
+                table,
+                page_rules
+                    .entry(table.page)
+                    .or_insert_with(|| table_text.rules.projected(table.page)),
+            ))
+    });
     // 罫線から作った表にかからない範囲で、罫線のない表を文字の並びから補う。
     tables.sort_by(|a, b| {
         a.page
@@ -10357,7 +10438,12 @@ fn infer_positioned_tables_from_pdf_graphics_page(
             ends.pop();
         }
     }
-    tables
+    let (width, height) = display_page_size(source);
+    if width > height {
+        page_cut_frame::without_rows_read_twice(tables)
+    } else {
+        tables
+    }
 }
 
 /// 指定 page の罫線を、切れた端 `closed_ends` で閉じて表を推定する。
