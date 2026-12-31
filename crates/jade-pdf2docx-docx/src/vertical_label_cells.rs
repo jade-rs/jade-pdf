@@ -17,6 +17,15 @@ const LINE_ASCENT: f32 = 0.8;
 const GLYPH_ASCENT_EMS: f32 = 0.88;
 /// 同じ欄の見出しどうしで許す、見出しの列の境目のずれ（pt）。
 const BOUNDARY_TOLERANCE_PT: f32 = 1.;
+/// 分ける見出しの欄の上限。分けるたびに表の全体を作り直すので、これより多い表は分けない（官報の
+/// 貸借対照表では、資産と負債の 2 欄まで）。
+const MAX_LABEL_COLUMNS: usize = 8;
+
+#[cfg(test)]
+thread_local! {
+    /// 2 列の見出しを探すときに見たセルの数。
+    static CELL_VISITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// 縦に組んだ見出しの 1 列。
 struct Column<'a> {
@@ -106,7 +115,7 @@ pub(crate) fn split_columns(
     }
     let mut split = None;
     // 右の列から分けると、左の列の番号は変わらない。
-    for column in (0..table.column_widths_twips.len()).rev() {
+    for column in label_columns(model, table)?.into_iter().rev() {
         let (model, table) = split
             .as_ref()
             .map_or((model, table), |(model, table)| (model, table));
@@ -115,6 +124,27 @@ pub(crate) fn split_columns(
         }
     }
     split
+}
+
+/// 2 列の見出しがある格子の列。[`MAX_LABEL_COLUMNS`] より多い表は `None`。
+fn label_columns(model: &DocxTableModel, table: &PositionedTable) -> Option<BTreeSet<usize>> {
+    let mut found = BTreeSet::new();
+    for (row, native) in model.rows.iter().zip(&table.native_cells) {
+        let mut at = 0;
+        for (cell, native) in row.iter().zip(native) {
+            #[cfg(test)]
+            CELL_VISITS.with(|visits| visits.set(visits.get() + 1));
+            let two = |cell: &Cell| columns(cell).is_some_and(|columns| columns.len() == 2);
+            if cell.grid_span <= 1 && native.as_ref().is_some_and(two) {
+                found.insert(at);
+                if found.len() > MAX_LABEL_COLUMNS {
+                    return None;
+                }
+            }
+            at += cell.grid_span.max(1);
+        }
+    }
+    Some(found)
 }
 
 /// 格子の列 `column` から始まるセルの、行の中の番号。
@@ -427,5 +457,33 @@ mod tests {
         ] {
             assert!(cell(&label(runs)).is_none());
         }
+    }
+
+    /// 見出しの無い幅の広い表では、行のセルを一度だけたどる。
+    #[test]
+    fn a_wide_table_without_labels_is_scanned_once() {
+        let graphics = (0..=200)
+            .map(|x| rule(100. + 20. * x as f32, 620., 100. + 20. * x as f32, 700.))
+            .chain([620., 660., 700.].map(|y| rule(100., y, 4100., y)))
+            .collect();
+        let texts = (0..200)
+            .map(|x| {
+                element(
+                    "12",
+                    104. + 20. * x as f32,
+                    640.,
+                    112. + 20. * x as f32,
+                    648.,
+                )
+            })
+            .collect();
+        let mut parsed = document(texts, graphics);
+        parsed.pages[0].width = 4200.;
+        let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+        assert_eq!(tables.len(), 1);
+        CELL_VISITS.with(|visits| visits.set(0));
+        docx_table_from_structured_table(&tables[0], 100., TablePlacement::Nested);
+        let visits = CELL_VISITS.with(std::cell::Cell::get);
+        assert_eq!(visits, 400);
     }
 }

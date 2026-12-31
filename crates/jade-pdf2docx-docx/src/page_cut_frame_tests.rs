@@ -302,3 +302,25 @@ fn a_table_across_two_rows_of_its_outer_table_is_dropped() {
         [outer, child]
     );
 }
+
+/// 用紙に比べて短い表を三つ横に並べたページでは、両端の表の罫線は紙面の端の罫線ではない。中央の背の高い表の
+/// 罫線を、両端の表の高さまで切り詰めない。
+#[test]
+fn a_tall_table_between_short_tables_is_not_clipped() {
+    let mut rules = Vec::new();
+    for (xs, y0, y1) in [
+        ([50.0, 120.0, 200.0], 100.0, 400.0),
+        ([250.0, 350.0, 450.0], 50.0, 450.0),
+        ([500.0, 600.0, 750.0], 100.0, 400.0),
+    ] {
+        rules.extend(xs.map(|x| rule(x, y0, x, y1)));
+    }
+    let bounds = |rules: &[ParsedGraphicElement]| {
+        rules
+            .iter()
+            .map(|rule| (rule.bounds.y0, rule.bounds.y1))
+            .collect::<Vec<_>>()
+    };
+    let source = bounds(&rules);
+    assert_eq!(bounds(&without_clipped_ends(rules, 595.0)), source);
+}

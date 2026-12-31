@@ -21,6 +21,9 @@ const MIN_FRAME_RULE_PT: f32 = 100.0;
 const MIN_DIVIDER_PT: f32 = 50.0;
 /// 紙面の枠の端と、左右の端の罫線の端との差の上限（pt）。官報の紙面では 8.5pt。
 const MAX_FRAME_INSET_PT: f32 = 20.0;
+/// 紙面の左右の端の罫線が覆う高さの下限（ページの高さとの比）。官報の紙面では 0.87。これより短い線は、
+/// 横に並べた表の辺。
+const MIN_EDGE_RATIO: f32 = 0.8;
 /// 切れた表に新しく取り込む部分の最小の高さ（pt）。すでに端の近くまで届く表は作り直さない。
 const MIN_GAIN_PT: f32 = 20.0;
 /// 閉じる前の表と同じ範囲を覆うとみる差（pt）。
@@ -200,6 +203,9 @@ pub(super) fn without_clipped_ends(
     let (Some(frame), Some(reach)) = (page_frame(&graphics, page_height), edge_reach(&long)) else {
         return graphics;
     };
+    if reach.1 - reach.0 < MIN_EDGE_RATIO * page_height {
+        return graphics;
+    }
     for graphic in &mut graphics {
         let mut b = normalized_bounds(graphic.bounds);
         if !is_vertical_line(&b) || b.y0 >= frame.1 || b.y1 <= frame.0 {
