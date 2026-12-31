@@ -7,8 +7,12 @@
 
 use crate::dotted_double_rules::{DottedRule, DottedRules};
 use crate::hatched_bands::{HatchedBand, HatchedBands};
+use crate::open_frame_rules::{self, OpenFrameRules};
 use crate::source_chart_package::{self, Drawings};
-use crate::{ParsedDocument, ParsedPage, normalized_bounds, parsed_page_display_size_points};
+use crate::{
+    ParsedDocument, ParsedGraphicElement, ParsedPage, normalized_bounds,
+    parsed_page_display_size_points,
+};
 use jade_pdf2docx_parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 
 /// ページの縁・段の境の罫線とみなす長さの下限（罫線に沿ったページの寸法との比）。
@@ -82,6 +86,26 @@ pub(crate) struct AxisRule {
     clear: bool,
 }
 
+impl AxisRule {
+    /// 線に沿って `from` から `to` までに限った罫線。
+    pub(crate) fn between(self, from: f32, to: f32) -> Self {
+        Self { from, to, ..self }
+    }
+
+    /// 位置 `at` を `from` から `to` まで引いた、太さ `width` の罫線。
+    #[cfg(test)]
+    pub(crate) fn solid(at: f32, from: f32, to: f32, width: f32) -> Self {
+        Self {
+            at,
+            from,
+            to,
+            width,
+            inner: false,
+            clear: false,
+        }
+    }
+}
+
 /// 原本のページの縁と段の境の罫線（ページ番号ごと）。
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct PageFrameRules {
@@ -113,6 +137,8 @@ struct PageFrame {
     dividers: Vec<AxisRule>,
     /// 縦書きのページの点付きの二重線（[`crate::dotted_double_rules`]）。
     dotted: Vec<DottedRule>,
+    /// 横長のページの、表にならなかった囲みと格子の罫線（[`crate::open_frame_rules`]）。
+    open: OpenFrameRules,
 }
 
 /// 原本のページごとに、ページの縁と段の境の罫線を選ぶ。
@@ -157,6 +183,9 @@ pub(crate) fn plan(
                     })
                     .collect()
             };
+            let open = open_frame_rules::select(parsed, page, |rule| {
+                rules.contains(rule) || hatched.iter().any(|band| band.strokes.contains(rule))
+            });
             let frame = PageFrame {
                 rotation: page.rotation,
                 height,
@@ -168,6 +197,7 @@ pub(crate) fn plan(
                 hatched,
                 dividers,
                 dotted: dotted.get(&page.page_number).cloned().unwrap_or_default(),
+                open,
             };
             (!frame.is_empty()).then_some((page.page_number, frame))
         })
@@ -184,6 +214,7 @@ impl PageFrame {
             && self.hatched.is_empty()
             && self.dividers.is_empty()
             && self.dotted.is_empty()
+            && self.open.is_empty()
     }
 }
 
@@ -264,6 +295,9 @@ impl PageFrameRules {
                 continue;
             }
             let landscape = frame.landscape;
+            frame
+                .open
+                .subtract_tables(tables.iter().filter(|table| table.page == number));
             frame.rules.retain(|rule| {
                 !tables
                     .iter()
@@ -300,6 +334,8 @@ impl PageFrameRules {
                         .filter(|band| band.title.is_none())
                         .flat_map(|band| band_paths(number, band, frame.landscape)),
                 )
+                .chain(same_width_paths(number, &frame.open.upright, true))
+                .chain(same_width_paths(number, &frame.open.level, false))
                 .collect();
             if let Some(xml) = source_chart_package::group(
                 paths.iter(),
@@ -366,6 +402,16 @@ fn above_background(xml: &str, order: usize, in_front: bool) -> String {
         ),
         1,
     )
+}
+
+/// 罫線 `rules`（`vertical` なら縦の線）の図形（太さごとに 1 つ）。
+fn same_width_paths(page: usize, rules: &[AxisRule], vertical: bool) -> Vec<SourceChartPath> {
+    let mut rules = rules.to_vec();
+    rules.sort_by(|a, b| a.width.total_cmp(&b.width));
+    rules
+        .chunk_by(|a, b| a.width == b.width)
+        .filter_map(|rules| path(page, rules, vertical))
+        .collect()
 }
 
 /// 帯の線の図形（太さごとに 1 つ）。
@@ -492,10 +538,22 @@ fn frame_rules(parsed: &ParsedDocument, page: &ParsedPage, landscape: bool) -> V
 /// ページ `page` の細い実線のうち、`vertical` なら縦の線、そうでなければ横の線を、同じ直線上の
 /// 切れ端をつないで返す。
 pub(crate) fn lines(parsed: &ParsedDocument, page: &ParsedPage, vertical: bool) -> Vec<AxisRule> {
-    let mut pieces: Vec<AxisRule> = parsed
-        .graphics
-        .iter()
-        .filter(|graphic| graphic.page == page.page_number && !graphic.dashed)
+    lines_of(
+        parsed
+            .graphics
+            .iter()
+            .filter(|graphic| graphic.page == page.page_number && !graphic.dashed),
+        vertical,
+    )
+}
+
+/// 1 ページの実線 `graphics` のうち、細い縦（`vertical`）か横の線を、同じ直線上の切れ端をつないで
+/// 位置の順に返す。
+pub(crate) fn lines_of<'a>(
+    graphics: impl Iterator<Item = &'a ParsedGraphicElement>,
+    vertical: bool,
+) -> Vec<AxisRule> {
+    let mut pieces: Vec<AxisRule> = graphics
         .filter_map(|graphic| {
             let b = normalized_bounds(graphic.bounds);
             let (across, at, from, to) = if vertical {
@@ -950,7 +1008,7 @@ pub(crate) mod tests {
             line(46.0, 693.0, 549.0, 693.0, 0.9),
         ]);
         assert!(
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new())
+            plan(&parsed, &HatchedBands::new(), &DottedRules::new(),)
                 .fit_to_page_layouts(&parsed)
                 .drawings()
                 .is_empty()
@@ -964,7 +1022,7 @@ pub(crate) mod tests {
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
         assert!(
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new())
+            plan(&parsed, &HatchedBands::new(), &DottedRules::new(),)
                 .fit_to_page_layouts(&rotated)
                 .drawings()
                 .is_empty()

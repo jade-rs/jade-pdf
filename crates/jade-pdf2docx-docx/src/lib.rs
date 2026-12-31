@@ -45,6 +45,7 @@ mod joined_rules;
 mod joined_rules_tests;
 mod number_row_draws;
 mod numeric_row_tabs;
+mod open_frame_rules;
 mod open_side_headings;
 mod prepared_docx;
 mod rotated_body_digit;
