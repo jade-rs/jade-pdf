@@ -165,6 +165,7 @@ mod page_frame_rules;
 mod paragraph_anchor;
 mod raster_text_runs;
 mod repeated_body_fields;
+mod running_head_draws;
 mod running_head_tabs;
 mod section_chrome_package;
 mod separated_box_table;
@@ -2210,7 +2211,7 @@ fn split_at_rules(
     // 組み直すページの柱も）。罫線では、回して組み直すページの文字片を分けない。
     let texts = if draws_only {
         number_row_draws::split(
-            inner_text_gaps::split(texts, spacing),
+            inner_text_gaps::split(running_head_draws::split(texts, parsed, spacing), spacing),
             parsed,
             &rules_by_page,
             spacing,
@@ -8335,10 +8336,19 @@ fn paragraph_from_repeated_page_chrome_line(
     chrome_line: &RepeatedPageChromeLine,
     layout: &SectionProperty,
 ) -> Paragraph {
-    let paragraph = paragraph_from_structured_line(&chrome_line.line, 0.0, None, None);
-    if let Some((left, right)) = chrome_line.page_width_twips.and_then(|width| {
-        page_chrome_anchor::indents(&chrome_line.line, width, &layout.page_margin)
-    }) {
+    let mut line = chrome_line.line.clone();
+    let head = chrome_line
+        .page_width_twips
+        .filter(|_| layout.text_direction == vertical_pages::TEXT_DIRECTION)
+        .and_then(|width| {
+            let origin = layout.page_margin.left as f32 / 20.0;
+            running_head_tabs::header_paragraph(&mut line, origin, width as f32 / 20.0)
+        });
+    let paragraph = head.unwrap_or_else(|| paragraph_from_structured_line(&line, 0.0, None, None));
+    if let Some((left, right)) = chrome_line
+        .page_width_twips
+        .and_then(|width| page_chrome_anchor::indents(&line, width, &layout.page_margin))
+    {
         return paragraph.indent(Some(left), None, Some(right), None);
     }
     if chrome_line.line.alignment == ParagraphAlignment::Right && chrome_line.right_indent_twips > 0
