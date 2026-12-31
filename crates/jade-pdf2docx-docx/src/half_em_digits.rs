@@ -203,7 +203,14 @@ impl SpreadLabels {
         if labels.chars == 0 {
             return labels;
         }
-        let gaps = fragment_gaps::office_digit_gaps(runs) as f32;
+        let inside = runs
+            .iter()
+            .zip(measured)
+            .filter(|(run, measured)| **measured && spread_labels::added_width(run).is_some())
+            .map(|(run, _)| fragment_gaps::office_digit_gaps(std::slice::from_ref(run)))
+            .sum::<usize>();
+        // 見出しの中の数字の両脇の幅は、見出しの空きに含まれる。
+        let gaps = (fragment_gaps::office_digit_gaps(runs) - inside) as f32;
         Self {
             width: labels.width + gaps * source_line::OFFICE_DIGIT_GAP_EMS * size,
             ..labels
@@ -445,6 +452,58 @@ mod tests {
                 .iter()
                 .all(|(_, fitted)| fitted.is_none())
         );
+    }
+
+    /// 前に空白を足した見出しも字間を残し、見出しの中の数字の両脇の空きは二度数えない。
+    #[test]
+    fn a_label_after_a_separator_or_with_digits_keeps_its_spacing() {
+        let fitted = |row: &[ParsedTextElement], label: usize, xs: &[f32]| {
+            let at = |x| ParsedBounds {
+                x0: x,
+                x1: x,
+                y0: 300.,
+                y1: 300.,
+            };
+            let origins = xs.iter().enumerate().map(|(k, x)| (k as u32, at(*x)));
+            let source =
+                SourceCharacterSpacing::from_glyph_origins([(&row[label], origins.collect())]);
+            let segment = TextRowSegment {
+                texts: row.iter().collect(),
+                split_from_row: false,
+            };
+            structured_text_line_with_guides(
+                &segment,
+                &[],
+                &segment.texts,
+                600.,
+                None,
+                &source,
+                None,
+            )
+            .unwrap()
+            .runs
+        };
+        let body = "あ".repeat(20);
+        let runs = fitted(
+            &[text(&body, 0., 156.), text("名称", 164., 20.)],
+            1,
+            &[164., 176.],
+        );
+        assert_eq!(runs[0].style.half_em_digit_spacing, Some(-4));
+        assert_eq!(runs[1].style.half_em_digit_spacing, None);
+        let pieces = spread_labels::split(&runs[1]).unwrap();
+        let laid = pieces
+            .iter()
+            .map(|piece| (piece.text.as_str(), piece.style.source_spacing))
+            .collect::<Vec<_>>();
+        assert_eq!(laid, [("\u{3000}", None), ("名", Some(80)), ("称", None)]);
+        // 見出しは 5.176em と空き 16pt（空きに数字の両脇の幅を含む）で、続く 20 字の余りは 1.4pt。
+        let runs = fitted(
+            &[text("第75期", 0., 40.), text(&body, 40., 160.)],
+            0,
+            &[0., 16., 20., 32.],
+        );
+        assert_eq!(runs[1].style.half_em_digit_spacing, Some(-2));
     }
 
     /// 一つの文字片の字間。

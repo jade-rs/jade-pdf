@@ -159,14 +159,9 @@ fn is_splittable(run: &StructuredTextRun) -> bool {
             .all(|ch| is_full_width(ch) || ch.is_ascii_digit())
 }
 
-/// run の見出しの字（足した空白と、後ろの空白を除く）。
+/// run の見出しの字（前に足した空白と、後ろの空白を除く）。
 fn label(run: &StructuredTextRun) -> &str {
-    let body = run.text.trim_end();
-    if run.style.synthetic_separator {
-        body.trim_start()
-    } else {
-        body
-    }
+    run.text.trim()
 }
 
 /// 均等に空けた見出しの run なら、[`split`] が字の間に足す空きの合計（pt）。
@@ -184,13 +179,20 @@ pub(super) fn split(run: &StructuredTextRun) -> Option<Vec<StructuredTextRun>> {
         .style
         .spread_spacing
         .filter(|_| !run.style.synthetic_separator && is_splittable(run))?;
-    let style = &run.style;
-    let body = run.text.trim_end();
-    let auto = pdf_points_to_indent_twips(AUTO_DIGIT_GAP_EMS * style.font_size)?;
+    let body = label(run);
+    let lead = run.text.len() - run.text.trim_start().len();
+    let auto = pdf_points_to_indent_twips(AUTO_DIGIT_GAP_EMS * run.style.font_size)?;
     let chars = body.chars().collect::<Vec<_>>();
     let mut style = run.style.clone();
     style.spread_spacing = None;
     let mut pieces: Vec<StructuredTextRun> = Vec::new();
+    if lead > 0 {
+        // 見出しの前に足した空白には字間を付けない。
+        pieces.push(StructuredTextRun {
+            text: run.text[..lead].to_string(),
+            style: style.clone(),
+        });
+    }
     for (index, ch) in chars.iter().enumerate() {
         let spacing = match chars.get(index + 1) {
             None => None,
@@ -201,7 +203,11 @@ pub(super) fn split(run: &StructuredTextRun) -> Option<Vec<StructuredTextRun>> {
             },
         };
         match pieces.last_mut() {
-            Some(piece) if piece.style.source_spacing == spacing && index + 1 < chars.len() => {
+            Some(piece)
+                if index > 0
+                    && piece.style.source_spacing == spacing
+                    && index + 1 < chars.len() =>
+            {
                 piece.text.push(*ch)
             }
             _ => {
@@ -214,7 +220,10 @@ pub(super) fn split(run: &StructuredTextRun) -> Option<Vec<StructuredTextRun>> {
             }
         }
     }
-    pieces.last_mut()?.text.push_str(&run.text[body.len()..]);
+    pieces
+        .last_mut()?
+        .text
+        .push_str(&run.text[lead + body.len()..]);
     Some(pieces)
 }
 
