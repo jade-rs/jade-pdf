@@ -46,23 +46,23 @@ pub(crate) struct DottedRule {
     em: f32,
     /// 枠の縦の辺か。
     vertical: bool,
-    /// 枠の上の辺か。
+    /// 縦長のページの枠の上の辺か（段の区切りになる）。
     top: bool,
 }
 
-/// 縦長のページの幅の大半を横切る点付きの二重線を選ぶ。罫線用の字を本文から除く前に呼ぶ。
+/// 縦長のページの幅の大半を横切る点付きの二重線と、点付きの二重線の枠を選ぶ。罫線用の字を本文から
+/// 除く前に呼ぶ。
 pub(crate) fn find(parsed: &ParsedDocument) -> DottedRules {
     let mut found = DottedRules::new();
     for page in &parsed.pages {
         let (width, height) = parsed_page_display_size_points(page);
-        if width > height {
-            continue;
-        }
+        let landscape = width > height;
         let rules = parsed
             .text_elements
             .iter()
             .filter(|text| {
-                text.page == page.page_number
+                !landscape
+                    && text.page == page.page_number
                     && is_rule_font(text)
                     && !text.text.trim().is_empty()
                     && text.text.trim().chars().all(|ch| ch == DOTTED_DOUBLE)
@@ -75,7 +75,7 @@ pub(crate) fn find(parsed: &ParsedDocument) -> DottedRules {
                 top: false,
             })
             .filter(|rule| rule.bounds.x1 - rule.bounds.x0 >= MIN_SPAN_RATIO * width)
-            .chain(frame_sides(parsed, page.page_number))
+            .chain(frame_sides(parsed, page.page_number, landscape))
             .collect::<Vec<_>>();
         if !rules.is_empty() {
             found.insert(page.page_number, rules);
@@ -85,14 +85,14 @@ pub(crate) fn find(parsed: &ParsedDocument) -> DottedRules {
 }
 
 /// 罫線用フォントで組んだ文字片か。
-fn is_rule_font(text: &ParsedTextElement) -> bool {
+pub(crate) fn is_rule_font(text: &ParsedTextElement) -> bool {
     text.font_name
         .as_deref()
         .is_some_and(|font| font.contains(RULE_FONT))
 }
 
 /// ページ `page` の枠の字で囲んだ一つの枠の、四つの辺。辺の途切れた枠と、枠の字の無いページは空。
-fn frame_sides(parsed: &ParsedDocument, page: usize) -> Vec<DottedRule> {
+fn frame_sides(parsed: &ParsedDocument, page: usize, landscape: bool) -> Vec<DottedRule> {
     let glyphs = parsed
         .text_elements
         .iter()
@@ -116,9 +116,15 @@ fn frame_sides(parsed: &ParsedDocument, page: usize) -> Vec<DottedRule> {
         .collect::<Vec<_>>();
     let least = |edge: fn(&ParsedBounds) -> f32| boxes.iter().map(edge).fold(f32::MAX, f32::min);
     let most = |edge: fn(&ParsedBounds) -> f32| boxes.iter().map(edge).fold(f32::MIN, f32::max);
-    // 辺の中央。右の辺の字の右端は点の分だけ短いので、左端から半字で求める。
+    // 辺の中央。字の枠は点の無い側の空きを除いてあるので、縦長のページの右の辺は左端から、
+    // 横に回したページの右の辺（官報 0029）は右端から半字で求める。
     let half = 0.5 * em;
-    let (left, right) = (least(|b| b.x0) + half, most(|b| b.x0) + half);
+    let right = if landscape {
+        most(|b| b.x1) - half
+    } else {
+        most(|b| b.x0) + half
+    };
+    let left = least(|b| b.x0) + half;
     let (bottom, top) = (least(|b| b.y0) + half, most(|b| b.y1) - half);
     if right - left < MIN_FRAME_EM * em || top - bottom < MIN_FRAME_EM * em {
         return Vec::new();
@@ -167,7 +173,7 @@ fn frame_sides(parsed: &ParsedDocument, page: usize) -> Vec<DottedRule> {
         side(true, left, false),
         side(true, right, false),
         side(false, bottom, false),
-        side(false, top, true),
+        side(false, top, !landscape),
     ]
     .into_iter()
     .collect::<Option<Vec<_>>>()
@@ -175,7 +181,7 @@ fn frame_sides(parsed: &ParsedDocument, page: usize) -> Vec<DottedRule> {
 }
 
 impl DottedRule {
-    /// 枠の上の辺の範囲。ほかの罫線は `None`。
+    /// 縦長のページの枠の上の辺の範囲。ほかの罫線は `None`。
     pub(crate) fn frame_top(&self) -> Option<ParsedBounds> {
         self.top.then_some(self.bounds)
     }
@@ -359,5 +365,44 @@ mod tests {
         );
         parsed.text_elements.pop();
         assert!(find(&parsed).is_empty());
+    }
+
+    /// 官報 0029 の形。横に回したページの枠も四つの辺を描く。右の辺の字の枠は左の空きの分だけ狭い。
+    #[test]
+    fn a_frame_on_a_landscape_page_is_drawn() {
+        use crate::vertical_pages::tests::{document, text};
+        let mut glyphs = Vec::new();
+        for index in 0..20 {
+            let y = 46.0 + 8.0 * index as f32;
+            glyphs.push(text("\u{E0A8}", 54.0, y, 61.0, y + 8.0));
+            glyphs.push(text("\u{E0A9}", 390.1, y, 397.0, y + 8.0));
+        }
+        for (y, end) in [(46.0, 54.0), (198.0, 206.0)] {
+            glyphs.push(text(&"\u{F5AC6}".repeat(42), 60.8, y, 390.0, end));
+        }
+        let mut parsed = document(glyphs);
+        (parsed.pages[0].width, parsed.pages[0].height) = (842.0, 595.0);
+        for glyph in &mut parsed.text_elements {
+            glyph.font_size = 8.0;
+            glyph.font_name = Some("MFHSLine-W3".into());
+        }
+        let sides = &find(&parsed)[&0];
+        let middles: Vec<f32> = sides
+            .iter()
+            .map(|side| {
+                let b = side.bounds;
+                if side.vertical {
+                    f32::midpoint(b.x0, b.x1)
+                } else {
+                    f32::midpoint(b.y0, b.y1)
+                }
+            })
+            .collect();
+        for (middle, expected) in middles.iter().zip([58.0, 393.0, 50.0, 202.0]) {
+            assert!((middle - expected).abs() < 0.01, "{middles:?}");
+        }
+        assert_eq!(middles.len(), 4);
+        // 横に回したページの枠の上の辺は、段の区切りではない。
+        assert!(sides.iter().all(|side| side.frame_top().is_none()));
     }
 }
