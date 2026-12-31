@@ -755,7 +755,7 @@ pub(super) fn source_rows(
     rows
 }
 
-/// 既存のセル文字列・断片間空白と完全一致する場合だけ、原本runのstyleを対応させる。
+/// 既存のセル文字列と、空白を除いて一致する場合だけ、原本runのstyleを対応させる。
 pub(super) fn legacy_runs<'a>(
     parsed: &ParsedDocument,
     selected: impl IntoIterator<Item = &'a ParsedTextElement>,
@@ -829,7 +829,29 @@ pub(super) fn legacy_runs<'a>(
         record_source_accounting_width(&mut run, element);
         runs.push(run);
     }
-    if text == expected { runs } else { Vec::new() }
+    // 罫線で分けた文字片は、字の間の空きに空白を補うかどうかがセルの本文と違うことがある
+    // （官報 0206 の「な　し」「24時間」）。字の並びが同じなら原本の run を使う。
+    if without_inner_spaces(&text) == without_inner_spaces(expected) {
+        runs
+    } else {
+        Vec::new()
+    }
+}
+
+/// 和文の字の隣の空白を除いた文字列。欧文どうしの間の空白は語の区切りなので残す。
+fn without_inner_spaces(text: &str) -> String {
+    let chars = text.chars().collect::<Vec<_>>();
+    let is_word = |ch: Option<&char>| ch.is_some_and(char::is_ascii);
+    chars
+        .iter()
+        .enumerate()
+        .filter(|(index, ch)| {
+            !ch.is_whitespace()
+                || (is_word(index.checked_sub(1).and_then(|left| chars.get(left)))
+                    && is_word(chars.get(index + 1)))
+        })
+        .map(|(_, ch)| *ch)
+        .collect()
 }
 
 /// 固定幅セルで右の空きが1/4em以下なら、確認済み混植runの原本前進幅を保持する。
@@ -1349,7 +1371,7 @@ pub(super) fn can_grow_multiline_row(
                 borders.source_side_sizes[side].unwrap_or(borders.size_eighths_pt) as f32
             };
             let inner_height = height - (width(0) + width(2)) * 1.25;
-            (native.lines.len() > 1 || shares_display_line(native, anchor))
+            (native.lines.len() > 1 || shares_display_line(native, anchor, 0.0))
                 && fits_height_twips(native, inner_height)
                 && native.lines.iter().all(|line| {
                     line.left_x >= native.left + width(1) / 8.0
@@ -1366,8 +1388,14 @@ pub(super) fn can_grow_multiline_row(
         })
 }
 
+/// 欄の端まで組んだ一行の字面が、罫線から計算した欄の端を越えてよい量（pt）。官報 0420 の
+/// 「5,563,300円」と官報 0206 の「なし」は、欄の幅いっぱいに組まれて罫線を 0.1〜0.5pt 越える。
+const EDGE_SLACK_PT: f32 = 1.0;
+
 /// 同じ行帯内で、単一行の字面とem高が複数行セルの一つの表示行に対応するか照合する。
-fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
+/// 字面の左右の端は、欄の端を `slack` まで越えてよい。字面の上端も `slack` まで違ってよい
+/// （数字の字面は和字より低い。官報 0206 の「1,160」）。
+fn shares_display_line(cell: &Cell, anchor: &Cell, slack: f32) -> bool {
     let [line] = cell.lines.as_slice() else {
         return false;
     };
@@ -1376,10 +1404,10 @@ fn shares_display_line(cell: &Cell, anchor: &Cell) -> bool {
         && cell.top == anchor.top
         && cell.bottom == anchor.bottom
         && line.top_y <= cell.top
-        && line.left_x >= cell.left
-        && line.right_x <= cell.right
+        && line.left_x >= cell.left - slack
+        && line.right_x <= cell.right + slack
         && anchor.lines.iter().any(|other| {
-            (line.top_y - other.top_y).abs() <= 0.25
+            (line.top_y - other.top_y).abs() <= slack.max(0.25)
                 && line_height == structured_line_max_font_size(other)
         })
 }
@@ -1395,7 +1423,7 @@ pub(super) fn table_cell(
         || (cell.lines.len() < 2
             && cell.logical_row_right_anchor.is_none()
             && cell.source_tabs.is_none()
-            && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor))
+            && !row_anchor.is_some_and(|anchor| shares_display_line(cell, anchor, EDGE_SLACK_PT))
             && cell.lines.first().is_none_or(|line| {
                 signed_amount_tab::paragraph(line, cell.left, cell.right)
                     .or_else(|| number_tabs(cell, line, false))
@@ -2007,6 +2035,26 @@ mod unplaced_amount_tests {
         }
     }
 
+    /// 官報 0420：欄の幅いっぱいの一行「5,563,300円」は、字面が罫線を少し越えても、隣のセルの
+    /// 一行目と同じ高さに組む（中央に寄せない）。1pt より多く越える行は寄せたまま。
+    #[test]
+    fn a_line_filling_its_column_stays_on_the_first_display_line() {
+        let mut anchor = cell(610.0, 690.0, 680.0, "内容量がで");
+        let mut second = anchor.lines[0].clone();
+        second.top_y -= 14.0;
+        anchor.lines.push(second);
+        anchor.bottom = 200.0;
+        let placed = |line_right: f32| {
+            let mut amount = cell(523.0, 602.4, line_right, "五五六万円");
+            amount.bottom = 200.0;
+            amount.lines[0].top_y -= 0.6;
+            amount.single_line_runs = amount.lines[0].runs.clone();
+            table_cell(&amount, Some(&anchor), false).is_some()
+        };
+        assert!(placed(602.8));
+        assert!(!placed(604.0));
+    }
+
     /// 官報 0325：一行だけのセルでも、欄の左の印と右端の金額（「△　　416,432」）は、セルの
     /// 余白を 0 にして、印の後ろの右揃えのタブで金額を原本の右端に置く。
     #[test]
@@ -2334,6 +2382,30 @@ mod fallback_width_tests {
             let xml = String::from_utf8(cell_run(run).build()).unwrap();
             assert!(xml.contains(r#"w:ascii="Times New Roman""#), "{xml}");
         }
+    }
+
+    /// 罫線で分けた「な」と「し」は、セルの本文に空白が無くても、空きを保った原本の run で組む
+    /// （官報 0206）。字の並びが違うセルは使わない。
+    #[test]
+    fn separately_drawn_characters_match_the_cell_text_without_spaces() {
+        let mut parsed = source_grid_selection_tests::source();
+        parsed.text_elements.truncate(1);
+        let mut left = parsed.text_elements[0].clone();
+        left.font_size = 8.0;
+        left.text = "な ".into();
+        left.bounds.x1 = left.bounds.x0 + 8.0;
+        let mut right = left.clone();
+        right.text = "し".into();
+        right.bounds.x0 += 16.0;
+        right.bounds.x1 += 16.0;
+        let runs = |expected| {
+            legacy_runs(&parsed, [&left, &right], expected, &[], &BTreeMap::new())
+                .into_iter()
+                .map(|run| run.text)
+                .collect::<String>()
+        };
+        assert_eq!(runs("なし").replace(' ', ""), "なし");
+        assert_eq!(runs("しな"), "");
     }
 
     /// 原本の半em数字と四分emの区切りを、同じ送り幅の代替fontで出力する。
