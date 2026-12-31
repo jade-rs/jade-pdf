@@ -2326,7 +2326,7 @@ mod fallback_width_tests {
                 true,
                 "MFMingRailwayNum",
             ),
-            ("X", "MFRoman", Some(2.0), false, "MFRoman"),
+            ("X", "MFRoman", Some(2.0), false, "Times New Roman"),
         ] {
             let source = StructuredTextRun {
                 text: text.into(),

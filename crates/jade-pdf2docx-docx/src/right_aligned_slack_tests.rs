@@ -2,11 +2,11 @@
 use super::*;
 use docx_rs::BuildXML;
 
-/// 右寄せの行の右の余白は、字面の右端までより字の半分だけ狭くする（官報 1166 など。字面の
-/// 長さちょうどの行は、字の送りの丸めで最後の字が次の行へ折り返す）。
+/// 右寄せの行は原本の右端に組む（官報 0218）。段の左端から始まる行（官報 1166）は字面の長さ
+/// ちょうどで、字の送りの丸めで最後の字が次の行へ折り返すので、左へ字の半分だけ広げる。
 #[test]
-fn right_aligned_lines_keep_half_a_glyph_of_slack() {
-    let line = StructuredTextLine {
+fn right_aligned_lines_end_at_the_source_edge_with_slack_on_the_left() {
+    let mut line = StructuredTextLine {
         top_y: 500.,
         left_x: 300.,
         right_x: 476.,
@@ -23,10 +23,18 @@ fn right_aligned_lines_keep_half_a_glyph_of_slack() {
         tab_baseline: None,
         algorithm_marker_baseline: None,
     };
-    let paragraph = position_structured_paragraph(Paragraph::new(), &line, 0.0, Some(530.), None);
-    let xml = String::from_utf8(paragraph.build()).unwrap();
-    // 530 - 476 - 4 = 50pt = 1000 twips（字の半分の余裕が無ければ 1080 twips）。
-    assert!(xml.contains(r#"w:right="1000""#), "{xml}");
+    let indent = |line: &StructuredTextLine| {
+        let paragraph =
+            position_structured_paragraph(Paragraph::new(), line, 0.0, Some(530.), None);
+        String::from_utf8(paragraph.build()).unwrap()
+    };
+    // 530 - 476 = 54pt = 1080 twips。
+    let xml = indent(&line);
+    assert!(xml.contains(r#"w:left="0" w:right="1080""#), "{xml}");
+    line.left_x = 4.;
+    line.right_x = 180.;
+    let xml = indent(&line);
+    assert!(xml.contains(r#"w:left="-80" w:right="7000""#), "{xml}");
 }
 
 /// 右寄せと推定された URL だけの行は、原本の左端から左寄せで置く。URL は途中で折り返せず、代わりの

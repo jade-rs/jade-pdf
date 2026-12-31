@@ -43,6 +43,7 @@ mod inner_text_gaps;
 mod joined_rules;
 #[cfg(test)]
 mod joined_rules_tests;
+mod mf_roman;
 mod number_row_draws;
 mod numeric_row_tabs;
 mod open_side_headings;
@@ -7094,6 +7095,7 @@ fn structured_text_line_with_guides(
         chart_layout,
     );
     half_em_digits::fit(&segment.texts, &mut runs, character_spacing);
+    mf_roman::fit(&segment.texts, &mut runs);
     fragment_gaps::keep_if_line_fits(&segment.texts, &mut runs);
     fragment_gaps::widen_extracted_spaces(&segment.texts, &mut runs, character_spacing);
     if runs.is_empty() {
@@ -7247,6 +7249,10 @@ fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
     })
 }
 
+/// 右寄せの行を左へ広げる、行の左の余りの上限と、広げる幅（字の大きさに対する比）。
+const RIGHT_ALIGNED_ROOM_EMS: f32 = 3.;
+const RIGHT_ALIGNED_SLACK_EMS: f32 = 0.5;
+
 /// runを再構築せず、原本行の寄せと相対原点を既存段落へ適用する。
 fn position_structured_paragraph(
     paragraph: Paragraph,
@@ -7289,17 +7295,20 @@ fn position_structured_paragraph(
         }
         ParagraphAlignment::Right => {
             let paragraph = paragraph.align(AlignmentType::Right);
-            // 右の余白は字の外接の右端まで測るので、行の長さは字面の長さちょうどになる。字の
-            // 送りの丸めで最後の字が次の行へ折り返さないよう、字の半分の余裕を残す。
-            let slack = 0.5 * structured_line_max_font_size(line);
-            if let Some(right_margin) =
-                page_width.map(|width| (width - line.right_x - slack).max(0.0))
-                && let Some(indent) = pdf_points_to_indent_twips(right_margin)
-                && indent > 0
-            {
-                return paragraph.indent(None, None, Some(indent), None);
+            // 左の余りが少ない行は、字の送りの丸めや代わりのフォントの字幅の差で最後の字が次の行へ
+            // 折り返さないよう、左へ広げる。右の余白を狭めると、行の字がすべて原本より右（縦書きでは
+            // 下）へずれる（官報 0218 の最後の字は 4pt 下の欄外の罫線にかかる）。
+            let size = structured_line_max_font_size(line);
+            let slack = (line.left_x - origin_x < RIGHT_ALIGNED_ROOM_EMS * size)
+                .then(|| -((RIGHT_ALIGNED_SLACK_EMS * size * 20.).round() as i32))
+                .filter(|slack| *slack < 0);
+            let right_margin = page_width
+                .and_then(|width| pdf_points_to_indent_twips((width - line.right_x).max(0.0)))
+                .filter(|indent| *indent > 0);
+            match (slack, right_margin) {
+                (None, None) => paragraph,
+                (slack, right_margin) => paragraph.indent(slack, None, right_margin, None),
             }
-            paragraph
         }
         ParagraphAlignment::Left => {
             if let Some(indent) = pdf_points_to_indent_twips((line.left_x - origin_x).max(0.0))
