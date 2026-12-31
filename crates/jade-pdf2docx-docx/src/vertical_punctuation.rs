@@ -71,11 +71,6 @@ pub(crate) fn halves(text: &str) -> usize {
 const TATE_CHU_YOKO_OPEN: char = '\u{FDD0}';
 const TATE_CHU_YOKO_CLOSE: char = '\u{FDD1}';
 
-/// 縦中横の印の付いた文字列か。
-pub(crate) fn has_tate_chu_yoko(text: &str) -> bool {
-    text.contains(TATE_CHU_YOKO_OPEN)
-}
-
 /// 縦中横に組む英数字の字数の上限。
 const MAX_TATE_CHU_YOKO_CHARS: usize = 4;
 

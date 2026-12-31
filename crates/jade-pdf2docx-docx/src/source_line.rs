@@ -21,7 +21,7 @@ const END_SHORTFALL_EMS: f32 = 0.25;
 const MAX_SHRINK_EMS: f32 = 1. / 6.;
 /// 約物の空きに接しない字を詰める幅の上限（字の大きさに対する比）。これより詰めると、数字や仮名の
 /// 字面が触れて見える（官報 0103 の「2030年」）。行を収めきれないときは、字の位置のずれを残す。
-const MAX_PLAIN_SHRINK_EMS: f32 = 0.06;
+pub(super) const MAX_PLAIN_SHRINK_EMS: f32 = 0.06;
 /// 数字を詰める幅の上限（字の大きさに対する比）。ヒラギノの数字を原本の半 em の送りに戻す
 /// 0.088em に、LibreOffice が数字の脇に空ける幅を受け持つ分を少し足す。字面はまだ触れない。
 const MAX_DIGIT_SHRINK_EMS: f32 = 0.1;
@@ -31,7 +31,7 @@ const HALF_EM_SLACK: f32 = 0.15;
 /// 原本が詰めた約物とみなす、詰めた長さの下限（字の大きさに対する比）。
 const SQUEEZED_EMS: f32 = 0.25;
 /// LibreOffice が数字と全角の字の間に空ける幅（字の大きさに対する比）。設定では消えない。
-const OFFICE_DIGIT_GAP_EMS: f32 = 0.2;
+pub(super) const OFFICE_DIGIT_GAP_EMS: f32 = 0.2;
 /// 字の箱の端までの長さを持つとみなす文字片の、長さの不足（字の大きさに対する比）。
 const BOX_SLACK_EMS: f32 = 0.2;
 /// 全角の字の箱の上端からベースラインまで（字の大きさに対する比）。

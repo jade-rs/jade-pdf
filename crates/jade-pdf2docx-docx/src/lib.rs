@@ -222,7 +222,6 @@ mod output_path;
 pub use output_path::resolve_output_parent;
 mod column_bands;
 mod crossed_boundaries;
-mod gazette_roman;
 mod glyph_underlines;
 mod landscape_clipped_grids;
 mod landscape_column_form;
@@ -7919,15 +7918,12 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     if let Some(offset) = structured_run.style.baseline_offset {
         run = run.style(&inline_baseline::marker(offset));
     }
-    let gazette = gazette_roman::substitute(structured_run);
     // 原本の長さに合わせる横倍率（行に収めた横倒しの英数字、原本と一致した等幅セルの run）。
     if let Some(stretch) = structured_run.style.source_stretch
         && !structured_run.style.font_embedded
         && structured_run.style.placement.is_none()
     {
         run = run.stretch(i32::from(stretch));
-    } else if gazette.is_some() && gazette_roman::stretches(structured_run) {
-        run = run.stretch(gazette_roman::STRETCH);
     }
     if let Some(placement) = structured_run.style.placement {
         run = run
@@ -7951,17 +7947,7 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
         run = run.size(size);
     }
-    if let Some(face) = gazette {
-        run = run.fonts(run_fonts("Times New Roman"));
-        run = if face.bold {
-            run.bold()
-        } else {
-            run.disable_bold()
-        };
-        if face.italic {
-            run = run.italic();
-        }
-    } else if let Some(font_name) = structured_run.style.font_name.as_deref()
+    if let Some(font_name) = structured_run.style.font_name.as_deref()
         && !font_name.trim().is_empty()
     {
         run = apply_pdf_font_name_to_run(

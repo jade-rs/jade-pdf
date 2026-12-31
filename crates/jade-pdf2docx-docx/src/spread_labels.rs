@@ -134,25 +134,46 @@ fn unit_starts(body: &str) -> impl Iterator<Item = usize> + '_ {
     })
 }
 
+/// ほかの字間や倍率を持たず、全角の字と数字だけの run か。
+fn is_splittable(run: &StructuredTextRun) -> bool {
+    let style = &run.style;
+    style.source_spacing.is_none()
+        && style.half_em_digit_spacing.is_none()
+        && style.placement.is_none()
+        && style.source_stretch.is_none()
+        && style.ruby.is_none()
+        && label(run)
+            .chars()
+            .all(|ch| is_full_width(ch) || ch.is_ascii_digit())
+}
+
+/// run の見出しの字（足した空白と、後ろの空白を除く）。
+fn label(run: &StructuredTextRun) -> &str {
+    let body = run.text.trim_end();
+    if run.style.synthetic_separator {
+        body.trim_start()
+    } else {
+        body
+    }
+}
+
+/// 均等に空けた見出しの run なら、[`split`] が字の間に足す空きの合計（pt）。
+pub(super) fn added_width(run: &StructuredTextRun) -> Option<f32> {
+    let spread = run.style.spread_spacing.filter(|_| is_splittable(run))?;
+    let gaps = unit_starts(label(run)).count().checked_sub(1)?;
+    Some(gaps as f32 * spread as f32 / 20.)
+}
+
 /// 均等に空けた run を、字間ごとの run に分ける。字間は字の後ろに付くので、最後の字に付けると行が
 /// 欄の幅を越える。数字の並びの中は詰め、数字と全角の字の間は自動の空きを引く。ほかの字間や
 /// 倍率を持つ run は `None`。
 pub(super) fn split(run: &StructuredTextRun) -> Option<Vec<StructuredTextRun>> {
-    let spread = run.style.spread_spacing?;
+    let spread = run
+        .style
+        .spread_spacing
+        .filter(|_| !run.style.synthetic_separator && is_splittable(run))?;
     let style = &run.style;
     let body = run.text.trim_end();
-    if style.source_spacing.is_some()
-        || style.half_em_digit_spacing.is_some()
-        || style.placement.is_some()
-        || style.source_stretch.is_some()
-        || style.ruby.is_some()
-        || style.synthetic_separator
-        || !body
-            .chars()
-            .all(|ch| is_full_width(ch) || ch.is_ascii_digit())
-    {
-        return None;
-    }
     let auto = pdf_points_to_indent_twips(AUTO_DIGIT_GAP_EMS * style.font_size)?;
     let chars = body.chars().collect::<Vec<_>>();
     let mut pieces: Vec<StructuredTextRun> = Vec::new();
