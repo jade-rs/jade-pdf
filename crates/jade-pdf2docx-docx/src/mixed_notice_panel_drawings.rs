@@ -170,13 +170,7 @@ fn plan<'a>(
             .any(|&bounds| contains(frame, bounds, 0.));
         if empty && texts.iter().any(|(_, b)| owns(frame, *b)) {
             // 表も縦書きの公告も無い、横書きの文章だけの囲み（官報 0191・0367）。
-            // 欧文の行は代替フォントで長くなって折り返し、囲みの下へあふれる（官報 0367）。
-            let latin = source.text_elements.iter().any(|text| {
-                text.page == page
-                    && owns(frame, normalized_bounds(text.bounds))
-                    && has_latin_word(&text.text)
-            });
-            if !double_ruled || latin {
+            if !double_ruled {
                 return None;
             }
             panels.push(Panel {

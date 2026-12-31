@@ -54,6 +54,7 @@ mod ruled_band_borders_tests;
 mod ruled_bands;
 #[cfg(test)]
 mod ruled_bands_tests;
+mod shared_left_edges;
 mod signed_amount_tab;
 mod source_cell_background;
 mod source_cell_diagonals;
