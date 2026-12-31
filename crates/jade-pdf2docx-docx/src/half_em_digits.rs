@@ -123,7 +123,12 @@ pub(super) fn fit(
             }
         }
     }
-    let labels = SpreadLabels::of(runs, line.size());
+    // 空きを測れない見出しは、縦書きの行の欄の間の空きのことがある（官報 0518）。行を詰めるときは数えない。
+    let measured = row
+        .iter()
+        .map(|text| spread_labels::char_gaps(text, source).is_some())
+        .collect::<Vec<_>>();
+    let labels = SpreadLabels::of(runs, &measured, line.size());
     let Some(spacing) = spacing(&line, 1, 0., labels)
         .or_else(|| spacing(&line, 0, FULL_WIDTH_MIN_EXCESS_EMS, labels))
     else {
@@ -159,9 +164,10 @@ pub(super) fn fit(
         run.style.separator_ems = 0;
     }
     for (index, run) in runs.iter_mut().enumerate() {
-        if spread_labels::added_width(run).is_some() {
+        if measured[index] && spread_labels::added_width(run).is_some() {
             continue;
         }
+        run.style.spread_spacing = None;
         run.style.half_em_digit_spacing = Some(spacing);
         run.style.spacing_pieces = pieces
             .as_ref()
@@ -183,11 +189,13 @@ struct SpreadLabels {
 }
 
 impl SpreadLabels {
-    /// 字の大きさ `size` の行の run の中の見出しを数える。
-    fn of(runs: &[StructuredTextRun], size: f32) -> Self {
+    /// 字の大きさ `size` の行の run の中の、空きを測れた（`measured`）見出しを数える。
+    fn of(runs: &[StructuredTextRun], measured: &[bool], size: f32) -> Self {
         let labels = runs
             .iter()
-            .filter_map(|run| Some((run, spread_labels::added_width(run)?)))
+            .zip(measured)
+            .filter(|(_, measured)| **measured)
+            .filter_map(|(run, _)| Some((run, spread_labels::added_width(run)?)))
             .fold(Self::default(), |sum, (run, width)| Self {
                 chars: sum.chars + fragment_gaps::laid_text(run).trim_end().chars().count(),
                 width: sum.width + width,
@@ -376,31 +384,67 @@ mod tests {
     }
 
     /// 均等に空けた見出しのある行（官報 0235 の「１ 名 称 及 び 記 号 利付国庫債券（２年）…」）は、見出しの
-    /// 空きも行の長さに数え、見出しの字間を残して、ほかの字で詰める。
+    /// 空きも行の長さに数え、見出しの字間を残して、ほかの字で詰める。空きを測れない見出しは数えない。
     #[test]
     fn a_line_with_a_spread_label_is_fitted_by_its_other_characters() {
-        let row = [
-            text("名称及び記号", 77., 72.),
-            text("利付国庫債券（２年）", 157., 80.),
-            text("（第479回）", 229., 44.),
-            text("、利付国庫債券（５年）", 269., 94.),
-        ];
-        let spacing = row_spacing(&row);
-        assert_eq!(spacing[0], None);
+        let styles = |last: f32, measured: bool| {
+            let row = [
+                text("名称及び記号", 77., 72.),
+                text("利付国庫債券（２年）", 157., 80.),
+                text("（第479回）", 229., 44.),
+                text("、利付国庫債券（５年）", 269., last),
+            ];
+            let origins = (0..6)
+                .map(|k| {
+                    let x = 77. + 12.8 * k as f32;
+                    (
+                        k,
+                        ParsedBounds {
+                            x0: x,
+                            x1: x,
+                            y0: 300.,
+                            y1: 300.,
+                        },
+                    )
+                })
+                .collect();
+            let source = if measured {
+                SourceCharacterSpacing::from_glyph_origins([(&row[0], origins)])
+            } else {
+                SourceCharacterSpacing::default()
+            };
+            let segment = TextRowSegment {
+                texts: row.iter().collect(),
+                split_from_row: false,
+            };
+            structured_text_line_with_guides(
+                &segment,
+                &[],
+                &segment.texts,
+                600.,
+                None,
+                &source,
+                None,
+            )
+            .unwrap()
+            .runs
+            .into_iter()
+            .map(|run| (run.style.spread_spacing, run.style.half_em_digit_spacing))
+            .collect::<Vec<_>>()
+        };
         // 見出しは 72pt、残りは空きの 1 字と 28 字で 222pt。LibreOffice が数字の両脇に空ける 3.2pt も
         // 足し、原本の 286pt を越える 11pt を 29 字で詰める。
-        assert_eq!(spacing[1..], [Some(-8); 3]);
+        let fitted = styles(94., true);
+        assert_eq!(fitted[0], (Some(96), None));
+        assert_eq!(fitted[1..], [(None, Some(-8)); 3]);
         // 残りの字が触れるほど詰める行は、見出しの字間を付けない。
-        let mut row = row;
-        row[3].bounds.x1 -= 10.;
-        let segment = TextRowSegment {
-            texts: row.iter().collect(),
-            split_from_row: false,
-        };
-        let line = structured_text_line_from_segment(&segment, &[], 600.).unwrap();
-        assert!(line.runs.iter().all(|run| {
-            run.style.spread_spacing.is_none() && run.style.half_em_digit_spacing.is_none()
-        }));
+        assert_eq!(styles(84., true), [(None, None); 4]);
+        // 空きを測れない見出しは詰めた字と数え、行が原本に収まれば何も詰めない。
+        assert!(
+            styles(94., false)
+                .iter()
+                .all(|(_, fitted)| fitted.is_none())
+        );
     }
 
     /// 一つの文字片の字間。

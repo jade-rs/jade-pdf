@@ -33,7 +33,9 @@ pub(super) fn spacing(text: &ParsedTextElement, source: &SourceCharacterSpacing)
     {
         return None;
     }
-    if char_gaps(text, source).is_some_and(|gaps| !is_even(&text.text, &gaps)) {
+    if char_gaps(text, source)
+        .is_some_and(|gaps| !is_even(&text.text, &gaps) || !has_solid_numbers(&text.text, &gaps))
+    {
         return None;
     }
     let digits = body.bytes().filter(u8::is_ascii_digit).count();
@@ -124,6 +126,16 @@ pub(super) fn is_even(text: &str, gaps: &[(u32, f32)]) -> bool {
     high - low <= PITCH_TOLERANCE_EMS
 }
 
+/// 本文 `text` の続く数字の間が、半 em の送りで詰まっているか。
+fn has_solid_numbers(text: &str, gaps: &[(u32, f32)]) -> bool {
+    let chars = text.chars().collect::<Vec<_>>();
+    let is_digit = |at: usize| chars.get(at).is_some_and(char::is_ascii_digit);
+    gaps.iter().all(|&(at, gap)| {
+        let at = at as usize;
+        at == 0 || !is_digit(at) || !is_digit(at - 1) || gap <= PITCH_TOLERANCE_EMS
+    })
+}
+
 /// `body` の、続く数字の途中でない字のバイト位置。
 fn unit_starts(body: &str) -> impl Iterator<Item = usize> + '_ {
     let mut previous = None;
@@ -176,6 +188,8 @@ pub(super) fn split(run: &StructuredTextRun) -> Option<Vec<StructuredTextRun>> {
     let body = run.text.trim_end();
     let auto = pdf_points_to_indent_twips(AUTO_DIGIT_GAP_EMS * style.font_size)?;
     let chars = body.chars().collect::<Vec<_>>();
+    let mut style = run.style.clone();
+    style.spread_spacing = None;
     let mut pieces: Vec<StructuredTextRun> = Vec::new();
     for (index, ch) in chars.iter().enumerate() {
         let spacing = match chars.get(index + 1) {
@@ -191,9 +205,10 @@ pub(super) fn split(run: &StructuredTextRun) -> Option<Vec<StructuredTextRun>> {
                 piece.text.push(*ch)
             }
             _ => {
-                let mut piece = run.clone();
-                piece.text = ch.to_string();
-                piece.style.spread_spacing = None;
+                let mut piece = StructuredTextRun {
+                    text: ch.to_string(),
+                    style: style.clone(),
+                };
                 piece.style.source_spacing = spacing;
                 pieces.push(piece);
             }
@@ -380,5 +395,45 @@ mod tests {
             spacing(&text, &origins([100., 110.5, 121., 131.5])),
             Some(53)
         );
+    }
+
+    /// 数字の間も空けた文字片（「第1234567890期」に一様な字間 2pt）は、数字を詰めて両脇に空きを寄せると
+    /// 字がずれるので、均等割りとみない。数字を詰めた「第75期」は均等割りとみる。
+    #[test]
+    fn tracking_inside_a_number_is_not_a_spread_label() {
+        let origins = |body: &str, xs: &[f32]| {
+            let text = label(body, 100., xs.last().unwrap() + 8.);
+            let at = |x| ParsedBounds {
+                x0: x,
+                y0: 700.,
+                x1: x,
+                y1: 700.,
+            };
+            let origins = xs.iter().enumerate().map(|(k, x)| (k as u32, at(*x)));
+            let source = SourceCharacterSpacing::from_glyph_origins([(&text, origins.collect())]);
+            spacing(&text, &source)
+        };
+        assert_eq!(
+            origins("第1234期", &[100., 110., 116., 122., 128., 134.]),
+            None
+        );
+        assert_eq!(origins("第75期", &[100., 116., 120., 132.]), Some(160));
+    }
+
+    /// 字間が一字ごとに変わる長い文字片でも、分けた run に元の文字列を写さない（写すと字数の 2 乗の
+    /// 時間がかかる）。
+    #[test]
+    fn a_long_label_is_split_in_linear_time() {
+        let run = StructuredTextRun {
+            text: "甲乙12".repeat(50_000),
+            style: crate::StructuredTextStyle {
+                font_size: 8.,
+                spread_spacing: Some(100),
+                ..Default::default()
+            },
+        };
+        let started = std::time::Instant::now();
+        assert!(split(&run).unwrap().len() > 100_000);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
     }
 }

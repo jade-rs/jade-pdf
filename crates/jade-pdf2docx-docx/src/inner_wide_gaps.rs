@@ -459,4 +459,22 @@ mod tests {
             assert_eq!(pieces[1].bounds.x0, 520.);
         }
     }
+
+    /// 空きの多い長い文字片でも、字の位置を字数に比例する時間でずらす。
+    #[test]
+    fn many_gaps_are_inserted_in_linear_time() {
+        let mut x = 0.;
+        let ems = (0..200_000)
+            .map(|k| {
+                x += if k % 2 == 0 { 2. } else { 1. };
+                x
+            })
+            .collect::<Vec<_>>();
+        let (element, origins) = text(&"字".repeat(ems.len()), &ems);
+        let mut spacing = SourceCharacterSpacing::from_glyph_origins([(&element, origins)]);
+        let gaps = (1..100_000).map(|k| (2 * k, 1)).collect::<Vec<_>>();
+        let started = std::time::Instant::now();
+        spacing.insert_spaces(&element, &gaps);
+        assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    }
 }
