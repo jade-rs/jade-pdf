@@ -212,9 +212,19 @@ fn attach_with(parsed: &mut ParsedDocument, draws: &dyn Fn(&ParsedTextElement) -
         match by_text.get(&index) {
             Some(spans) => {
                 let draws = draws(&text);
-                parsed
-                    .text_elements
-                    .extend(underlined_pieces(text, spans, draws));
+                let ranges = draws
+                    .iter()
+                    .flatten()
+                    .map(|&(at, (x0, x1))| (at as u32, (x0, Some(x1))))
+                    .collect::<Vec<_>>();
+                let mut pieces = underlined_pieces(text, spans, draws);
+                // 線の手前で分けた文字片の右端は、線の始まりではなく最後の字の終わり（官報 1065）。
+                if pieces.len() > 1 {
+                    for piece in &mut pieces {
+                        super::inner_wide_gaps::measure_piece(piece, &ranges);
+                    }
+                }
+                parsed.text_elements.extend(pieces);
             }
             None => parsed.text_elements.push(text),
         }

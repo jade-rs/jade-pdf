@@ -316,8 +316,9 @@ fn amount_drawn_apart_from_its_label_is_underlined_whole() {
             ("1\u{EA74}029".to_string(), Some(TextUnderline::Single)),
         ]
     );
-    // 金額の片は金額の描画から始まり、見出しの片はそこまで隙間なく続く。
-    assert_eq!(parsed.text_elements[0].bounds.x1, 754.73);
+    // 金額の片は金額の描画から始まる。見出しの片は最後の字で終わる（金額の描画まで続くとすると、詰めて
+    // 描いた見出しが欄の幅いっぱいに均等に空けた見出しに見える。官報 1065）。
+    assert_eq!(parsed.text_elements[0].bounds.x1, 684.73);
     assert_eq!(parsed.text_elements[1].bounds.x0, 754.73);
 }
 
