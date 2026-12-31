@@ -303,19 +303,47 @@ pub(super) fn left(cell: &Cell) -> f32 {
     cell.left
 }
 
-/// 字を字の大きさの送り（欧文は半分）で組むと、セルの長さと行の終わりの余裕（1 字）を超える行が
-/// あるか。原本が約物を詰めた行（「「呉市Ａ」、「東広島市」、」）は、詰めずに組むと折り返す。
+/// 字を字の大きさの送り（欧文は半分）で組むと、セルの長さと行の終わりの余裕（1 字）を超え、約物の
+/// 詰めを数えてもセルの終わりの罫線に字がかかる行があるか（官報 0498）。
+///
+/// 原本が約物を詰めた行（「「呉市Ａ」、「東広島市」、」）は字間で詰めて組む。LibreOffice は負の字間を
+/// 字の大きさの [`MAX_USED_CONDENSE_EM`] までしか使わないので、詰めはその量までしか数えない。
 pub(super) fn has_overlong_line(cell: &Cell) -> bool {
     cell.lines.iter().any(|line| {
         let size = structured_line_max_font_size(line);
-        let ems = line
+        let advances = line
             .text
             .chars()
-            .map(|ch| if (ch as u32) < 0x2E80 { 0.5 } else { 1.0 })
-            .sum::<f32>();
-        line.left_x + size * (ems - 1.0) > cell.right
+            .map(|ch| if (ch as u32) < 0x2E80 { 0.5 } else { 1.0 });
+        let end = line.left_x + size * advances.sum::<f32>();
+        if end - size <= cell.right {
+            return false;
+        }
+        let count = line.text.chars().count();
+        let condensed = condensed_to_source(line, cell.right)
+            .and_then(|runs| runs.first()?.style.source_spacing)
+            .map_or_else(
+                || {
+                    let halves = vertical_punctuation::halves(&line.text);
+                    pdf_font_size_to_half_points(size).map_or(0, |half_points| {
+                        vertical_punctuation::half_width_spacing(halves, half_points, count)
+                    }) as f32
+                },
+                |spacing| -spacing as f32,
+            );
+        // 行の終わりの約物は後ろの半分に字面が無い。
+        let blank = if line.text.ends_with(vertical_punctuation::is_closing) {
+            0.5 * size
+        } else {
+            0.0
+        };
+        let used = (condensed / 20.0).min(MAX_USED_CONDENSE_EM * size);
+        end - blank - used * count as f32 > cell.right + CONDENSE_MIN_OVERFLOW_EM * size
     })
 }
+
+/// LibreOffice が使う負の字間の上限（字の大きさに対する割合）。
+const MAX_USED_CONDENSE_EM: f32 = 1.0 / 6.0;
 
 /// 縦書きのページのセルが、子表を原本の左右の位置のまま収めるか。
 pub(super) fn holds_on_vertical_page(cell: &Cell, child: &PositionedTable) -> bool {
@@ -3334,5 +3362,7 @@ mod vertical_nested_text_tests {
         assert!(!has_overlong_line(&cell("「福山交通圏」、「")));
         assert!(!has_overlong_line(&cell("2026年10月1日から")));
         assert!(has_overlong_line(&cell("「呉市」、「津山市」、「")));
+        // 約物を詰めると、行の終わりの約物の空きまででセルに収まる。
+        assert!(!has_overlong_line(&cell("「呉市」、「津山市」、")));
     }
 }
