@@ -210,14 +210,15 @@ pub(super) fn split_pieces(run: &StructuredTextRun) -> Option<Vec<StructuredText
 }
 
 /// ヒラギノ明朝 ProN W3 で組んだ字の送り（em）と、そのうち原本の明朝の送りとの差で説明できる
-/// 分（em）。送りを見積もれない字（欧文の字など）は None。全角の記号（※・Ⅰ・①・□・✓ など）は
-/// ヒラギノで 1em。
+/// 分（em）。送りを見積もれない字（欧文の字や、読みを挟む印 U+FFF9〜FFFB など）は None。
+/// 全角の記号（※・Ⅰ・①・□・✓ など）はヒラギノで 1em。
 pub(super) fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
     match ch {
         '0'..='9' => Some((HIRAGINO_DIGIT_EM, HIRAGINO_DIGIT_EM - 0.5)),
         '.' | ',' => Some((HIRAGINO_POINT_EM, HIRAGINO_POINT_EM - SOURCE_POINT_EM)),
         '(' | ')' => Some((HIRAGINO_POINT_EM, 0.)),
         ' ' => Some((HIRAGINO_SPACE_EM, 0.)),
+        '\u{FFF9}'..='\u{FFFB}' => None,
         '\u{203B}'
         | '\u{2160}'..='\u{217F}'
         | '\u{2460}'..='\u{24FF}'
@@ -350,6 +351,23 @@ mod tests {
             ])
         };
         assert_eq!(row("（国 "), [Some(-11); 6]);
+    }
+
+    /// 官報 0318：文字の中に持つ読み（U+FFF9 親字 U+FFFA 読み U+FFFB）は行の長さに入らない。読みと
+    /// 印を全角と数えて、原本より短く詰めない。
+    #[test]
+    fn an_inline_reading_does_not_tighten_the_line() {
+        let spacing = row_spacing(&[
+            text("004 ", 87.2, 12.),
+            text(
+                "歯科用14カラット金合金\u{FFF9}鉤\u{FFFA}こう\u{FFFB}用線（金58",
+                107.2,
+                136.,
+            ),
+            text(".", 240.2, 8.),
+            text("33％以上） ", 245.2, 40.),
+        ]);
+        assert_eq!(spacing, [None; 4]);
     }
 
     /// ほとんどが数字の行は、数字の送りの差だけで run の長さの 15% に届く。28 字の半em数字と
