@@ -25,7 +25,8 @@ pub(super) fn paragraph(line: &StructuredTextLine, left: f32, right: f32) -> Opt
         || !value
             .bytes()
             .all(|byte| byte.is_ascii_digit() || byte == b',')
-        || !single_amount(value)
+        // 三桁までの金額（官報 0712 の「△　　37」）も、印と離れて右端に描かれていれば金額とみなす。
+        || !(single_amount(value) || (1..=3).contains(&value.len()) && !value.contains(','))
         || !em.is_finite()
         || em <= 0.
         || amount.style.font_size != em
@@ -109,6 +110,19 @@ mod tests {
         let tab = xml.find("<w:tab />").unwrap();
         let amount = xml.find("839,236,580").unwrap();
         assert!(sign < tab && tab < amount, "{xml}");
+    }
+
+    /// 官報 0712：三桁までの金額も、印と離して右端に組む。区切りだけの字は金額ではない。
+    #[test]
+    fn an_amount_below_a_thousand_keeps_its_right_edge() {
+        let amount = line(&[("△", 332., 340.), ("37", 350., 358.)]);
+        let xml = xml(paragraph(&amount, 325., 361.).unwrap());
+        assert!(
+            xml.contains(r#"<w:tab w:val="right" w:pos="660" />"#),
+            "{xml}"
+        );
+        let separators = line(&[("△", 332., 340.), (",,", 350., 358.)]);
+        assert!(paragraph(&separators, 325., 361.).is_none());
     }
 
     /// 印が金額のすぐ前にある行、印の無い行、金額が欄の右端から離れた行は扱わない。

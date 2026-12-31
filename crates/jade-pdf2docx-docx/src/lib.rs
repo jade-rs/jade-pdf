@@ -1719,9 +1719,13 @@ fn move_trailing_minus_signs(parsed: &mut ParsedDocument) {
             continue;
         };
         let body = trimmed[..trimmed.len() - mark.len_utf8()].trim_end();
-        if !body.chars().next_back().is_some_and(is_amount_digit) {
-            continue;
-        }
+        // 金額の無い欄の「－」の後の印は、次の欄の右に寄せた短い金額まで離れることがある（官報 0712 の
+        // 「－△｜297」）。
+        let reach = match body.chars().next_back() {
+            Some(ch) if is_amount_digit(ch) => 2.0,
+            Some('－') => 3.0,
+            _ => continue,
+        };
         let bounds = normalized_bounds(text.bounds);
         let (page, size) = (text.page, text.font_size);
         let Some(next) = (0..count)
@@ -1732,7 +1736,7 @@ fn move_trailing_minus_signs(parsed: &mut ParsedDocument) {
                 other_text.page == page
                     && (b.y0 - bounds.y0).abs() <= 1.0
                     && b.x0 >= bounds.x1 - size
-                    && b.x0 <= bounds.x1 + 2.0 * size
+                    && b.x0 <= bounds.x1 + reach * size
                     && other_text
                         .text
                         .trim_start()
