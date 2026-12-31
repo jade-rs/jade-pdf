@@ -10049,7 +10049,7 @@ fn infer_positioned_tables_for_page(
     // 字の無い小さな枠（字の飾りの細い長方形など）は表にしない。
     graphic_tables.retain(|table| !is_tiny_empty_table(table));
     // 縦書きの正誤表は欄の境の短い罫線だけで引かれるので、罫線の表より先に探し、重なる罫線の表は使わない。
-    let errata = errata_tables::infer(table_text.parsed, page);
+    let errata = errata_tables::infer(table_text, page);
     if errata.is_empty() {
         return with_statement_tables(
             table_text.parsed,
