@@ -376,6 +376,32 @@ pub(super) fn partial_band_rules(
         .collect()
 }
 
+/// 横の範囲 `x0`〜`x1` の段の、一部の高さの縦罫線 `rule` の左右に、段の行 `lines` が分かれて並ぶか。罫線の高さの中で
+/// 罫線をまたぐ行がなく、どちらの側にも [`MIN_TEXTS_PER_SIDE`] 行以上あること。
+pub(super) fn separates_lines(
+    rule: &ParsedBounds,
+    lines: &[StructuredTextLine],
+    x0: f32,
+    x1: f32,
+) -> bool {
+    let (mut left, mut right) = (0, 0);
+    for line in lines {
+        let y = line.top_y - structured_line_max_font_size(line) / 2.0;
+        let center = (line.left_x + line.right_x) / 2.0;
+        if y < rule.y0 || y > rule.y1 || center < x0 || center > x1 {
+            continue;
+        }
+        if line.right_x <= rule.x0 + 2.0 {
+            left += 1;
+        } else if line.left_x >= rule.x0 - 2.0 {
+            right += 1;
+        } else {
+            return false;
+        }
+    }
+    left >= MIN_TEXTS_PER_SIDE && right >= MIN_TEXTS_PER_SIDE
+}
+
 /// 横に並んだ枠の間の溝とみなす、向かい合う枠の辺の間隔（pt）。二重線の枠の線の間（2pt
 /// ほど）は含めない。
 const GUTTER_GAP_PT: (f32, f32) = (3.0, 15.0);
@@ -1091,6 +1117,27 @@ mod gutter_order_tests {
             x1: x,
             y1,
         }
+    }
+
+    /// 段の下半分だけを分ける縦罫線（官報 1102）は、左右に行が分かれて並ぶときだけ段の区切りにする。
+    /// 罫線をまたぐ行があるときと、片側の行が少ないとき（表の列の区切りなど）は使わない。
+    #[test]
+    fn a_partial_rule_separates_lines_on_both_sides() {
+        let rows = |right: usize| {
+            (0..6)
+                .map(|k| line("left", 60.0, 690.0 - 12.0 * k as f32))
+                .chain((0..right).map(|k| line("right", 155.0, 690.0 - 12.0 * k as f32)))
+                .collect::<Vec<_>>()
+        };
+        let rule = gutter(150.0, 600.0, 700.0);
+        assert!(separates_lines(&rule, &rows(6), 0.0, 400.0));
+        assert!(!separates_lines(&rule, &rows(2), 0.0, 400.0));
+        let mut crossing = rows(6);
+        crossing.push(line("across", 100.0, 620.0));
+        assert!(!separates_lines(&rule, &crossing, 0.0, 400.0));
+        // 罫線の高さの外にある行は、またいでいてもよい。
+        crossing.last_mut().unwrap().top_y = 800.0;
+        assert!(separates_lines(&rule, &crossing, 0.0, 400.0));
     }
 
     /// 溝の高さの中は左の囲みを読み終えてから右の囲みを読み、外の行の順は変えない。

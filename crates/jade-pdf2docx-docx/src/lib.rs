@@ -2876,7 +2876,13 @@ fn band_layout_with_split_lines<'a>(
             positioned_report: page.positioned_report,
         };
         if let Some(layout) = attempt(&alternative)
-            && split_rules_have_bands(page.page, &split.rules, &layout, positioned_tables)
+            && split_rules_have_bands(
+                parsed,
+                &alternative,
+                &split.rules,
+                &layout,
+                positioned_tables,
+            )
         {
             return Some((std::borrow::Cow::Owned(alternative), layout));
         }
@@ -2884,15 +2890,18 @@ fn band_layout_with_split_lines<'a>(
     attempt(page).map(|layout| (std::borrow::Cow::Borrowed(page), layout))
 }
 
-/// 行を切った罫線ごとに、採用された段の境界か、段内で横に並べられる表があることを確かめる。
+/// 行を切った罫線ごとに、採用された段の境界か、段内で横に並べられる表か行（段の中の 2 段組。官報 1102）が
+/// あることを確かめる。
 ///
 /// ほかの罫線で段組みが成立しても、外れた罫線をまたぐ文字片は同じ段に積まれてしまう。
 fn split_rules_have_bands(
-    page: usize,
+    parsed: &ParsedDocument,
+    candidate: &StructuredTextPage,
     rules: &[ParsedBounds],
     layout: &BandLayout,
     tables: &[PositionedTable],
 ) -> bool {
+    let page = candidate.page;
     rules.iter().all(|rule| {
         layout
             .bands
@@ -2900,9 +2909,52 @@ fn split_rules_have_bands(
             .skip(1)
             .any(|&(edge, _, _)| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
             || layout.bands.iter().any(|&(x0, x1, _)| {
-                x0 < rule.x0 && rule.x0 < x1 && tables_beside_split_rule(page, rule, x0, x1, tables)
+                x0 < rule.x0
+                    && rule.x0 < x1
+                    && (tables_beside_split_rule(page, rule, x0, x1, tables)
+                        || lines_form_columns(parsed, candidate, tables, rule, x0, x1))
             })
     })
+}
+
+/// 段 `x0`〜`x1` の行を、一部の高さの縦罫線 `rule` で、段のセルの中でさらに 2 段に並べられるか。
+///
+/// 並べられない段で行を罫線で切ると、左右の行が上下に積まれて段が長くなる（官報 0270・0391）。
+fn lines_form_columns(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    tables: &[PositionedTable],
+    rule: &ParsedBounds,
+    x0: f32,
+    x1: f32,
+) -> bool {
+    if !column_bands::separates_lines(rule, &page.lines, x0, x1) {
+        return false;
+    }
+    let inner = StructuredTextPage {
+        page: page.page,
+        lines: page
+            .lines
+            .iter()
+            .filter(|line| {
+                let center = (line.left_x + line.right_x) / 2.0;
+                x0 < center && center < x1
+            })
+            .cloned()
+            .collect(),
+        band_split_lines: None,
+        landscape_prose: None,
+        column_rule_x: page.column_rule_x,
+        has_charts: page.has_charts,
+        positioned_report: page.positioned_report,
+    };
+    let range = BandRange {
+        x0,
+        x1,
+        left: x0,
+        ..UNBOUNDED_BAND
+    };
+    band_columns(parsed, &inner, tables, &[rule.x0], Some(range)).is_some()
 }
 
 /// 同じ段の中で、罫線の高さに重なる左右の表を確認する。
@@ -4368,7 +4420,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 候補にする（上の段の下に全幅の表がある財務表など）。
     // 段のセルの中（段を上下に分けた下の部分、まとめた段など）も、ページと同じ候補で分ける。
     // ただしセルの中では、表の中を通る一部の高さの縦罫線（表の列の区切り）は使わず、左右の
-    // どちらにもセルの中の表がある縦罫線（横に並ぶ囲みの間の区切り）だけを使う。
+    // どちらにもセルの中の表がある縦罫線（横に並ぶ囲みの間の区切り）と、左右に分かれた本文の行の
+    // 並ぶ縦罫線（段の下半分だけの 2 段組。官報 1102）だけを使う。
     let full_width_range = section_refs
         .band
         .is_none_or(|range| range.x0 == f32::NEG_INFINITY && range.x1 == f32::INFINITY);
@@ -4407,7 +4460,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         // 全高の区切り線を優先し、その近くにない一部の高さの区切り線だけを加える。
         let mut xs = band_edges.clone();
         for rule in column_bands::partial_band_rules(parsed, page.page, positioned_tables) {
-            if (full_width_range || (!inside_table(&rule) && tables_beside(&rule)))
+            if (full_width_range
+                || (!inside_table(&rule)
+                    && (tables_beside(&rule)
+                        || section_refs.band.is_some_and(|range| {
+                            column_bands::separates_lines(&rule, &page.lines, range.x0, range.x1)
+                        }))))
                 && !xs
                     .iter()
                     .any(|edge| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
