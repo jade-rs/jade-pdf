@@ -380,10 +380,14 @@ fn drawing(
     if tables.iter().any(|table| table.table.validate().is_err()) {
         return None;
     }
-    let pages = text_lines_with_source_layout(region, tables, true, None, spacing, |_| true);
-    let [page] = pages.as_slice() else {
+    let mut pages = text_lines_with_source_layout(region, tables, true, None, spacing, |_| true);
+    let [page] = pages.as_mut_slice() else {
         return None;
     };
+    if fit_headings {
+        super::shared_left_edges::left_align(&mut page.lines);
+    }
+    let page = &*page;
     let rules = table_rule_topology::PageRules::new(region);
     let (_, margin) =
         structured_page_layout(region, tables, page, &RepeatedPageChrome::default(), &rules)?;

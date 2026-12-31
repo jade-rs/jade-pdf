@@ -277,11 +277,8 @@ fn positioned_caption_paragraphs(
         .iter()
         .enumerate()
         .map(|(index, line)| {
-            let mut before = gap(origin, line.top_y)?;
             // 読みの行は Word・LibreOffice が行を広げるので、その分を原本の行間から引く。
-            if index > 0 {
-                before = ruby::reuse_source_space_before(before, &line.runs);
-            }
+            let before = ruby::reuse_source_space_before(gap(origin, line.top_y)?, &line.runs);
             let height = structured_line_max_font_size(line);
             origin = line.top_y - height;
             let after = if index + 1 == lines.len() {
@@ -303,19 +300,47 @@ pub(super) fn left(cell: &Cell) -> f32 {
     cell.left
 }
 
-/// 字を字の大きさの送り（欧文は半分）で組むと、セルの長さと行の終わりの余裕（1 字）を超える行が
-/// あるか。原本が約物を詰めた行（「「呉市Ａ」、「東広島市」、」）は、詰めずに組むと折り返す。
+/// 字を字の大きさの送り（欧文は半分）で組むと、セルの長さと行の終わりの余裕（1 字）を超え、約物の
+/// 詰めを数えてもセルの終わりの罫線に字がかかる行があるか（官報 0498）。
+///
+/// 原本が約物を詰めた行（「「呉市Ａ」、「東広島市」、」）は字間で詰めて組む。LibreOffice は負の字間を
+/// 字の大きさの [`MAX_USED_CONDENSE_EM`] までしか使わないので、詰めはその量までしか数えない。
 pub(super) fn has_overlong_line(cell: &Cell) -> bool {
     cell.lines.iter().any(|line| {
         let size = structured_line_max_font_size(line);
-        let ems = line
+        let advances = line
             .text
             .chars()
-            .map(|ch| if (ch as u32) < 0x2E80 { 0.5 } else { 1.0 })
-            .sum::<f32>();
-        line.left_x + size * (ems - 1.0) > cell.right
+            .map(|ch| if (ch as u32) < 0x2E80 { 0.5 } else { 1.0 });
+        let end = line.left_x + size * advances.sum::<f32>();
+        if end - size <= cell.right {
+            return false;
+        }
+        let count = line.text.chars().count();
+        let condensed = condensed_to_source(line, cell.right)
+            .and_then(|runs| runs.first()?.style.source_spacing)
+            .map_or_else(
+                || {
+                    let halves = vertical_punctuation::halves(&line.text);
+                    pdf_font_size_to_half_points(size).map_or(0, |half_points| {
+                        vertical_punctuation::half_width_spacing(halves, half_points, count)
+                    }) as f32
+                },
+                |spacing| -spacing as f32,
+            );
+        // 行の終わりの約物は後ろの半分に字面が無い。
+        let blank = if line.text.ends_with(vertical_punctuation::is_closing) {
+            0.5 * size
+        } else {
+            0.0
+        };
+        let used = (condensed / 20.0).min(MAX_USED_CONDENSE_EM * size);
+        end - blank - used * count as f32 > cell.right + CONDENSE_MIN_OVERFLOW_EM * size
     })
 }
+
+/// LibreOffice が使う負の字間の上限（字の大きさに対する割合）。
+const MAX_USED_CONDENSE_EM: f32 = 1.0 / 6.0;
 
 /// 縦書きのページのセルが、子表を原本の左右の位置のまま収めるか。
 pub(super) fn holds_on_vertical_page(cell: &Cell, child: &PositionedTable) -> bool {
@@ -1507,10 +1532,9 @@ fn positioned_cell(
         });
     let number_rows = numeric_row_tabs::is_table_page(cell.lines.iter());
     for (index, (line, spacing)) in cell.lines.iter().zip(spacings).enumerate() {
-        let (mut before, height) = spacing?;
-        if index > 0 {
-            before = ruby::reuse_source_space_before(before, &line.runs);
-        }
+        let (before, height) = spacing?;
+        // 読みの行の分は、セルの最初の行でも上の空きから引く（官報 0062 の「愛花」）。
+        let before = ruby::reuse_source_space_before(before, &line.runs);
         let spacing = native_line_pitch::spacing_twips(height, before, 0)?;
         let distributed = cell
             .source_tabs
@@ -1610,7 +1634,7 @@ fn number_tabs(cell: &Cell, line: &StructuredTextLine, number_rows: bool) -> Opt
 /// （官報 0315 の「0140102の項、0140103の項、」、0689 の「北緯35度12分47秒東経139度…」）。
 /// 左揃えの行の終わりの字下げを負にして、わずかな超過を折り返さずに組む。余裕は 1 字分に、
 /// 和文と欧文数字の境目ごとの四分アキを足した長さ。
-fn with_line_end_slack(paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
+pub(super) fn with_line_end_slack(paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
     let boundaries = script_boundaries(&line.text).min(MAX_SLACK_BOUNDARIES);
     with_line_end_ems(paragraph, line, 1.0 + 0.25 * boundaries as f32)
 }
@@ -2863,6 +2887,39 @@ mod cell_line_alignment_tests {
         assert!(!xml.contains(r#"<w:spacing w:before="140""#), "{xml}");
     }
 
+    /// セルの最初の行の読みも、行の上の空きに収める（官報 0062 の「愛花」）。引かないと、行が読みの
+    /// 分だけ下がる。
+    #[test]
+    fn ruby_on_the_first_line_of_a_cell_reuses_the_space_above() {
+        let annotated = format!(
+            "{}愛花{}あいか{}",
+            ruby::ANCHOR,
+            ruby::SEPARATOR,
+            ruby::TERMINATOR
+        );
+        let mut first = line(&annotated, 14.0, 40.0);
+        first.runs[0].style.font_size = 8.0;
+        let cell = Cell {
+            background: None,
+            left: 10.0,
+            right: 80.0,
+            top: 100.0,
+            bottom: 60.0,
+            lines: vec![first],
+            single_line_runs: Vec::new(),
+            fallback_runs: Vec::new(),
+            logical_row_right_anchor: None,
+            source_tabs: None,
+            fitted_source_width: None,
+            closes_at_tier_edge: false,
+            on_vertical_page: true,
+        };
+        let native = positioned_cell(&cell, [Some((156, 160))].into_iter()).unwrap();
+        let table = Table::new(vec![TableRow::new(vec![native])]);
+        let xml = String::from_utf8(docx_rs::BuildXML::build(&table)).unwrap();
+        assert!(xml.contains(r#"w:before="76""#), "{xml}");
+    }
+
     /// 右に寄った金額は、原本の右の余白で右寄せにする（官報 0769 の「259」）。左に寄った
     /// 数字や字の混ざる行は字下げのまま。
     #[test]
@@ -3334,5 +3391,7 @@ mod vertical_nested_text_tests {
         assert!(!has_overlong_line(&cell("「福山交通圏」、「")));
         assert!(!has_overlong_line(&cell("2026年10月1日から")));
         assert!(has_overlong_line(&cell("「呉市」、「津山市」、「")));
+        // 約物を詰めると、行の終わりの約物の空きまででセルに収まる。
+        assert!(!has_overlong_line(&cell("「呉市」、「津山市」、")));
     }
 }

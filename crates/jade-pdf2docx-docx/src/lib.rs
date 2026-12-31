@@ -55,6 +55,7 @@ mod ruled_band_borders_tests;
 mod ruled_bands;
 #[cfg(test)]
 mod ruled_bands_tests;
+mod shared_left_edges;
 mod signed_amount_tab;
 mod source_cell_background;
 mod source_cell_diagonals;
@@ -262,6 +263,7 @@ mod vertical_table_pairs;
 mod vertical_table_prose;
 #[cfg(test)]
 mod vertical_table_prose_tests;
+mod wavy_hatching;
 #[cfg(not(target_arch = "wasm32"))]
 pub use staged_output::StagedDocxOutput;
 
@@ -546,6 +548,7 @@ fn convert_pdf_file_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
+    let wavy_hatching = wavy_hatching::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -560,7 +563,8 @@ fn convert_pdf_file_with_check(
     let preserve_frames =
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
+    let page_frame_rules =
+        page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules, &wavy_hatching);
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
@@ -722,6 +726,7 @@ fn convert_pdf_bytes_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
+    let wavy_hatching = wavy_hatching::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -734,7 +739,8 @@ fn convert_pdf_bytes_with_check(
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
+    let page_frame_rules =
+        page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules, &wavy_hatching);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
@@ -5225,8 +5231,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 段のセルの中の中央の行は、原本の位置の左の字下げで組む（ページの原点で中央を
                 // 求めると、右の字下げがセルの幅を越える）。表の脇の本文のセルも同じ。
                 if column_layout.is_some()
-                    || ((section_refs.band.is_some() || vertical_tiered)
-                        && line.alignment == ParagraphAlignment::Center)
+                    || section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center
+                    || vertical_tiered
                     || mixed_prose_tiers
                     || pending_vertical_table.is_some()
                 {
