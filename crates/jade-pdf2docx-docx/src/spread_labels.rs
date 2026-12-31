@@ -27,6 +27,8 @@ pub(super) fn spacing(text: &ParsedTextElement, source: &SourceCharacterSpacing)
     let body = text.text.trim();
     let size = text.font_size;
     if size <= 0.
+        // 前の全角の空白は文字片の範囲に入るので、範囲から字間を求められない。
+        || text.text.starts_with('\u{3000}')
         || !body.chars().all(|ch| is_full_width(ch) || ch.is_ascii_digit())
         // Pdfium の範囲は末尾の空白を含まない。WASM の解析器の範囲は含むことがある。
         || (cfg!(target_arch = "wasm32") && body.len() != text.text.len())
