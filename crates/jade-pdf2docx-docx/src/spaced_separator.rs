@@ -11,7 +11,8 @@ use super::StructuredTextRun;
 pub(super) fn split(run: &StructuredTextRun) -> Option<(StructuredTextRun, StructuredTextRun)> {
     let style = &run.style;
     let widens = style.separator_ems > 0 && style.underline.is_some();
-    if !style.synthetic_separator || style.source_spacing.is_none() && !widens {
+    let spaced = style.source_spacing.is_some() || style.spread_spacing.is_some();
+    if !style.synthetic_separator || !spaced && !widens {
         return None;
     }
     let body = run.text.strip_prefix(' ').filter(|body| !body.is_empty())?;

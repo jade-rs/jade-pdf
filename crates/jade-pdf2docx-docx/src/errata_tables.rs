@@ -39,7 +39,11 @@ impl Rule {
 }
 
 /// 縦書きのページの正誤表を探す。
-pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Vec<PositionedTable> {
+pub(super) fn infer(
+    source_text: &native_table_text::TableTextSource<'_>,
+    page: usize,
+) -> Vec<PositionedTable> {
+    let parsed = source_text.parsed;
     let Some(source) = parsed
         .pages
         .iter()
@@ -78,7 +82,15 @@ pub(super) fn infer(parsed: &ParsedDocument, page: usize) -> Vec<PositionedTable
         let in_tier = |y: f32| vertical_pages::tier_of(source, y) == *tier;
         for header in lines(glyphs.clone()) {
             if squashed(&header) == FIELDS.concat()
-                && let Some(table) = table_under(page, &header, glyphs, &graphics, &rules, in_tier)
+                && let Some(table) = table_under(
+                    source_text,
+                    page,
+                    &header,
+                    glyphs,
+                    &graphics,
+                    &rules,
+                    in_tier,
+                )
             {
                 out.push(table);
             }
@@ -135,6 +147,7 @@ struct Block<'a> {
 
 /// 見出しの行 `header` の下の正誤表。
 fn table_under(
+    source_text: &native_table_text::TableTextSource<'_>,
     page: usize,
     header: &Line,
     glyphs: &[Glyph],
@@ -221,7 +234,7 @@ fn table_under(
     for ((title, lines), span) in titles.into_iter().zip(data).zip(&spans) {
         blocks.push(block(&xs, &span.2, title, lines)?);
     }
-    let (table, underlines) = table_model(&blocks, &xs);
+    let (table, underlines, heights) = table_model(&blocks, &xs, header);
     let mut edges = vec![left];
     edges.extend(&xs);
     edges.push(right);
@@ -255,22 +268,41 @@ fn table_under(
             col = end;
         }
     }
+    let bounds = ParsedBounds {
+        x0: left,
+        y0: bottom,
+        x1: right,
+        y1: header.top,
+    };
+    let texts = source_text
+        .nonempty_texts(page)
+        .filter(|text| {
+            let b = normalized_bounds(text.bounds);
+            let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+            left <= x && x <= right && bounds.y0 <= y && y <= bounds.y1
+        })
+        .collect::<Vec<_>>();
+    let row_edges = row_edges(&heights).unwrap_or_default();
+    let native_cells = native_cells(source_text, &texts, &edges, &row_edges, &model);
+    // 行の高さは原本の行の境から取る。表の高さを行の数で割ると、題の長い表が欄からあふれる（官報 0866）。
+    let row_heights_twips = row_edges
+        .windows(2)
+        .rev()
+        .map(|pair| (pair[1] - pair[0]) as f32 * 20.0)
+        .collect();
+    // 欄の名前や字だけの記録など、原本の行で組めないセルも、記録の本文と同じ書体で組む。
+    let font_name = main_font(&texts);
     Some(PositionedTable {
         page,
-        bounds: ParsedBounds {
-            x0: left,
-            y0: bottom,
-            x1: right,
-            y1: header.top,
-        },
+        bounds,
         stroke_width: 0.0,
-        font_name: None,
+        font_name,
         font_embedded: false,
         embedded_face: None,
         font_size: Some(size),
         column_widths_twips: widths,
         source_rule_grid: None,
-        row_heights_twips: Vec::new(),
+        row_heights_twips,
         legacy_source_grid_row_heights: None,
         source_row_heights_twips: None,
         table,
@@ -279,12 +311,82 @@ fn table_under(
         plain_source_grid: false,
         row_heights_are_minimums: true,
         docx_table: Some(model),
-        native_cells: Vec::new(),
+        native_cells,
         source_cell_runs: Vec::new(),
         nested_tables: Vec::new(),
         tier_cut_edges: [None; 2],
         vertical_notice: None,
     })
+}
+
+/// 表の行ごとの、上端と下端（回した座標）。
+type RowHeights = Vec<(f32, f32)>;
+
+/// 字数の最も多い書体の名前。記録には欧文の書体が混じるので（官報 0898）、共通の書体は無いことがある。
+fn main_font(texts: &[&ParsedTextElement]) -> Option<String> {
+    let mut counts = BTreeMap::<&str, usize>::new();
+    for text in texts {
+        if let Some(name) = text.font_name.as_deref() {
+            *counts.entry(name).or_default() += text.text.chars().count();
+        }
+    }
+    let (name, _) = counts.into_iter().max_by_key(|(_, count)| *count)?;
+    Some(name.to_string())
+}
+
+/// 下から上へ並べた行の境。上の行の字の下端と下の行の字の上端の中央に取る。境の上下が入れ替わる表
+/// （記録の小さな字が前の記録の高さに入るなど）は `None`。
+fn row_edges(heights: &[(f32, f32)]) -> Option<Vec<i32>> {
+    // 整数の座標に丸めても字を切らないよう、両端は外側へ取る。
+    let mut edges = vec![heights.last()?.1.floor() as i32];
+    edges.extend(
+        heights
+            .windows(2)
+            .rev()
+            .map(|pair| ((pair[0].1 + pair[1].0) / 2.0).round() as i32),
+    );
+    edges.push(heights.first()?.0.ceil() as i32);
+    edges
+        .windows(2)
+        .all(|pair| pair[0] < pair[1])
+        .then_some(edges)
+}
+
+/// 原本の行の位置・字の大きさ・書体を持つセル。行の境 `ys`（[`row_edges`]）が無ければ空。
+fn native_cells(
+    source_text: &native_table_text::TableTextSource<'_>,
+    texts: &[&ParsedTextElement],
+    edges: &[f32],
+    ys: &[i32],
+    model: &DocxTableModel,
+) -> Vec<Vec<Option<native_table_text::Cell>>> {
+    if ys.len() < 2 {
+        return Vec::new();
+    }
+    let xs = edges.iter().map(|x| x.round() as i32).collect::<Vec<_>>();
+    let mut cells = vec![vec![Vec::new(); FIELDS.len()]; ys.len() - 1];
+    for text in texts {
+        let b = normalized_bounds(text.bounds);
+        let (x, y) = ((b.x0 + b.x1) / 2.0, (b.y0 + b.y1) / 2.0);
+        let row = ys[1..ys.len() - 1]
+            .iter()
+            .filter(|&&boundary| y < boundary as f32)
+            .count();
+        let field = edges[1..edges.len() - 1]
+            .iter()
+            .filter(|&&edge| edge < x)
+            .count();
+        cells[row][field].push((*text).clone());
+    }
+    native_table_text::cells_with_geometry(
+        source_text,
+        &body_table_rules::TableRules::new(&[], &[]),
+        &xs,
+        ys,
+        &cells,
+        model,
+        None,
+    )
 }
 
 /// 括弧（「」・（）・［］など）が閉じているか。
@@ -516,11 +618,25 @@ fn merged_fields(
     (cells, spans)
 }
 
-/// 見出しの行・まとまりの題の行・記録の行を並べた表と、セルごとの字に添えた線。
+/// 見出しの行・まとまりの題の行・記録の行を並べた表と、セルごとの字に添えた線、行の上端と下端。
 fn table_model(
     blocks: &[Block<'_>],
     xs: &[f32],
-) -> (OcrTable, Vec<Vec<Option<cell_underline::CellUnderline>>>) {
+    header: &Line,
+) -> (
+    OcrTable,
+    Vec<Vec<Option<cell_underline::CellUnderline>>>,
+    RowHeights,
+) {
+    // 行の字の上端と下端。
+    let extent = |lines: &[&Line]| {
+        lines
+            .iter()
+            .fold((f32::NEG_INFINITY, f32::INFINITY), |range, line| {
+                (range.0.max(line.top), range.1.min(line.bottom))
+            })
+    };
+    let mut heights = vec![(header.top, header.bottom)];
     let single = OcrCellSpan::single();
     let mut rows = vec![
         FIELDS
@@ -538,6 +654,7 @@ fn table_model(
                 .flat_map(|line| line.glyphs.iter().map(|glyph| (glyph.ch, glyph.underline)))
                 .collect();
             rows.push(row);
+            heights.push(extent(&block.title));
             let mut span = vec![single; FIELDS.len()];
             span[0].col_span = FIELDS.len();
             spans.push(span);
@@ -565,6 +682,7 @@ fn table_model(
                     }
                 }
                 rows.push(cells);
+                heights.push(extent(&record.lines));
                 spans.push(span);
             }
         }
@@ -585,7 +703,7 @@ fn table_model(
                 .collect()
         })
         .collect();
-    (OcrTable::with_spans(rows, spans), underlines)
+    (OcrTable::with_spans(rows, spans), underlines, heights)
 }
 
 #[cfg(test)]
@@ -662,6 +780,58 @@ mod tests {
         }
     }
 
+    /// 1 ページ目の正誤表。
+    fn find(parsed: &ParsedDocument) -> Vec<PositionedTable> {
+        infer(&native_table_text::TableTextSource::new(parsed), 0)
+    }
+
+    /// 題と誤・正は、原本の書体と行の送りで、原本の行のまま組む（官報 0898）。
+    #[test]
+    fn errata_cells_keep_the_source_font_and_line_pitch() {
+        let mut texts = vec![
+            text("ページ", 614.0, 637.0, 204.0),
+            text("段", 640.0, 648.0, 204.0),
+            text("行", 658.0, 666.0, 204.0),
+            text("誤", 700.0, 708.0, 204.0),
+            text("正", 756.0, 764.0, 204.0),
+            text("令和八年四月八日公布規則", 621.0, 717.0, 185.0),
+            text("（原稿誤り）", 613.0, 660.0, 175.0),
+            text("一八九", 614.0, 637.0, 150.0),
+            text("下", 640.0, 648.0, 150.0),
+            text("三", 658.0, 666.0, 150.0),
+            text("旧", 690.0, 698.0, 150.0),
+            text("新", 740.0, 748.0, 150.0),
+        ];
+        for text in &mut texts {
+            text.font_name = Some("DFHSMinchoRPro6N-W3".into());
+        }
+        // 欧文の書体が混じっても、ほかの字は本文の書体のまま。
+        texts.push(ParsedTextElement {
+            font_name: Some("MFRoman".into()),
+            ..text("A", 700.0, 708.0, 150.0)
+        });
+        let mut graphics = vec![rule(613.0, 237.0, 789.0, 237.0)];
+        graphics.extend(dividers(200.0, 216.0));
+        graphics.extend(dividers(140.0, 165.0));
+        let tables = find(&document(texts, graphics));
+        let xml = String::from_utf8(
+            docx_table_from_structured_table(&tables[0], 613.0, TablePlacement::Inline).build(),
+        )
+        .unwrap();
+        assert_eq!(
+            xml.matches("<w:t ").count() - 1,
+            xml.matches(r#"w:eastAsia="Hiragino Mincho ProN""#).count(),
+            "{xml}"
+        );
+        // 題の 2 行は、送り 10pt の別の段落。
+        // 行の高さは原本の行の境から取り、題の行は見出しの行より高い。
+        assert_eq!(tables[0].row_heights_twips.len(), 3);
+        assert!(tables[0].row_heights_twips[1] > 1.5 * tables[0].row_heights_twips[0]);
+        let title = xml.split("<w:tr>").nth(2).unwrap();
+        assert_eq!(title.matches("<w:p ").count(), 2, "{title}");
+        assert!(!title.contains("公布規則（原稿誤り）"), "{title}");
+    }
+
     /// 見出しの行の短い罫線で欄を分け、題の行は全欄にまたがり、括弧でまとめた記録は誤・正を共にする。
     #[test]
     fn errata_records_split_at_short_dividers() {
@@ -693,7 +863,7 @@ mod tests {
         ];
         graphics.extend(dividers(200.0, 216.0));
         graphics.extend(dividers(100.0, 165.0));
-        let tables = infer(&document(texts, graphics), 0);
+        let tables = find(&document(texts, graphics));
         assert_eq!(tables.len(), 1);
         let table = &tables[0].table;
         assert_eq!(
@@ -735,7 +905,7 @@ mod tests {
         let mut graphics = vec![rule(613.0, 237.0, 789.0, 237.0)];
         graphics.extend(dividers(200.0, 216.0));
         graphics.extend(dividers(140.0, 165.0));
-        let tables = infer(&document(texts, graphics), 0);
+        let tables = find(&document(texts, graphics));
         assert_eq!(tables.len(), 1);
         let xml = String::from_utf8(
             docx_table_from_structured_table(&tables[0], 613.0, TablePlacement::Inline).build(),
@@ -784,6 +954,6 @@ mod tests {
             text("一八九", 614.0, 637.0, 150.0),
         ];
         let graphics = vec![rule(613.0, 220.0, 789.0, 220.0)];
-        assert!(infer(&document(texts, graphics), 0).is_empty());
+        assert!(find(&document(texts, graphics)).is_empty());
     }
 }

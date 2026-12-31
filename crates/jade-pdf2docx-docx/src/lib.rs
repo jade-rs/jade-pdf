@@ -40,6 +40,7 @@ mod half_line_offsets;
 mod hatched_bands;
 mod illustrated_forms;
 mod inner_text_gaps;
+mod inner_wide_gaps;
 mod joined_rules;
 #[cfg(test)]
 mod joined_rules_tests;
@@ -66,6 +67,7 @@ mod source_chart_labels;
 mod source_chart_package;
 mod source_widget_tabs;
 mod spaced_separator;
+mod spread_labels;
 mod text_column_crossings;
 mod upright_table_frames;
 mod vertical_prose;
@@ -170,6 +172,7 @@ mod page_frame_rules;
 mod paragraph_anchor;
 mod raster_text_runs;
 mod repeated_body_fields;
+mod running_head_draws;
 mod running_head_tabs;
 mod section_chrome_package;
 mod separated_box_table;
@@ -219,6 +222,7 @@ mod output_path;
 pub use output_path::resolve_output_parent;
 mod column_bands;
 mod crossed_boundaries;
+mod gazette_roman;
 mod glyph_underlines;
 mod landscape_clipped_grids;
 mod landscape_column_form;
@@ -536,7 +540,7 @@ fn convert_pdf_file_with_check(
     use conversion_control::Stage;
     check(Stage::Start)?;
     output::validate_distinct_paths(&request.input_pdf_path, &request.output_docx_path)?;
-    let (mut parsed, character_spacing) = if request.clean_output {
+    let (mut parsed, mut character_spacing) = if request.clean_output {
         parse_pdf_for_word_with_spacing(&request.input_pdf_path, options)?
     } else {
         (
@@ -580,6 +584,11 @@ fn convert_pdf_file_with_check(
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
     let running_heads = vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
+    inner_wide_gaps::insert_beside_rules(
+        &mut parsed.text_elements,
+        &parsed.graphics,
+        &mut character_spacing,
+    );
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,
@@ -588,6 +597,7 @@ fn convert_pdf_file_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
+    inner_wide_gaps::insert(&mut parsed.text_elements, &mut character_spacing);
     move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
     stacked_vertical_pieces::join(&mut parsed);
@@ -727,7 +737,7 @@ fn convert_pdf_bytes_with_check(
 ) -> Result<Vec<u8>, ConvertError> {
     use conversion_control::Stage;
     check(Stage::Start)?;
-    let (mut parsed, character_spacing) =
+    let (mut parsed, mut character_spacing) =
         parse_pdf_bytes_for_word_with_spacing(source_name.clone(), pdf_bytes, options)?;
     let source_content_removed = visible_source_content::retain(&mut parsed);
     word_page_fit::assess(&mut parsed, options.strict)?;
@@ -761,6 +771,11 @@ fn convert_pdf_bytes_with_check(
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
     let running_heads = vertical_pages::place_landscape_running_heads(&mut parsed, &glyph_frames);
+    inner_wide_gaps::insert_beside_rules(
+        &mut parsed.text_elements,
+        &parsed.graphics,
+        &mut character_spacing,
+    );
     let notice_tables = vertical_notice_cells::extract(
         &mut parsed,
         &character_spacing,
@@ -769,6 +784,7 @@ fn convert_pdf_bytes_with_check(
     vertical_blocks::transpose(&mut parsed);
     ruby::attach(&mut parsed);
     split_text_at_vertical_rules(&mut parsed, &character_spacing);
+    inner_wide_gaps::insert(&mut parsed.text_elements, &mut character_spacing);
     move_trailing_minus_signs(&mut parsed);
     vertical_labels::merge(&mut parsed);
     stacked_vertical_pieces::join(&mut parsed);
@@ -2159,15 +2175,18 @@ mod draw_start_tests {
 
 /// 文字片と、描画ごとの始まり（字の位置と表示座標の左端。分からなければ `None`）。
 type WithDrawStarts = (ParsedTextElement, Option<Vec<(u32, f32)>>);
+/// 描画の始まりを添えた文字片と、その描画の左右の端。
+type WithDrawRanges = (WithDrawStarts, Vec<inner_wide_gaps::DrawRange>);
 
 /// 描画ごとの始まりの分かる文字片に、その始まりを添える。同じ行で字の枠の重なる二つの文字片が
 /// 数字の途中で切れていれば（原本が金額の途中から次の描画を始める「医業収益1」「,145,595医業
-/// 費用1」「,127,693」）、一つにつなぎ、描画の始まりもつなぐ。
-fn joined_at_cut_numbers(texts: Vec<WithDrawStarts>) -> Vec<WithDrawStarts> {
+/// 費用1」「,127,693」）、一つにつなぎ、描画の始まりと、描画の左右の端もつなぐ。つないだ文字片は原本の
+/// 描画の記録から引けないので、端はつなぐ前に求めておく（官報 1222 の「流動資産14」「,505流動負債1」）。
+fn joined_at_cut_numbers(texts: Vec<WithDrawRanges>) -> Vec<WithDrawRanges> {
     let numeric = |ch: char| ch.is_ascii_digit() || matches!(ch, ',' | '\u{EA75}');
-    let mut out: Vec<WithDrawStarts> = Vec::with_capacity(texts.len());
-    for (text, starts) in texts {
-        if let Some((left, left_starts)) = out.last_mut() {
+    let mut out: Vec<WithDrawRanges> = Vec::with_capacity(texts.len());
+    for ((text, starts), ranges) in texts {
+        if let Some(((left, left_starts), left_ranges)) = out.last_mut() {
             let joins = left_starts.is_some()
                 && starts.is_some()
                 && left.page == text.page
@@ -2185,14 +2204,70 @@ fn joined_at_cut_numbers(texts: Vec<WithDrawStarts>) -> Vec<WithDrawStarts> {
                 && let Ok(shift) = u32::try_from(left.text.chars().count())
             {
                 left_starts.extend(right_starts.iter().map(|(offset, x)| (offset + shift, *x)));
+                left_ranges.extend(ranges.into_iter().map(|(offset, x)| (offset + shift, x)));
                 left.text.push_str(&text.text);
                 left.bounds.x1 = left.bounds.x1.max(text.bounds.x1);
                 continue;
             }
         }
-        out.push((text, starts));
+        out.push(((text, starts), ranges));
     }
     out
+}
+
+#[cfg(test)]
+mod joined_number_tests {
+    use super::*;
+
+    /// 官報 1222 の行「流動資産14」「,505」は、つないだ後も科目の右端が分かり、罫線で分けた科目が字間を保つ。
+    #[test]
+    fn a_label_joined_with_its_amount_keeps_its_right_end() {
+        let sample = source_grid_selection_tests::source().text_elements[0].clone();
+        let text = |body: &str, x0: f32, x1: f32| ParsedTextElement {
+            text: body.into(),
+            font_size: 8.,
+            bounds: ParsedBounds {
+                x0,
+                x1,
+                y0: 420.,
+                y1: 428.,
+            },
+            ..sample.clone()
+        };
+        let texts = vec![
+            (
+                (
+                    text("流動資産14", 70., 133.5),
+                    Some(vec![(0, 70.), (4, 125.5), (5, 129.5)]),
+                ),
+                vec![
+                    (0, (70., Some(110.))),
+                    (4, (125.5, Some(129.5))),
+                    (5, (129.5, Some(133.5))),
+                ],
+            ),
+            (
+                (
+                    text(",505", 130.5, 147.5),
+                    Some(vec![(0, 130.5), (1, 135.5)]),
+                ),
+                vec![(0, (130.5, None)), (1, (135.5, Some(147.5)))],
+            ),
+        ];
+        let joined = joined_at_cut_numbers(texts);
+        let [((text, starts), ranges)] = joined.as_slice() else {
+            panic!("{}", joined.len());
+        };
+        assert_eq!(text.text, "流動資産14,505");
+        assert_eq!(ranges[3], (6, (130.5, None)));
+        let mut pieces = split_at_draw_starts(text, starts.as_deref().unwrap(), &[112.]).unwrap();
+        inner_wide_gaps::measure_piece(&mut pieces[0], ranges);
+        assert_eq!(pieces[0].text, "流動資産");
+        assert!(
+            spread_labels::spacing(&pieces[0], &SourceCharacterSpacing::default())
+                .is_some_and(|twips| (45..=54).contains(&twips))
+        );
+    }
 }
 
 /// 描画ごとの始まりの分かる文字片だけを、罫線ごとに描画の始まりで分ける（字数から推定する分け方は
@@ -2276,7 +2351,7 @@ fn split_at_rules(
     // 組み直すページの柱も）。罫線では、回して組み直すページの文字片を分けない。
     let texts = if draws_only {
         number_row_draws::split(
-            inner_text_gaps::split(texts, spacing),
+            inner_text_gaps::split(running_head_draws::split(texts, parsed, spacing), spacing),
             parsed,
             &rules_by_page,
             spacing,
@@ -2301,7 +2376,15 @@ fn split_at_rules(
         .map(|page| page.page_number)
         .collect::<BTreeSet<_>>();
     let mut output = Vec::with_capacity(parsed.text_elements.len());
-    for (text, starts) in joined_at_cut_numbers(texts) {
+    let texts = texts
+        .into_iter()
+        .map(|(text, starts)| {
+            let ranges =
+                inner_wide_gaps::draw_ranges(&text, starts.as_deref().unwrap_or_default(), spacing);
+            ((text, starts), ranges)
+        })
+        .collect();
+    for ((text, starts), ranges) in joined_at_cut_numbers(texts) {
         let Some(rules) = rules_by_page
             .get(&text.page)
             .filter(|_| !skip.contains(&text.page))
@@ -2334,10 +2417,13 @@ fn split_at_rules(
         }
         crossing.sort_by(f32::total_cmp);
         crossing.dedup_by(|a, b| (*a - *b).abs() < 0.5);
-        if let Some(pieces) = starts
+        if let Some(mut pieces) = starts
             .as_deref()
             .and_then(|starts| split_at_draw_starts(&text, starts, &crossing))
         {
+            for piece in &mut pieces {
+                inner_wide_gaps::measure_piece(piece, &ranges);
+            }
             output.extend(pieces);
             continue;
         }
@@ -2352,17 +2438,22 @@ fn split_at_rules(
             text: text.text.clone(),
             font_size: text.font_size,
         };
-        for piece in table_cell_text::split_across_boundaries(
+        let mut pieces = table_cell_text::split_across_boundaries(
             &fragment,
             &crossing,
             vertical.contains(&text.page),
-        ) {
-            output.push(ParsedTextElement {
-                bounds: piece.bounds,
-                text: piece.text,
-                ..text.clone()
-            });
+        )
+        .into_iter()
+        .map(|piece| ParsedTextElement {
+            bounds: piece.bounds,
+            text: piece.text,
+            ..text.clone()
+        })
+        .collect::<Vec<_>>();
+        if !vertical.contains(&text.page) {
+            inner_wide_gaps::measure_estimated(&text, &mut pieces, spacing);
         }
+        output.extend(pieces);
     }
     parsed.text_elements = output;
 }
@@ -2940,7 +3031,13 @@ fn band_layout_with_split_lines<'a>(
             positioned_report: page.positioned_report,
         };
         if let Some(layout) = attempt(&alternative)
-            && split_rules_have_bands(page.page, &split.rules, &layout, positioned_tables)
+            && split_rules_have_bands(
+                parsed,
+                &alternative,
+                &split.rules,
+                &layout,
+                positioned_tables,
+            )
         {
             return Some((std::borrow::Cow::Owned(alternative), layout));
         }
@@ -2948,15 +3045,18 @@ fn band_layout_with_split_lines<'a>(
     attempt(page).map(|layout| (std::borrow::Cow::Borrowed(page), layout))
 }
 
-/// 行を切った罫線ごとに、採用された段の境界か、段内で横に並べられる表があることを確かめる。
+/// 行を切った罫線ごとに、採用された段の境界か、段内で横に並べられる表か行（段の中の 2 段組。官報 1102）が
+/// あることを確かめる。
 ///
 /// ほかの罫線で段組みが成立しても、外れた罫線をまたぐ文字片は同じ段に積まれてしまう。
 fn split_rules_have_bands(
-    page: usize,
+    parsed: &ParsedDocument,
+    candidate: &StructuredTextPage,
     rules: &[ParsedBounds],
     layout: &BandLayout,
     tables: &[PositionedTable],
 ) -> bool {
+    let page = candidate.page;
     rules.iter().all(|rule| {
         layout
             .bands
@@ -2964,9 +3064,52 @@ fn split_rules_have_bands(
             .skip(1)
             .any(|&(edge, _, _)| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
             || layout.bands.iter().any(|&(x0, x1, _)| {
-                x0 < rule.x0 && rule.x0 < x1 && tables_beside_split_rule(page, rule, x0, x1, tables)
+                x0 < rule.x0
+                    && rule.x0 < x1
+                    && (tables_beside_split_rule(page, rule, x0, x1, tables)
+                        || lines_form_columns(parsed, candidate, tables, rule, x0, x1))
             })
     })
+}
+
+/// 段 `x0`〜`x1` の行を、一部の高さの縦罫線 `rule` で、段のセルの中でさらに 2 段に並べられるか。
+///
+/// 並べられない段で行を罫線で切ると、左右の行が上下に積まれて段が長くなる（官報 0270・0391）。
+fn lines_form_columns(
+    parsed: &ParsedDocument,
+    page: &StructuredTextPage,
+    tables: &[PositionedTable],
+    rule: &ParsedBounds,
+    x0: f32,
+    x1: f32,
+) -> bool {
+    if !column_bands::separates_lines(rule, &page.lines, x0, x1) {
+        return false;
+    }
+    let inner = StructuredTextPage {
+        page: page.page,
+        lines: page
+            .lines
+            .iter()
+            .filter(|line| {
+                let center = (line.left_x + line.right_x) / 2.0;
+                x0 < center && center < x1
+            })
+            .cloned()
+            .collect(),
+        band_split_lines: None,
+        landscape_prose: None,
+        column_rule_x: page.column_rule_x,
+        has_charts: page.has_charts,
+        positioned_report: page.positioned_report,
+    };
+    let range = BandRange {
+        x0,
+        x1,
+        left: x0,
+        ..UNBOUNDED_BAND
+    };
+    band_columns(parsed, &inner, tables, &[rule.x0], Some(range)).is_some()
 }
 
 /// 同じ段の中で、罫線の高さに重なる左右の表を確認する。
@@ -4438,7 +4581,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 候補にする（上の段の下に全幅の表がある財務表など）。
     // 段のセルの中（段を上下に分けた下の部分、まとめた段など）も、ページと同じ候補で分ける。
     // ただしセルの中では、表の中を通る一部の高さの縦罫線（表の列の区切り）は使わず、左右の
-    // どちらにもセルの中の表がある縦罫線（横に並ぶ囲みの間の区切り）だけを使う。
+    // どちらにもセルの中の表がある縦罫線（横に並ぶ囲みの間の区切り）と、左右に分かれた本文の行の
+    // 並ぶ縦罫線（段の下半分だけの 2 段組。官報 1102）だけを使う。
     let full_width_range = section_refs
         .band
         .is_none_or(|range| range.x0 == f32::NEG_INFINITY && range.x1 == f32::INFINITY);
@@ -4477,7 +4621,12 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
         // 全高の区切り線を優先し、その近くにない一部の高さの区切り線だけを加える。
         let mut xs = band_edges.clone();
         for rule in column_bands::partial_band_rules(parsed, page.page, positioned_tables) {
-            if (full_width_range || (!inside_table(&rule) && tables_beside(&rule)))
+            if (full_width_range
+                || (!inside_table(&rule)
+                    && (tables_beside(&rule)
+                        || section_refs.band.is_some_and(|range| {
+                            column_bands::separates_lines(&rule, &page.lines, range.x0, range.x1)
+                        }))))
                 && !xs
                     .iter()
                     .any(|edge| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
@@ -7288,8 +7437,10 @@ fn vertical_line_runs(line: &StructuredTextLine) -> Paragraph {
     line_runs(line, true)
 }
 
-/// 本文行のrunを直列化する。`accounting_times` なら会計用の数字をTimesで組む。
-fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
+/// 本文行のrunを直列化する。`vertical`（縦書きの行）なら会計用の数字をTimesで組み、均等に空けた
+/// 見出しの字間は使わない（回した文字片は字の原点が分からず、欄の下の頁の数字との間の空きなども
+/// 均等の空きに見える。官報 0198 の目次）。
+fn line_runs(line: &StructuredTextLine, vertical: bool) -> Paragraph {
     line.runs.iter().fold(Paragraph::new(), |paragraph, run| {
         // 足した空白の後ろの、原本の字間を持つ run は、空白を別の run にして字間を保つ。
         let (paragraph, run) = match spaced_separator::split(run) {
@@ -7300,7 +7451,12 @@ fn line_runs(line: &StructuredTextLine, accounting_times: bool) -> Paragraph {
             None => (paragraph, std::borrow::Cow::Borrowed(run)),
         };
         let run = run.as_ref();
-        let times = accounting_times && native_table_text::has_times_compatible_amount_advance(run);
+        if !vertical && let Some(pieces) = spread_labels::split(run) {
+            return pieces.iter().fold(paragraph, |paragraph, piece| {
+                paragraph.add_run(docx_run_from_structured_run(piece))
+            });
+        }
+        let times = vertical && native_table_text::has_times_compatible_amount_advance(run);
         if !times && let Some(pieces) = half_em_digits::split_pieces(run) {
             return pieces.iter().fold(paragraph, |paragraph, piece| {
                 paragraph.add_run(docx_run_from_structured_run(piece))
@@ -7632,6 +7788,7 @@ fn structured_text_runs_with_guides(
                 source_accounting_width: None,
                 placement: None,
                 source_spacing,
+                spread_spacing: spread_labels::spacing(text, character_spacing),
                 source_anchor: character_spacing
                     .widget_anchor(text)
                     .map(StructuredSourceAnchor::Widget)
@@ -7762,12 +7919,15 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     if let Some(offset) = structured_run.style.baseline_offset {
         run = run.style(&inline_baseline::marker(offset));
     }
+    let gazette = gazette_roman::substitute(structured_run);
     // 原本の長さに合わせる横倍率（行に収めた横倒しの英数字、原本と一致した等幅セルの run）。
     if let Some(stretch) = structured_run.style.source_stretch
         && !structured_run.style.font_embedded
         && structured_run.style.placement.is_none()
     {
         run = run.stretch(i32::from(stretch));
+    } else if gazette.is_some() && gazette_roman::stretches(structured_run) {
+        run = run.stretch(gazette_roman::STRETCH);
     }
     if let Some(placement) = structured_run.style.placement {
         run = run
@@ -7791,7 +7951,17 @@ fn docx_run_from_structured_run(structured_run: &StructuredTextRun) -> Run {
     if let Some(size) = pdf_font_size_to_half_points(structured_run.style.font_size) {
         run = run.size(size);
     }
-    if let Some(font_name) = structured_run.style.font_name.as_deref()
+    if let Some(face) = gazette {
+        run = run.fonts(run_fonts("Times New Roman"));
+        run = if face.bold {
+            run.bold()
+        } else {
+            run.disable_bold()
+        };
+        if face.italic {
+            run = run.italic();
+        }
+    } else if let Some(font_name) = structured_run.style.font_name.as_deref()
         && !font_name.trim().is_empty()
     {
         run = apply_pdf_font_name_to_run(
@@ -8414,10 +8584,19 @@ fn paragraph_from_repeated_page_chrome_line(
     chrome_line: &RepeatedPageChromeLine,
     layout: &SectionProperty,
 ) -> Paragraph {
-    let paragraph = paragraph_from_structured_line(&chrome_line.line, 0.0, None, None);
-    if let Some((left, right)) = chrome_line.page_width_twips.and_then(|width| {
-        page_chrome_anchor::indents(&chrome_line.line, width, &layout.page_margin)
-    }) {
+    let mut line = chrome_line.line.clone();
+    let head = chrome_line
+        .page_width_twips
+        .filter(|_| layout.text_direction == vertical_pages::TEXT_DIRECTION)
+        .and_then(|width| {
+            let origin = layout.page_margin.left as f32 / 20.0;
+            running_head_tabs::header_paragraph(&mut line, origin, width as f32 / 20.0)
+        });
+    let paragraph = head.unwrap_or_else(|| paragraph_from_structured_line(&line, 0.0, None, None));
+    if let Some((left, right)) = chrome_line
+        .page_width_twips
+        .and_then(|width| page_chrome_anchor::indents(&line, width, &layout.page_margin))
+    {
         return paragraph.indent(Some(left), None, Some(right), None);
     }
     if chrome_line.line.alignment == ParagraphAlignment::Right && chrome_line.right_indent_twips > 0
@@ -8600,6 +8779,8 @@ struct StructuredTextStyle {
     placement: Option<positioned_type1::Placement>,
     /// 原本で確認した和文の符号付きtwip字間。
     source_spacing: Option<i32>,
+    /// 全角の字の間を均等に空けた原本の文字片の字間（twips）。最後の字には付けない。
+    spread_spacing: Option<i32>,
     /// 同じ座標と値を持つと確認した表示位置。
     source_anchor: Option<Box<StructuredSourceAnchor>>,
     /// 原本の断片間の空隙を補うため、先頭にASCII空白を追加したか。
@@ -8633,6 +8814,7 @@ impl Default for StructuredTextStyle {
             source_accounting_width: None,
             placement: None,
             source_spacing: None,
+            spread_spacing: None,
             source_anchor: None,
             synthetic_separator: false,
             separator_ems: 0,
@@ -10138,7 +10320,7 @@ fn infer_positioned_tables_for_page(
     // 字の無い小さな枠（字の飾りの細い長方形など）は表にしない。
     graphic_tables.retain(|table| !is_tiny_empty_table(table));
     // 縦書きの正誤表は欄の境の短い罫線だけで引かれるので、罫線の表より先に探し、重なる罫線の表は使わない。
-    let errata = errata_tables::infer(table_text.parsed, page);
+    let errata = errata_tables::infer(table_text, page);
     if errata.is_empty() {
         return with_statement_tables(
             table_text.parsed,
