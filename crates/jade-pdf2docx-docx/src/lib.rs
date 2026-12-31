@@ -5229,8 +5229,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 段のセルの中の中央の行は、原本の位置の左の字下げで組む（ページの原点で中央を
                 // 求めると、右の字下げがセルの幅を越える）。表の脇の本文のセルも同じ。
                 if column_layout.is_some()
-                    || ((section_refs.band.is_some() || vertical_tiered)
-                        && line.alignment == ParagraphAlignment::Center)
+                    || section_refs.band.is_some() && line.alignment == ParagraphAlignment::Center
+                    || vertical_tiered
                     || mixed_prose_tiers
                     || pending_vertical_table.is_some()
                 {
