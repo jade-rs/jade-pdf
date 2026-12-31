@@ -43,6 +43,7 @@ mod inner_text_gaps;
 mod joined_rules;
 #[cfg(test)]
 mod joined_rules_tests;
+mod mf_roman;
 mod number_row_draws;
 mod numeric_row_tabs;
 mod open_side_headings;
@@ -7094,6 +7095,7 @@ fn structured_text_line_with_guides(
         chart_layout,
     );
     half_em_digits::fit(&segment.texts, &mut runs, character_spacing);
+    mf_roman::fit(&segment.texts, &mut runs);
     fragment_gaps::keep_if_line_fits(&segment.texts, &mut runs);
     fragment_gaps::widen_extracted_spaces(&segment.texts, &mut runs, character_spacing);
     if runs.is_empty() {

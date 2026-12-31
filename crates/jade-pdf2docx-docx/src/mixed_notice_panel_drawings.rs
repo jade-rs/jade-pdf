@@ -991,7 +991,14 @@ pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, ri
                     && text.contains('日')
                     && text.bytes().any(|byte| byte.is_ascii_digit());
                 // 欧文だけの行（官報 1260 の住所）も、代替フォントが広く、折り返して表を押し下げる。
+                // Times で原本の長さに組む行（官報 1159 の商号）は詰めない。
+                let is_fitted = source
+                    .style
+                    .font_name
+                    .as_deref()
+                    .is_some_and(|name| crate::mf_roman::face_of(name).is_some());
                 if !source.style.font_embedded
+                    && !is_fitted
                     && source.style.placement.is_none()
                     && (date || latin_line)
                 {
