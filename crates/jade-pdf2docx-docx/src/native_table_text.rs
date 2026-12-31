@@ -13,6 +13,8 @@ pub(super) mod side_by_side;
 pub(super) mod spanning_amount;
 #[path = "nested_table_stacked.rs"]
 pub(super) mod stacked;
+#[path = "vertical_label_cells.rs"]
+pub(super) mod vertical_label;
 
 #[cfg(test)]
 thread_local! {

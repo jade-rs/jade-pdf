@@ -9176,13 +9176,24 @@ fn docx_table_with_nested_captions(
     let model = docx_table_model_with_cell_underlines(&model, &table.cell_underlines);
     let model = docx_table_model_with_cell_alignments(&model, &table.cell_alignments);
     let model = docx_table_model_with_border_size(&model, border_size);
+    let labels = (!matches!(placement, TablePlacement::Transposed))
+        .then(|| native_table_text::vertical_label::split_columns(&model, table))
+        .flatten();
+    let (cells_model, cells_table) = labels
+        .as_ref()
+        .map_or((&model, table), |(model, table)| (model, table));
     let docx_table = docx_table_from_model_with_row_height_and_nested(
-        &model,
+        cells_model,
         row_height_twips,
-        Some((table, placement)),
+        Some((cells_table, placement)),
         landscape,
     );
-    apply_positioned_table_layout(docx_table, table, origin_x)
+    // 余白は分ける前の列幅で決める。
+    let docx_table = apply_positioned_table_layout(docx_table, table, origin_x);
+    match labels {
+        Some((_, split)) => docx_table.set_grid(split.column_widths_twips),
+        None => docx_table,
+    }
 }
 
 /// DOCX 表モデルへ PDF 由来の列幅を割り当てる。
@@ -9732,6 +9743,12 @@ fn docx_table_from_model_with_row_height_and_nested(
                         native_table_text::table_cell(cell, anchor, bottom_rule)
                     }) {
                         table_cell = native;
+                    }
+                    if !matches!(positioned, None | Some((_, TablePlacement::Transposed)))
+                        && let Some(label) =
+                            native_cell.and_then(native_table_text::vertical_label::cell)
+                    {
+                        table_cell = label;
                     }
                     if let Some(rgb) = native_cell.and_then(native_table_text::background) {
                         table_cell = table_cell.shading(
