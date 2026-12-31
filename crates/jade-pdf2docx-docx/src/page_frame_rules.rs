@@ -9,6 +9,7 @@ use crate::dotted_double_rules::{DottedRule, DottedRules};
 use crate::hatched_bands::{HatchedBand, HatchedBands};
 use crate::open_frame_rules::{self, OpenFrameRules};
 use crate::source_chart_package::{self, Drawings};
+use crate::stretched_braces::{Brace, Braces};
 use crate::{
     ParsedDocument, ParsedGraphicElement, ParsedPage, normalized_bounds,
     parsed_page_display_size_points,
@@ -139,16 +140,19 @@ struct PageFrame {
     dotted: Vec<DottedRule>,
     /// 横長のページの、表にならなかった囲みと格子の罫線（[`crate::open_frame_rules`]）。
     open: OpenFrameRules,
+    /// 横長のページの、部品の字で組んだ波括弧（[`crate::stretched_braces`]）。
+    braces: Vec<Brace>,
 }
 
 /// 原本のページごとに、ページの縁と段の境の罫線を選ぶ。
 ///
 /// `parsed` は縦書きのページを回す前の、表示の座標の解析結果。`hatched` は先に取り出した網掛けの帯、
-/// `dotted` は罫線用の字を除く前に選んだ点付きの二重線。
+/// `dotted` と `braces` は罫線用の字と部品の字を除く前に選んだ点付きの二重線と波括弧。
 pub(crate) fn plan(
     parsed: &ParsedDocument,
     hatched: &HatchedBands,
     dotted: &DottedRules,
+    braces: &Braces,
 ) -> PageFrameRules {
     let pages = parsed
         .pages
@@ -198,6 +202,7 @@ pub(crate) fn plan(
                 dividers,
                 dotted: dotted.get(&page.page_number).cloned().unwrap_or_default(),
                 open,
+                braces: braces.get(&page.page_number).cloned().unwrap_or_default(),
             };
             (!frame.is_empty()).then_some((page.page_number, frame))
         })
@@ -215,6 +220,7 @@ impl PageFrame {
             && self.dividers.is_empty()
             && self.dotted.is_empty()
             && self.open.is_empty()
+            && self.braces.is_empty()
     }
 }
 
@@ -336,6 +342,7 @@ impl PageFrameRules {
                 )
                 .chain(same_width_paths(number, &frame.open.upright, true))
                 .chain(same_width_paths(number, &frame.open.level, false))
+                .chain(frame.braces.iter().map(|brace| brace.path(number)))
                 .collect();
             if let Some(xml) = source_chart_package::group(
                 paths.iter(),
@@ -770,9 +777,14 @@ pub(crate) mod tests {
         ]);
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
-        let drawings = plan(&parsed, &HatchedBands::new(), &DottedRules::new())
-            .fit_to_page_layouts(&rotated)
-            .drawings();
+        let drawings = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .fit_to_page_layouts(&rotated)
+        .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         // 段の境の罫線も含む。
         assert_eq!(shapes, 4);
@@ -789,16 +801,26 @@ pub(crate) mod tests {
             line(46.0, 601.0, 549.0, 601.0, 0.36),
             line(46.0, 417.0, 549.0, 417.0, 0.36),
         ]);
-        let horizontal =
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new()).fit_to_page_layouts(&parsed);
+        let horizontal = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .fit_to_page_layouts(&parsed);
         let xml = &horizontal.drawings()[&0];
         assert_eq!(placement(xml).1, 3);
         // LibreOffice は回していない背景の画像を字の背面の図形より後に描くので、字の前面に置く。
         assert!(xml.contains(r#"behindDoc="0""#));
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
-        let vertical =
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new()).fit_to_page_layouts(&rotated);
+        let vertical = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .fit_to_page_layouts(&rotated);
         let xml = &vertical.drawings()[&0];
         assert_eq!(placement(xml).1, 3);
         assert!(xml.contains(r#"behindDoc="1""#));
@@ -827,8 +849,13 @@ pub(crate) mod tests {
         rotated.pages[0].width = 842.0;
         rotated.pages[0].height = 3.0 * 595.0;
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 3 * 360;
-        let rules =
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new()).fit_to_page_layouts(&rotated);
+        let rules = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .fit_to_page_layouts(&rotated);
         assert_eq!(rules.tier_pages(), std::collections::BTreeSet::from([0]));
         assert_eq!(placement(&rules.drawings()[&0]).1, 2);
         assert_eq!(rules.pages[&0].tiers[0].from, 222.0);
@@ -841,9 +868,14 @@ pub(crate) mod tests {
         let parsed = document(vec![line(37.5, 785.0, 557.5, 785.0, 0.6)]);
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 360;
-        let drawings = plan(&parsed, &HatchedBands::new(), &DottedRules::new())
-            .fit_to_page_layouts(&rotated)
-            .drawings();
+        let drawings = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .fit_to_page_layouts(&rotated)
+        .drawings();
         let xml = &drawings[&0];
         let id: u32 = xml
             .split_once("<wp:docPr id=\"")
@@ -867,8 +899,13 @@ pub(crate) mod tests {
         parsed.text_elements.push(text(300.0, 440.0, 308.0, 590.0));
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 360;
-        let rules =
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new()).fit_to_page_layouts(&rotated);
+        let rules = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .fit_to_page_layouts(&rotated);
         let drawn: Vec<f32> = rules.pages[&0].tiers.iter().map(|rule| rule.at).collect();
         assert_eq!(drawn, [601.0]);
     }
@@ -886,7 +923,13 @@ pub(crate) mod tests {
             // ページの上の外まで引いて、ページの縁で切れた表の線（官報 0186）。
             line(500.0, 46.0, 500.0, 595.0, 0.36),
         ]);
-        let drawings = plan(&parsed, &HatchedBands::new(), &DottedRules::new()).drawings();
+        let drawings = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 4);
         // 左は 57pt、上は 595 - 557.5 = 37.5pt。
@@ -903,9 +946,14 @@ pub(crate) mod tests {
             line(793.0, 37.5, 793.0, 557.5, 0.36),
         ]);
         let tables = [table(69.5, 780.5, 46.0, 549.0)];
-        let drawings = plan(&parsed, &HatchedBands::new(), &DottedRules::new())
-            .without_table_rules(&parsed, &tables)
-            .drawings();
+        let drawings = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .without_table_rules(&parsed, &tables)
+        .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 2);
         assert_eq!(offsets, vec![723_900, 476_250]);
@@ -915,7 +963,13 @@ pub(crate) mod tests {
     #[test]
     fn rules_sit_above_the_page_background() {
         let parsed = document(vec![line(37.5, 785.0, 557.5, 785.0, 0.6)]);
-        let xml = &plan(&parsed, &HatchedBands::new(), &DottedRules::new()).drawings()[&0];
+        let xml = &plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .drawings()[&0];
         let height: u32 = xml
             .split(r#"relativeHeight=""#)
             .nth(1)
@@ -955,9 +1009,14 @@ pub(crate) mod tests {
         // 柱の下・欄外の罫線の無いページでも、組み方に合わせた後に帯が残る。
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
-        let drawings = plan(&parsed, &HatchedBands::new(), &DottedRules::new())
-            .fit_to_page_layouts(&rotated)
-            .drawings();
+        let drawings = plan(
+            &parsed,
+            &HatchedBands::new(),
+            &DottedRules::new(),
+            &Braces::new(),
+        )
+        .fit_to_page_layouts(&rotated)
+        .drawings();
         let (offsets, shapes) = placement(&drawings[&0]);
         assert_eq!(shapes, 2);
         // 左は 132pt、上は 842 - 229 = 613pt。
@@ -1008,10 +1067,15 @@ pub(crate) mod tests {
             line(46.0, 693.0, 549.0, 693.0, 0.9),
         ]);
         assert!(
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new(),)
-                .fit_to_page_layouts(&parsed)
-                .drawings()
-                .is_empty()
+            plan(
+                &parsed,
+                &HatchedBands::new(),
+                &DottedRules::new(),
+                &Braces::new()
+            )
+            .fit_to_page_layouts(&parsed)
+            .drawings()
+            .is_empty()
         );
     }
 
@@ -1022,10 +1086,15 @@ pub(crate) mod tests {
         let mut rotated = parsed.clone();
         rotated.pages[0].rotation = crate::vertical_pages::MARK + 4 * 360;
         assert!(
-            plan(&parsed, &HatchedBands::new(), &DottedRules::new(),)
-                .fit_to_page_layouts(&rotated)
-                .drawings()
-                .is_empty()
+            plan(
+                &parsed,
+                &HatchedBands::new(),
+                &DottedRules::new(),
+                &Braces::new()
+            )
+            .fit_to_page_layouts(&rotated)
+            .drawings()
+            .is_empty()
         );
     }
 }

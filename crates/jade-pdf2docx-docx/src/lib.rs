@@ -239,6 +239,7 @@ mod stacked_vertical_pieces;
 #[cfg(not(target_arch = "wasm32"))]
 mod staged_output;
 mod stepped_table_grid;
+mod stretched_braces;
 mod table_cell_text;
 mod table_grid;
 mod tate_chu_yoko_extent;
@@ -548,6 +549,7 @@ fn convert_pdf_file_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
+    let braces = stretched_braces::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -562,7 +564,7 @@ fn convert_pdf_file_with_check(
     let preserve_frames =
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
+    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules, &braces);
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
@@ -724,6 +726,7 @@ fn convert_pdf_bytes_with_check(
     // 罫線用フォントの字で描いた枠は字として除かれるので、除く前に横長のページの枠の辺を記録する。
     let glyph_frames = vertical_pages::glyph_frames::find(&parsed);
     let dotted_rules = dotted_double_rules::find(&parsed);
+    let braces = stretched_braces::find(&parsed);
     vertical_pages::keep_separator_glyphs(&mut parsed, &dotted_rules);
     vertical_pages::keep_divider_glyphs(&mut parsed);
     let hatched_bands = hatched_bands::take(&mut parsed);
@@ -736,7 +739,7 @@ fn convert_pdf_bytes_with_check(
     recover_decimal_points(&mut parsed);
     recover_angle_marks(&mut parsed);
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
-    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
+    let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules, &braces);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
