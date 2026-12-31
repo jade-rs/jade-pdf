@@ -209,3 +209,96 @@ fn an_amount_touching_one_of_the_column_rules_is_still_a_table_body() {
     let amount = text("31,809,628,947", 660.0, 500.0).bounds;
     assert_eq!(closed_ends(&parsed.graphics, &[amount], 595.0).len(), 1);
 }
+
+/// 横長のページの表の縦罫線は、左右の端の罫線より上下へ出て切り抜きで隠れた部分を除き、端の行を
+/// 紙面の枠までにする（官報 1195 の座標の表は、最後の行が用紙の下端までの高さになった）。
+#[test]
+fn the_last_row_stops_at_the_page_frame_and_not_at_the_paper_edge() {
+    let mut parsed = source(FRAME_TOP);
+    parsed.graphics.truncate(3);
+    parsed
+        .graphics
+        .extend(COLUMNS.map(|x| rule(x, 0.0, x, 82.0)));
+    parsed
+        .graphics
+        .extend([82.0, 64.0].map(|y| rule(COLUMNS[0], y, COLUMNS[2], y)));
+    parsed.text_elements = vec![
+        text("15", 450.0, 69.0),
+        text("Ise", 616.0, 69.0),
+        text("16", 450.0, 51.0),
+        text("Owase", 616.0, 51.0),
+    ];
+    let tables = infer_positioned_tables_from_pdf_graphics(&parsed);
+    let [table] = &tables[..] else {
+        panic!("{} tables", tables.len());
+    };
+    assert_eq!(table.table.row_count(), 2);
+    assert_eq!(normalized_bounds(table.bounds).y0, 46.0);
+}
+
+/// 用紙の端までは届かなくても、左右の端の罫線より上へ出る罫線は、紙面の枠の高さを決めない
+/// （官報 0694 の損益計算書の続き）。
+#[test]
+fn a_rule_above_the_edge_rules_does_not_move_the_frame() {
+    let mut graphics = source(FRAME_TOP).graphics;
+    for graphic in &mut graphics[3..] {
+        if graphic.bounds.x0 == graphic.bounds.x1 {
+            graphic.bounds.y1 = 589.0;
+        }
+    }
+    let ends = closed_ends(&graphics, &[], 595.0);
+    assert_eq!(ends.len(), 1);
+    assert_eq!(ends[0].edge.bounds.y0, FRAME_TOP);
+}
+
+/// 二欄の部分が短いページでも、欄の境の線の端を紙面の枠の端とする（官報 1242。境の線は 96pt、隣の表の
+/// 隠れた先まで長さを残した線は 118pt）。
+#[test]
+fn a_short_column_divider_sets_the_frame() {
+    let graphics = [
+        rule(57.0, 37.5, 57.0, 557.5),
+        rule(793.0, 37.5, 793.0, 557.5),
+        rule(425.0, 453.0, 425.0, 549.0),
+        rule(69.5, 380.6, 69.5, 498.5),
+        rule(412.5, 380.6, 412.5, 498.5),
+    ];
+    assert_eq!(
+        page_frame(&graphics, 595.0).map(|frame| frame.1),
+        Some(549.0)
+    );
+}
+
+/// 範囲 `bounds`（左・下・右・上）の、高さ `heights`（pt）の行を持つ表。
+fn table(bounds: [f32; 4], heights: &[f32]) -> PositionedTable {
+    let [x0, y0, x1, y1] = bounds;
+    let mut table = page_frame_rules::tests::table(x0, x1, y0, y1);
+    table.row_heights_twips = heights.iter().map(|height| height * 20.0).collect();
+    table.table = OcrTable::new(vec![vec!["a".into()]; heights.len()]);
+    table
+}
+
+/// 用紙の上下へ続く列の線だけが並び、行の罫線が一本も無い表の続き（官報 0186 の右の財産目録）は、
+/// 全部の行を一つの行に詰めた表にしない。行の罫線のある 1 行の表は残す。
+#[test]
+fn bare_columns_are_not_a_one_row_table() {
+    let mut graphics = [438.0, 713.0, 780.0]
+        .map(|x| rule(x, 46.0, x, 549.0))
+        .to_vec();
+    let one_row = table([438.0, 46.0, 780.0, 549.0], &[503.0]);
+    assert!(is_unruled_row(&one_row, &graphics));
+    graphics.push(rule(438.0, 549.0, 780.0, 549.0));
+    assert!(!is_unruled_row(&one_row, &graphics));
+}
+
+/// 外側の表の二つの行にまたがる表は、同じ罫線を二度読んだもの（官報 1113 の左下の「レベル１・２・３」の
+/// 欄。二つの表に同じ字が入る）。一つの行の中の子表は残す。
+#[test]
+fn a_table_across_two_rows_of_its_outer_table_is_dropped() {
+    let outer = table([70.0, 46.0, 413.0, 107.0], &[18.0, 18.0, 25.0]);
+    let twice = table([197.0, 46.0, 413.0, 89.0], &[43.0]);
+    let child = table([197.0, 72.0, 413.0, 88.0], &[16.0]);
+    assert_eq!(
+        without_rows_read_twice(vec![outer.clone(), twice, child.clone()]),
+        [outer, child]
+    );
+}

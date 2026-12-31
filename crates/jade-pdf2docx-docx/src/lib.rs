@@ -91,6 +91,8 @@ mod graphic_table_outer_edges;
 mod graphic_table_ownership;
 mod horizontal_rule_table;
 mod identifier_description_tables;
+#[cfg(test)]
+mod landscape_band_gap_tests;
 mod layout_space;
 mod long_text_lists;
 #[cfg(test)]
@@ -4033,6 +4035,7 @@ fn add_band_columns<C: StructuredPageContainer>(
             None,
             StructuredPageSectionRefs {
                 band: Some(above_range),
+                band_top: section_refs.band_top,
                 ..Default::default()
             },
             None,
@@ -4048,35 +4051,40 @@ fn add_band_columns<C: StructuredPageContainer>(
         .chain(&layout.below)
         .copied()
         .collect::<BTreeSet<_>>();
-    // ページ全体の白くない画像に本文を描いたページでは、段の字を画像の上の原本の位置に置く。段の
-    // セルの最初の行の空きは、段の上が全幅の行（横長のページの柱など）だけならその下端から、
-    // そうでなければどの段よりも上で始まる行の上端から測る（段の上の表の高さは DOCX で原本と
-    // 変わり、段の中の表の範囲は原本の罫線の外まで延びることがあるので使わない）。字で組んだ横長のページは、
-    // 下で始まる段も詰めて組む（財務表の段では原本の位置まで下げると、原本より高く組まれた行が
-    // ページからあふれる）。縦長のページの段は原本と同じ高さに組めるので、背景が真っ白でも空きを
-    // 置く（置かないと、段の最初の行が柱の下の罫線にかかる。官報 0191）。
+    // ページ全体の画像があるページと横長のページでは、段の字を原本の高さに置く（置かないと、段の最初の
+    // 行が柱の下の罫線にかかり、横長のページでは本文が用紙に固定した枠の罫線からずれる。官報 0191・
+    // 0330）。段のセルの最初の行の空きは、段の上が全幅の行（柱など）だけならその下端から、段の中に
+    // 入れ子にした段なら外側の段の上端から、そうでなければどの段よりも上で始まる行の上端から測る
+    // （段の上の表の高さは DOCX で原本と変わり、段の中の表の範囲は原本の罫線の外まで延びることがある
+    // ので使わない）。
     let portrait = page_height(parsed, page.page).is_some_and(|height| height > page_width);
-    let band_top = (has_background
-        && (portrait || column_bands::inked_background(parsed, page.page)))
-    .then(|| {
-        let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
-        let bottoms = layout
-            .above
-            .iter()
-            .filter(|_| !has_table_in(&above_range))
-            .map(|&index| {
-                let line = &page.lines[index];
-                page_top_lines::flow_top(line, page_top) - structured_line_max_font_size(line)
-            });
-        let tops = page
-            .lines
-            .iter()
-            .enumerate()
-            .filter(|(index, _)| !taken.contains(index))
-            .map(|(_, line)| line.top_y);
-        bottoms.reduce(f32::min).or_else(|| tops.reduce(f32::max))
-    })
-    .flatten();
+    let band_top = (has_background || !portrait)
+        .then(|| {
+            let page_top = page_height(parsed, page.page).unwrap_or(f32::INFINITY);
+            let bottoms = layout
+                .above
+                .iter()
+                .filter(|_| !has_table_in(&above_range))
+                .map(|&index| {
+                    let line = &page.lines[index];
+                    page_top_lines::flow_top(line, page_top) - structured_line_max_font_size(line)
+                });
+            let tops = page
+                .lines
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| !taken.contains(index))
+                .map(|(_, line)| line.top_y);
+            bottoms
+                .reduce(f32::min)
+                .or_else(|| {
+                    section_refs
+                        .band_top
+                        .filter(|_| !has_table_in(&above_range))
+                })
+                .or_else(|| tops.reduce(f32::max))
+        })
+        .flatten();
     let twips = |points: f32| (points * 20.0).round().max(0.0) as usize;
     let band_edges = bands
         .iter()
@@ -5613,7 +5621,6 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 // 段の最初が表（縦書きの公告のセルなど）でも、最初の行と同じく原本の空きを置く。
                 if block_index == 0
                     && placement.is_none()
-                    && !landscape
                     && let Some(gap) = section_refs
                         .band_top
                         .and_then(|top| pdf_vertical_blank_gap_between_y(top, table_bounds.y1))
@@ -10048,6 +10055,17 @@ fn infer_positioned_tables_for_source_pages(
         .into_iter()
         .map(native_table_text::refine_logical_rows)
         .collect::<Vec<_>>();
+    tables.retain(|table| {
+        let landscape = parsed
+            .pages
+            .iter()
+            .find(|page| page.page_number == table.page)
+            .map(display_page_size)
+            .is_some_and(|(width, height)| width > height);
+        !(landscape
+            && table.table.row_count() == 1
+            && page_cut_frame::is_unruled_row(table, &table_text.rules.projected(table.page)))
+    });
     // 罫線から作った表にかからない範囲で、罫線のない表を文字の並びから補う。
     tables.sort_by(|a, b| {
         a.page
@@ -10385,7 +10403,12 @@ fn infer_positioned_tables_from_pdf_graphics_page(
             ends.pop();
         }
     }
-    tables
+    let (width, height) = display_page_size(source);
+    if width > height {
+        page_cut_frame::without_rows_read_twice(tables)
+    } else {
+        tables
+    }
 }
 
 /// 指定 page の罫線を、切れた端 `closed_ends` で閉じて表を推定する。

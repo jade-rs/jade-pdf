@@ -585,7 +585,7 @@ fn path(page: usize, rules: &[AxisRule], vertical: bool) -> Option<SourceChartPa
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::vertical_pages::FLOATING_PICTURE_MARK;
     use crate::{
@@ -654,7 +654,7 @@ mod tests {
     }
 
     /// x0〜x1・y0〜y1 の 1 行 1 列の表。
-    fn table(x0: f32, x1: f32, y0: f32, y1: f32) -> PositionedTable {
+    pub(crate) fn table(x0: f32, x1: f32, y0: f32, y1: f32) -> PositionedTable {
         PositionedTable {
             page: 0,
             bounds: ParsedBounds { x0, y0, x1, y1 },
