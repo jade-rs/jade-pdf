@@ -56,12 +56,29 @@ pub(super) fn fit(
         .iter()
         .map(|run| fragment_gaps::laid_text(run).into_owned())
         .collect::<Vec<_>>();
+    // 行の両端の run は、原本の文字片の端の半角空白を落としてある（0713 の「（国 」）。
+    let mut trims_ends = false;
     let leads = texts
         .iter()
         .zip(runs.iter())
         .zip(row)
-        .map(|((text, run), own)| {
-            let lead = text.strip_suffix(own.text.as_str())?;
+        .enumerate()
+        .map(|(index, ((text, run), own))| {
+            let body = own.text.as_str();
+            let lead = text.strip_suffix(body).or_else(|| {
+                let body = if index == 0 {
+                    body.trim_start_matches(' ')
+                } else {
+                    body
+                };
+                let body = if index + 1 == row.len() {
+                    body.trim_end_matches(' ')
+                } else {
+                    body
+                };
+                trims_ends = true;
+                text.strip_suffix(body)
+            })?;
             (lead.is_empty() || run.style.synthetic_separator).then_some(lead)
         })
         .collect::<Option<Vec<_>>>();
@@ -80,6 +97,9 @@ pub(super) fn fit(
     let Some(mut line) = mincho_line(row, &leads, source) else {
         return;
     };
+    if trims_ends {
+        line.trim_ends();
+    }
     // 継ぎ目の約物を詰めた行は、詰めた幅をもう行に均してある（[`fit_to_source_extent`]）。
     // 均すと字がずれる行だけ、詰めた所に寄せる。
     if let Some(evened) = evened {
@@ -313,6 +333,23 @@ mod tests {
             row_spacing(&[text("0140102の項、0140103の項、", 100., 104.)]),
             [Some(-10)]
         );
+    }
+
+    /// 官報 0713：行の最後の文字片の後ろに文字抽出が付けた半角空白（「（国 」）は run に残らない。
+    /// 空白の無い行と同じに、原本の行の長さに合わせる。
+    #[test]
+    fn a_space_after_the_last_fragment_does_not_keep_the_line_loose() {
+        let row = |last: &str| {
+            row_spacing(&[
+                text("国立大学法人会計基準（", 445., 88.),
+                text("「", 529., 8.),
+                text("「国立大学法人会計基準」及び", 533., 112.),
+                text("「国立大学法人会計基準注解」", 641., 112.),
+                text("報告書」", 749., 32.),
+                text(last, 773., 16.),
+            ])
+        };
+        assert_eq!(row("（国 "), [Some(-11); 6]);
     }
 
     /// ほとんどが数字の行は、数字の送りの差だけで run の長さの 15% に届く。28 字の半em数字と

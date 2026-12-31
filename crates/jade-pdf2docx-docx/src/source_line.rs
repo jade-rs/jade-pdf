@@ -189,6 +189,13 @@ impl SourceLine {
         })
     }
 
+    /// 行の両端の半角空白を除く（run の字から落としてある行に使う）。
+    pub(super) fn trim_ends(&mut self) {
+        let inked = self.inked();
+        self.chars.truncate(inked.end);
+        self.chars.drain(..inked.start);
+    }
+
     /// 行の両端の半角空白を除いた字の範囲。文字片の外接に入らない空白（「ＪＤ5702 」）は数えない。
     fn inked(&self) -> std::ops::Range<usize> {
         let is_ink = |entry: &SourceChar| entry.ch != ' ';
