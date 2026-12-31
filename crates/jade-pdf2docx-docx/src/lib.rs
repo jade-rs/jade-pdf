@@ -1791,6 +1791,24 @@ fn spaced_end(chars: &[char], starts: &[(u32, f32)], end: usize, font_size: f32)
         .then(|| x + font_size * (ink + 1) as f32)
 }
 
+/// 罫線の手前で分けた字片が、桁区切りの無い番号と空白だけを一度に描いたものなら、その番号の終わりの x。
+/// 罫線は番号の後の空白を通る（官報 1137 の座標の表の「108 36°…」）。右端を罫線まで広げると、欄の
+/// 中央の番号が右寄せになる。
+fn lone_number_end(
+    chars: &[char],
+    starts: &[(u32, f32)],
+    first: usize,
+    end: usize,
+    font_size: f32,
+) -> Option<f32> {
+    let (from, x) = starts[first];
+    let to = usize::try_from(starts[end].0).ok()?;
+    let drawn = chars.get(usize::try_from(from).ok()?..to)?;
+    let digits = drawn.iter().take_while(|ch| ch.is_ascii_digit()).count();
+    let spaced = digits < drawn.len() && drawn[digits..].iter().all(|ch| ch.is_whitespace());
+    (first + 1 == end && digits > 0 && spaced).then_some(x + 0.5 * font_size * digits as f32)
+}
+
 fn split_at_draw_starts(
     text: &ParsedTextElement,
     starts: &[(u32, f32)],
@@ -1866,12 +1884,17 @@ fn split_at_draw_starts(
             starts[first].1
         };
         // 語の後の空白で終わる字片（官報 1120）は、右端を空白の前の字の終わりにし、空白も残す。
-        let spaced = (end < starts.len()
-            && digits_end(&chars, starts, end, text.font_size).is_none())
-        .then(|| spaced_end(&chars, starts, end, text.font_size))
-        .flatten();
+        let number = (end < starts.len())
+            .then(|| {
+                digits_end(&chars, starts, end, text.font_size)
+                    .or_else(|| lone_number_end(&chars, starts, first, end, text.font_size))
+            })
+            .flatten();
+        let spaced = (end < starts.len() && number.is_none())
+            .then(|| spaced_end(&chars, starts, end, text.font_size))
+            .flatten();
         let x1 = if end < starts.len() {
-            digits_end(&chars, starts, end, text.font_size)
+            number
                 .or(spaced)
                 .map_or(crossing[piece], |ink| ink.min(crossing[piece]))
         } else {
@@ -2000,6 +2023,22 @@ mod draw_start_tests {
         let starts = [(0, 457.5), (5, 501.5)];
         let pieces = split_at_draw_starts(&text, &starts, &[499.5]).unwrap();
         assert_eq!(pieces[0].bounds.x1, 499.5);
+    }
+
+    /// 官報 1137：座標の表の番号の後の空白を罫線（92.5）が通る「108 36°…」は、番号の右端を
+    /// 75.1 + 3 字 × 4pt = 87.1 にする（罫線まで広げると、中央の番号が右寄せになる）。
+    #[test]
+    fn a_number_ending_in_a_space_ends_at_its_last_digit() {
+        let mut text = row("108 36°46′");
+        text.bounds.x0 = 75.1;
+        text.bounds.x1 = 155.6;
+        let starts = [(0, 75.1), (4, 107.1)];
+        let pieces = split_at_draw_starts(&text, &starts, &[92.5]).unwrap();
+        assert!(
+            (pieces[0].bounds.x1 - 87.1).abs() < 0.01,
+            "{:?}",
+            pieces[0].bounds
+        );
     }
 
     /// 官報 0324：字片の最後の描画が、罫線の 1.5pt 手前から描く次の欄の減の印だけのとき
