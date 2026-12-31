@@ -86,7 +86,9 @@ pub(crate) fn find(parsed: &ParsedDocument) -> WavyHatching {
         });
         // 波は振れの小さい側の山から始まり、半周期ごとに反対の山へ移る。
         let half = 0.5 * em / WAVES_PER_EM;
-        let count = (length / half).round().max(1.0) as usize;
+        // 字の大きさがごく小さい PDF で曲線が際限なく増えないよう、字の数の分までにする。
+        let most = 2.0 * WAVES_PER_EM * glyphs.chars().count() as f32;
+        let count = (length / half).round().clamp(1.0, most) as usize;
         let mut swing = -AMPLITUDE_EM * em;
         path.commands
             .push(SourceChartCommand::Move(point(0.0, swing)));
@@ -184,5 +186,19 @@ mod tests {
         assert_eq!(curves, 8);
         assert!(first[0] == 65.0 && (first[1] - 535.65).abs() < 0.05);
         assert!(last[0] == 81.0 && (last[1] - 535.65).abs() < 0.05);
+    }
+
+    /// 字の大きさが枠に比べてごく小さい壊れた PDF でも、曲線の数は字の数で決まる。
+    #[test]
+    fn a_tiny_font_size_does_not_multiply_the_curves() {
+        let cell = ParsedBounds {
+            x0: 529.5,
+            y0: 209.0,
+            x1: 537.5,
+            y1: 225.0,
+        };
+        let mut parsed = page(cell, 2, 595.0, 842.0);
+        parsed.text_elements[0].font_size = 0.01;
+        assert_eq!(ends(&find(&parsed)[&0]).2, 8);
     }
 }
