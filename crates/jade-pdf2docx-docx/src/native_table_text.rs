@@ -1634,7 +1634,7 @@ fn number_tabs(cell: &Cell, line: &StructuredTextLine, number_rows: bool) -> Opt
 /// （官報 0315 の「0140102の項、0140103の項、」、0689 の「北緯35度12分47秒東経139度…」）。
 /// 左揃えの行の終わりの字下げを負にして、わずかな超過を折り返さずに組む。余裕は 1 字分に、
 /// 和文と欧文数字の境目ごとの四分アキを足した長さ。
-fn with_line_end_slack(paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
+pub(super) fn with_line_end_slack(paragraph: Paragraph, line: &StructuredTextLine) -> Paragraph {
     let boundaries = script_boundaries(&line.text).min(MAX_SLACK_BOUNDARIES);
     with_line_end_ems(paragraph, line, 1.0 + 0.25 * boundaries as f32)
 }

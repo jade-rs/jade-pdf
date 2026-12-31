@@ -854,6 +854,54 @@ mod tests {
         assert!(!narrowed("東京都港区 Shibaura ビル"));
     }
 
+    /// 枠の端まで届く和欧混植の行は、数字と和文の間の空きの分の余裕を右に取り、折り返さない
+    /// （官報 0216 の日付と住所の行）。枠の端から離れた行はそのままにする。
+    #[test]
+    fn a_mixed_line_reaching_the_frame_edge_gets_room_on_its_right() {
+        let end_indent = |right_x: f32| {
+            let text = "令和８年６月12日 東京都品川区39番20号";
+            let runs = vec![crate::StructuredTextRun {
+                text: text.into(),
+                style: crate::StructuredTextStyle {
+                    font_size: 8.,
+                    ..Default::default()
+                },
+            }];
+            let line = crate::StructuredTextLine {
+                top_y: 0.,
+                left_x: 10.,
+                right_x,
+                alignment: crate::ParagraphAlignment::Left,
+                runs,
+                split_from_row: false,
+                text: text.into(),
+                tab_baseline: None,
+                algorithm_marker_baseline: None,
+            };
+            let page = crate::StructuredTextPage {
+                page: 0,
+                lines: vec![line],
+                band_split_lines: None,
+                landscape_prose: None,
+                column_rule_x: None,
+                has_charts: false,
+                positioned_report: false,
+            };
+            let paragraph = docx_rs::Paragraph::new()
+                .indent(Some(40), None, Some(0), None)
+                .add_run(docx_rs::Run::new().add_text(text));
+            let mut body = Docx::new().add_paragraph(paragraph);
+            fit_headings(&mut body, &page, 200.);
+            let [DocumentChild::Paragraph(paragraph)] = body.document.children.as_slice() else {
+                unreachable!();
+            };
+            paragraph.property.indent.as_ref().unwrap().end
+        };
+        // 1 字と、境目 6 か所の四分アキ。
+        assert_eq!(end_indent(195.), Some(-400));
+        assert_eq!(end_indent(150.), Some(0));
+    }
+
     /// 左右に離れた公告を、左から右の順で独立して返す。
     #[test]
     fn separate_notices_are_returned_from_left_to_right() {
@@ -977,7 +1025,10 @@ pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, ri
                     (text.text == source.text).then_some((run, source))
                 })
                 .collect::<Option<Vec<_>>>();
-            for (run, source) in matched.into_iter().flatten() {
+            let Some(matched) = matched else {
+                continue;
+            };
+            for (run, source) in matched {
                 let text = source.text.trim();
                 let date = (text.starts_with('(') || text.starts_with('（'))
                     && text.contains('年')
@@ -991,6 +1042,12 @@ pub(super) fn fit_headings(body: &mut Docx, page: &crate::StructuredTextPage, ri
                 {
                     run.run_property = run.run_property.clone().stretch(90);
                 }
+            }
+            // 和欧混植の行は、LibreOffice が数字と和文の間に空ける分だけ長くなり、折り返して下の表を
+            // 枠の外へ押し出す（官報 0216 の日付と住所の行）。
+            if !latin_line {
+                **paragraph =
+                    crate::native_table_text::with_line_end_slack((**paragraph).clone(), line);
             }
         }
     }
