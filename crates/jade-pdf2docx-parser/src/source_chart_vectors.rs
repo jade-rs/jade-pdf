@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// PDFの表示ページ座標のベクター命令。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SourceChartCommand {
     /// 新しい輪郭を開始する。
     Move([f32; 2]),
@@ -28,7 +28,7 @@ pub enum SourceChartCommand {
 }
 
 /// 可視の単色stroke。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SourceChartStroke {
     /// DeviceRGBの色。
     pub color: [u8; 3],
@@ -43,7 +43,7 @@ pub struct SourceChartStroke {
 }
 
 /// 原本ページにある可視の単色描画。
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SourceChartPath {
     /// 原本ページ番号（0始まり）。
     pub page: usize,

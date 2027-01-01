@@ -21,7 +21,7 @@ fn streams(count: usize) -> Vec<crate::structure::StreamSpan<'static>> {
     (0..count)
         .map(|index| crate::structure::StreamSpan {
             dictionary:
-                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode >>",
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode >>",
             payload: b"x",
             object_offset: None,
             object_number: Some(index as u32 + 100),
@@ -32,7 +32,7 @@ fn streams(count: usize) -> Vec<crate::structure::StreamSpan<'static>> {
 /// 画像配置を指定回数描くページを作る。
 fn fixture(count: usize) -> Vec<u8> {
     let content = "1 0 0 1 0 0 cm /Im Do ".repeat(count);
-    format!("%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] /Resources << /XObject << /Im 100 0 R >> >> /Contents 2 0 R >> endobj\n2 0 obj << /Length {} >>\nstream\n{content}\nendstream\nendobj\n100 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n%%EOF", content.len()).into_bytes()
+    format!("%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] /Resources << /XObject << /Im 100 0 R >> >> /Contents 2 0 R >> endobj\n2 0 obj << /Length {} >>\nstream\n{content}\nendstream\nendobj\n100 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n%%EOF", content.len()).into_bytes()
 }
 
 /// 配置配列以外の参照・本文抽出が要求する容量を求める。

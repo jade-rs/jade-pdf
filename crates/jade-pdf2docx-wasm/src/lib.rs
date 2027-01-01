@@ -122,6 +122,12 @@ fn quality_json(report: &jade_pdf2docx_parser::QualityReport) -> String {
                 "{{\"kind\":\"unsupported_xobject\",\"page\":{page},\"object_number\":{object_number},\"reason\":{}}}",
                 json_string(reason.code()),
             ),
+            jade_pdf2docx_parser::QualityIssue::StructureRepaired => {
+                "{\"kind\":\"structure_repaired\"}".to_string()
+            }
+            jade_pdf2docx_parser::QualityIssue::OverlappingClippedText { page } => format!(
+                "{{\"kind\":\"overlapping_clipped_text\",\"page\":{page}}}"
+            ),
             jade_pdf2docx_parser::QualityIssue::UnsupportedClippingPath { page } => format!("{{\"kind\":\"unsupported_clipping_path\",\"page\":{page}}}"),
             jade_pdf2docx_parser::QualityIssue::UnsupportedCurvedPath { page } => format!("{{\"kind\":\"unsupported_curved_path\",\"page\":{page}}}"),
             jade_pdf2docx_parser::QualityIssue::UnsupportedInlineImage { page } => format!(
@@ -134,6 +140,17 @@ fn quality_json(report: &jade_pdf2docx_parser::QualityReport) -> String {
                 "{{\"kind\":\"image_replaced\",\"object_number\":{},\"reason\":{}}}",
                 object_number.map_or_else(|| "null".to_string(), |number| number.to_string()),
                 json_string(reason.code()),
+            ),
+            jade_pdf2docx_parser::QualityIssue::PageRenderedAsImage { page } => format!(
+                "{{\"kind\":\"page_rendered_as_image\",\"page\":{page}}}"
+            ),
+            jade_pdf2docx_parser::QualityIssue::ImageEffectIgnored { object_number } => format!(
+                "{{\"kind\":\"image_effect_ignored\",\"object_number\":{}}}",
+                object_number.map_or_else(|| "null".to_string(), |number| number.to_string()),
+            ),
+            jade_pdf2docx_parser::QualityIssue::ImageRenderedNatively { object_number } => format!(
+                "{{\"kind\":\"image_rendered_natively\",\"object_number\":{}}}",
+                object_number.map_or_else(|| "null".to_string(), |number| number.to_string()),
             ),
             jade_pdf2docx_parser::QualityIssue::ImageRepaired { object_number, damaged_rows } => format!(
                 "{{\"kind\":\"image_repaired\",\"object_number\":{},\"damaged_rows\":{damaged_rows}}}",
@@ -174,7 +191,7 @@ mod tests {
     fn inspection_exposes_image_replacement() {
         let pdf = b"%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n";
         let json = inspect_pdf_json(pdf).unwrap();
-        assert!(json.contains("\"quality_issues\":[{\"kind\":\"image_replaced\",\"object_number\":2,\"reason\":\"unsupported_filter\"}]"), "{json}");
+        assert!(json.contains("\"quality_issues\":[{\"kind\":\"image_replaced\",\"object_number\":2,\"reason\":\"decode_failed\"}]"), "{json}");
     }
 
     /// 品質欠落がない inspection は空の配列で返す。

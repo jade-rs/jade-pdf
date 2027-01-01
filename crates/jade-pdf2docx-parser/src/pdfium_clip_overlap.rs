@@ -1,7 +1,6 @@
-//! 部分clipと別objectの重なりによるnative重複排除を、文字抽出前に拒否する。
-use crate::{ParseError, decode::DecodeBudget, form_clip::Clip};
+//! 部分clipと別objectが重なり、nativeの重複排除で可視文字が欠け得るページを検出する。
+use crate::{ParseError, ParsedTextElement, decode::DecodeBudget, form_clip::Clip};
 use pdfium_render::prelude::*;
-use std::path::Path;
 
 /// ページ座標の文字外接矩形と部分clipの有無を保存する。
 struct Envelope {
@@ -11,19 +10,18 @@ struct Envelope {
     partial: bool,
 }
 
-/// 部分clipのないページは追加配列を確保せず、曖昧な重複を抽出前に止める。
+/// 欠落の恐れがあればtrueを返す。部分clipのないページは追加配列を確保しない。
 pub(crate) fn check<'a>(
     budget: &DecodeBudget,
-    path: &Path,
     objects: &'a impl PdfPageObjectsCommon<'a>,
     tags: &crate::pdfium_font_tags::Tagged,
-) -> Result<(), ParseError> {
+) -> Result<bool, ParseError> {
     crate::metadata_workspace::ensure_active(budget)?;
     let identity = [1., 0., 0., 1., 0., 0.];
     if !visit(budget, objects, tags, None, identity, 0, &mut |item, _| {
         Ok(item.partial)
     })? {
-        return Ok(());
+        return Ok(false);
     }
     let mut items: Vec<Envelope> = Vec::new();
     visit(budget, objects, tags, None, identity, 0, &mut |item, _| {
@@ -53,20 +51,36 @@ pub(crate) fn check<'a>(
                     && let Some(overlap) = intersection(item.bounds, other.bounds)
                     && !clip.contains_rect(overlap, identity)
                 {
-                    return Err(ParseError::Pdfium {
-                        path: path.to_path_buf(),
-                        message: concat!(
-                            "overlapping partially clipped text: ",
-                            "native deduplication may lose visible glyphs",
-                        )
-                        .into(),
-                    });
+                    return Ok(true);
                 }
             }
             Ok(false)
         },
-    )?;
-    Ok(())
+    )
+}
+
+/// 独自の解析結果がSDKの文字をすべて含み、さらに多ければ、そのページの要素を返す。
+pub(crate) fn complete(
+    parsed: &[ParsedTextElement],
+    page: usize,
+    native: &[ParsedTextElement],
+) -> Option<Vec<ParsedTextElement>> {
+    let own = || parsed.iter().filter(|element| element.page == page);
+    let mut balance = std::collections::BTreeMap::<char, isize>::new();
+    for character in own().flat_map(|element| element.text.chars()) {
+        *balance.entry(character).or_default() += 1;
+    }
+    for character in native.iter().flat_map(|element| element.text.chars()) {
+        *balance.entry(character).or_default() -= 1;
+    }
+    let visible = || {
+        balance
+            .iter()
+            .filter(|(character, _)| !character.is_whitespace() && !character.is_control())
+            .map(|(_, count)| *count)
+    };
+    (visible().all(|count| count >= 0) && visible().any(|count| count > 0))
+        .then(|| own().cloned().collect())
 }
 
 /// 二つの外接矩形の交差領域を返し、clip内だけでの隣接を区別する。

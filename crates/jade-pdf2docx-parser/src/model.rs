@@ -4,7 +4,7 @@ use std::{
 };
 
 /// 最小 PDF 解析結果を表す。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedDocument {
     /// 解析中に検出した画像置換などの品質欠落。
     pub quality: crate::QualityReport,
@@ -37,16 +37,17 @@ pub struct ParsedDocument {
 }
 
 /// PDF の `FontFile2` stream から抽出した埋め込み TrueType font を表す。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedEmbeddedFont {
     /// PDF の subset prefix を含む BaseFont 名。
     pub font_name: String,
     /// 展開済み TrueType/OpenType font バイト列。
+    #[serde(with = "crate::document_json::base64_bytes")]
     pub bytes: Vec<u8>,
 }
 
 /// PDF 1 ページ分の最小ページ情報を表す。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedPage {
     /// 0 始まりのページ番号。
     pub page_number: usize,
@@ -59,7 +60,7 @@ pub struct ParsedPage {
 }
 
 /// PDF content stream から抽出した塗りつぶし矩形を表す。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedFillElement {
     /// 対象ページ番号。
     pub page: usize,
@@ -67,10 +68,13 @@ pub struct ParsedFillElement {
     pub bounds: ParsedBounds,
     /// 塗り色の RGB hex（例: `D9D9D9`）。
     pub color: String,
+    /// 先に描かれた文字を不透明に覆うと確認できたか。
+    #[serde(default)]
+    pub over_text: bool,
 }
 
 /// PDF content stream から抽出した線分 graphics を表す。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedGraphicElement {
     /// 対象ページ番号。
     pub page: usize,
@@ -84,7 +88,7 @@ pub struct ParsedGraphicElement {
 
 /// dash・stroke alpha・clip内の中心線矩形を確認した、方向を失わない黒い対角線。
 /// セル境界で端のstrokeが切れる場合を含み、clip照合はf32演算差を最大0.001pt許す。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedSourceDiagonal {
     /// 対象ページ番号。
     pub page: usize,
@@ -97,7 +101,7 @@ pub struct ParsedSourceDiagonal {
 }
 
 /// PDF content stream から抽出したテキスト要素を表す。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedTextElement {
     /// 描画順・通常合成・矩形の範囲を確認した文字背後の塗り。未確認はNone。
     pub source_background: Option<ParsedTextBackground>,
@@ -128,7 +132,9 @@ pub struct ParsedTextElement {
 }
 
 /// 字に添えた下線・傍線の線の本数。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum TextUnderline {
     /// 一重の線。
     Single,
@@ -137,7 +143,7 @@ pub enum TextUnderline {
 }
 
 /// 原本文字の背後にある、未遮蔽の不透明なDevice色矩形。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedTextBackground {
     /// 文字boundsと同じページ座標系の原本矩形。
     pub bounds: ParsedBounds,
@@ -146,13 +152,14 @@ pub struct ParsedTextBackground {
 }
 
 /// PDF から抽出した画像要素を表す。
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedImageElement {
     /// 対象ページ番号。
     pub page: usize,
     /// 画像のおおまかな配置 bounds。
     pub bounds: ParsedBounds,
     /// DOCX に埋め込む PNG バイト列。
+    #[serde(with = "crate::document_json::base64_bytes")]
     pub png_bytes: Vec<u8>,
     /// 表示幅（px）。
     pub width_px: u32,
@@ -162,12 +169,12 @@ pub struct ParsedImageElement {
     pub floating: bool,
     /// Word用解析で、用紙上の他の描画より前の画像だと確認できたか。
     pub first_page_paint: bool,
-    /// CTM由来の回転角度。検証済みpageとの厳密な相殺を確認した場合は0。
+    /// CTM由来の、反時計回りの回転角度。検証済みpageとの厳密な相殺を確認した場合は0。
     pub rotation_degrees: u16,
 }
 
 /// PDF 要素の矩形 bounds を表す。
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ParsedBounds {
     /// 始点または左端の x 座標。
     pub x0: f32,
@@ -310,7 +317,7 @@ impl From<std::io::Error> for ParseError {
 }
 
 /// PDF バージョン（major.minor）を表す。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct PdfVersion {
     /// メジャーバージョン。
     pub major: u8,

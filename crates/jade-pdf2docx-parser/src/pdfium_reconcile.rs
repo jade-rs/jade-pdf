@@ -273,6 +273,13 @@ pub(super) fn reconcile(
         .replacement(budget, &element.text)?;
         let mut copied = copy_element(budget, element, false)?;
         copied.text = text;
+        if !generated_font(element)
+            && page.spaces.binary_search(&page.offset).is_ok()
+            && let Some(previous) = output.last_mut()
+            && spaces::word_gap(previous, element)
+        {
+            crate::text_result_storage::extend(budget, &mut previous.text, " ");
+        }
         output.push(copied);
         page.offset += aligned_count(&element.text, page.preserve_variations);
     }

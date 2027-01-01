@@ -2,9 +2,11 @@ use std::path::Path;
 
 #[path = "pdfium_library.rs"]
 mod library;
+pub(crate) use library::bind;
 
 #[path = "pdfium_encryption.rs"]
 mod encryption;
+pub use encryption::properties::{PdfProperties, read_pdf_properties};
 
 #[path = "pdfium_preview.rs"]
 mod preview;
@@ -29,8 +31,12 @@ mod preview_budget_tests;
 #[path = "pdfium_reconcile_budget_tests.rs"]
 mod reconcile_budget_tests;
 
+#[path = "pdfium_page_images.rs"]
+mod page_images;
 #[path = "pdfium_reconcile.rs"]
 mod reconciliation;
+#[path = "pdfium_text_colors.rs"]
+mod text_colors;
 use reconciliation::reconcile as reconcile_pdfium_characters;
 
 #[path = "pdfium_chart_labels.rs"]
@@ -46,30 +52,95 @@ use crate::{
     parser::{normalize_native_page_text, parse_pdf_bytes_with_viewports},
 };
 
-/// Pdfium を必須バックエンドとして PDF ファイルを解析する。
-///
-/// Pdfium が使えない場合は pure Rust 実装へフォールバックせず、呼び出し元へ
-/// `ParseError::Pdfium` を返す。既存 pure Rust parser は graphics/image など
-/// Pdfium IR へ未移植の構造情報を合成する目的でだけ利用する。
+/// 解析した後、Word向けの出力では、何も取り出せなかったページを描画結果の画像で補う。
 pub(crate) fn parse_pdf_with_source_spacing(
     path: &Path,
     bytes: &[u8],
     limits: &ParseLimits,
     decode_budget: &DecodeBudget,
 ) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
+    let (mut parsed, spacing) = parse_source(path, bytes, limits, decode_budget)?;
+    if decode_budget.capture_widget_text {
+        page_images::append(path, bytes, limits, decode_budget, &mut parsed)?;
+    }
+    Ok((parsed, spacing))
+}
+
+/// Pdfium を必須バックエンドとして PDF ファイルを解析する。
+///
+/// Pdfium が使えない場合は pure Rust 実装へフォールバックせず、呼び出し元へ
+/// `ParseError::Pdfium` を返す。既存 pure Rust parser は graphics/image など
+/// Pdfium IR へ未移植の構造情報を合成する目的でだけ利用する。
+fn parse_source(
+    path: &Path,
+    bytes: &[u8],
+    limits: &ParseLimits,
+    decode_budget: &DecodeBudget,
+) -> Result<(ParsedDocument, crate::SourceCharacterSpacing), ParseError> {
     let original_length = bytes.len();
+    let before = decode_budget.usage();
     let initial = parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget);
-    let normalized = if matches!(&initial, Err(ParseError::UnsupportedEncryption { .. })) {
-        Some(encryption::normalize(path, bytes, limits, decode_budget)?)
-    } else {
-        None
+    let mut repaired = false;
+    let normalized = match &initial {
+        Err(ParseError::UnsupportedEncryption { .. }) => {
+            Some(encryption::normalize(path, bytes, limits, decode_budget)?)
+        }
+        Err(ParseError::InvalidPdfStructure { .. }) => {
+            // SDKも開けない入力では、原因を特定できる最初の構造エラーを返す。
+            let rebuilt = encryption::repair(path, bytes, limits, decode_budget);
+            decode_budget.check()?;
+            repaired = rebuilt.is_ok();
+            rebuilt.ok()
+        }
+        _ => None,
     };
     let bytes = normalized.as_deref().unwrap_or(bytes);
-    let (mut parsed, viewports, mut spacing) = if normalized.is_some() {
+    let mut result = if normalized.is_some() {
         parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget)?
     } else {
         initial?
     };
+    let has_inline_image = decode_budget.inline_image_in_form.get()
+        || result
+            .0
+            .quality
+            .issues
+            .iter()
+            .any(|issue| matches!(issue, crate::QualityIssue::UnsupportedInlineImage { .. }));
+    let externalized = if has_inline_image {
+        decode_budget
+            .attempt(|| encryption::externalize_inline_images(path, bytes, limits, decode_budget))
+    } else {
+        None
+    };
+    decode_budget.check()?;
+    let mut bytes = bytes;
+    if let Some(rewritten) = &externalized {
+        // 最初の解析結果は使わないので、その使用量を取り消してから読み直す。
+        decode_budget.rewind(before);
+        let parsed =
+            parse_pdf_bytes_with_viewports(path.to_path_buf(), rewritten, limits, decode_budget);
+        result = match parsed {
+            Ok(parsed) if !decode_budget.is_stopped() => {
+                bytes = rewritten;
+                parsed
+            }
+            // 書き直した文書を読めなければ、共有索引を戻すために元の文書を読み直す。
+            _ => {
+                decode_budget.rewind(before);
+                decode_budget.check()?;
+                parse_pdf_bytes_with_viewports(path.to_path_buf(), bytes, limits, decode_budget)?
+            }
+        };
+    }
+    let (mut parsed, viewports, mut spacing) = result;
+    if repaired {
+        crate::metadata_workspace::push(
+            decode_budget,
+            &mut parsed.quality.issues,
+            crate::QualityIssue::StructureRepaired,
+        )?;
+    }
     parsed.byte_len = original_length;
     let needs_text = needs_pdfium_text_extraction(decode_budget, bytes, &parsed);
     decode_budget.check()?;
@@ -166,8 +237,35 @@ pub(crate) fn parse_pdf_with_source_spacing(
 
         // 非表示文字を除く前に、同じページから Unicode の無い字のコードを確保する。
         let raw_cids = crate::pdfium_raw_cid::collect(decode_budget, &page, page_number)?;
-        crate::pdfium_clip_overlap::check(decode_budget, path, page.objects(), &tags)?;
+        let overlapping = crate::pdfium_clip_overlap::check(decode_budget, page.objects(), &tags)?;
+        if overlapping {
+            crate::metadata_workspace::push(
+                decode_budget,
+                &mut parsed.quality.issues,
+                crate::QualityIssue::OverlappingClippedText { page: page_number },
+            )?;
+        }
         crate::pdfium_visible_text::suppress_hidden(decode_budget, path, page.objects(), &tags, 0)?;
+        crate::pdfium_covering_fills::mark(
+            decode_budget,
+            page_number,
+            &viewports,
+            page.objects(),
+            &mut parsed.fills,
+        )?;
+        let overlay = crate::pdfium_overlay_text::find(decode_budget, page.objects())?;
+        let overlay_text = if overlay.is_empty() {
+            None
+        } else {
+            Some(crate::pdfium_overlay_text::separate(
+                decode_budget,
+                path,
+                page_number,
+                &page,
+                &tags,
+                &overlay,
+            )?)
+        };
         let page_text = page.text().map_err(|err| pdfium_error(path, err))?;
         let characters = crate::pdfium_text::characters(decode_budget, &page_text)?;
         let mut excluded = crate::pdfium_clip::excluded(decode_budget, page.objects(), &page_text)?;
@@ -275,7 +373,30 @@ pub(crate) fn parse_pdf_with_source_spacing(
             text_preview.truncate(preview_prefix_length);
             append_text_preview(decode_budget, &mut text_preview, &preview);
         }
+        let body_count = elements.len();
+        if let Some((overlay_preview, overlay_elements)) = overlay_text {
+            append_text_preview(decode_budget, &mut text_preview, &overlay_preview);
+            elements.extend(overlay_elements);
+        }
         decode_budget.check()?;
+        if overlapping
+            && let Some(complete) =
+                crate::pdfium_clip_overlap::complete(&parsed.text_elements, page_number, &elements)
+        {
+            // SDKの重複排除で欠けた可視文字を、clipをglyph単位で判定した独自の解析結果で補う。
+            let preview = complete
+                .iter()
+                .map(|element| element.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            text_preview.truncate(preview_prefix_length);
+            append_text_preview(decode_budget, &mut text_preview, &preview);
+            if text_elements.push(decode_budget, complete).is_none() {
+                decode_budget.check()?;
+                return Err(pdfium_error(path, "text aggregation failed"));
+            }
+            continue;
+        }
         // Unicode の対応が無く Pdfium が文字コードをそのまま返した字は、文字矩形と同じユーザー空間の
         // うちに私用面へ移す。
         // 字ごとの矩形は、私用面へ移す前の本文（Pdfium の字と同じ）で照合する。
@@ -283,7 +404,12 @@ pub(crate) fn parse_pdf_with_source_spacing(
             (
                 elements
                     .iter()
-                    .map(|element| crate::pdfium_text::char_boxes(element, &characters, &centers))
+                    .enumerate()
+                    .map(|(index, element)| {
+                        (index < body_count)
+                            .then(|| crate::pdfium_text::char_boxes(element, &characters, &centers))
+                            .flatten()
+                    })
                     .collect::<Vec<_>>(),
                 elements
                     .iter()
@@ -389,7 +515,13 @@ fn apply_pdfium_text(
         );
         decode_budget.check()?;
         crate::metadata_workspace::ensure_active(decode_budget)?;
-        Some(reconciled.unwrap_or(text_elements))
+        Some(match reconciled {
+            Some(mut elements) => {
+                text_colors::restore(decode_budget, &mut elements, &text_elements);
+                elements
+            }
+            None => text_elements,
+        })
     };
     if !text_preview.is_empty() {
         parsed.text_preview = text_preview;
@@ -459,7 +591,7 @@ mod tests {
     /// native文字の回復だけでは画像本文の完全性を保証せず、既存診断を保持する。
     #[test]
     fn native_text_recovery_keeps_image_verification_requirement() {
-        let pdf = b"%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 2 0 R >> >> /Contents 3 0 R >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n3 0 obj << /Length 31 >>\nstream\nq 200 0 0 200 0 0 cm /Im1 Do Q\nendstream\nendobj\n";
+        let pdf = b"%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 2 0 R >> >> /Contents 3 0 R >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n3 0 obj << /Length 31 >>\nstream\nq 200 0 0 200 0 0 cm /Im1 Do Q\nendstream\nendobj\n";
         let mut parsed = parse_pdf_bytes_pure("scan.pdf".into(), pdf).unwrap();
         assert_eq!(parsed.quality.issues.len(), 2);
         assert!(
@@ -490,7 +622,7 @@ mod tests {
     /// native文字の回復後も同じ予算の不足を返し、既存の診断を消さない。
     #[test]
     fn native_ocr_refresh_propagates_shared_budget_failure() {
-        let pdf = b"%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 2 0 R >> >> /Contents 3 0 R >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n3 0 obj << /Length 31 >>\nstream\nq 200 0 0 200 0 0 cm /Im1 Do Q\nendstream\nendobj\n";
+        let pdf = b"%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 200 200] /Resources << /XObject << /Im1 2 0 R >> >> /Contents 3 0 R >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n3 0 obj << /Length 31 >>\nstream\nq 200 0 0 200 0 0 cm /Im1 Do Q\nendstream\nendobj\n";
         for capacity in [0, (4 * std::mem::size_of::<Option<usize>>()) as u64 - 1] {
             let mut parsed = parse_pdf_bytes_pure("native-budget.pdf".into(), pdf).unwrap();
             let original = parsed.quality.clone();

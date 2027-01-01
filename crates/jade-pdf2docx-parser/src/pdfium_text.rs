@@ -131,7 +131,7 @@ pub(crate) fn extract_tagged(
             baseline_y = horizontal_baseline(&first);
             let name = first.font_name();
             font_name = copy(budget, tags.original_name(&name))?;
-            let color = first.fill_color().ok().map(|color| color.to_hex());
+            let color = first.fill_color().ok().map(printed_color);
             fill_color = copy(budget, color.as_deref())?;
         }
         let text = copy(budget, Some(content))?.unwrap_or_default();
@@ -155,6 +155,20 @@ pub(crate) fn extract_tagged(
         )?;
     }
     Ok(elements)
+}
+
+/// 白い紙に刷ったときの色を返す。半透明の文字は、透ける分だけ白に近づける。
+pub(crate) fn printed_color(color: PdfColor) -> String {
+    let alpha = u32::from(color.alpha());
+    let blend =
+        |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+    PdfColor::new(
+        blend(color.red()),
+        blend(color.green()),
+        blend(color.blue()),
+        255,
+    )
+    .to_hex()
 }
 
 /// segment を分ける判定に使う 1 文字分の情報。
@@ -414,7 +428,7 @@ fn chars_in_rect(
             bounds: parsed_bounds_from_pdf_rect(bounds),
             font_size: effective_font_size(&character),
             font_name: (!name.is_empty()).then_some(name),
-            fill_color: character.fill_color().ok().map(|color| color.to_hex()),
+            fill_color: character.fill_color().ok().map(printed_color),
             baseline_y: horizontal_baseline(&character),
             origin: character
                 .origin()

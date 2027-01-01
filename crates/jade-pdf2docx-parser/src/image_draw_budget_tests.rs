@@ -33,7 +33,7 @@ fn fixture(pages: &[Vec<&[u8]>]) -> Vec<u8> {
         }
     }
     for number in [100, 101] {
-        bytes.extend_from_slice(format!("{number} 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n").as_bytes());
+        bytes.extend_from_slice(format!("{number} 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n").as_bytes());
     }
     bytes.extend_from_slice(b"%%EOF");
     bytes

@@ -277,7 +277,10 @@ fn extract_mode(
                 message: error.to_string(),
             })?;
         let name = character.font_name();
-        let color = character.fill_color().ok().map(|color| color.to_hex());
+        let color = character
+            .fill_color()
+            .ok()
+            .map(crate::pdfium_text::printed_color);
         let Some(font_name) = crate::text_result_storage::copy(budget, tags.original_name(&name))
         else {
             budget.check()?;

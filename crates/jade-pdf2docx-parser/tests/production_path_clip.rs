@@ -108,10 +108,10 @@ fn native_partial_clip_keeps_only_visible_glyphs() {
     }
 }
 
-/// 部分clipと別objectの重なりは、native重複排除で本文が欠ける前に拒否する。
+/// 部分clipと別objectが重なっても可視文字を残し、strictでは拒否する。
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn native_partial_clip_rejects_overlapping_visible_object() {
+fn native_partial_clip_keeps_overlapping_visible_object() {
     for clipped_first in [false, true] {
         for placement in ["page", "form", "transformed", "caller", "reused"] {
             let clipped = "q 50 15 6 20 re W n BT /F 10 Tf 20 20 Td (alphaA) Tj ET Q";
@@ -149,12 +149,35 @@ fn native_partial_clip_rejects_overlapping_visible_object() {
             ));
             std::fs::write(&path, &original).unwrap();
             let result = jade_pdf2docx_parser::parse_pdf(&path);
+            let strict = jade_pdf2docx_parser::parse_pdf_with_options(
+                &path,
+                &jade_pdf2docx_parser::ParseOptions {
+                    strict: true,
+                    ..Default::default()
+                },
+            );
             assert_eq!(std::fs::read(&path).unwrap(), original);
             std::fs::remove_file(path).unwrap();
+            let context = format!("first={clipped_first} placement={placement}");
+            let parsed = result.expect(&context);
+            assert!(parsed.text_preview.contains("alpha"), "{context}");
+            let issue = jade_pdf2docx_parser::QualityIssue::OverlappingClippedText { page: 0 };
+            assert_eq!(
+                parsed
+                    .quality
+                    .issues
+                    .iter()
+                    .filter(|item| **item == issue)
+                    .count(),
+                1,
+                "{context}"
+            );
             assert!(
-                matches!(result, Err(jade_pdf2docx_parser::ParseError::Pdfium { message, .. })
-                if message.contains("overlapping partially clipped text")),
-                "first={clipped_first} placement={placement}"
+                matches!(
+                    strict,
+                    Err(jade_pdf2docx_parser::ParseError::QualityRejected { .. })
+                ),
+                "{context}"
             );
         }
     }

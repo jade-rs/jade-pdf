@@ -24,6 +24,7 @@ members = [
     "crates/jade-pdf2docx-ocr",
     "crates/jade-pdf2docx-ocr-correction",
     "crates/jade-pdf2docx-pdf-raster",
+    "crates/jade-pdf2docx-server",
     "crates/jade-pdf2docx-wasm",
 ]
 
@@ -37,6 +38,8 @@ tempfile = "3"
 jade-pdf2docx-docx = { path = "crates/jade-pdf2docx-docx" }
 jade-pdf2docx-ocr = { path = "crates/jade-pdf2docx-ocr", optional = true }
 jade-pdf2docx-pdf-raster = { path = "crates/jade-pdf2docx-pdf-raster", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

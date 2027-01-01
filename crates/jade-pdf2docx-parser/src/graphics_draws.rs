@@ -96,30 +96,44 @@ fn fill_color(word: &[u8], args: &[f32]) -> Option<[u8; 3]> {
     }
 }
 
-/// 白以外で塗った面積のある矩形を塗りつぶし要素として追記する。
+/// 白以外で塗った面積のある矩形の、clipの内側を塗りつぶし要素として追記する。
 fn emit_fill(
     budget: &DecodeBudget,
     fills: &mut Vec<ParsedFillElement>,
     page: usize,
     [x, y, w, h]: [f32; 4],
     color: [u8; 3],
+    clip: Option<[f32; 4]>,
 ) -> Option<()> {
     let near_white = color.iter().all(|channel| *channel >= 250);
     if near_white || w.abs() < 2.0 || h.abs() < 2.0 || ![x, y, w, h].iter().all(|v| v.is_finite()) {
         return Some(());
+    }
+    let mut bounds = ParsedBounds {
+        x0: x.min(x + w),
+        y0: y.min(y + h),
+        x1: x.max(x + w),
+        y1: y.max(y + h),
+    };
+    if let Some([x0, y0, x1, y1]) = clip {
+        bounds = ParsedBounds {
+            x0: bounds.x0.max(x0),
+            y0: bounds.y0.max(y0),
+            x1: bounds.x1.min(x1),
+            y1: bounds.y1.min(y1),
+        };
+        if bounds.x0 >= bounds.x1 || bounds.y0 >= bounds.y1 {
+            return Some(());
+        }
     }
     push(
         budget,
         fills,
         ParsedFillElement {
             page,
-            bounds: ParsedBounds {
-                x0: x.min(x + w),
-                y0: y.min(y + h),
-                x1: x.max(x + w),
-                y1: y.max(y + h),
-            },
+            bounds,
             color: format!("{:02X}{:02X}{:02X}", color[0], color[1], color[2]),
+            over_text: false,
         },
     )
 }
@@ -598,7 +612,7 @@ pub(super) fn append_filtered(
                     }
                     if matches!(word, b"B" | b"B*" | b"b" | b"b*") {
                         for rect in &rectangles {
-                            emit_fill(budget, fills, page, *rect, state.fill)?;
+                            emit_fill(budget, fills, page, *rect, state.fill, state.clip)?;
                         }
                     }
                     if !segments.is_empty() {
@@ -649,7 +663,7 @@ pub(super) fn append_filtered(
                             return None;
                         }
                     } else {
-                        emit_fill(budget, fills, page, [x, y, w, h], state.fill)?;
+                        emit_fill(budget, fills, page, [x, y, w, h], state.fill, state.clip)?;
                     }
                 }
                 if !curved && let Some((bounds, width)) = thin_path_segments_to_line(&segments) {

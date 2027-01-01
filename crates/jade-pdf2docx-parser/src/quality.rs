@@ -13,23 +13,32 @@ pub struct ParseOptions {
     pub limits: ParseLimits,
     /// 品質欠落が報告された場合に解析結果を拒否する。
     pub strict: bool,
+    /// パスワードなしで開ける暗号化ファイルを、コピー禁止の設定でも解析する。既定では拒否する。
+    pub allow_copy_restricted: bool,
     /// 他のthreadと共有する任意の協調キャンセル要求。未指定では停止要求を検査しない。
     pub cancellation: Option<crate::ParseCancellation>,
 }
 
 /// 変換で検出した品質欠落。空でも原本との完全一致を保証するものではない。
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct QualityReport {
     /// 検出順の品質欠落。画像置換/修復はobject、Font/XObjectはpage/object、幾何/inline/OCRはpageごとに記録する。
     pub issues: Vec<QualityIssue>,
 }
 
 /// 解析結果に含まれる品質欠落の種類。
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum QualityIssue {
     /// Wordの22in上限に合わせた等比縮小により原本の物理寸法が変わる。
     PageResizedForWord {
         /// 0始まりの元ページ番号。解析器自身はこの変換診断を追加しない。
+        page: usize,
+    },
+    /// 壊れた参照表などを読み直して構造を組み直した。原本の全objectの復元は保証できない。
+    StructureRepaired,
+    /// 部分的に切り抜かれた文字と別の文字が重なり、抽出で可視文字が欠けた恐れがある。
+    OverlappingClippedText {
+        /// 0始まりのページ番号。同じページに一度だけ記録する。
         page: usize,
     },
     /// 曲線・複合・非凸または64頂点を超えるpath clipの可視性を検証できない。
@@ -77,6 +86,21 @@ pub enum QualityIssue {
         /// 画像を置換した原因。
         reason: ImageReplacementReason,
     },
+    /// 独自の復号で確認できない画像を、Pdfiumの描画結果で埋め込んだ。
+    ImageRenderedNatively {
+        /// 元画像のPDF object番号。
+        object_number: Option<u32>,
+    },
+    /// 図形だけで描かれたページを、描画結果の画像として埋め込んだ。
+    PageRenderedAsImage {
+        /// 0始まりのページ番号。
+        page: usize,
+    },
+    /// 合成モードやsoft maskを適用できず、画像の画素だけを埋め込んだ。
+    ImageEffectIgnored {
+        /// 元画像のPDF object番号。
+        object_number: Option<u32>,
+    },
     /// 許容されたCCITT破損行を前の正常行または白行で補完した。
     ImageRepaired {
         /// 元画像のPDF object番号。外部maskの補完も元画像へ集約する。
@@ -112,8 +136,13 @@ pub(crate) fn refresh_ocr_diagnostics(
     parsed.quality.issues.retain(|issue| match issue {
         QualityIssue::OcrRequired { page } => visible_image_pages.contains(page),
         QualityIssue::PageResizedForWord { .. }
+        | QualityIssue::StructureRepaired
+        | QualityIssue::OverlappingClippedText { .. }
         | QualityIssue::MissingPageGeometry { .. }
         | QualityIssue::ImageReplaced { .. }
+        | QualityIssue::ImageRenderedNatively { .. }
+        | QualityIssue::ImageEffectIgnored { .. }
+        | QualityIssue::PageRenderedAsImage { .. }
         | QualityIssue::ImageRepaired { .. }
         | QualityIssue::UnsupportedFont { .. }
         | QualityIssue::UnsupportedXObject { .. }
@@ -169,7 +198,9 @@ pub fn image_requires_ocr(parsed: &ParsedDocument, image: &crate::ParsedImageEle
 }
 
 /// 文字描画に使った Font を再現できない理由。
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum UnsupportedFontReason {
     /// Type3 の CharProc と局所 resource による glyph 描画を再現していない。
     Type3,
@@ -191,7 +222,7 @@ impl UnsupportedFontReason {
 }
 
 /// XObject 描画を再現できない理由。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum UnsupportedXObjectReason {
     /// Form の画像・罫線・clip・独自 Resources を完全には再現していない。
     Form,
@@ -210,7 +241,7 @@ impl UnsupportedXObjectReason {
 }
 
 /// 白画像へ置換した原因。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ImageReplacementReason {
     /// 旧版の20画像制限による置換理由。互換用であり現在の解析では発行しない。
     ImageCountLimit,
@@ -270,6 +301,15 @@ impl Display for QualityIssue {
                 object_number,
                 reason.code()
             ),
+            Self::StructureRepaired => write!(
+                f,
+                "damaged PDF structure rebuilt (structure_repaired; missing content requires review)"
+            ),
+            Self::OverlappingClippedText { page } => write!(
+                f,
+                "overlapping partially clipped text: page {} (overlapping_clipped_text; visible glyphs may be missing)",
+                page.saturating_add(1)
+            ),
             Self::UnsupportedClippingPath { page } => write!(
                 f,
                 "unsupported clipping path: page {} (unsupported_clipping_path; visibility requires review)",
@@ -295,6 +335,33 @@ impl Display for QualityIssue {
                     None => write!(f, "unknown")?,
                 }
                 write!(f, " ({})", reason.code())
+            }
+            Self::PageRenderedAsImage { page } => write!(
+                f,
+                "page rendered as an image: page {} (page_rendered_as_image; shapes are not editable)",
+                page.saturating_add(1)
+            ),
+            Self::ImageEffectIgnored { object_number } => {
+                write!(f, "image effect ignored: object ")?;
+                match object_number {
+                    Some(number) => write!(f, "{number}")?,
+                    None => write!(f, "unknown")?,
+                }
+                write!(
+                    f,
+                    " (image_effect_ignored; blend mode or soft mask is not applied)"
+                )
+            }
+            Self::ImageRenderedNatively { object_number } => {
+                write!(f, "image rendered by Pdfium: object ")?;
+                match object_number {
+                    Some(number) => write!(f, "{number}")?,
+                    None => write!(f, "unknown")?,
+                }
+                write!(
+                    f,
+                    " (image_rendered_natively; colors and damage are unverified)"
+                )
             }
             Self::ImageRepaired {
                 object_number,
