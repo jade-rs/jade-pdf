@@ -44,6 +44,7 @@ async fn send(method: &str, path: &str, parts: &[String], max_upload_bytes: usiz
         max_upload_bytes,
         max_concurrent: 1,
         timeout: Duration::from_secs(5),
+        password: None,
     })
     .oneshot(request)
     .await
@@ -136,4 +137,49 @@ async fn invalid_requests_are_rejected() {
     let large = part("file", Some("a.pdf"), &"x".repeat(2000));
     let (status, _) = send("POST", "/convert", &[large], 1000).await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+}
+
+/// パスワードを設定したサーバーは、稼働確認を除き、正しい認証のない要求を拒否する。
+#[tokio::test]
+async fn a_password_protects_everything_but_the_health_check() {
+    let app = router(Config {
+        converter: "unused".into(),
+        options: Vec::new(),
+        max_upload_bytes: 1000,
+        max_concurrent: 1,
+        timeout: Duration::from_secs(5),
+        password: Some("p:w".into()),
+    });
+    let status = |path: &'static str, method: &'static str, credentials: Option<&'static str>| {
+        let app = app.clone();
+        async move {
+            let mut request = Request::builder().method(method).uri(path);
+            if let Some(credentials) = credentials {
+                request = request.header(header::AUTHORIZATION, credentials);
+            }
+            let response = app.oneshot(request.body(Body::empty()).unwrap()).await;
+            let response = response.unwrap();
+            let asks = response.headers().contains_key(header::WWW_AUTHENTICATE);
+            assert_eq!(asks, response.status() == StatusCode::UNAUTHORIZED);
+            response.status()
+        }
+    };
+    assert_eq!(status("/health", "GET", None).await, StatusCode::OK);
+    for credentials in [
+        None,
+        Some("Bearer wrong"),
+        Some("Bearer p:"),
+        Some("Basic dXNlcjp3cm9uZw=="),
+        Some("Basic ?"),
+        Some("p:w"),
+    ] {
+        for (path, method) in [("/", "GET"), ("/version", "GET"), ("/convert", "POST")] {
+            let status = status(path, method, credentials).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{path} {credentials:?}");
+        }
+    }
+    // `dXNlcjpwOnc=`は`user:p:w`。
+    for credentials in ["Bearer p:w", "bearer p:w", "Basic dXNlcjpwOnc="] {
+        assert_eq!(status("/", "GET", Some(credentials)).await, StatusCode::OK);
+    }
 }

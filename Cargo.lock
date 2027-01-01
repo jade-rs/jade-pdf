@@ -1691,6 +1691,7 @@ name = "jade-pdf2docx-server"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.22.1",
  "http-body-util",
  "serde",
  "serde_json",

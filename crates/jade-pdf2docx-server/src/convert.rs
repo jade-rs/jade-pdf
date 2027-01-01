@@ -79,6 +79,8 @@ async fn run(
     work: &Path,
 ) -> Result<Outcome, ApiError> {
     let result = tokio::process::Command::new(&config.converter)
+        // 外部OCRなどの子プロセスへ、サーバーのパスワードを渡さない。
+        .env_remove("PASSWORD")
         .arg(&source.path)
         .arg(output)
         .args(["--to", format.name(), "--timeout-ms"])

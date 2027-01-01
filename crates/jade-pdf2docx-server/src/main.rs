@@ -43,6 +43,16 @@ fn options() -> Result<Vec<String>, String> {
     }
 }
 
+/// 接続に求めるパスワードを読む。設定の誤りで認証が外れないよう、空の値は拒否する。
+fn password() -> Result<Option<String>, String> {
+    match env::var("PASSWORD") {
+        Ok(value) if value.is_empty() => Err("PASSWORD must not be empty".into()),
+        Ok(value) => Ok(Some(value)),
+        Err(env::VarError::NotPresent) => Ok(None),
+        Err(error) => Err(format!("PASSWORD: {error}")),
+    }
+}
+
 /// 端末の中断か、サービス管理からの終了の要求を待つ。
 async fn stop_requested() {
     #[cfg(unix)]
@@ -67,9 +77,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
         max_upload_bytes: number("MAX_UPLOAD_BYTES", 200 * 1024 * 1024)?,
         max_concurrent: number("MAX_CONCURRENT_CONVERSIONS", 2)?,
         timeout: Duration::from_millis(number("CONVERSION_TIMEOUT_MS", 300_000)? as u64),
+        password: password()?,
     };
     let address = env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
     let listener = tokio::net::TcpListener::bind(&address).await?;
+    if config.password.is_none() && !listener.local_addr()?.ip().is_loopback() {
+        return Err(
+            format!("set PASSWORD to accept connections from other hosts on {address}").into(),
+        );
+    }
     println!("listening on http://{}", listener.local_addr()?);
     axum::serve(listener, router(config))
         .with_graceful_shutdown(stop_requested())

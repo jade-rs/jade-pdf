@@ -1,6 +1,7 @@
 //! アップロードされたPDFを変換CLIへ渡し、結果をZIPで返すHTTP API。
 //!
 //! 変換は毎回別プロセスで行い、解析の失敗や時間超過をサーバーへ波及させない。
+mod auth;
 mod convert;
 mod names;
 mod upload;
@@ -9,6 +10,7 @@ use axum::{
     Json, Router,
     extract::DefaultBodyLimit,
     http::StatusCode,
+    middleware,
     response::{Html, IntoResponse, Response},
     routing::{get, post},
 };
@@ -31,6 +33,8 @@ pub struct Config {
     pub max_concurrent: usize,
     /// 1ファイル・1形式あたりの制限時間。
     pub timeout: Duration,
+    /// 変換と画面の利用に求めるパスワード。`None`なら誰でも使える。
+    pub password: Option<String>,
 }
 
 /// 全ての要求が共有する状態。
@@ -58,10 +62,12 @@ pub fn router(config: Config) -> Router {
     };
     Router::new()
         .route("/", get(|| async { Html(include_str!("index.html")) }))
-        .route("/health", get(|| async { "ok" }))
         .route("/version", get(|| async { env!("CARGO_PKG_VERSION") }))
         .route("/convert", post(convert::handle))
         .layer(DefaultBodyLimit::max(limit))
+        // 認証は本文の受信より先に行う。稼働の確認だけは、監視から認証なしで呼べるようにする。
+        .layer(middleware::from_fn_with_state(state.clone(), auth::check))
+        .route("/health", get(|| async { "ok" }))
         .with_state(state)
 }
 
