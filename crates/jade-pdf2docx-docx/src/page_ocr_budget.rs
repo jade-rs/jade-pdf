@@ -26,6 +26,22 @@ impl Default for PageOcrLimits {
     }
 }
 
+impl PageOcrLimits {
+    /// 画素と本文の上限を同じ倍率で広げる。解像度は変えない。
+    pub fn scaled(self, factor: u32) -> Self {
+        let scale = |value: u64| value.saturating_mul(u64::from(factor));
+        Self {
+            text: jade_pdf2docx_ocr::OcrTextLimits {
+                max_bytes: scale(self.text.max_bytes),
+                max_lines: scale(self.text.max_lines),
+            },
+            dpi: self.dpi,
+            max_page_pixels: scale(self.max_page_pixels),
+            max_total_pixels: scale(self.max_total_pixels),
+        }
+    }
+}
+
 /// 予算検査済みページの描画寸法と本文残量。
 /// rendererは各辺+1画素で切り抜き、寸法超過を検出する。
 #[derive(Debug, Clone, Copy)]

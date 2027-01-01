@@ -14,16 +14,20 @@ use docx_rs::{
     TableRow, VAlignType, VMergeType, WidthType,
 };
 use jade_pdf2docx_parser::{
-    ParseLimits, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement,
-    ParsedImageElement, ParsedPage, ParsedTextElement, QualityReport, SourceCharacterSpacing,
-    SourceWidgetAlignment, SourceWidgetAnchor, TextUnderline,
-    parse_pdf_bytes_for_word_with_spacing, parse_pdf_for_word_with_spacing, parse_pdf_with_options,
+    ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedGraphicElement, ParsedImageElement,
+    ParsedPage, ParsedTextElement, SourceCharacterSpacing, SourceWidgetAlignment,
+    SourceWidgetAnchor, TextUnderline, parse_pdf_bytes_for_word_with_spacing,
+    parse_pdf_for_word_with_spacing, parse_pdf_with_options,
 };
 
 pub use jade_pdf2docx_ocr::{
     OcrCellSpan, OcrPageContent, OcrTable, OcrTextLimits, PositionedOcrLine, VerifiedBlankPage,
 };
-pub use jade_pdf2docx_parser::{ParseCancellation, ParseError, ParseOptions};
+#[cfg(not(target_arch = "wasm32"))]
+pub use jade_pdf2docx_parser::render_pdf_page_png;
+pub use jade_pdf2docx_parser::{
+    ParseCancellation, ParseError, ParseLimits, ParseOptions, QualityReport,
+};
 
 mod adjacent_tables;
 mod at_least_row_margins;
@@ -35,6 +39,20 @@ mod column_frame;
 mod conversion_cancellation_tests;
 mod conversion_control;
 mod divider_reach;
+#[cfg(not(target_arch = "wasm32"))]
+mod document_json;
+#[cfg(not(target_arch = "wasm32"))]
+mod extract_json;
+#[cfg(not(target_arch = "wasm32"))]
+pub use document_json::{
+    convert_document_json_to_docx, export_pdf_to_document_json,
+    export_pdf_to_document_json_with_bounded_region_ocr_content,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use extract_json::{
+    convert_extract_json_to_docx, export_pdf_to_extract_json,
+    export_pdf_to_extract_json_with_bounded_region_ocr_content,
+};
 mod half_em_digits;
 mod half_line_offsets;
 mod hatched_bands;
@@ -214,6 +232,7 @@ mod output_path;
 pub use output_path::resolve_output_parent;
 mod column_bands;
 mod crossed_boundaries;
+mod filled_boxes;
 mod glyph_underlines;
 mod landscape_clipped_grids;
 mod landscape_column_form;
@@ -226,6 +245,8 @@ mod landscape_regulatory_columns;
 mod landscape_ruled_prose;
 mod landscape_stacked_tables;
 mod landscape_table_quotes;
+mod object_column_gutters;
+mod overlays;
 mod raw_cid_glyphs;
 mod ruby;
 mod rule_glyphs;
@@ -449,6 +470,8 @@ pub enum ConvertError {
     InvalidRenderedPage(String),
     /// ページ単位のOCRが失敗した。
     Ocr(String),
+    /// 解析結果のJSONを読み書きできない。
+    DocumentJson(jade_pdf2docx_parser::DocumentJsonError),
 }
 
 impl Display for ConvertError {
@@ -462,6 +485,7 @@ impl Display for ConvertError {
             ConvertError::HtmlTableParse(err) => write!(f, "html table parse error: {err}"),
             ConvertError::InvalidRenderedPage(err) => write!(f, "invalid rendered page: {err}"),
             ConvertError::Ocr(err) => write!(f, "OCR failed: {err}"),
+            ConvertError::DocumentJson(err) => err.fmt(f),
         }
     }
 }
@@ -529,7 +553,7 @@ fn convert_pdf_file_with_check(
     use conversion_control::Stage;
     check(Stage::Start)?;
     output::validate_distinct_paths(&request.input_pdf_path, &request.output_docx_path)?;
-    let (mut parsed, character_spacing) = if request.clean_output {
+    let source = if request.clean_output {
         parse_pdf_for_word_with_spacing(&request.input_pdf_path, options)?
     } else {
         (
@@ -537,6 +561,17 @@ fn convert_pdf_file_with_check(
             SourceCharacterSpacing::default(),
         )
     };
+    build_docx_from_source(request, options, source, check)
+}
+
+/// 解析済みの文書と配置の根拠からDOCXを組み立て、出力先を置き換える。
+fn build_docx_from_source(
+    request: &MinimumPdfToDocxRequest,
+    options: &ParseOptions,
+    (mut parsed, character_spacing): (ParsedDocument, SourceCharacterSpacing),
+    mut check: impl FnMut(conversion_control::Stage) -> Result<(), ConvertError>,
+) -> Result<MinimumConversionReport, ConvertError> {
+    use conversion_control::Stage;
     let source_content_removed =
         request.clean_output && visible_source_content::retain(&mut parsed);
     word_page_fit::assess(&mut parsed, options.strict)?;
@@ -560,6 +595,16 @@ fn convert_pdf_file_with_check(
         request.clean_output && request.ocr_text_lines.is_none() && request.ocr_table.is_none();
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
     let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
+    let covering_boxes = if request.clean_output && request.ocr_text_lines.is_none() {
+        filled_boxes::covering(&parsed)
+    } else {
+        Vec::new()
+    };
+    let overlay_texts = if request.clean_output {
+        overlays::take(&mut parsed, &character_spacing)
+    } else {
+        Vec::new()
+    };
     let mut frame_drawings =
         vertical_pages::rotate(&mut parsed, preserve_frames.then_some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
@@ -606,6 +651,12 @@ fn convert_pdf_file_with_check(
         .clone()
         .or_else(|| positioned_tables.first().map(|table| table.table.clone()));
 
+    let mut filled_boxes = if request.clean_output && request.ocr_text_lines.is_none() {
+        filled_boxes::plan(&parsed, &positioned_tables, &character_spacing)
+    } else {
+        Vec::new()
+    };
+    filled_boxes.extend(covering_boxes);
     check(Stage::Layout)?;
     let docx = if request.clean_output
         && request.ocr_text_lines.is_none()
@@ -627,6 +678,12 @@ fn convert_pdf_file_with_check(
             parsed.page_count,
         )
         .with_running_heads(running_heads)
+        .with_overlay_texts(overlay_texts)
+        .with_filled_boxes(filled_boxes)
+    } else if !(overlay_texts.is_empty() && filled_boxes.is_empty()) {
+        PreparedDocx::from(overlays::blank_pages(&parsed))
+            .with_overlay_texts(overlay_texts)
+            .with_filled_boxes(filled_boxes)
     } else if request.clean_output && has_body_content(&request.ocr_text_lines, &inferred_table) {
         build_body_docx(&request.ocr_text_lines, &inferred_table)?.into()
     } else if request.clean_output {
@@ -734,6 +791,8 @@ fn convert_pdf_bytes_with_check(
     recover_angle_marks(&mut parsed);
     // 縦書きのページを回す前の、表示の座標の罫線から選ぶ。
     let page_frame_rules = page_frame_rules::plan(&parsed, &hatched_bands, &dotted_rules);
+    let covering_boxes = filled_boxes::covering(&parsed);
+    let overlay_texts = overlays::take(&mut parsed, &character_spacing);
     let mut frame_drawings = vertical_pages::rotate(&mut parsed, Some(&character_spacing));
     vertical_pages::unmark_horizontal_pages(&mut parsed);
     sideways_units::lay_flat(&mut parsed);
@@ -766,6 +825,12 @@ fn convert_pdf_bytes_with_check(
         positioned_tables,
         clean_output: true,
     };
+    let mut filled_boxes = filled_boxes::plan(
+        &request.parsed,
+        &request.positioned_tables,
+        &character_spacing,
+    );
+    filled_boxes.extend(covering_boxes);
     check(Stage::Layout)?;
     let docx = if source_content_removed
         || !frame_drawings.is_empty()
@@ -785,6 +850,12 @@ fn convert_pdf_bytes_with_check(
             request.parsed.page_count,
         )
         .with_running_heads(running_heads)
+        .with_overlay_texts(overlay_texts)
+        .with_filled_boxes(filled_boxes)
+    } else if !(overlay_texts.is_empty() && filled_boxes.is_empty()) {
+        PreparedDocx::from(overlays::blank_pages(&request.parsed))
+            .with_overlay_texts(overlay_texts)
+            .with_filled_boxes(filled_boxes)
     } else {
         build_minimum_docx(&request)?
     };
@@ -2346,7 +2417,12 @@ fn build_structured_docx_with_image_payloads(
         character_spacing,
         |_| true,
     );
-    let page_chrome = page_chrome::extract(parsed, &pages, character_spacing);
+    let mut page_chrome = page_chrome::extract(parsed, &pages, character_spacing);
+    if parsed.image_elements.is_empty() && ocr_table.is_none() && page_chrome.takes_all_text(&pages)
+    {
+        // 同じ見出しだけのページが続く文書では、その見出しが本文になる。
+        page_chrome = page_chrome::Plan::default();
+    }
     let mut pages = page_chrome::remove(pages, &page_chrome);
     region_ocr::merge_lines(&mut pages, region_lines);
     let text_columns_by_page = pages
@@ -2864,6 +2940,14 @@ fn band_layout_with_split_lines<'a>(
         Some(layout)
     };
     if let Some(split) = &page.band_split_lines {
+        // 罫線の無い段間は両側の本文を確かめてあるので、段のセルの中で分けるものも採用できる。
+        let gutters = column_bands::unruled_gutters(parsed, page.page, positioned_tables);
+        let rules = split
+            .rules
+            .iter()
+            .filter(|rule| !gutters.contains(rule))
+            .copied()
+            .collect::<Vec<_>>();
         let alternative = StructuredTextPage {
             page: page.page,
             lines: split.lines.clone(),
@@ -2874,7 +2958,7 @@ fn band_layout_with_split_lines<'a>(
             positioned_report: page.positioned_report,
         };
         if let Some(layout) = attempt(&alternative)
-            && split_rules_have_bands(page.page, &split.rules, &layout, positioned_tables)
+            && split_rules_have_bands(page.page, &rules, &layout, positioned_tables)
         {
             return Some((std::borrow::Cow::Owned(alternative), layout));
         }
@@ -3005,8 +3089,11 @@ struct BandLayout {
     split: Option<f32>,
 }
 
-/// ページ全体を覆う画像（段の中に置く画像ではない）か。
+/// 本文の流れの外に敷く、ページ全体を覆う画像か本文に重なる透かしの画像か。
 fn is_page_sized_image(parsed: &ParsedDocument, image: &ParsedImageElement) -> bool {
+    if overlays::is_overlay(image) {
+        return true;
+    }
     let Some(page) = parsed
         .pages
         .iter()
@@ -3271,6 +3358,13 @@ fn band_columns(
             .iter()
             .copied()
             .filter(|edge| !edges.contains(edge))
+            // 長い段間で分けた段の中の短い段間も、セルの中で行と表を分ける。
+            .chain(
+                column_bands::unruled_gutters(parsed, page.page, positioned_tables)
+                    .into_iter()
+                    .map(|gutter| gutter.x0)
+                    .filter(|x| !edges.contains(x)),
+            )
             .collect::<Vec<_>>();
         let mut beside_counts = BTreeMap::<usize, usize>::new();
         for (index, line) in page.lines.iter().enumerate() {
@@ -3474,9 +3568,18 @@ fn split_above_crossings(
             })
         };
         // 上の部分は、表（左右に並ぶ財務諸表）でも罫線の無い本文の段（官報 0569）でもよい。
+        // 罫線の無い段間は、またぐ行の上で終わる範囲が見つかっている。
+        let gutters = column_bands::unruled_gutters(parsed, page.page, positioned_tables);
+        let gutter_ends_above = |edge: f32| {
+            gutters.iter().any(|gutter| {
+                (gutter.x0 - edge).abs() <= PARTIAL_EDGE_CLUSTER_PT
+                    && gutter.y1 > cut
+                    && gutter.y0 >= cut - MAX_DIVIDER_START_GAP_PT
+            })
+        };
         if !kept
             .iter()
-            .all(|&edge| divider_ends_above(edge) && table_below(edge))
+            .all(|&edge| gutter_ends_above(edge) || divider_ends_above(edge) && table_below(edge))
         {
             return None;
         }
@@ -4404,8 +4507,18 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     {
         // 全高の区切り線を優先し、その近くにない一部の高さの区切り線だけを加える。
         let mut xs = band_edges.clone();
+        let gutters = column_bands::unruled_gutters(parsed, page.page, positioned_tables);
         for rule in column_bands::partial_band_rules(parsed, page.page, positioned_tables) {
-            if (full_width_range || (!inside_table(&rule) && tables_beside(&rule)))
+            // 段の下に段をまたぐ行がある段間は、長い段間で分けたセルの中で分ける。
+            let usable = if gutters.contains(&rule) {
+                !full_width_range
+                    || gutters
+                        .iter()
+                        .all(|other| rule.y1 - rule.y0 >= 0.9 * (other.y1 - other.y0))
+            } else {
+                full_width_range || (!inside_table(&rule) && tables_beside(&rule))
+            };
+            if usable
                 && !xs
                     .iter()
                     .any(|edge| (edge - rule.x0).abs() <= PARTIAL_EDGE_CLUSTER_PT)
@@ -4658,6 +4771,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             image.png_bytes = std::mem::take(&mut payloads[index]);
         }
         image.floating = true;
+        overlays::unmark(&mut image);
         let source = parsed
             .pages
             .iter()
@@ -4728,6 +4842,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             && source_page.is_some_and(|source| source.rotation.rem_euclid(360) == 0)
         {
             body_prose_alignment::align(&mut blocks, origin_x, width);
+            body_prose_alignment::align_shared_left(&mut blocks);
             algorithm_comment_tabs::align_steps(&mut blocks, width);
         }
         let count =
@@ -4920,6 +5035,8 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
     // 直前の段落に引いた帯。下の罫線が広げる分を次の段落の前の空きから引く。
     let mut previous_band: Option<ruled_bands::Band> = None;
     let mut previous_nonparagraph_bottom_y: Option<f32> = None;
+    // 直前の図の、ブロックの番号と下端。
+    let mut previous_image: Option<(usize, f32)> = None;
     // 直前にまとめて出した表の、原本の下端。続く表との空きは、段落前の空きでは置けない。
     let mut planned_table_bottom: Option<f32> = None;
     // 原本で前の行と縦に重なった行も Word では 1 行分を取る。はみ出た分をこの後の行間から返す。
@@ -5752,6 +5869,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     continue;
                 }
                 // 同じ高さに横に並ぶ図は、1 つの段落に並べる（左の図の右に、原本の左端のタブ位置で）。
+                let first_block = block_index;
                 let mut row = vec![image];
                 while let Some((
                     next_block,
@@ -5773,6 +5891,23 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                 }
                 row.sort_by(|a, b| a.bounds.x0.total_cmp(&b.bounds.x0));
                 let mut paragraph = Paragraph::new();
+                let row_top = row
+                    .iter()
+                    .map(|image| image.bounds.y0.max(image.bounds.y1))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                if let Some((previous_block, bottom)) = previous_image
+                    && previous_block + 1 == first_block
+                    && let Some(gap) = pdf_points_to_floor_twips(bottom - row_top)
+                        .and_then(|gap| u32::try_from(gap).ok())
+                        .filter(|gap| *gap > 0)
+                {
+                    paragraph = paragraph.line_spacing(LineSpacing::new().before(gap));
+                }
+                if let Some(indent) = pdf_points_to_indent_twips(row[0].bounds.x0 - origin_x)
+                    && indent > 0
+                {
+                    paragraph = paragraph.indent(Some(indent), None, None, None);
+                }
                 for (position, image) in row.into_iter().enumerate() {
                     if position > 0 {
                         let stop = pdf_points_to_floor_twips(image.bounds.x0 - origin_x)
@@ -5790,6 +5925,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                     paragraph = paragraph
                         .add_run(Run::new().add_image(image_anchor::picture(image, source_page)));
                 }
+                previous_image = previous_nonparagraph_bottom_y.map(|bottom| (block_index, bottom));
                 if page.lines.is_empty() && std::mem::take(&mut anchor_chart) {
                     paragraph = source_chart_package::mark(paragraph, page.page);
                 }
@@ -6386,8 +6522,16 @@ fn structured_page_layout(
         page,
         max_y,
     );
+    let baseline_adjustment = if has_flow {
+        page_top_lines::baseline_box_adjustment(parsed, parsed_page, positioned_tables, max_y)
+    } else {
+        0.0
+    };
     let top = pdf_points_to_floor_twips(
-        (display_height - max_y - stroke_adjustment + text_bearing_adjustment).max(0.0),
+        (display_height - max_y - stroke_adjustment
+            + text_bearing_adjustment
+            + baseline_adjustment)
+            .max(0.0),
     )
     .unwrap_or(0);
     let top = top

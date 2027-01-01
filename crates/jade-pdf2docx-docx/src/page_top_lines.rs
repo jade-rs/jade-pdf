@@ -16,6 +16,44 @@ pub(super) fn flow_top(line: &StructuredTextLine, page_top: f32) -> f32 {
     }
 }
 
+/// 文字の箱の下端がbaselineにあるとき、最初の行を下げる幅（pt）。
+///
+/// 固定の行の高さでは、行の上端から字の大きさの8割の位置にbaselineが来る。箱の下端がbaselineの
+/// 字は、箱の上端を行の上端にすると残りの2割だけ高く組まれる。表や画像のあるページでは、
+/// それらの位置を動かさないよう補わない。
+pub(super) fn baseline_box_adjustment(
+    parsed: &ParsedDocument,
+    page: &ParsedPage,
+    tables: &[PositionedTable],
+    top_y: f32,
+) -> f32 {
+    if page.rotation.rem_euclid(360) != 0
+        || tables.iter().any(|table| table.page == page.page_number)
+        || parsed
+            .image_elements
+            .iter()
+            .any(|image| image.page == page.page_number && !image.floating)
+    {
+        return 0.0;
+    }
+    parsed
+        .text_elements
+        .iter()
+        .find(|element| {
+            element.page == page.page_number
+                && !element.text.trim().is_empty()
+                && (element.bounds.y1 - top_y).abs() <= 0.05
+        })
+        .filter(|element| {
+            let (bounds, size) = (element.bounds, element.font_size);
+            element
+                .baseline_y
+                .is_some_and(|baseline| (baseline - bounds.y0).abs() <= 0.01 * size)
+                && (bounds.y1 - bounds.y0 - size).abs() <= 0.01 * size
+        })
+        .map_or(0.0, |element| 0.2 * element.font_size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

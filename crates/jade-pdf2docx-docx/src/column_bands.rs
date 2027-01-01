@@ -20,8 +20,38 @@ const MIN_TEXTS_PER_SIDE: usize = 5;
 /// 字は段の見出しだけのことがある。官報 0817）。
 const MIN_TEXTS_PER_SIDE_OVER_IMAGE: usize = 1;
 
-/// 段の区切りになる縦罫線（枠の間の溝を含む）。表の中の罫線は区切りにしない。
+/// 段の区切りになる縦罫線と、罫線の無い段組みの長い段間。
 fn edge_rules(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Vec<ParsedBounds> {
+    let rules = ruled_edges(parsed, page, tables);
+    if !rules.is_empty() {
+        return rules;
+    }
+    let height = page_height(parsed, page).unwrap_or(f32::INFINITY);
+    object_column_gutters::gutters(parsed, page, tables)
+        .into_iter()
+        .filter(|gutter| gutter.y1 - gutter.y0 >= MIN_RULE_HEIGHT_RATIO * height)
+        .collect()
+}
+
+/// 罫線で区切らないページの、表や画像を置いた段の段間。
+pub(super) fn unruled_gutters(
+    parsed: &ParsedDocument,
+    page: usize,
+    tables: &[PositionedTable],
+) -> Vec<ParsedBounds> {
+    if ruled_edges(parsed, page, tables).is_empty() {
+        object_column_gutters::gutters(parsed, page, tables)
+    } else {
+        Vec::new()
+    }
+}
+
+/// 段の区切りになる縦罫線（枠の間の溝を含む）。表の中の罫線は区切りにしない。
+fn ruled_edges(
     parsed: &ParsedDocument,
     page: usize,
     tables: &[PositionedTable],
@@ -183,6 +213,7 @@ fn band_edges(parsed: &ParsedDocument, page: usize, rules: &[ParsedBounds]) -> V
 pub(super) fn inked_background(parsed: &ParsedDocument, page: usize) -> bool {
     parsed.image_elements.iter().any(|image| {
         image.page == page
+            && !overlays::is_overlay(image)
             && is_page_sized_image(parsed, image)
             && !jade_pdf2docx_parser::png_is_blank_white(&image.png_bytes)
     })
@@ -373,6 +404,7 @@ pub(super) fn partial_band_rules(
             }
             left >= MIN_TEXTS_PER_SIDE && right >= MIN_TEXTS_PER_SIDE
         })
+        .chain(unruled_gutters(parsed, page, tables))
         .collect()
 }
 
@@ -561,10 +593,12 @@ pub(super) fn gutter_rules(
         .filter(|table| table.page == page)
         .map(|table| normalized_bounds(table.bounds))
         .collect::<Vec<_>>();
-    joined_gutters(outside_tables(
+    let mut rules = joined_gutters(outside_tables(
         frame_gutter_segments(parsed, page, height),
         &areas,
-    ))
+    ));
+    rules.extend(unruled_gutters(parsed, page, tables));
+    rules
 }
 
 /// 表の範囲（左右 2pt の余裕を含む）にかからない区切り。

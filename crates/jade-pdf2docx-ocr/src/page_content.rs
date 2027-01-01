@@ -33,6 +33,8 @@ pub enum OcrPageContent {
     Text(Vec<String>),
     /// 元画像上の行位置を保持した本文。文書へ保存する際にも座標を検証する。
     PositionedText(Vec<PositionedOcrLine>),
+    /// 認識器が文字を見つけなかった画像。白紙とは確認していないので、画像と確認の警告を残す。
+    NoText,
     /// 全白の画像として検証されたページ。本文容量を消費しない。
     Blank(VerifiedBlankPage),
 }

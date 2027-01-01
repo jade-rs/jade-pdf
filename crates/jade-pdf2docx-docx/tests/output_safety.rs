@@ -53,7 +53,7 @@ impl Drop for TestDir {
 fn strict_quality_rejection_preserves_output_and_reports_reason() {
     let dir = TestDir::new();
     let mut request = dir.request("output.docx");
-    let pdf = b"%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n";
+    let pdf = b"%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n";
     fs::write(&request.input_pdf_path, pdf).unwrap();
     fs::write(&request.output_docx_path, b"existing output").unwrap();
     let options = jade_pdf2docx_parser::ParseOptions {

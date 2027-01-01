@@ -511,9 +511,10 @@ fn short_prose_line_confirms_the_left_margin_of_full_width_lines() {
     assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 1);
     assert!(xml.contains("A centered heading") && xml.contains("This is the last line."));
 
+    // 終わりの行がずれていても、左端のそろう長い行どうしは左から組む。
     parsed.text_elements[4].bounds.x0 += 7.;
     let (xml, _) = package_source(parsed);
-    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 4);
+    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 1);
 }
 
 /// 半point内の基線差で、独立した入力欄を縦に積まずに一行に保つ。
@@ -617,9 +618,10 @@ fn numbered_algorithm_steps_keep_their_full_line_width() {
     assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 1);
     assert!(xml.contains("2: Process the data"));
 
+    // 番号が続かなくても、左端のそろう行は左から組む。
     parsed.text_elements[4].text = "8: Verify".into();
     let (xml, _) = package_source(parsed);
-    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 2);
+    assert_eq!(xml.matches("<w:jc w:val=\"center\"").count(), 1);
 }
 
 /// WordでCourier Newを選ぶ原本の別名も、確認済み等幅をタブ配置に使う。

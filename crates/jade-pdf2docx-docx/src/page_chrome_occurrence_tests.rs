@@ -311,3 +311,22 @@ proptest! {
 
 #[path = "page_chrome_origin_tests.rs"]
 mod origins;
+
+/// 全ページが同じ一行だけの文書では、見出しへ移さず各ページの本文に残す。
+#[test]
+fn documents_with_only_a_repeated_line_keep_it_in_the_body() {
+    let mut parsed = title_and_running_headers();
+    parsed
+        .text_elements
+        .retain(|text| text.text == "SHARED TITLE" && text.page != 0);
+    for text in &mut parsed.text_elements {
+        text.page -= 1;
+    }
+    parsed.pages.truncate(2);
+    parsed.page_count = 2;
+    let parts = parts(parsed);
+    assert_eq!(
+        parts["word/document.xml"].matches("SHARED TITLE").count(),
+        2
+    );
+}
