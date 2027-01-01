@@ -16,8 +16,19 @@ pub(crate) struct OcrOptions {
     pub(crate) paper_shading: bool,
 }
 
+/// 利用者が用意した文字認識プログラムとページの描画解像度。
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct OcrCommand {
+    /// ページ画像のパスを一つ受け取り、認識結果をJSONで標準出力へ書くプログラム。
+    pub(crate) program: PathBuf,
+    /// PDFページの描画解像度。
+    pub(crate) dpi: u32,
+}
+
 /// 起動・変換・保存を親で監督する既定の待機期限。
 pub(crate) const DEFAULT_TIMEOUT: Duration = Duration::from_millis(300_000);
+/// 利用者が指定できる解析上限の最大倍率。
+const MAX_LIMIT_SCALE: u32 = 64;
 /// 同じ実行ファイル内で再帰起動を避ける内部worker引数。
 pub(crate) const WORKER_FLAG: &str = "--jade-pdf2docx-conversion-worker";
 /// 親の生存leaseを持ち、一時領域と変換workerを所有する内部引数。
@@ -45,12 +56,22 @@ pub(crate) struct Request {
     pub(crate) output: PathBuf,
     /// 品質損失をエラーにする指定。
     pub(crate) strict: bool,
+    /// コピー禁止の暗号化PDFの変換を明示的に許可する指定。
+    pub(crate) allow_copy_restricted: bool,
+    /// PDFの代わりに読むJSONの形式。
+    pub(crate) from: Option<JsonFormat>,
+    /// DOCXの代わりに書くJSONの形式。
+    pub(crate) to: Option<JsonFormat>,
+    /// 解析の容量・件数の上限へ掛ける倍率。
+    pub(crate) limit_scale: u32,
     /// デバッグ情報を出力する指定。
     pub(crate) debug: bool,
     /// 起動・変換・保存を親で監督する待機期限。
     pub(crate) timeout: Duration,
     /// 指定時だけ実推論で画像ページを補う。
     pub(crate) ocr: Option<OcrOptions>,
+    /// 指定時だけ外部プログラムで画像ページを補う。
+    pub(crate) ocr_command: Option<OcrCommand>,
     /// 親が一度だけ設定し、子孫へ継承させる上限。
     pub(crate) memory: Option<MemoryOptions>,
 }
@@ -63,6 +84,19 @@ impl Request {
         }
         if self.strict {
             command.arg("--strict");
+        }
+        if self.allow_copy_restricted {
+            command.arg("--allow-copy-restricted");
+        }
+        for (flag, format) in [("--from", self.from), ("--to", self.to)] {
+            if let Some(format) = format {
+                command.args([flag, format.name()]);
+            }
+        }
+        if self.limit_scale != 1 {
+            command
+                .arg("--limit-scale")
+                .arg(self.limit_scale.to_string());
         }
         if self.debug {
             command.arg("--debug-output");
@@ -82,6 +116,13 @@ impl Request {
             if ocr.paper_shading {
                 command.arg("--ocr-paper-shading");
             }
+        }
+        if let Some(ocr) = &self.ocr_command {
+            command
+                .arg("--ocr-command")
+                .arg(&ocr.program)
+                .arg("--ocr-dpi")
+                .arg(ocr.dpi.to_string());
         }
     }
 }
@@ -152,15 +193,24 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Action, ()> {
         publication_receipt: None,
         output: PathBuf::from(&args[1]),
         strict: false,
+        allow_copy_restricted: false,
+        from: None,
+        to: None,
+        limit_scale: 1,
         debug: false,
         timeout: DEFAULT_TIMEOUT,
         ocr: None,
+        ocr_command: None,
         memory: None,
     };
     let mut memory_bytes = None;
     let mut memory_parent = None;
     let mut timeout_seen = false;
+    let mut limit_scale_seen = false;
+    let mut from = None;
+    let mut to = None;
     let mut ocr_seen = false;
+    let mut ocr_program = None;
     let mut model = None;
     let mut charset = None;
     let mut dpi = None;
@@ -214,10 +264,28 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Action, ()> {
             memory_parent = Some(path);
         } else if flag == "--strict" && !request.strict {
             request.strict = true;
+        } else if flag == "--allow-copy-restricted" && !request.allow_copy_restricted {
+            request.allow_copy_restricted = true;
+        } else if flag == "--from" && from.is_none() {
+            from = Some(json_format(flags.next(), "pdf")?);
+        } else if flag == "--to" && to.is_none() {
+            to = Some(json_format(flags.next(), "docx")?);
+        } else if flag == "--limit-scale" && !limit_scale_seen {
+            let value = flags.next().and_then(|value| value.to_str()).ok_or(())?;
+            if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
+                return Err(());
+            }
+            request.limit_scale = value.parse().map_err(|_| ())?;
+            if !(1..=MAX_LIMIT_SCALE).contains(&request.limit_scale) {
+                return Err(());
+            }
+            limit_scale_seen = true;
         } else if flag == "--debug-output" && !request.debug {
             request.debug = true;
         } else if flag == "--ocr" && !ocr_seen {
             ocr_seen = true;
+        } else if flag == "--ocr-command" && ocr_program.is_none() {
+            ocr_program = Some(ocr_path(flags.next())?);
         } else if flag == "--ocr-model" && model.is_none() {
             model = Some(ocr_path(flags.next())?);
         } else if flag == "--ocr-charset" && charset.is_none() {
@@ -255,6 +323,14 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Action, ()> {
             return Err(());
         }
     }
+    request.from = from.flatten();
+    request.to = to.flatten();
+    // OCRは元PDFのページを描き、受領記録はDOCXの中へ書くので、片方のJSONとは組み合わせられない。
+    if request.from.is_some() && (request.to.is_some() || ocr_seen || ocr_program.is_some())
+        || request.to.is_some() && (request.debug || request.publication_receipt.is_some())
+    {
+        return Err(());
+    }
     if request.publication_receipt.is_some() && request.input_sha256.is_none() {
         return Err(());
     }
@@ -263,7 +339,15 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Action, ()> {
         (None, None) => None,
         _ => return Err(()),
     };
-    if ocr_seen {
+    if let Some(program) = ocr_program {
+        if ocr_seen || model.is_some() || charset.is_some() || vertical.is_some() || paper_shading {
+            return Err(());
+        }
+        request.ocr_command = Some(OcrCommand {
+            program,
+            dpi: dpi.unwrap_or(150),
+        });
+    } else if ocr_seen {
         request.ocr = Some(OcrOptions {
             model: model.ok_or(())?,
             charset: charset.ok_or(())?,
@@ -286,6 +370,38 @@ pub(crate) fn parse(args: &[OsString]) -> Result<Action, ()> {
     } else {
         Action::Convert(request)
     })
+}
+
+/// 受け渡しに使うJSONの形式。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JsonFormat {
+    /// 同じDOCXを再現できる専用形式。
+    Document,
+    /// Adobe PDF Extract APIと同じ項目名の構造化形式。
+    Extract,
+}
+
+impl JsonFormat {
+    /// 引数で使う名前。
+    fn name(self) -> &'static str {
+        match self {
+            Self::Document => "json",
+            Self::Extract => "extract",
+        }
+    }
+}
+
+/// JSONの形式を読む。既定の形式名ならJSONを使わない。
+fn json_format(value: Option<&OsString>, default: &str) -> Result<Option<JsonFormat>, ()> {
+    let value = value.and_then(|value| value.to_str()).ok_or(())?;
+    if value == default {
+        return Ok(None);
+    }
+    [JsonFormat::Document, JsonFormat::Extract]
+        .into_iter()
+        .find(|format| format.name() == value)
+        .map(Some)
+        .ok_or(())
 }
 
 /// 空パスや次のflagをOCRファイル名として受け付けない。

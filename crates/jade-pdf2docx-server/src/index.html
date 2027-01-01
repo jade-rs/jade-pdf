@@ -1,0 +1,47 @@
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>PDF変換</title>
+<style>
+  body { font: 16px/1.6 system-ui, sans-serif; max-width: 36rem; margin: 3rem auto; padding: 0 1rem }
+  form > * { display: block; margin: 1rem 0 }
+  label { margin-right: 1rem }
+  pre { white-space: pre-wrap }
+</style>
+<h1>PDF変換</h1>
+<form id="form">
+  <input type="file" name="file" accept="application/pdf,.pdf" multiple required>
+  <div>
+    <label><input type="checkbox" name="formats" value="docx" checked> Word</label>
+    <label><input type="checkbox" name="formats" value="json"> JSON</label>
+    <label><input type="checkbox" name="formats" value="extract"> JSON（Extract形式）</label>
+  </div>
+  <button>変換する</button>
+</form>
+<pre id="status" role="status"></pre>
+<script>
+  const form = document.getElementById("form");
+  const status = document.getElementById("status");
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    status.textContent = "変換しています…";
+    try {
+      const response = await fetch("convert", { method: "POST", body: new FormData(form) });
+      if (!response.ok) throw new Error(await response.text());
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(await response.blob());
+      link.download = "converted.zip";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+      status.textContent = "完了しました。警告と失敗はZIP内の conversion/report.json にあります。";
+    } catch (error) {
+      status.textContent = `変換できませんでした。\n${error.message}`;
+    } finally {
+      button.disabled = false;
+    }
+  });
+</script>
+</html>

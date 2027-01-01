@@ -85,7 +85,7 @@ fn image_allocation_failure_remains_stopped() {
 #[test]
 fn extraction_discards_completed_images_when_later_copy_exceeds_capacity() {
     let stream = crate::structure::StreamSpan {
-        dictionary: b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode >>",
+        dictionary: b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode >>",
         payload: b"x",
         object_offset: None,
         object_number: Some(100),
@@ -113,7 +113,7 @@ fn extraction_discards_completed_images_when_later_copy_exceeds_capacity() {
     let streams = (0..21)
         .map(|number| crate::structure::StreamSpan {
             dictionary:
-                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode >>",
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode >>",
             payload: b"x",
             object_offset: None,
             object_number: Some(number),
@@ -247,7 +247,7 @@ fn fallback_png_requires_storage_capacity() {
         b"%PDF-1.7\n%%EOF",
         &[crate::structure::StreamSpan {
             dictionary:
-                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode >>",
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode >>",
             payload: b"x",
             object_offset: None,
             object_number: Some(100),
@@ -271,7 +271,7 @@ fn unsupported_images_require_placeholder_storage_capacity() {
     let streams = (0..21)
         .map(|number| crate::structure::StreamSpan {
             dictionary:
-                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode >>",
+                b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode >>",
             payload: b"x",
             object_offset: None,
             object_number: Some(number),

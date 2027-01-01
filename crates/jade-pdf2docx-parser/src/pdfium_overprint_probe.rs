@@ -27,7 +27,9 @@ pub(crate) fn extract(
         .pages()
         .get(index)
         .map_err(|error| sdk_error(path, error))?;
-    crate::pdfium_clip_overlap::check(budget, path, native_page.objects(), tags)?;
+    if crate::pdfium_clip_overlap::check(budget, native_page.objects(), tags)? {
+        return Ok(None);
+    }
     crate::pdfium_visible_text::suppress_hidden(budget, path, native_page.objects(), tags, 0)?;
     let mut state = Suppression {
         target,

@@ -340,6 +340,154 @@ fn conversion_options_accept_every_order() {
     }
 }
 
+/// コピー禁止入力の許可は明示時だけ有効になり、監督とworkerまで同じ値で届く。
+#[test]
+fn copy_restricted_permission_is_opt_in_and_reaches_worker() {
+    for allowed in [false, true] {
+        let mut values = args(&["input.pdf", "output.docx"]);
+        if allowed {
+            values.push("--allow-copy-restricted".into());
+        }
+        let Action::Convert(request) = parse(&values).unwrap() else {
+            panic!()
+        };
+        assert_eq!(request.allow_copy_restricted, allowed);
+        for role in [SUPERVISOR_FLAG, WORKER_FLAG] {
+            let mut command = std::process::Command::new("unused");
+            command.args([role, "input.pdf", "output.docx"]);
+            request.append_conversion_args(&mut command);
+            let forwarded: Vec<_> = command.get_args().map(OsString::from).collect();
+            let (Action::Supervisor(child) | Action::Worker(child)) = parse(&forwarded).unwrap()
+            else {
+                panic!()
+            };
+            assert_eq!(child.allow_copy_restricted, allowed);
+        }
+    }
+}
+
+/// JSONの入出力指定はworkerまで届き、両立しない指定は変換前に拒否する。
+#[test]
+fn json_formats_reach_worker_and_reject_conflicts() {
+    for (options, expected) in [
+        (vec![], (None, None)),
+        (vec!["--from", "pdf", "--to", "docx"], (None, None)),
+        (
+            vec!["--to", "json"],
+            (None, Some(crate::cli::JsonFormat::Document)),
+        ),
+        (
+            vec!["--to", "extract"],
+            (None, Some(crate::cli::JsonFormat::Extract)),
+        ),
+        (
+            vec!["--from", "json"],
+            (Some(crate::cli::JsonFormat::Document), None),
+        ),
+    ] {
+        let mut values = args(&["input", "output"]);
+        values.extend(args(&options));
+        let Action::Convert(request) = parse(&values).unwrap() else {
+            panic!()
+        };
+        let mut command = std::process::Command::new("unused");
+        command.args([WORKER_FLAG, "input", "output"]);
+        request.append_conversion_args(&mut command);
+        let forwarded: Vec<_> = command.get_args().map(OsString::from).collect();
+        let Action::Worker(child) = parse(&forwarded).unwrap() else {
+            panic!()
+        };
+        assert_eq!((child.from, child.to), expected);
+    }
+    for options in [
+        vec!["--to"],
+        vec!["--to", "pdf"],
+        vec!["--from", "docx"],
+        vec!["--to", "json", "--to", "json"],
+        vec!["--from", "json", "--to", "json"],
+        vec!["--to", "json", "--debug-output"],
+        vec![
+            "--from",
+            "json",
+            "--ocr",
+            "--ocr-model",
+            "m",
+            "--ocr-charset",
+            "c",
+        ],
+    ] {
+        let mut values = args(&["input", "output"]);
+        values.extend(args(&options));
+        assert!(parse(&values).is_err(), "{options:?}");
+    }
+}
+
+/// 外部OCRの指定はworkerへ届き、内蔵OCRの設定とは併用できない。
+#[test]
+fn ocr_command_reaches_worker_and_excludes_builtin_engine() {
+    let values = args(&[
+        "a",
+        "b",
+        "--ocr-command",
+        "./ocr tool",
+        "--ocr-dpi",
+        "300",
+        "--to",
+        "json",
+    ]);
+    let Action::Convert(request) = parse(&values).unwrap() else {
+        panic!()
+    };
+    let mut command = std::process::Command::new("unused");
+    command.args([WORKER_FLAG, "a", "b"]);
+    request.append_conversion_args(&mut command);
+    let forwarded: Vec<_> = command.get_args().map(OsString::from).collect();
+    let Action::Worker(child) = parse(&forwarded).unwrap() else {
+        panic!()
+    };
+    assert_eq!(child.ocr_command, request.ocr_command);
+    assert_eq!(child.to, Some(crate::cli::JsonFormat::Document));
+    assert_eq!(child.ocr_command.unwrap().dpi, 300);
+    for extra in [
+        vec!["--ocr"],
+        vec!["--ocr-model", "m"],
+        vec!["--ocr-direction", "vertical"],
+        vec!["--from", "json"],
+        vec!["--ocr-command", "again"],
+    ] {
+        let mut values = args(&["a", "b", "--ocr-command", "tool"]);
+        values.extend(args(&extra));
+        assert!(parse(&values).is_err(), "{extra:?}");
+    }
+}
+
+/// 上限の倍率は既定で1倍とし、監督とworkerまで同じ値で届く。
+#[test]
+fn limit_scale_reaches_worker_and_rejects_unbounded_values() {
+    for (value, expected) in [(None, 1), (Some("1"), 1), (Some("64"), 64)] {
+        let mut values = args(&["input.pdf", "output.docx"]);
+        if let Some(value) = value {
+            values.extend(args(&["--limit-scale", value]));
+        }
+        let Action::Convert(request) = parse(&values).unwrap() else {
+            panic!()
+        };
+        assert_eq!(request.limit_scale, expected);
+        let mut command = std::process::Command::new("unused");
+        command.args([WORKER_FLAG, "input.pdf", "output.docx"]);
+        request.append_conversion_args(&mut command);
+        let forwarded: Vec<_> = command.get_args().map(OsString::from).collect();
+        let Action::Worker(child) = parse(&forwarded).unwrap() else {
+            panic!()
+        };
+        assert_eq!(child.limit_scale, expected);
+    }
+    for invalid in ["0", "65", "-1", "+2", "1.5", ""] {
+        let values = args(&["input.pdf", "output.docx", "--limit-scale", invalid]);
+        assert!(parse(&values).is_err(), "{invalid}");
+    }
+}
+
 /// 不正値・重複・未知flagを明示拒否する。
 #[test]
 fn invalid_conversion_options_are_rejected() {
@@ -354,6 +502,7 @@ fn invalid_conversion_options_are_rejected() {
         vec!["--timeout-ms", "1", "--timeout-ms", "2"],
         vec!["--strict", "--strict"],
         vec!["--debug-output", "--debug-output"],
+        vec!["--allow-copy-restricted", "--allow-copy-restricted"],
         vec!["--unknown"],
     ] {
         let mut values = args(&["input.pdf", "output.docx"]);

@@ -13,6 +13,7 @@
 | `jade-pdf2docx-ocr` | optionalなOCR連携 |
 | `jade-pdf2docx-ocr-correction` | OCR結果の補正候補生成 |
 | `jade-pdf2docx-pdf-raster` | PDFの描画 |
+| `jade-pdf2docx-server` | 変換CLIを呼び出すHTTPサーバー |
 | `jade-pdf2docx-wasm` | ブラウザ向け変換API |
 
 開発方針は [AGENTS.md](../AGENTS.md) を参照してください。

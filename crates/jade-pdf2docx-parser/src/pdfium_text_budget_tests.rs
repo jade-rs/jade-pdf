@@ -210,12 +210,7 @@ fn clip_overlap_preserves_metadata_stop() {
         |page| {
             let tags = crate::pdfium_font_tags::Tagged::default();
             let run = |budget: &DecodeBudget| {
-                crate::pdfium_clip_overlap::check(
-                    budget,
-                    std::path::Path::new("clip.pdf"),
-                    page.objects(),
-                    &tags,
-                )
+                crate::pdfium_clip_overlap::check(budget, page.objects(), &tags)
             };
             let mut low = 0;
             let mut high = 65536;
@@ -251,7 +246,6 @@ fn unclipped_overlap_check_needs_no_metadata() {
     with_native_page("BT /F 12 Tf 10 80 Td (alpha) Tj ET", |page| {
         crate::pdfium_clip_overlap::check(
             &budget(0),
-            std::path::Path::new("plain.pdf"),
             page.objects(),
             &crate::pdfium_font_tags::Tagged::default(),
         )
@@ -330,7 +324,10 @@ fn native_segment_reference(text: &PdfPageText<'_>) -> Vec<ParsedTextElement> {
                     .filter(|y| y.is_finite());
                 let name = first.font_name();
                 result.font_name = (!name.is_empty()).then_some(name);
-                result.fill_color = first.fill_color().ok().map(|color| color.to_hex());
+                result.fill_color = first
+                    .fill_color()
+                    .ok()
+                    .map(crate::pdfium_text::printed_color);
             }
             Some(result)
         })

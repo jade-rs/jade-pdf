@@ -6,7 +6,7 @@ use super::{
 use crate::{image_filter::ImageFilter, metadata, syntax::name_is};
 
 /// 既存JPEG経路が適用できない明示的な色変換は黙って無視しない。
-fn supported_color_transform(
+pub(super) fn supported_color_transform(
     budget: &DecodeBudget,
     pdf: &[u8],
     dictionary: &[u8],

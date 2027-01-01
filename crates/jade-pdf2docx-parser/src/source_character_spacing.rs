@@ -3,10 +3,12 @@ use crate::{ParsedTextElement, decode::DecodeBudget, font_widths::Layout, text_d
 use std::{cmp::Ordering, ops::Range};
 
 /// Wordへ渡す、正規化後の原本の字間・フォーム欄・描画の根拠。
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct SourceCharacterSpacing {
     /// 元ページで罫線として保持したType3 glyphのnative照合根拠。
+    /// 解析中だけ使うので中間JSONには書かない。
     #[cfg(not(target_arch = "wasm32"))]
+    #[serde(skip)]
     pub(crate) type3_rules: Vec<crate::parser::type3_rules::Recovered>,
     /// 一つのType3字形から復元した二重罫線。表示座標でページ順に並ぶ。
     pub(crate) type3_double_rules: Vec<[crate::ParsedGraphicElement; 2]>,
@@ -29,6 +31,7 @@ pub struct SourceCharacterSpacing {
 }
 
 /// 一つの要素の、字ごとの原点。
+#[derive(serde::Serialize, serde::Deserialize)]
 struct GlyphOrigins {
     /// ページ、範囲、文字サイズ（[`DrawStarts::key`] と同じ）。
     key: (usize, [u32; 5]),
@@ -39,6 +42,7 @@ struct GlyphOrigins {
 }
 
 /// 複数の描画をつないだ一つの要素と、描画ごとの始まり。
+#[derive(serde::Serialize, serde::Deserialize)]
 struct DrawStarts {
     /// ページ、範囲、文字サイズ（文字列は後の置換で変わりうるので含めない）。
     key: (usize, [u32; 5]),
@@ -66,7 +70,7 @@ fn draw_key(element: &ParsedTextElement) -> (usize, [u32; 5]) {
 }
 
 /// PDFのフォーム欄で確認済みの文字の整列。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum SourceWidgetAlignment {
     /// 左揃え。
     Left,
@@ -77,7 +81,7 @@ pub enum SourceWidgetAlignment {
 }
 
 /// フォーム欄の表示位置。両端の空白を差し引いた範囲を持つ。
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SourceWidgetAnchor {
     /// 表示文字の左端。
     pub left: f32,
@@ -90,6 +94,7 @@ pub struct SourceWidgetAnchor {
 }
 
 /// フォーム欄と実際に追加した文字を、近似なしで照合する根拠。
+#[derive(serde::Serialize, serde::Deserialize)]
 struct WidgetEntry {
     /// ページ・文字領域・基線・サイズ。
     geometry: Geometry,
@@ -112,6 +117,7 @@ impl WidgetEntry {
 type Geometry = (usize, [u32; 6]);
 
 /// native再照合や本文の表示外除去の後にも、元の要素を誤認しないための根拠。
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Entry {
     /// ページ、範囲、基線、文字サイズ。
     geometry: Geometry,
@@ -126,6 +132,13 @@ struct Entry {
 }
 
 impl SourceCharacterSpacing {
+    /// 要素番号で持つ根拠が、指定した数の文字要素に収まるか確かめる。
+    pub(crate) fn fits(&self, text_elements: usize) -> bool {
+        self.chart_label_groups
+            .iter()
+            .all(|group| group.start <= group.end && group.end <= text_elements)
+    }
+
     /// 指定ページに一つだけ確認できたFooter文字の表示矩形を返す。
     pub fn tagged_page_footer(&self, page: usize) -> Option<crate::ParsedBounds> {
         let first = self.tagged_page_footers.partition_point(|(p, _)| *p < page);
@@ -298,6 +311,34 @@ impl SourceCharacterSpacing {
                 .get(index + 1)
                 .is_none_or(|next| next.key != key))
         .then_some(entry.origins.as_slice())
+    }
+
+    /// 範囲を測り直した要素のために、範囲へ収まる唯一の記録から字の原点を返す。
+    ///
+    /// ページ・字数・字の大きさが同じ記録だけを調べる。候補が二つ以上あれば`None`。
+    pub fn glyph_origins_within(
+        &self,
+        element: &ParsedTextElement,
+    ) -> Option<&[(u32, crate::ParsedBounds)]> {
+        let chars = u32::try_from(element.text.chars().count()).ok()?;
+        let (bounds, margin) = (element.bounds, 0.5 * element.font_size);
+        let first = self
+            .glyph_origins
+            .partition_point(|entry| entry.key.0 < element.page);
+        let mut found = self.glyph_origins[first..]
+            .iter()
+            .take_while(|entry| entry.key.0 == element.page)
+            .filter(|entry| {
+                entry.chars == chars
+                    && (f32::from_bits(entry.key.1[4]) - element.font_size).abs()
+                        <= 0.01 * element.font_size
+                    && entry.origins.iter().all(|(_, origin)| {
+                        (bounds.x0 - margin..=bounds.x1 + margin).contains(&origin.x0)
+                            && (bounds.y0 - margin..=bounds.y1 + margin).contains(&origin.y0)
+                    })
+            });
+        let entry = found.next()?;
+        found.next().is_none().then_some(entry.origins.as_slice())
     }
 
     /// 字ごとの原点だけを持つ根拠を作る（座標を移した要素に、移した原点を添えるため）。

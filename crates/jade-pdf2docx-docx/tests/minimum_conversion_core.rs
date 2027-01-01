@@ -976,17 +976,17 @@ fn byte_conversion_floats_and_rotates_image_drawing_from_rotated_ctm() {
         "rotated image must be floating"
     );
     assert!(
-        doc_xml.contains(r#"rot="5400000""#),
+        doc_xml.contains(r#"rot="16200000""#),
         "90 degree rotation must be preserved; XML: {doc_xml}"
     );
     assert!(
-        doc_xml.contains("<wp:posOffset>254000</wp:posOffset>"),
-        "x offset from CTM bounds must be preserved; XML: {doc_xml}"
+        doc_xml.contains("<wp:posOffset>317500</wp:posOffset>"),
+        "x offset must be that of the unrotated frame sharing the center (45, 50); XML: {doc_xml}"
     );
     assert!(
         doc_xml
-            .contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1651000</wp:posOffset>"),
-        "page-top y must be 200pt page height minus 70pt image upper edge; XML: {doc_xml}"
+            .contains("<wp:positionV relativeFrom=\"page\"><wp:posOffset>1587500</wp:posOffset>"),
+        "page-top y must be that of the unrotated 40x50pt frame; XML: {doc_xml}"
     );
 
     let _ = fs::remove_file(output_docx);
@@ -1066,7 +1066,7 @@ fn byte_conversion_preserves_non_right_angle_image_rotation_from_ctm() {
         "non-right-angle rotated image must be floating; XML: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(r#"rot="600000""#),
+        doc_xml.contains(r#"rot="21000000""#),
         "10 degree rotation must be preserved; XML: {doc_xml}"
     );
 
@@ -1524,7 +1524,7 @@ fn byte_conversion_preserves_repeated_pdf_chrome_alignment_and_text_style() {
     );
     let document_xml = read_document_xml(&output_docx);
     assert!(
-        document_xml.contains(r#"<w:pgMar w:top="1800""#),
+        document_xml.contains(r#"<w:pgMar w:top="1840""#),
         "body top margin must be measured from the first body line after repeated chrome is removed: {document_xml}"
     );
     assert!(
@@ -2187,7 +2187,7 @@ fn byte_conversion_uses_pdf_crop_box_for_page_size_and_content_origin() {
         "200x150pt CropBox must determine the DOCX display page size: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(r#"<w:pgMar w:top="800" w:right="0" w:bottom="0" w:left="400""#),
+        doc_xml.contains(r#"<w:pgMar w:top="840" w:right="0" w:bottom="0" w:left="400""#),
         "content at (70,125) must be positioned relative to CropBox origin (50,25): {doc_xml}"
     );
     assert!(
@@ -2218,7 +2218,7 @@ fn byte_conversion_uses_inherited_pdf_crop_box_for_page_layout() {
         "inherited 200x150pt CropBox must determine DOCX page size: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(r#"<w:pgMar w:top="800" w:right="0" w:bottom="0" w:left="400""#),
+        doc_xml.contains(r#"<w:pgMar w:top="840" w:right="0" w:bottom="0" w:left="400""#),
         "content must be positioned relative to the inherited CropBox origin: {doc_xml}"
     );
 
@@ -2252,7 +2252,7 @@ fn path_conversion_uses_inherited_pdf_crop_box_for_page_layout() {
         "native path conversion must use the inherited 200x150pt CropBox: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(r#"<w:pgMar w:top="800" w:right="0" w:bottom="0" w:left="400""#),
+        doc_xml.contains(r#"<w:pgMar w:top="840" w:right="0" w:bottom="0" w:left="400""#),
         "native path content must be relative to inherited CropBox origin: {doc_xml}"
     );
 
@@ -2379,7 +2379,7 @@ fn path_conversion_uses_pdf_crop_box_for_page_size_and_content_origin() {
         "native path conversion must use the 200x150pt CropBox page size: {doc_xml}"
     );
     assert!(
-        doc_xml.contains(r#"<w:pgMar w:top="800" w:right="0" w:bottom="0" w:left="400""#),
+        doc_xml.contains(r#"<w:pgMar w:top="840" w:right="0" w:bottom="0" w:left="400""#),
         "native path content must remain relative to CropBox origin: {doc_xml}"
     );
 

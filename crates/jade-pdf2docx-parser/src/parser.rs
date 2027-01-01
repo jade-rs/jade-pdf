@@ -122,6 +122,8 @@ mod image_ccitt;
 mod image_pixels_budget_tests;
 #[cfg(test)]
 use image_ccitt::decode as decode_ccitt_fax_as_png;
+#[path = "byte_filters.rs"]
+mod byte_filters;
 #[path = "image_ascii85.rs"]
 mod image_ascii85;
 #[path = "image_codec_decode.rs"]
@@ -132,6 +134,11 @@ mod image_device_cmyk;
 mod image_filter_chain;
 #[path = "image_icc.rs"]
 mod image_icc;
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "image_native_render.rs"]
+mod image_native_render;
+#[path = "image_normalize.rs"]
+mod image_normalize;
 #[path = "image_paint_pixels.rs"]
 mod image_paint_pixels;
 #[path = "image_separation.rs"]
@@ -275,6 +282,7 @@ fn parse_file(
     budget.capture_widget_text = omit_white_page_images;
     budget.capture_character_spacing = capture_character_spacing;
     budget.uses_pdfium_text = cfg!(not(target_arch = "wasm32"));
+    budget.allow_copy_restricted = options.allow_copy_restricted;
     budget.check()?;
     let bytes = crate::input::read(fs::File::open(path)?, &options.limits, &budget)?;
     #[cfg(not(target_arch = "wasm32"))]
@@ -941,7 +949,7 @@ fn normalize_elements_to_page_viewports(
 }
 
 /// 1要素のboundsを表示原点へ移し、page内に残る場合だけ`true`を返す。
-fn normalize_bounds_for_page(
+pub(crate) fn normalize_bounds_for_page(
     page: usize,
     bounds: &mut ParsedBounds,
     viewports: &[ParsedPageViewport],
@@ -1758,6 +1766,8 @@ fn extract_image_elements_for_layout(
         })
     };
     let mut image_streams = Vec::new();
+    #[cfg(not(target_arch = "wasm32"))]
+    let mut renderer = image_native_render::NativeRenderer::default();
     for stream in selected_images() {
         if decode_budget.is_stopped() {
             return Vec::new();
@@ -1789,7 +1799,34 @@ fn extract_image_elements_for_layout(
             if decode_budget.is_stopped() {
                 return Vec::new();
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            let rendered = if decoded.is_none() && decode_budget.uses_pdfium_text {
+                object_number.and_then(|number| {
+                    decode_budget
+                        .attempt(|| renderer.render(decode_budget, bytes, number, width, height))
+                })
+            } else {
+                None
+            };
+            #[cfg(target_arch = "wasm32")]
+            let rendered: Option<Vec<u8>> = None;
+            if decode_budget.is_stopped() {
+                return Vec::new();
+            }
             match decoded {
+                None if rendered.is_some() => {
+                    if crate::metadata_workspace::try_push(
+                        decode_budget,
+                        &mut quality.issues,
+                        QualityIssue::ImageRenderedNatively { object_number },
+                    )
+                    .is_none()
+                    {
+                        return Vec::new();
+                    }
+                    stencil = image_stencil::is_mask(decode_budget, bytes, dict) == Some(true);
+                    (rendered.unwrap_or_default(), false)
+                }
                 Some(png_bytes) => {
                     stencil = image_stencil::is_mask(decode_budget, bytes, dict) == Some(true);
                     let damaged_rows = decode_budget.ccitt_repaired_rows() - repaired_before;
@@ -1814,7 +1851,10 @@ fn extract_image_elements_for_layout(
                         &mut quality.issues,
                         QualityIssue::ImageReplaced {
                             object_number,
-                            reason: if filter.is_some() || image_unfiltered::is_candidate(dict) {
+                            reason: if filter.is_some()
+                                || image_unfiltered::is_candidate(dict)
+                                || image_normalize::is_candidate(dict)
+                            {
                                 ImageReplacementReason::DecodeFailed
                             } else {
                                 ImageReplacementReason::UnsupportedFilter
@@ -1892,7 +1932,21 @@ fn extract_image_elements_for_layout(
             if decode_budget.is_stopped() {
                 return Vec::new();
             }
-            if !placement.paint.supported(stream.stencil)
+            if stream.keeps_pixels(decode_budget, placement) {
+                let issue = QualityIssue::ImageEffectIgnored {
+                    object_number: stream.object_number,
+                };
+                if !quality.issues.contains(&issue)
+                    && crate::metadata_workspace::try_push(
+                        decode_budget,
+                        &mut quality.issues,
+                        issue,
+                    )
+                    .is_none()
+                {
+                    return Vec::new();
+                }
+            } else if !placement.paint.supported(stream.stencil)
                 && !quality.issues.iter().any(|issue| matches!(issue, QualityIssue::ImageReplaced { object_number, .. } if *object_number == stream.object_number))
                 && crate::metadata_workspace::try_push(decode_budget, &mut quality.issues, QualityIssue::ImageReplaced { object_number: stream.object_number, reason: ImageReplacementReason::DecodeFailed }).is_none()
             {
@@ -2060,6 +2114,11 @@ struct ImageStreamEntry {
 }
 
 impl ImageStreamEntry {
+    /// 合成方法を確認できない通常画像を、ファイル変換で元の画素のまま残すか判定する。
+    fn keeps_pixels(&self, budget: &DecodeBudget, placement: &ImagePlacement) -> bool {
+        budget.uses_pdfium_text && !self.stencil && placement.paint.opacity.is_none()
+    }
+
     /// 配置情報を付与した `ParsedImageElement` へ変換する。
     fn to_element(
         &self,
@@ -2085,7 +2144,9 @@ impl ImageStreamEntry {
             .unwrap_or(self.height)
             .max(1);
         let painted;
-        let source = if !paint.supported(self.stencil) {
+        let source = if self.keeps_pixels(decode_budget, placement) {
+            self.png_bytes.as_slice()
+        } else if !paint.supported(self.stencil) {
             painted = fallback_image_png_bytes(decode_budget, self.width, self.height)?;
             painted.as_slice()
         } else if self.stencil || paint.opacity != Some(1.0) {
@@ -2099,8 +2160,14 @@ impl ImageStreamEntry {
         } else {
             self.png_bytes.as_slice()
         };
-        let has_shear = matrix_has_shear(matrix);
-        let png_bytes = if let Some(clip) = &placement.clip {
+        // 裏返しは回転の角度では表せないので、回っていないページでは原本の見た目の画素へ直す。
+        let [a, b, c, d, ..] = matrix;
+        let mirrored = a * d - b * c < 0.0
+            && decode_budget
+                .page_rotation(page)
+                .is_none_or(|rotation| rotation.rem_euclid(360) == 0);
+        let has_shear = mirrored || matrix_has_shear(matrix);
+        let png_bytes = if mirrored || placement.clip.is_some() {
             let (raster_width, raster_height) =
                 image_raster::dimensions(matrix, bounds, self.width, self.height);
             warp_png_to_clipped_bounds(
@@ -2110,7 +2177,7 @@ impl ImageStreamEntry {
                 bounds,
                 raster_width.max(display_width),
                 raster_height.max(display_height),
-                Some(clip),
+                placement.clip.as_ref(),
             )?
         } else {
             has_shear
@@ -2478,7 +2545,7 @@ fn matrix_has_rotation_or_skew(matrix: [f32; 6]) -> bool {
     b.abs() > 0.001 || c.abs() > 0.001
 }
 
-/// CTM の a/b 成分から時計回り回転角度を推定する。
+/// CTM の a/b 成分から、紙面で見た反時計回りの回転角度を推定する。
 fn rotation_degrees_from_matrix(matrix: [f32; 6]) -> u16 {
     let [a, b, ..] = matrix;
     let mut degrees = b.atan2(a).to_degrees().round() as i32;
@@ -2538,6 +2605,20 @@ fn decode_image_stream_as_png(
             width,
             height,
         );
+    }
+    if image_normalize::is_candidate(dict) {
+        return decode_budget.attempt(|| {
+            let (dictionary, decoded) =
+                image_normalize::normalize(decode_budget, pdf_bytes, dict, data, width, height)?;
+            decode_single_filter_image(
+                decode_budget,
+                pdf_bytes,
+                &dictionary,
+                &decoded,
+                width,
+                height,
+            )
+        });
     }
     decode_single_filter_image(decode_budget, pdf_bytes, dict, data, width, height)
 }
@@ -3114,7 +3195,7 @@ fn encode_rgb8_png(
 }
 
 /// RGBA8 の画素列を予算内で PNG バイト列へ符号化する。
-fn encode_rgba8_png(
+pub(crate) fn encode_rgba8_png(
     decode_budget: &DecodeBudget,
     width: u32,
     height: u32,
@@ -4488,6 +4569,9 @@ fn decode_content_stream_payload(
     dict: &[u8],
     data: &[u8],
 ) -> Option<Vec<u8>> {
+    if byte_filters::handles_content(dict) {
+        return byte_filters::decode_content(decode_budget, dict, data);
+    }
     if content_ascii85::handles(dict) {
         return content_ascii85::decode(decode_budget, dict, data);
     }

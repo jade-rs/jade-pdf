@@ -83,6 +83,25 @@ pub(super) fn picture(mut image: ParsedImageElement, page: Option<&ParsedPage>) 
             .relative_height(ROTATED_FORM_MARK)
             .rotate(rotation);
     }
+    if let Some(((width, height), (left, top), rotation)) =
+        page.and_then(|page| turned_frame(&image, page))
+    {
+        let picture = Pic::new_with_dimensions(std::mem::take(&mut image.png_bytes), 1, 1)
+            .size(width, height)
+            .floating()
+            .overlapping()
+            .relative_from_h(RelativeFromHType::Page)
+            .relative_from_v(RelativeFromVType::Page)
+            .offset_x(left)
+            .offset_y(top)
+            .rotate(rotation);
+        // 回す前の矩形が用紙の外へ出るときは、梱包時に負の位置を戻す印を付ける。
+        return if left < 0 || top < 0 {
+            picture.relative_height(ROTATED_FORM_MARK)
+        } else {
+            picture
+        };
+    }
     let extent = upright_extent(&image);
     let bytes = std::mem::take(&mut image.png_bytes);
     let mut pic = if let Some((width, height)) = extent {
@@ -131,6 +150,56 @@ fn inline_page_rotation(image: &ParsedImageElement, page: &ParsedPage) -> Option
         && matches_display_pixels(image.bounds.x1 - image.bounds.x0, image.height_px)
         && matches_display_pixels(image.bounds.y1 - image.bounds.y0, image.width_px))
     .then_some(rotation as u16)
+}
+
+/// 回っていないページの回した画像の、回す前の寸法・左上の位置・時計回りの角度を求める。
+///
+/// DrawingMLは、回す前の矩形をその中心で時計回りに回す。解析結果が持つのは回した後の外接矩形と
+/// 反時計回りの角度なので、中心を合わせて回す前の辺を逆算する。45度付近では外接矩形から辺が
+/// 決まらないため、画素の縦横比を使う。
+fn turned_frame(
+    image: &ParsedImageElement,
+    page: &ParsedPage,
+) -> Option<((u32, u32), (i32, i32), u16)> {
+    let degrees = image.rotation_degrees % 360;
+    if degrees == 0 || page.rotation.rem_euclid(360) != 0 {
+        return None;
+    }
+    let bounds = normalized_bounds(image.bounds);
+    let (outer_width, outer_height) = (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0);
+    let angle = f32::from(degrees).to_radians();
+    let (sine, cosine) = (angle.sin().abs(), angle.cos().abs());
+    let determinant = cosine * cosine - sine * sine;
+    let (width, height) = if determinant.abs() >= 0.2 {
+        (
+            (outer_width * cosine - outer_height * sine) / determinant,
+            (outer_height * cosine - outer_width * sine) / determinant,
+        )
+    } else {
+        let (columns, rows) = png_size(&image.png_bytes)?;
+        let ratio = columns as f32 / rows as f32;
+        let height = outer_width / (ratio * cosine + sine);
+        (height * ratio, height)
+    };
+    let left = f32::midpoint(bounds.x0, bounds.x1) - width / 2.0;
+    let top = page.height - f32::midpoint(bounds.y0, bounds.y1) - height / 2.0;
+    if !(width > 0.0 && height > 0.0 && fits_signed_emu(left) && fits_signed_emu(top)) {
+        return None;
+    }
+    Some((
+        (axis_extent(0.0, width)?, axis_extent(0.0, height)?),
+        (pdf_points_to_emu(left)?, pdf_points_to_emu(top)?),
+        360 - degrees,
+    ))
+}
+
+/// PNGの先頭にある画素の縦横を読む。
+fn png_size(png: &[u8]) -> Option<(u32, u32)> {
+    let value = |start: usize| {
+        let bytes = png.get(start..start + 4)?;
+        Some(u32::from_be_bytes(bytes.try_into().ok()?)).filter(|value| *value > 0)
+    };
+    Some((value(16)?, value(20)?))
 }
 
 /// 検証済みの最初の画像が回転page全面を覆うとき、元画素のまま表示pageの中心へ置く。

@@ -92,7 +92,7 @@ fn image_and_ocr_diagnostics_preserve_identity_at_capacity_boundary() {
         "q 10 0 0 10 0 0 cm /Im Do /Im Do Q BT /F 10 Tf 10 30 Td (A) Tj ET",
     );
     objects[5] = page_attribute_pdf::stream("q 10 0 0 10 0 0 cm /Im Do /Im Do Q");
-    objects[6] = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream".into();
+    objects[6] = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream".into();
     objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into());
     let bytes = page_attribute_pdf::pdf(&objects);
     let expected = vec![
@@ -632,8 +632,8 @@ fn image_storage_growth_preserves_geometry_and_png_at_public_boundary() {
             .collect::<String>();
         objects[4 + page] = page_attribute_pdf::stream(&content);
     }
-    objects[6] = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream".into();
-    objects.push("<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream".into());
+    objects[6] = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream".into();
+    objects.push("<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream".into());
     let bytes = page_attribute_pdf::pdf(&objects);
     let complete =
         parse_pdf_bytes_with_limits("image-storage.pdf", &bytes, &ParseLimits::default()).unwrap();

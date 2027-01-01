@@ -20,6 +20,9 @@ pub(crate) const TERMINATOR: char = '\u{FFFB}';
 
 /// 親文字に対するルビの大きさの上限の比。
 const MAX_SIZE_RATIO: f32 = 0.7;
+/// 親文字に対するルビの大きさの下限の比。ルビは親文字の半分か三分の一で組むので、
+/// 大きな透かしの字の上にある本文はこれより小さい。
+const MIN_SIZE_RATIO: f32 = 0.2;
 /// 親文字のサイズ指定が無い旧注記に使う半ポイントの既定値（10.5pt）。
 const DEFAULT_BASE_HALF_POINTS: usize = 21;
 
@@ -62,7 +65,7 @@ fn is_ruby_over(ruby: &ParsedTextElement, base: &ParsedTextElement) -> bool {
     );
     let base_size = size_of(base);
     ruby.page == base.page
-        && size_of(ruby) <= MAX_SIZE_RATIO * base_size
+        && (MIN_SIZE_RATIO * base_size..=MAX_SIZE_RATIO * base_size).contains(&size_of(ruby))
         && has_kanji(&base.text)
         && ruby_bounds.y0 >= bounds.y1 - 0.3 * base_size
         && ruby_bounds.y0 <= bounds.y1 + 0.5 * base_size
@@ -723,6 +726,16 @@ mod tests {
             r#"<w:rt><w:r><w:rPr><w:color w:val="000000" /><w:sz w:val="10" /><w:u w:val="single" /></w:rPr>"#
         ), "{xml}");
         assert!(xml.contains(&format!("<w:rubyBase><w:r>{props}")));
+    }
+
+    /// 大きな透かしの字の上端に重なる本文の仮名を、ルビにして本文から取り除かない。
+    #[test]
+    fn body_kana_over_a_large_watermark_glyph_is_not_ruby() {
+        let watermark = text("透", 177.0, 295.0, 317.0, 144.0);
+        let body = text("さ", 270.0, 421.0, 281.0, 11.0);
+        assert!(!is_ruby_over(&body, &watermark));
+        let reading = text("とう", 180.0, 435.0, 276.0, 48.0);
+        assert!(is_ruby_over(&reading, &watermark));
     }
 
     /// テスト用の文字片。

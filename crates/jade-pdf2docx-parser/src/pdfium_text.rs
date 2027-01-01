@@ -8,6 +8,9 @@ mod font_weights;
 #[path = "pdfium_text_centers.rs"]
 pub(crate) mod centers;
 
+#[path = "pdfium_text_index.rs"]
+pub(crate) mod index;
+
 #[path = "pdfium_text_char_boxes.rs"]
 mod char_boxes;
 use centers::PageCenters;
@@ -71,25 +74,30 @@ pub(crate) fn extract_tagged(
 ) -> Result<Vec<ParsedTextElement>, ParseError> {
     crate::metadata_workspace::ensure_active(budget)?;
     let weights = font_weights::Index::new(budget, characters, tags)?;
+    let index = index::TextIndex::new(budget, characters);
+    budget.check()?;
     let mut elements = Vec::new();
-    for segment in page_text.segments().iter() {
+    for rect in index::rects(page_text, characters, index.as_ref()) {
         crate::metadata_workspace::ensure_active(budget)?;
-        // API内部の一時Stringは現APIで確保前の正確な容量取得ができない。
-        let mut raw = segment.text();
-        crate::pdfium_printed_hyphens::segment(
-            budget,
-            path,
-            &mut raw,
-            characters,
-            segment.bounds(),
-        )?;
+        let source = index
+            .as_ref()
+            .and_then(|index| index.text(&rect))
+            // API内部の一時Stringは現APIで確保前の正確な容量取得ができない。
+            .unwrap_or_else(|| page_text.inside_rect(rect));
+        let mut raw = source.clone();
+        crate::pdfium_printed_hyphens::segment(budget, path, &mut raw, characters, rect)?;
         // 描画された空白を単語境界として保持し、SDKの端の改行だけを除く。
         let content = raw.trim_matches(|ch| matches!(ch, '\r' | '\n'));
         if content.is_empty() {
             continue;
         }
         // 表の列のように大きく離れた文字は、同じ行の segment でも別の要素へ分ける。
-        if let Some(pieces) = split_at_wide_gaps(&segment, characters, centers) {
+        if let Some(pieces) = split_rect_at_wide_gaps(
+            parsed_bounds_from_pdf_rect(rect),
+            &source,
+            characters,
+            centers,
+        ) {
             for piece in pieces {
                 let text = copy(budget, Some(piece.text.trim()))?.unwrap_or_default();
                 if text.is_empty() {
@@ -112,13 +120,13 @@ pub(crate) fn extract_tagged(
                         text,
                         source_background: None,
                         fill_stroke_width: None,
-                        font_weight: weights.weight(budget, segment.bounds())?,
+                        font_weight: weights.weight(budget, rect)?,
                     },
                 )?;
             }
             continue;
         }
-        let bounds = parsed_bounds_from_pdf_rect(segment.bounds());
+        let bounds = parsed_bounds_from_pdf_rect(rect);
         // 文字を引けない場合は行の太さ（回転した行でも短い辺）を文字サイズとみなす。
         let mut font_size = (bounds.y1 - bounds.y0)
             .abs()
@@ -126,12 +134,12 @@ pub(crate) fn extract_tagged(
         let mut font_name = None;
         let mut fill_color = None;
         let mut baseline_y = None;
-        if let Some(first) = first_in_rect(characters, segment.bounds()) {
+        if let Some(first) = first_in_rect(characters, index.as_ref(), rect) {
             font_size = effective_font_size(&first);
             baseline_y = horizontal_baseline(&first);
             let name = first.font_name();
             font_name = copy(budget, tags.original_name(&name))?;
-            let color = first.fill_color().ok().map(|color| color.to_hex());
+            let color = first.fill_color().ok().map(printed_color);
             fill_color = copy(budget, color.as_deref())?;
         }
         let text = copy(budget, Some(content))?.unwrap_or_default();
@@ -143,7 +151,7 @@ pub(crate) fn extract_tagged(
                 underline: None,
                 source_background: None,
                 fill_stroke_width: None,
-                font_weight: weights.weight(budget, segment.bounds())?,
+                font_weight: weights.weight(budget, rect)?,
                 baseline_y,
                 page: page_number,
                 bounds,
@@ -155,6 +163,20 @@ pub(crate) fn extract_tagged(
         )?;
     }
     Ok(elements)
+}
+
+/// 白い紙に刷ったときの色を返す。半透明の文字は、透ける分だけ白に近づける。
+pub(crate) fn printed_color(color: PdfColor) -> String {
+    let alpha = u32::from(color.alpha());
+    let blend =
+        |channel: u8| ((u32::from(channel) * alpha + 255 * (255 - alpha) + 127) / 255) as u8;
+    PdfColor::new(
+        blend(color.red()),
+        blend(color.green()),
+        blend(color.blue()),
+        255,
+    )
+    .to_hex()
 }
 
 /// segment を分ける判定に使う 1 文字分の情報。
@@ -196,23 +218,9 @@ struct SegmentPiece {
 /// 字送り方向の隙間がこの em 数を超えたら別の要素に分ける。
 const SEGMENT_SPLIT_GAP_EM: f32 = 1.0;
 
-/// segment の文字を取り出し、1 em を超えて離れた位置で分ける。
-///
-/// 分ける必要がない場合や文字を取得できない場合は `None` を返し、segment 全体を 1 要素にする。
-fn split_at_wide_gaps(
-    segment: &PdfPageTextSegment<'_>,
-    characters: &PdfPageTextChars<'_>,
-    centers: &PageCenters,
-) -> Option<Vec<SegmentPiece>> {
-    split_rect_at_wide_gaps(
-        parsed_bounds_from_pdf_rect(segment.bounds()),
-        &segment.text(),
-        characters,
-        centers,
-    )
-}
-
 /// 矩形と本文が分かっている文字列を、矩形の中の文字の位置で 1 em を超える字間で分ける。
+///
+/// 分ける必要がない場合や文字を取得できない場合は `None` を返し、全体を 1 要素にする。
 fn split_rect_at_wide_gaps(
     rect: ParsedBounds,
     text: &str,
@@ -414,7 +422,7 @@ fn chars_in_rect(
             bounds: parsed_bounds_from_pdf_rect(bounds),
             font_size: effective_font_size(&character),
             font_name: (!name.is_empty()).then_some(name),
-            fill_color: character.fill_color().ok().map(|color| color.to_hex()),
+            fill_color: character.fill_color().ok().map(printed_color),
             baseline_y: horizontal_baseline(&character),
             origin: character
                 .origin()
@@ -652,13 +660,19 @@ pub(crate) fn index_preserves_controls(
 /// 両端が見つかる場合は依存先のinclusive範囲（end+1）と同じ空判定を行う。
 fn first_in_rect<'a>(
     characters: &'a PdfPageTextChars<'_>,
+    index: Option<&index::TextIndex>,
     rect: PdfRect,
 ) -> Option<PdfPageTextChar<'a>> {
     let tolerance_x = rect.width() / 2.0;
     let tolerance_y = rect.height() / 2.0;
     let center = rect.bottom() + tolerance_y;
-    let start = characters.get_char_near_point(rect.left(), tolerance_x, center, tolerance_y);
-    let end = characters.get_char_near_point(rect.right(), tolerance_x, center, tolerance_y);
+    let near = |x| match index {
+        Some(index) => index
+            .nearest((x, tolerance_x), (center, tolerance_y))
+            .and_then(|index| characters.get(index).ok()),
+        None => characters.get_char_near_point(x, tolerance_x, center, tolerance_y),
+    };
+    let (start, end) = (near(rect.left()), near(rect.right()));
     match (start, end) {
         (Some(start), Some(end)) if start.index() <= end.index().saturating_add(1) => Some(start),
         (Some(_), Some(_)) => None,

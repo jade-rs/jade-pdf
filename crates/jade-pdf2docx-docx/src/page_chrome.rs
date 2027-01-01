@@ -3,6 +3,7 @@ use super::*;
 use docx_rs::BuildXML;
 
 /// 各原本ページから実際に移すheader/footerの一覧。
+#[derive(Default)]
 pub(super) struct Plan {
     /// ページ番号ごとの移動対象行。
     pages: BTreeMap<usize, RepeatedPageChrome>,
@@ -11,6 +12,19 @@ pub(super) struct Plan {
 }
 
 impl Plan {
+    /// 移した後に、文字のある行がどのページにも残らないか判定する。
+    pub(super) fn takes_all_text(&self, pages: &[StructuredTextPage]) -> bool {
+        let has_text = |pages: &[StructuredTextPage]| {
+            pages
+                .iter()
+                .any(|page| page.lines.iter().any(|line| !line.text.trim().is_empty()))
+        };
+        // 見出しへ移すのは各ページで数行だけなので、長いページがあれば複製せずに判定できる。
+        pages.iter().all(|page| page.lines.len() <= 8)
+            && has_text(pages)
+            && !has_text(&remove(pages.to_vec(), self))
+    }
+
     /// 指定ページだけの見出しを返す。
     pub(super) fn page(&self, page: usize) -> &RepeatedPageChrome {
         self.pages.get(&page).unwrap_or(&self.empty)
@@ -293,6 +307,21 @@ fn vertical_running_head(parsed: &ParsedDocument, page: usize) -> Option<Repeate
     })
 }
 
+/// 全ページが同じ本文か判定する。
+///
+/// 本文の行もすべて反復するので、反復を見出しの証拠にすると本文の先頭と末尾の行を移してしまう。
+fn repeats_one_page(pages: &[StructuredTextPage]) -> bool {
+    let texts = |page: &StructuredTextPage| {
+        page.lines
+            .iter()
+            .map(|line| line.text.trim().to_string())
+            .filter(|text| !text.is_empty())
+            .collect::<Vec<_>>()
+    };
+    let first = pages.first().map(texts).unwrap_or_default();
+    first.len() > 8 && pages[1..].iter().all(|page| texts(page) == first)
+}
+
 /// 反復する行と原本が明示したFooterを、書式と出現位置を保って移す。
 pub(super) fn extract(
     parsed: &ParsedDocument,
@@ -314,7 +343,7 @@ pub(super) fn extract(
                 .header = Some(header);
         }
     }
-    if pages.len() < 2 {
+    if pages.len() < 2 || repeats_one_page(pages) {
         tagged_footers(parsed, pages, source, &mut plan);
         return plan;
     }

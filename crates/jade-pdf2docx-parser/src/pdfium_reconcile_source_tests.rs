@@ -337,3 +337,34 @@ proptest! {
         prop_assert_eq!(reconcile(&DecodeBudget::default(), &pure, &native, &Default::default()), Some(expected));
     }
 }
+
+/// 語ごとに分かれたspanの間にも、SDKが識別した語間を保つ。離れたspanと別の行には足さない。
+#[test]
+fn adjacent_spans_keep_the_native_word_boundary() {
+    let span = |text: &str, x0: f32, x1: f32, y0: f32| {
+        let mut span = element(text, 0);
+        span.bounds = crate::ParsedBounds {
+            x0,
+            y0,
+            x1,
+            y1: y0 + 12.,
+        };
+        span
+    };
+    let pure = [
+        span("2024", 20., 50., 50.),
+        span("Open", 53., 80., 50.),
+        span("Far", 120., 140., 50.),
+        span("Next", 20., 45., 30.),
+    ];
+    let native = [element("2024 Open Far Next", 0)];
+    let actual = reconcile(
+        &DecodeBudget::default(),
+        &pure,
+        &native,
+        &Default::default(),
+    )
+    .unwrap();
+    let texts: Vec<_> = actual.iter().map(|part| part.text.as_str()).collect();
+    assert_eq!(texts, ["2024 ", "Open", "Far", "Next"]);
+}

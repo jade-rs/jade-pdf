@@ -28,7 +28,7 @@ fn compressed(data: &[u8]) -> Vec<u8> {
 fn replacement_reasons_are_reported_and_rejected() {
     let cases = [
         (
-            image_pdf(1, 1, 1, "JPXDecode", b"x"),
+            image_pdf(1, 1, 1, "ZZZDecode", b"x"),
             ImageReplacementReason::UnsupportedFilter,
         ),
         (
@@ -213,7 +213,7 @@ fn dictionary_name_values_do_not_shadow_filter_or_length() {
 #[test]
 fn report_counts_replaced_objects_not_placements_or_unused_resources() {
     let content = b"q 10 0 0 10 0 0 cm /Im1 Do Q q 10 0 0 10 20 0 cm /Im1 Do Q";
-    let mut pdf = image_pdf(2, 1, 1, "JPXDecode", b"x");
+    let mut pdf = image_pdf(2, 1, 1, "ZZZDecode", b"x");
     pdf = replace_bytes(
         &pdf,
         b"/Type /Page",

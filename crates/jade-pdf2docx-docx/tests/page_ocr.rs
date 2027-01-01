@@ -49,7 +49,7 @@ fn partially_clipped_native_text_does_not_block_ocr_reconciliation() {
     );
 }
 
-/// native重複排除が曖昧な部分clipはOCR前に拒否し、既存DOCXと原本を保持する。
+/// native重複排除が曖昧な部分clipはstrictで拒否し、既存DOCXと原本を保持する。
 #[test]
 fn overlapping_partial_clip_preserves_existing_output() {
     let directory = tempfile::tempdir().unwrap();
@@ -60,24 +60,22 @@ fn overlapping_partial_clip_preserves_existing_output() {
     fs::write(&request.input_pdf_path, &original).unwrap();
     let previous = b"previous complete DOCX";
     fs::write(&request.output_docx_path, previous).unwrap();
-    for strict in [false, true] {
-        let result = convert_minimum_pdf_to_docx_with_page_ocr(
-            &request,
-            &ParseOptions {
-                strict,
-                ..Default::default()
-            },
-            |_| panic!("ambiguous native text must be rejected before OCR"),
-        );
-        assert!(
-            result
-                .unwrap_err()
-                .to_string()
-                .contains("overlapping partially clipped text")
-        );
-        assert_eq!(fs::read(&request.output_docx_path).unwrap(), previous);
-        assert_eq!(fs::read(&request.input_pdf_path).unwrap(), original);
-    }
+    let result = convert_minimum_pdf_to_docx_with_page_ocr(
+        &request,
+        &ParseOptions {
+            strict: true,
+            ..Default::default()
+        },
+        |_| panic!("strict mode must reject ambiguous native text before OCR"),
+    );
+    assert!(
+        result
+            .unwrap_err()
+            .to_string()
+            .contains("overlapping_clipped_text")
+    );
+    assert_eq!(fs::read(&request.output_docx_path).unwrap(), previous);
+    assert_eq!(fs::read(&request.input_pdf_path).unwrap(), original);
 }
 
 /// native断片の配置・本文・書式と、重複しないOCR補完を検証する。
@@ -1245,5 +1243,67 @@ fn region_lines_preserve_whitespace_and_numeric_body_without_row_merging() {
             xml.contains(&format!(">{line}</w:t>")),
             "missing original line: {line}"
         );
+    }
+}
+
+/// 認識結果を含むJSONから作ったDOCXは、直接認識したDOCXと同じ本文になる。
+#[test]
+fn recognized_json_matches_direct_region_ocr() {
+    use jade_pdf2docx_docx::{
+        OcrPageContent, PageOcrLimits, PageOcrRaster, PositionedOcrLine,
+        convert_document_json_to_docx, convert_minimum_pdf_to_docx_with_bounded_region_ocr_content,
+        export_pdf_to_document_json_with_bounded_region_ocr_content,
+    };
+    let directory = tempfile::tempdir().unwrap();
+    let options = ParseOptions::default();
+    let limits = PageOcrLimits::default();
+    for image_text in ["", "BT /F1 12 Tf 20 160 Td (Heading) Tj ET"] {
+        let direct = request(directory.path());
+        fs::write(
+            &direct.input_pdf_path,
+            mixed_pdf_with_image_text(image_text),
+        )
+        .unwrap();
+        let recognize = |raster: PageOcrRaster| {
+            let [x, y, ..] = raster.region.unwrap_or([20, 20, 0, 0]);
+            Ok(OcrPageContent::PositionedText(vec![PositionedOcrLine {
+                text: "Scanned words".into(),
+                bounds: [x + 5, y + 5, x + 80, y + 20],
+            }]))
+        };
+        let report = convert_minimum_pdf_to_docx_with_bounded_region_ocr_content(
+            &direct, &options, &limits, recognize,
+        )
+        .unwrap();
+        let json = directory.path().join("recognized.json");
+        let quality = export_pdf_to_document_json_with_bounded_region_ocr_content(
+            &direct.input_pdf_path,
+            &json,
+            &options,
+            &limits,
+            recognize,
+        )
+        .unwrap();
+        let restored = MinimumPdfToDocxRequest {
+            input_pdf_path: json,
+            output_docx_path: directory.path().join("restored.docx"),
+            ..direct.clone()
+        };
+        let replayed = convert_document_json_to_docx(&restored, &options).unwrap();
+        assert_eq!(quality, report.quality);
+        assert_eq!(replayed.quality, report.quality);
+        assert_eq!(replayed.source_text_preview, report.source_text_preview);
+        let body = |path: &std::path::Path| {
+            let mut zip = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+            let mut xml = String::new();
+            zip.by_name("word/document.xml")
+                .unwrap()
+                .read_to_string(&mut xml)
+                .unwrap();
+            xml
+        };
+        let expected = body(&direct.output_docx_path);
+        assert!(expected.contains("Scanned words"));
+        assert_eq!(body(&restored.output_docx_path), expected);
     }
 }

@@ -20,7 +20,7 @@ pub(crate) struct SectionSpan<'a> {
     /// section の中身が終わる位置（`w:sectPr` の始まり）。
     pub(crate) end: usize,
     /// `w:sectPr` 要素の XML。
-    properties: &'a str,
+    pub(crate) properties: &'a str,
 }
 
 /// 段組みの境界線を引く `w:cols` の属性（[`crate::vertical_pages`] が書く形）。

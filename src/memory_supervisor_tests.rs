@@ -24,9 +24,14 @@ fn memory_setup_failure_does_not_start_conversion() {
         publication_receipt: None,
         output: output.clone(),
         strict: false,
+        allow_copy_restricted: false,
+        from: None,
+        to: None,
+        limit_scale: 1,
         debug: false,
         timeout: Duration::from_secs(5),
         ocr: None,
+        ocr_command: None,
         memory: Some(MemoryOptions {
             bytes: 64 * 1024 * 1024,
             parent: base.path().to_owned(),
@@ -105,9 +110,14 @@ fn memory_supervisor_fixture() {
             .unwrap()
             .into(),
         strict: false,
+        allow_copy_restricted: false,
+        from: None,
+        to: None,
+        limit_scale: 1,
         debug: false,
         timeout: Duration::from_secs(15),
         ocr: None,
+        ocr_command: None,
         memory: Some(MemoryOptions {
             bytes,
             parent: std::env::var_os("JADE_PDF2DOCX_TEST_CGROUP_PARENT")
