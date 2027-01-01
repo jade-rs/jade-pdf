@@ -1,4 +1,4 @@
-//! encoded glyphの幅・Unicode mappingを保持して、clip外の本文だけを除外する。
+//! encoded glyphの幅・Unicode mappingを保持して、clip外の本文と、後から塗られて見えない本文だけを除外する。
 use crate::{
     ParsedBounds, decode::DecodeBudget, font_widths::Metrics, text::ToUnicodeCMap,
     text_geometry::TextGeometry,
@@ -16,6 +16,7 @@ pub(crate) fn filter(
     word_spacing: f32,
     cmap: &ToUnicodeCMap,
     encoding: Option<&str>,
+    hidden: impl Fn(ParsedBounds) -> bool,
 ) -> Option<(String, Option<ParsedBounds>)> {
     let bytes = crate::text::pdf_string_bytes(budget, raw)?;
     // 未対応codeが末尾にあっても、一部だけの復号結果を採用しない。
@@ -41,6 +42,7 @@ pub(crate) fn filter(
         if let Some(glyph) = geometry
             .transformed([1., 0., 0., 1., offset, 0.])
             .bounds(budget, width, size)
+            .filter(|glyph| !hidden(*glyph))
         {
             let value = crate::text::decode_glyph_bytes(
                 budget,

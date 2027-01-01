@@ -254,7 +254,7 @@ fn parse_source(
             page.objects(),
             &mut parsed.fills,
         )?;
-        let hidden = crate::pdfium_hidden_text::remove(decode_budget, path, &page)?;
+        let mut hidden = crate::pdfium_hidden_text::remove(decode_budget, path, &page)?;
         if hidden.any() {
             // 独自の解析結果は隠れた文字を含むので、このページでは照合と補完に使わない。
             concealed = true;
@@ -263,6 +263,17 @@ fn parse_source(
                 .iter_mut()
                 .filter(|element| element.page == page_number)
                 .for_each(|element| element.text.clear());
+        }
+        for (mut bounds, color) in hidden.take_annotations() {
+            if crate::parser::normalize_bounds_for_page(page_number, &mut bounds, &viewports) {
+                let fill = crate::ParsedFillElement {
+                    page: page_number,
+                    bounds,
+                    color,
+                    over_text: true,
+                };
+                crate::metadata_workspace::push(decode_budget, &mut parsed.fills, fill)?;
+            }
         }
         let overlay = crate::pdfium_overlay_text::find(decode_budget, page.objects())?;
         let overlay_text = if overlay.is_empty() {

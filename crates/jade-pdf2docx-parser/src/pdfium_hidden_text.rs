@@ -1,8 +1,8 @@
-//! 後から塗られた図形に隠れて見えない文字を、本文として残さない。
+//! 後から描かれた図形・画像・注釈に隠れて見えない文字を、本文として残さない。
 //!
-//! 塗りの重なりだけでは、乗算の蛍光ペンや切り抜きの下の見える文字まで消してしまう。
+//! 重なりだけでは、乗算の蛍光ペンや切り抜きの下の見える文字まで消してしまう。
 //! 候補の文字がある場合とない場合のページを描き比べ、画素が変わらない文字だけを取り除く。
-use crate::{ParseError, decode::DecodeBudget};
+use crate::{ParseError, ParsedBounds, decode::DecodeBudget};
 use pdfium_render::prelude::*;
 
 /// 矩形の左・下・右・上（pt）。
@@ -14,6 +14,8 @@ const SCALE: f32 = 2.0;
 const MAX_PIXELS: f32 = 16_000_000.0;
 /// 文字を隠す図形とみなす辺の長さの下限（pt）。これより細い塗りは、文字に引いた取消線とみなす。
 const MIN_COVER_PT: f32 = 3.0;
+/// 画像がページの面積のこの割合以上を占めるなら、スキャンしたページとみなす。
+const SCAN_RATIO: f32 = 0.5;
 /// 同じ文字の矩形とみなす差（pt）。
 const TOLERANCE_PT: f32 = 0.01;
 /// Formの外での変換行列。
@@ -34,9 +36,16 @@ pub(crate) struct Removed {
     any: bool,
     /// objectごとは消せず、抽出のときに除く文字。
     partial: Vec<Hidden>,
+    /// 文字を隠していた注釈の、ページ座標の範囲とRGB hexの色。注釈は本文の図形としては解析されない。
+    annotations: Vec<(ParsedBounds, String)>,
 }
 
 impl Removed {
+    /// 文字を隠していた注釈の範囲と色を取り出す。
+    pub(crate) fn take_annotations(&mut self) -> Vec<(ParsedBounds, String)> {
+        std::mem::take(&mut self.annotations)
+    }
+
     /// 隠れた文字がページにあったか。
     pub(crate) fn any(&self) -> bool {
         self.any
@@ -94,8 +103,10 @@ struct Candidate {
 struct Layers {
     /// 描画順の、文字objectの外接矩形。
     texts: Vec<Rect>,
-    /// 不透明な塗りの外接矩形と、それより先に描かれた文字objectの数。
+    /// 塗りと注釈の外接矩形と、それより先に描かれた文字objectの数。
     covers: Vec<(Rect, usize)>,
+    /// 画像の外接矩形と、それより先に描かれた文字objectの数。
+    images: Vec<(Rect, usize)>,
 }
 
 impl Layers {
@@ -123,11 +134,26 @@ impl Layers {
     }
 
     /// 点を含む塗りを返す。
-    fn covers_at(&self, [x, y]: [f32; 2]) -> impl Iterator<Item = Rect> + '_ {
+    fn covers_at(&self, point: [f32; 2]) -> impl Iterator<Item = Rect> + '_ {
         self.covers
             .iter()
             .map(|(cover, _)| *cover)
-            .filter(move |cover| cover[0] <= x && x <= cover[2] && cover[1] <= y && y <= cover[3])
+            .filter(move |cover| holds(*cover, point))
+    }
+
+    /// スキャンしたページでなければ、画像も文字を隠すものとして扱う。
+    ///
+    /// スキャンしたページの画像の下の文字は、検索のための認識結果なので残す。
+    fn add_images(&mut self, [width, height]: [f32; 2]) {
+        let area: f32 = self
+            .images
+            .iter()
+            .filter_map(|(image, _)| intersection(*image, [0.0, 0.0, width, height]))
+            .map(|image| (image[2] - image[0]) * (image[3] - image[1]))
+            .sum();
+        if area < SCAN_RATIO * width * height {
+            self.covers.append(&mut self.images);
+        }
     }
 }
 
@@ -139,6 +165,12 @@ pub(crate) fn remove(
 ) -> Result<Removed, ParseError> {
     let mut layers = Layers::default();
     collect(budget, page.objects(), IDENTITY, 0, &mut layers)?;
+    layers.add_images([page.width().value, page.height().value]);
+    let annotations = annotations(budget, page)?;
+    for &bounds in &annotations {
+        let before = layers.texts.len();
+        crate::metadata_workspace::push(budget, &mut layers.covers, (bounds, before))?;
+    }
     let candidates = layers.candidates(budget)?;
     if candidates.is_empty() {
         return Ok(Removed::default());
@@ -155,8 +187,9 @@ pub(crate) fn remove(
     });
     let mut result = Removed {
         any: !whole.is_empty(),
-        partial: Vec::new(),
+        ..Default::default()
     };
+    let mut removed: Vec<_> = whole.iter().map(|text| center(text.bounds)).collect();
     for_each_text(budget, page.objects(), &mut |order, object| {
         if listed(&whole, order)
             && let Some(text) = object.as_text_object_mut()
@@ -165,11 +198,8 @@ pub(crate) fn remove(
         }
         Ok(())
     })?;
-    if partial.is_empty() {
-        return Ok(result);
-    }
-    set_visible(budget, path, page, |order| listed(&partial, order))?;
-    {
+    if !partial.is_empty() {
+        set_visible(budget, path, page, |order| listed(&partial, order))?;
         let text = page.text().map_err(|error| failure(path, error))?;
         let characters = crate::pdfium_text::characters(budget, &text)?;
         for character in characters.iter() {
@@ -186,6 +216,7 @@ pub(crate) fn remove(
                 .filter_map(|cover| intersection(cover, bounds))
                 .any(|visible| !changes.any(page, visible))
             {
+                crate::metadata_workspace::push(budget, &mut removed, center(bounds))?;
                 crate::metadata_workspace::push(
                     budget,
                     &mut result.partial,
@@ -193,8 +224,20 @@ pub(crate) fn remove(
                 )?;
             }
         }
+        drop(characters);
+        drop(text);
+        set_visible(budget, path, page, |_| true)?;
     }
-    set_visible(budget, path, page, |_| true)?;
+    for bounds in annotations {
+        if removed.iter().any(|point| holds(bounds, *point))
+            && let Some(color) = changes.color(page, center(bounds))
+        {
+            let [x0, y0, x1, y1] = bounds;
+            result
+                .annotations
+                .push((ParsedBounds { x0, y0, x1, y1 }, color));
+        }
+    }
     result
         .partial
         .sort_by(|left, right| left.bounds[0].total_cmp(&right.bounds[0]));
@@ -206,6 +249,8 @@ pub(crate) fn remove(
 struct Changes {
     /// 画素ごとの、色が変わったか。
     pixels: Vec<bool>,
+    /// 候補の文字がある場合のページの、RGBAの画素。
+    page: Vec<u8>,
     /// 画像の幅と高さ。
     size: [i32; 2],
     /// ページ座標を画素へ移す描画設定。
@@ -233,7 +278,7 @@ impl Changes {
             .render_form_data(false);
         let draw = || {
             page.render_with_config(&config)
-                .map(|bitmap| bitmap.as_raw_bytes())
+                .map(|bitmap| bitmap.as_rgba_bytes())
         };
         let Ok(before) = draw() else {
             return Ok(None);
@@ -255,9 +300,22 @@ impl Changes {
             .collect();
         Ok(Some(Self {
             pixels,
+            page: before,
             size,
             config,
         }))
+    }
+
+    /// ページ座標の点に見える色を、RGB hexで返す。
+    fn color(&self, page: &PdfPage<'_>, [x, y]: [f32; 2]) -> Option<String> {
+        let (x, y) = page
+            .points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &self.config)
+            .ok()?;
+        let column = usize::try_from(x).ok()?;
+        let width = usize::try_from(self.size[0]).ok()?;
+        let start = (usize::try_from(y).ok()? * width + column) * 4;
+        let pixel = self.page.get(start..start + 3).filter(|_| column < width)?;
+        Some(format!("{:02X}{:02X}{:02X}", pixel[0], pixel[1], pixel[2]))
     }
 
     /// ページ座標の範囲の内側で、一つでも画素が変わったか。位置が分からない範囲も変わったとみなす。
@@ -316,21 +374,53 @@ fn collect<'a>(
             .filter(|bounds| bounds.iter().all(|value| value.is_finite()));
         if object.as_text_object().is_some() {
             crate::metadata_workspace::push(budget, &mut layers.texts, bounds.unwrap_or_default())?;
-        } else if let Some(path) = object.as_path_object()
-            && let Some(bounds) = bounds
-            && !layers.texts.is_empty()
-            && bounds[2] - bounds[0] >= MIN_COVER_PT
-            && bounds[3] - bounds[1] >= MIN_COVER_PT
-            && path
-                .fill_mode()
-                .is_ok_and(|mode| mode != PdfPathFillMode::None)
-            && !object.has_transparency()
-        {
+        } else if let Some(bounds) = bounds.filter(|bounds| is_wide(*bounds)) {
             let before = layers.texts.len();
-            crate::metadata_workspace::push(budget, &mut layers.covers, (bounds, before))?;
+            if object.as_image_object().is_some() {
+                crate::metadata_workspace::push(budget, &mut layers.images, (bounds, before))?;
+            } else if before > 0
+                && object.as_path_object().is_some_and(|path| {
+                    path.fill_mode()
+                        .is_ok_and(|mode| mode != PdfPathFillMode::None)
+                })
+                && !object.has_transparency()
+            {
+                crate::metadata_workspace::push(budget, &mut layers.covers, (bounds, before))?;
+            }
         }
     }
     Ok(())
+}
+
+/// 本文の上に図形や画像を描く注釈の範囲を集める。印を付けるだけの注釈と入力欄は除く。
+fn annotations(budget: &DecodeBudget, page: &PdfPage<'_>) -> Result<Vec<Rect>, ParseError> {
+    use PdfPageAnnotationType as Type;
+    let mut found = Vec::new();
+    for annotation in page.annotations().iter() {
+        budget.check()?;
+        if matches!(
+            annotation.annotation_type(),
+            Type::Square
+                | Type::Circle
+                | Type::Polygon
+                | Type::Ink
+                | Type::Stamp
+                | Type::FreeText
+                | Type::Redacted
+        ) && let Ok(bounds) = annotation.bounds()
+            && is_wide(rect(&bounds))
+        {
+            crate::metadata_workspace::push(budget, &mut found, rect(&bounds))?;
+        }
+    }
+    Ok(found)
+}
+
+/// 文字を隠せる大きさの、有限の範囲か。
+fn is_wide(bounds: Rect) -> bool {
+    bounds.iter().all(|value| value.is_finite())
+        && bounds[2] - bounds[0] >= MIN_COVER_PT
+        && bounds[3] - bounds[1] >= MIN_COVER_PT
 }
 
 /// Formの中も含め、文字objectを描画順の番号とともに訪問する。
@@ -427,6 +517,11 @@ fn contains(outer: Rect, inner: Rect) -> bool {
         && outer[1] <= inner[1] + slack
         && outer[2] >= inner[2] - slack
         && outer[3] >= inner[3] - slack
+}
+
+/// 点が矩形の中にあるか。
+fn holds(rect: Rect, [x, y]: [f32; 2]) -> bool {
+    rect[0] <= x && x <= rect[2] && rect[1] <= y && y <= rect[3]
 }
 
 /// 矩形の中心を返す。

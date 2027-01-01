@@ -1380,7 +1380,10 @@ fn extract_text_elements_with_paint_resources(
     // gsがある場合だけ索引を用意し、通常本文のmetadata予約量を増やさない。
     let alpha_source = streams
         .iter()
-        .any(|(_, content)| crate::text_alpha::is_used(content))
+        .any(|(_, content)| {
+            crate::text_alpha::is_used(content)
+                || (!decode_budget.uses_pdfium_text && crate::text_covers::uses_objects(content))
+        })
         .then(|| parser_source_with_compressed_objects(decode_budget, bytes));
     let alpha_objects = alpha_source
         .as_ref()
@@ -1422,11 +1425,34 @@ fn extract_text_elements_with_paint_resources(
                     )
             })
             .map(|fonts| type3_rules::Page { fonts, bytes });
+        let resources = alpha_resources
+            .as_ref()
+            .and_then(|resources| resources.get(page))
+            .copied()
+            .flatten();
+        // Pdfiumを使う経路では、描画を比べて隠れた文字を除く。
+        let covers = (!decode_budget.uses_pdfium_text)
+            .then(|| {
+                let page_box = decode_budget
+                    .page_crop_box(page)
+                    .flatten()
+                    .or_else(|| decode_budget.page_media_box(page))?;
+                let resources =
+                    resources
+                        .zip(alpha_resolver.as_mut())
+                        .map(|(dictionary, resolver)| crate::text_covers::PageResources {
+                            dictionary,
+                            resolver,
+                        });
+                crate::text_covers::Covers::scan(decode_budget, stream, page_box, resources)
+            })
+            .flatten();
         let mut texts = extract_text_elements_from_content_stream(
             decode_budget,
             pending,
             page,
             &stream,
+            covers.as_ref(),
             page_chart_grids,
             page_font_names,
             page_font_encodings,
@@ -1451,14 +1477,7 @@ fn extract_text_elements_with_paint_resources(
                 })
                 .unwrap_or(&empty_outlines),
             type3_fonts,
-            |name| match (
-                alpha_resources
-                    .as_ref()
-                    .and_then(|resources| resources.get(page))
-                    .copied()
-                    .flatten(),
-                alpha_resolver.as_mut(),
-            ) {
+            |name| match (resources, alpha_resolver.as_mut()) {
                 (Some(resources), Some(resolver)) => {
                     crate::text_alpha::resolve(resources, name, resolver)
                 }
@@ -1643,6 +1662,7 @@ fn extract_form_text_elements(
                 pending,
                 page,
                 content,
+                None,
                 &[],
                 &fonts.base_fonts,
                 &fonts.encodings,
@@ -3249,6 +3269,7 @@ fn extract_text_elements_from_content_stream(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
+    covers: Option<&crate::text_covers::Covers>,
     chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
@@ -3273,6 +3294,7 @@ fn extract_text_elements_from_content_stream(
         pending,
         page,
         content,
+        covers,
         chart_grids,
         font_names,
         font_encodings,
@@ -3301,6 +3323,7 @@ fn extract_text_elements_with_matrices<'clip>(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
+    covers: Option<&crate::text_covers::Covers>,
     chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
@@ -3494,8 +3517,16 @@ fn extract_text_elements_with_matrices<'clip>(
                 .is_some_and(|font| !font.is_type3()))
         .then(|| current_geometry.and_then(|g| state.stroke_paint.same_color_width(g.matrix)))
         .flatten();
-        let glyph_clip =
-            geometry.filter(|g| g.needs_glyph_clip(layout.left, layout.right, state.size));
+        let whole_bounds = || {
+            geometry?
+                .transformed([1., 0., 0., 1., layout.left, 0.])
+                .bounds(budget, layout.right - layout.left, state.size)
+        };
+        let covers = covers
+            .filter(|covers| whole_bounds().is_some_and(|bounds| covers.touches(sequence, bounds)));
+        let glyph_clip = geometry.filter(|g| {
+            covers.is_some() || g.needs_glyph_clip(layout.left, layout.right, state.size)
+        });
         let clipped = glyph_clip.and_then(|geometry| {
             crate::text_clipping::filter(
                 budget,
@@ -3521,17 +3552,14 @@ fn extract_text_elements_with_matrices<'clip>(
                         .and_then(|font| font_encodings.get(font))
                         .map(String::as_str)
                 },
+                |glyph| covers.is_some_and(|covers| covers.hides(sequence, glyph)),
             )
         });
         let bounds = if let Some((visible, bounds)) = clipped {
             text = visible;
             bounds
         } else {
-            geometry.and_then(|geometry| {
-                geometry
-                    .transformed([1., 0., 0., 1., layout.left, 0.])
-                    .bounds(budget, layout.right - layout.left, state.size)
-            })
+            whole_bounds()
         };
         let source_background = backgrounds
             .as_ref()
@@ -4330,7 +4358,7 @@ fn read_be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
 }
 
 /// PDF 2D affine matrix を点に適用する。
-fn transform_point(matrix: [f32; 6], x: f32, y: f32) -> (f32, f32) {
+pub(crate) fn transform_point(matrix: [f32; 6], x: f32, y: f32) -> (f32, f32) {
     (
         matrix[0] * x + matrix[2] * y + matrix[4],
         matrix[1] * x + matrix[3] * y + matrix[5],
