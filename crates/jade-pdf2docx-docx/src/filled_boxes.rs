@@ -1,7 +1,7 @@
 //! 表でも囲みでもない塗りつぶしの矩形を、本文の背面の図形として原本の位置に置く。
 //!
-//! 白抜きの文字は、下の矩形が無いと白い紙の上で読めなくなる。文字を塗りつぶして隠した矩形は、
-//! 文字を残したまま本文の前面に置く。
+//! 白抜きの文字は、下の矩形が無いと白い紙の上で読めなくなる。塗りつぶして隠した文字は解析のときに
+//! 除かれるので、隠した矩形も背面に置き、その上に描かれた文字を読めるようにする。
 use crate::overlays::{anchored_shape, place};
 use crate::{
     ConvertError, ParsedBounds, ParsedDocument, PositionedTable, SourceCharacterSpacing,
@@ -32,13 +32,11 @@ pub(crate) struct FilledBox {
     size: (f32, f32),
     /// 塗り色（RGB hex）。
     color: String,
-    /// 原本で文字を隠している塗りなので、本文の前面に置くか。
-    in_front: bool,
 }
 
 /// 文字を隠す暗い塗りを、ページを回す前の座標から全て選ぶ。
 ///
-/// 一つでも落とすと隠れていた文字が読めるようになるので、表や罫線に触れるものも、数の多いページも除かない。
+/// 文字を消した場所が分かるように、表や罫線に触れるものも、数の多いページも除かない。
 pub(crate) fn covering(parsed: &ParsedDocument) -> Vec<FilledBox> {
     let mut boxes = Vec::new();
     for fill in parsed.fills.iter().filter(|fill| is_covering(fill)) {
@@ -61,7 +59,6 @@ pub(crate) fn covering(parsed: &ParsedDocument) -> Vec<FilledBox> {
             origin: (x0, height - y1),
             size: (x1 - x0, y1 - y0),
             color: fill.color.clone(),
-            in_front: true,
         });
     }
     boxes
@@ -122,7 +119,6 @@ pub(crate) fn plan(
             origin: (bounds.x0, page.height - bounds.y1),
             size: (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0),
             color: fill.color.clone(),
-            in_front: false,
         }));
     }
     boxes
@@ -192,7 +188,7 @@ fn shape(filled: &FilledBox, id: u32) -> Option<String> {
         height = height,
         color = color,
     );
-    let shape = anchored_shape(
+    Some(anchored_shape(
         id,
         "PDF filled box",
         (
@@ -201,10 +197,5 @@ fn shape(filled: &FilledBox, id: u32) -> Option<String> {
         ),
         (width, height),
         &body,
-    );
-    Some(if filled.in_front {
-        shape.replacen(r#"behindDoc="1""#, r#"behindDoc="0""#, 1)
-    } else {
-        shape
-    })
+    ))
 }

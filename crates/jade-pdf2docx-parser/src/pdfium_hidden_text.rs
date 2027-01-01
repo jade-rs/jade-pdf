@@ -1,0 +1,446 @@
+//! 後から塗られた図形に隠れて見えない文字を、本文として残さない。
+//!
+//! 塗りの重なりだけでは、乗算の蛍光ペンや切り抜きの下の見える文字まで消してしまう。
+//! 候補の文字がある場合とない場合のページを描き比べ、画素が変わらない文字だけを取り除く。
+use crate::{ParseError, decode::DecodeBudget};
+use pdfium_render::prelude::*;
+
+/// 矩形の左・下・右・上（pt）。
+type Rect = [f32; 4];
+
+/// 描き比べる画像の、1ptあたりの画素数。
+const SCALE: f32 = 2.0;
+/// 描き比べる画像の画素数の上限。大きな用紙では縮小する。
+const MAX_PIXELS: f32 = 16_000_000.0;
+/// 文字を隠す図形とみなす辺の長さの下限（pt）。これより細い塗りは、文字に引いた取消線とみなす。
+const MIN_COVER_PT: f32 = 3.0;
+/// 同じ文字の矩形とみなす差（pt）。
+const TOLERANCE_PT: f32 = 0.01;
+/// Formの外での変換行列。
+const IDENTITY: [f32; 6] = [1., 0., 0., 1., 0., 0.];
+
+/// 一部の文字だけが隠れたobjectの、隠れた1文字。
+struct Hidden {
+    /// Unicodeの値。
+    value: u32,
+    /// ページ座標の字形の矩形。
+    bounds: Rect,
+}
+
+/// ページから取り除いた文字の記録。
+#[derive(Default)]
+pub(crate) struct Removed {
+    /// 一つでも取り除いたか。
+    any: bool,
+    /// objectごとは消せず、抽出のときに除く文字。
+    partial: Vec<Hidden>,
+}
+
+impl Removed {
+    /// 隠れた文字がページにあったか。
+    pub(crate) fn any(&self) -> bool {
+        self.any
+    }
+
+    /// 一部だけが隠れたobjectの文字を、ページの文字番号ごとの除外へ加える。
+    pub(crate) fn exclude(
+        &self,
+        budget: &DecodeBudget,
+        characters: &PdfPageTextChars<'_>,
+        excluded: &mut Vec<bool>,
+    ) -> Result<(), ParseError> {
+        if self.partial.is_empty() {
+            return Ok(());
+        }
+        if excluded.is_empty() {
+            *excluded = crate::metadata_workspace::vector(budget, characters.len())?;
+            excluded.resize(characters.len(), false);
+        }
+        for character in characters.iter() {
+            budget.check()?;
+            let Ok(bounds) = character.tight_bounds().map(|bounds| rect(&bounds)) else {
+                continue;
+            };
+            let value = character.unicode_value();
+            let first = self
+                .partial
+                .partition_point(|hidden| hidden.bounds[0] < bounds[0] - TOLERANCE_PT);
+            if self.partial[first..]
+                .iter()
+                .take_while(|hidden| hidden.bounds[0] <= bounds[0] + TOLERANCE_PT)
+                .any(|hidden| {
+                    hidden.value == value
+                        && (0..4).all(|i| (hidden.bounds[i] - bounds[i]).abs() <= TOLERANCE_PT)
+                })
+                && let Some(flag) = excluded.get_mut(character.index())
+            {
+                *flag = true;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// 後から描かれた不透明な塗りに中身が隠れうる文字object。
+struct Candidate {
+    /// 文字objectだけを数えた、描画順の番号。
+    order: usize,
+    /// ページ座標の外接矩形。
+    bounds: Rect,
+}
+
+/// ページの文字objectと塗りの重なり。
+#[derive(Default)]
+struct Layers {
+    /// 描画順の、文字objectの外接矩形。
+    texts: Vec<Rect>,
+    /// 不透明な塗りの外接矩形と、それより先に描かれた文字objectの数。
+    covers: Vec<(Rect, usize)>,
+}
+
+impl Layers {
+    /// 後から描かれた塗りに少しでも重なる文字objectを、描画順に選ぶ。
+    fn candidates(&self, budget: &DecodeBudget) -> Result<Vec<Candidate>, ParseError> {
+        let mut covers: Vec<_> = self.covers.iter().collect();
+        covers.sort_by(|left, right| left.0[1].total_cmp(&right.0[1]));
+        let tallest = covers
+            .iter()
+            .map(|(cover, _)| cover[3] - cover[1])
+            .fold(0.0, f32::max);
+        let mut found = Vec::new();
+        for (order, &bounds) in self.texts.iter().enumerate() {
+            budget.check()?;
+            let first = covers.partition_point(|(cover, _)| cover[1] < bounds[1] - tallest);
+            if covers[first..]
+                .iter()
+                .take_while(|(cover, _)| cover[1] < bounds[3])
+                .any(|(cover, before)| order < *before && intersection(*cover, bounds).is_some())
+            {
+                crate::metadata_workspace::push(budget, &mut found, Candidate { order, bounds })?;
+            }
+        }
+        Ok(found)
+    }
+
+    /// 点を含む塗りを返す。
+    fn covers_at(&self, [x, y]: [f32; 2]) -> impl Iterator<Item = Rect> + '_ {
+        self.covers
+            .iter()
+            .map(|(cover, _)| *cover)
+            .filter(move |cover| cover[0] <= x && x <= cover[2] && cover[1] <= y && y <= cover[3])
+    }
+}
+
+/// 塗りに隠れて見えない文字をページから取り除き、一部だけが隠れたobjectの文字を返す。
+pub(crate) fn remove(
+    budget: &DecodeBudget,
+    path: &std::path::Path,
+    page: &PdfPage<'_>,
+) -> Result<Removed, ParseError> {
+    let mut layers = Layers::default();
+    collect(budget, page.objects(), IDENTITY, 0, &mut layers)?;
+    let candidates = layers.candidates(budget)?;
+    if candidates.is_empty() {
+        return Ok(Removed::default());
+    }
+    let Some(changes) = Changes::render(budget, path, page, &candidates)? else {
+        return Ok(Removed::default());
+    };
+    // 全体が一つの塗りに収まるobjectは、文字へ分けずに消す。
+    let (whole, partial): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
+        layers
+            .covers_at(center(candidate.bounds))
+            .any(|cover| contains(cover, candidate.bounds))
+            && !changes.any(page, candidate.bounds)
+    });
+    let mut result = Removed {
+        any: !whole.is_empty(),
+        partial: Vec::new(),
+    };
+    for_each_text(budget, page.objects(), &mut |order, object| {
+        if listed(&whole, order)
+            && let Some(text) = object.as_text_object_mut()
+        {
+            text.set_text("").map_err(|error| failure(path, error))?;
+        }
+        Ok(())
+    })?;
+    if partial.is_empty() {
+        return Ok(result);
+    }
+    set_visible(budget, path, page, |order| listed(&partial, order))?;
+    {
+        let text = page.text().map_err(|error| failure(path, error))?;
+        let characters = crate::pdfium_text::characters(budget, &text)?;
+        for character in characters.iter() {
+            budget.check()?;
+            let value = character.unicode_value();
+            let Ok(bounds) = character.tight_bounds().map(|bounds| rect(&bounds)) else {
+                continue;
+            };
+            if char::from_u32(value).is_some_and(char::is_whitespace) {
+                continue;
+            }
+            if layers
+                .covers_at(center(bounds))
+                .filter_map(|cover| intersection(cover, bounds))
+                .any(|visible| !changes.any(page, visible))
+            {
+                crate::metadata_workspace::push(
+                    budget,
+                    &mut result.partial,
+                    Hidden { value, bounds },
+                )?;
+            }
+        }
+    }
+    set_visible(budget, path, page, |_| true)?;
+    result
+        .partial
+        .sort_by(|left, right| left.bounds[0].total_cmp(&right.bounds[0]));
+    result.any |= !result.partial.is_empty();
+    Ok(result)
+}
+
+/// 候補の文字の有無で変わる画素。
+struct Changes {
+    /// 画素ごとの、色が変わったか。
+    pixels: Vec<bool>,
+    /// 画像の幅と高さ。
+    size: [i32; 2],
+    /// ページ座標を画素へ移す描画設定。
+    config: PdfRenderConfig,
+}
+
+impl Changes {
+    /// 候補の文字がある場合とない場合のページを描き比べる。描けないページは`None`にする。
+    fn render(
+        budget: &DecodeBudget,
+        path: &std::path::Path,
+        page: &PdfPage<'_>,
+        candidates: &[Candidate],
+    ) -> Result<Option<Self>, ParseError> {
+        let (width, height) = (page.width().value, page.height().value);
+        let scale = SCALE.min((MAX_PIXELS / (width * height)).sqrt());
+        let size = [width, height].map(|side| (side * scale).round().max(1.0) as i32);
+        if !(scale.is_finite() && scale > 0.0) {
+            return Ok(None);
+        }
+        let config = PdfRenderConfig::new()
+            .set_target_size(size[0], size[1])
+            .set_format(PdfBitmapFormat::BGRA)
+            .set_clear_color(PdfColor::WHITE)
+            .render_form_data(false);
+        let draw = || {
+            page.render_with_config(&config)
+                .map(|bitmap| bitmap.as_raw_bytes())
+        };
+        let Ok(before) = draw() else {
+            return Ok(None);
+        };
+        set_visible(budget, path, page, |order| !listed(candidates, order))?;
+        let after = draw();
+        set_visible(budget, path, page, |_| true)?;
+        let Ok(after) = after else {
+            return Ok(None);
+        };
+        let count = size[0] as usize * size[1] as usize;
+        if before.len() != count * 4 || after.len() != before.len() {
+            return Ok(None);
+        }
+        let pixels = before
+            .chunks_exact(4)
+            .zip(after.chunks_exact(4))
+            .map(|(before, after)| before != after)
+            .collect();
+        Ok(Some(Self {
+            pixels,
+            size,
+            config,
+        }))
+    }
+
+    /// ページ座標の範囲の内側で、一つでも画素が変わったか。位置が分からない範囲も変わったとみなす。
+    fn any(&self, page: &PdfPage<'_>, [left, bottom, right, top]: Rect) -> bool {
+        let pixel = |x: f32, y: f32| {
+            page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &self.config)
+        };
+        let (Ok(start), Ok(end)) = (pixel(left, bottom), pixel(right, top)) else {
+            return true;
+        };
+        // 塗りの縁の画素には、外側の文字の色が混ざることがある。
+        let inside = |a: i32, b: i32, limit: i32| {
+            let (low, high) = (a.min(b), a.max(b));
+            let (low, high) = if high - low > 2 {
+                (low + 1, high - 1)
+            } else {
+                (low, high)
+            };
+            low.clamp(0, limit - 1) as usize..=high.clamp(0, limit - 1) as usize
+        };
+        let columns = inside(start.0, end.0, self.size[0]);
+        inside(start.1, end.1, self.size[1]).any(|row| {
+            let row = row * self.size[0] as usize;
+            self.pixels[row + columns.start()..=row + columns.end()].contains(&true)
+        })
+    }
+}
+
+/// Formの中も含め、文字objectの範囲と、不透明な塗りの範囲を描画順に集める。
+fn collect<'a>(
+    budget: &DecodeBudget,
+    objects: &'a impl PdfPageObjectsCommon<'a>,
+    matrix: [f32; 6],
+    depth: usize,
+    layers: &mut Layers,
+) -> Result<(), ParseError> {
+    let _ = budget.check_form_depth(depth);
+    budget.check()?;
+    for object in objects.iter() {
+        budget.check()?;
+        if let Some(form) = object.as_x_object_form_object() {
+            if let Some(matrix) = crate::pdfium_clip::form_matrix(&object, matrix) {
+                collect(budget, form, matrix, depth + 1, layers)?;
+            } else {
+                // 番号を、全ての文字objectを数える側とそろえる。
+                for_each_text(budget, form, &mut |_, _| {
+                    crate::metadata_workspace::push(budget, &mut layers.texts, [0.0; 4])
+                })?;
+            }
+            continue;
+        }
+        let bounds = object
+            .bounds()
+            .map(|bounds| transformed(rect(&bounds.to_rect()), matrix))
+            .ok()
+            .filter(|bounds| bounds.iter().all(|value| value.is_finite()));
+        if object.as_text_object().is_some() {
+            crate::metadata_workspace::push(budget, &mut layers.texts, bounds.unwrap_or_default())?;
+        } else if let Some(path) = object.as_path_object()
+            && let Some(bounds) = bounds
+            && !layers.texts.is_empty()
+            && bounds[2] - bounds[0] >= MIN_COVER_PT
+            && bounds[3] - bounds[1] >= MIN_COVER_PT
+            && path
+                .fill_mode()
+                .is_ok_and(|mode| mode != PdfPathFillMode::None)
+            && !object.has_transparency()
+        {
+            let before = layers.texts.len();
+            crate::metadata_workspace::push(budget, &mut layers.covers, (bounds, before))?;
+        }
+    }
+    Ok(())
+}
+
+/// Formの中も含め、文字objectを描画順の番号とともに訪問する。
+fn for_each_text<'a>(
+    budget: &DecodeBudget,
+    objects: &'a impl PdfPageObjectsCommon<'a>,
+    callback: &mut impl FnMut(usize, &mut PdfPageObject<'_>) -> Result<(), ParseError>,
+) -> Result<(), ParseError> {
+    /// 番号を引き継いでFormの中へ進む。
+    fn visit<'a>(
+        budget: &DecodeBudget,
+        objects: &'a impl PdfPageObjectsCommon<'a>,
+        depth: usize,
+        order: &mut usize,
+        callback: &mut impl FnMut(usize, &mut PdfPageObject<'_>) -> Result<(), ParseError>,
+    ) -> Result<(), ParseError> {
+        let _ = budget.check_form_depth(depth);
+        budget.check()?;
+        for mut object in objects.iter() {
+            budget.check()?;
+            if object.as_text_object().is_some() {
+                callback(*order, &mut object)?;
+                *order += 1;
+            } else if let Some(form) = object.as_x_object_form_object() {
+                visit(budget, form, depth + 1, order, callback)?;
+            }
+        }
+        Ok(())
+    }
+    visit(budget, objects, 0, &mut 0, callback)
+}
+
+/// 条件に合う文字objectだけを、描画と抽出の対象にする。
+fn set_visible(
+    budget: &DecodeBudget,
+    path: &std::path::Path,
+    page: &PdfPage<'_>,
+    visible: impl Fn(usize) -> bool,
+) -> Result<(), ParseError> {
+    for_each_text(budget, page.objects(), &mut |order, object| {
+        if visible(order) {
+            object.set_active()
+        } else {
+            object.set_inactive()
+        }
+        .map_err(|error| failure(path, error))
+    })
+}
+
+/// 描画順に並んだ候補に、番号があるか。
+fn listed(candidates: &[Candidate], order: usize) -> bool {
+    candidates
+        .binary_search_by_key(&order, |candidate| candidate.order)
+        .is_ok()
+}
+
+/// SDKの矩形を、左・下・右・上の順の値にする。
+fn rect(rect: &PdfRect) -> Rect {
+    [
+        rect.left().value,
+        rect.bottom().value,
+        rect.right().value,
+        rect.top().value,
+    ]
+}
+
+/// 矩形の四隅を変換し、外接する矩形を返す。
+fn transformed(rect: Rect, matrix: [f32; 6]) -> Rect {
+    let bounds = crate::parser::transform_rect_bounds(
+        matrix,
+        rect[0],
+        rect[1],
+        rect[2] - rect[0],
+        rect[3] - rect[1],
+    );
+    [bounds.x0, bounds.y0, bounds.x1, bounds.y1]
+}
+
+/// 面積のある重なりを返す。
+fn intersection(left: Rect, right: Rect) -> Option<Rect> {
+    let result = [
+        left[0].max(right[0]),
+        left[1].max(right[1]),
+        left[2].min(right[2]),
+        left[3].min(right[3]),
+    ];
+    (result[0] < result[2] && result[1] < result[3]).then_some(result)
+}
+
+/// `inner`が、丸めの差を除いて`outer`に収まるか。
+fn contains(outer: Rect, inner: Rect) -> bool {
+    let slack = 0.1;
+    outer[0] <= inner[0] + slack
+        && outer[1] <= inner[1] + slack
+        && outer[2] >= inner[2] - slack
+        && outer[3] >= inner[3] - slack
+}
+
+/// 矩形の中心を返す。
+fn center(rect: Rect) -> [f32; 2] {
+    [
+        f32::midpoint(rect[0], rect[2]),
+        f32::midpoint(rect[1], rect[3]),
+    ]
+}
+
+/// SDKの失敗を、入力の場所を添えたエラーにする。
+fn failure(path: &std::path::Path, error: PdfiumError) -> ParseError {
+    ParseError::Pdfium {
+        path: path.to_path_buf(),
+        message: error.to_string(),
+    }
+}

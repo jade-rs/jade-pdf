@@ -85,6 +85,8 @@ mod pdfium_covering_fills;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_font_tags;
 #[cfg(not(target_arch = "wasm32"))]
+mod pdfium_hidden_text;
+#[cfg(not(target_arch = "wasm32"))]
 mod pdfium_overlay_text;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_overprint_groups;

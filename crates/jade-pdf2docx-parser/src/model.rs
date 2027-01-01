@@ -68,7 +68,7 @@ pub struct ParsedFillElement {
     pub bounds: ParsedBounds,
     /// 塗り色の RGB hex（例: `D9D9D9`）。
     pub color: String,
-    /// 先に描かれた文字を不透明に覆うと確認できたか。
+    /// 先に描かれた文字を不透明に覆うと確認できたか。隠れた文字は解析結果から除かれる。
     #[serde(default)]
     pub over_text: bool,
 }

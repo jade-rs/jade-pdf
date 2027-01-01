@@ -133,21 +133,23 @@ fn filled_boxes_are_drawn_behind_the_body() {
     assert!(body(&xml).contains("Reversed"));
 }
 
-/// 文字を隠した暗い矩形は前面に置き、文字も本文に残す。先に描いた矩形は背面に置く。
+/// 矩形で隠した文字はDOCXのどこにも残さず、矩形の上に後から描いた文字は残す。
 #[test]
-fn a_box_covering_text_stays_in_front() {
+fn text_covered_by_a_box_is_not_written() {
     let hidden = convert_file(
         "hidden",
-        "BT /F1 10 Tf 110 315 Td (Covered) Tj ET 0 g 100 300 80 40 re f",
+        "BT /F1 10 Tf 110 315 Td (Covered) Tj ET 0 g 100 300 80 40 re f \
+         1 g BT /F1 10 Tf 110 315 Td (Label) Tj ET",
     );
-    assert!(hidden.contains("behindDoc=\"0\""));
-    assert!(body(&hidden).contains("Covered"));
+    assert!(hidden.contains("PDF filled box"));
+    assert!(!hidden.contains("Covered"));
+    assert!(body(&hidden).contains("Label"));
     let label = convert_file(
         "label",
         "0 g 100 300 80 40 re f 1 g BT /F1 10 Tf 110 315 Td (Label) Tj ET",
     );
     assert!(label.contains("PDF filled box"));
-    assert!(!label.contains("behindDoc=\"0\""));
+    assert!(body(&label).contains("Label"));
 }
 
 /// 本文に重ならない斜めの文字も、行に組まずに原本の向きで置く。
@@ -242,7 +244,12 @@ fn a_covering_box_survives_rules_and_crowded_pages() {
         ("crowded", crowd),
     ] {
         let xml = convert_file(name, &format!("{covered}{extra}"));
-        assert_eq!(xml.matches("behindDoc=\"0\"").count(), 1, "{name}");
+        assert_eq!(
+            xml.matches("<a:srgbClr val=\"000000\"/>").count(),
+            1,
+            "{name}"
+        );
+        assert!(!xml.contains("Covered"), "{name}");
     }
 }
 
@@ -253,7 +260,8 @@ fn a_covering_box_follows_page_rotation() {
     let base = std::env::temp_dir().join(format!("jade-overlay-{}-rotated", std::process::id()));
     let source = pdf(covered).replace("/MediaBox", "/Rotate 90 /MediaBox");
     let xml = convert_source(&base, &source);
-    let shape = xml.split("behindDoc=\"0\"").nth(1).unwrap();
+    let shape = xml.split("behindDoc=\"1\"").nth(1).unwrap();
+    assert!(!xml.contains("Covered"));
     // 左端から300 pt、上端から100 pt。幅と高さは入れ替わる。
     assert!(shape.contains("<wp:posOffset>3810000</wp:posOffset></wp:positionH>"));
     assert!(shape.contains("<wp:posOffset>1270000</wp:posOffset></wp:positionV>"));
@@ -283,7 +291,8 @@ fn ocr_conversion_keeps_covering_boxes_and_watermarks() {
     let xml = document(std::fs::read(&output).unwrap());
     std::fs::remove_file(input).unwrap();
     std::fs::remove_file(output).unwrap();
-    assert!(xml.contains("behindDoc=\"0\""));
+    assert!(xml.contains("PDF filled box"));
+    assert!(!xml.contains("Covered"));
     assert!(!body(&xml).contains("DRAFT"));
     assert!(xml.contains(">DRAFT</w:t>"));
 }

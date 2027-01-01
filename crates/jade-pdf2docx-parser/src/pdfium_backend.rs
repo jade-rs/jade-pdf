@@ -220,6 +220,7 @@ fn parse_source(
     let mut pdfium_pages = pages::reserve(decode_budget, document.pages().len() as usize)?;
     let mut text_elements = crate::text_result_storage::PageChunks::default();
     let mut text_preview = String::new();
+    let mut concealed = false;
     for (page_number, page) in document.pages().iter().enumerate() {
         decode_budget.check()?;
         let width = page.width().value;
@@ -253,6 +254,16 @@ fn parse_source(
             page.objects(),
             &mut parsed.fills,
         )?;
+        let hidden = crate::pdfium_hidden_text::remove(decode_budget, path, &page)?;
+        if hidden.any() {
+            // 独自の解析結果は隠れた文字を含むので、このページでは照合と補完に使わない。
+            concealed = true;
+            parsed
+                .text_elements
+                .iter_mut()
+                .filter(|element| element.page == page_number)
+                .for_each(|element| element.text.clear());
+        }
         let overlay = crate::pdfium_overlay_text::find(decode_budget, page.objects())?;
         let overlay_text = if overlay.is_empty() {
             None
@@ -277,6 +288,7 @@ fn parse_source(
             &spacing.type3_rules,
             &mut excluded,
         )?;
+        hidden.exclude(decode_budget, &characters, &mut excluded)?;
         let centers = crate::pdfium_text::centers::PageCenters::new(&characters);
         let preview_prefix_length = text_preview.len();
         let (mut preview, mut elements) =
@@ -473,6 +485,12 @@ fn parse_source(
     let normalized = normalize_pdfium_text_preview(decode_budget, &text_preview);
     decode_budget.check()?;
     let normalized = normalized.ok_or_else(|| pdfium_error(path, "preview allocation failed"))?;
+    if concealed {
+        parsed
+            .text_elements
+            .retain(|element| !element.text.is_empty());
+        parsed.text_preview.clear();
+    }
     apply_pdfium_text(decode_budget, &mut parsed, normalized, text_elements)?;
     decode_budget.check()?;
     crate::source_widget_text::append(decode_budget, &mut parsed, &mut spacing)?;

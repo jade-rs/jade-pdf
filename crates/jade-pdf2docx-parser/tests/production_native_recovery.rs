@@ -225,3 +225,114 @@ fn a_border_drawn_after_text_does_not_recolor_the_fill() {
     assert_eq!(parsed.fills[0].color, "FFFF00");
     assert!(!parsed.fills[0].over_text);
 }
+
+/// 1ページの本文を変換し、取り出した文字列を返す。
+fn text_of(name: &str, content: &str, form: &str) -> String {
+    let mut objects = pages(
+        "/MediaBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> /XObject << /X 7 0 R >> /ExtGState << /M << /BM /Multiply >> >> >>",
+    );
+    objects[4] = stream(content);
+    objects[5] = stream("");
+    objects[6] = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> >> /Length {} >>\nstream\n{form}\nendstream",
+        form.len()
+    );
+    objects[7] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into();
+    let file = Temporary::new(name, &pdf(&objects));
+    let parsed = parse_pdf(file.path()).unwrap();
+    let elements = parsed
+        .text_elements
+        .iter()
+        .map(|element| element.text.as_str())
+        .collect::<String>();
+    for word in ["Secret", "Visible"] {
+        assert_eq!(
+            elements.contains(word),
+            parsed.text_preview.contains(word),
+            "{name}: {} / {elements}",
+            parsed.text_preview
+        );
+    }
+    elements
+}
+
+/// 後から塗られた図形に完全に隠れた文字を、色・Form・文字の単位によらず取り除く。
+#[test]
+fn text_under_an_opaque_shape_is_removed() {
+    const SECRET: &str = "BT /F 12 Tf 100 150 Td (Secret) Tj ET";
+    const SHOWN: &str = "BT /F 12 Tf 100 50 Td (Visible) Tj ET";
+    for (name, content, form) in [
+        (
+            "black",
+            format!("{SHOWN} {SECRET} 0 g 95 145 60 20 re f"),
+            "",
+        ),
+        (
+            "white",
+            format!("{SHOWN} {SECRET} 1 g 95 145 60 20 re f"),
+            "",
+        ),
+        (
+            "label",
+            format!(
+                "{SECRET} 0 g 95 145 90 20 re f 1 g {}",
+                SHOWN.replace("100 50", "100 150")
+            ),
+            "",
+        ),
+        (
+            "form-text",
+            format!("{SHOWN} /X Do 0 g 95 145 60 20 re f"),
+            SECRET,
+        ),
+        (
+            "form-fill",
+            format!("{SHOWN} {SECRET} /X Do"),
+            "0 g 95 145 60 20 re f",
+        ),
+        (
+            "part",
+            "BT /F 12 Tf 100 150 Td (Visible ) Tj (Secret) Tj ET 0 g 138 145 60 20 re f".into(),
+            "",
+        ),
+        (
+            "part-of-one",
+            "BT /F 12 Tf 100 150 Td (Visible Secret) Tj ET 0 g 138 145 60 20 re f".into(),
+            "",
+        ),
+    ] {
+        let text = text_of(name, &content, form);
+        assert!(text.contains("Visible"), "{name}: {text}");
+        assert!(
+            !text.contains("Secret") && !text.contains("ecre"),
+            "{name}: {text}"
+        );
+    }
+    assert_eq!(
+        text_of("only", &format!("{SECRET} 0 g 95 145 60 20 re f"), ""),
+        ""
+    );
+}
+
+/// 蛍光ペン・切り抜き・先に塗った背景・取消線の下の、見える文字を残す。
+#[test]
+fn text_that_still_shows_is_kept() {
+    const TEXT: &str = "0 g BT /F 12 Tf 100 150 Td (Visible) Tj ET";
+    for (name, content) in [
+        (
+            "multiply",
+            format!("{TEXT} /M gs 1 1 0 rg 95 145 60 20 re f"),
+        ),
+        (
+            "clip",
+            format!("{TEXT} 0 0 20 20 re W n 0 g 95 145 60 20 re f"),
+        ),
+        ("background", format!("0 1 0 rg 95 145 60 20 re f {TEXT}")),
+        ("ring", format!("{TEXT} 90 140 80 30 re 95 145 60 20 re f*")),
+        ("strike", format!("{TEXT} 95 153 60 2 re f")),
+        ("below", format!("{TEXT} 95 120 60 33 re f")),
+    ] {
+        let text = text_of(name, &content, "");
+        assert!(text.contains("Visible"), "{name}: {text}");
+    }
+}
