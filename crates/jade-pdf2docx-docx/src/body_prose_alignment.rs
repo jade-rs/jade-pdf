@@ -48,3 +48,33 @@ pub(super) fn align(blocks: &mut [StructuredBlock], origin: f32, page_width: f32
         }
     }
 }
+
+/// 左端のそろう行が続くとき、中央揃えにせず左端の位置で組む。
+///
+/// 紙面での位置は変わらず、右側の余白が残るので、字幅の広い代わりのフォントでも折り返さない。
+pub(super) fn align_shared_left(blocks: &mut [StructuredBlock]) {
+    let left = |block: &StructuredBlock| match block {
+        StructuredBlock::Paragraph { line, .. }
+            if !line.split_from_row && line.alignment != ParagraphAlignment::Right =>
+        {
+            Some(line.left_x)
+        }
+        _ => None,
+    };
+    let shared = |first: Option<f32>, second: Option<f32>| {
+        first
+            .zip(second)
+            .is_some_and(|(first, second)| (first - second).abs() <= 1.)
+    };
+    let lefts: Vec<_> = blocks.iter().map(left).collect();
+    for (index, block) in blocks.iter_mut().enumerate() {
+        let previous = index.checked_sub(1).and_then(|index| lefts[index]);
+        let next = lefts.get(index + 1).copied().flatten();
+        if let StructuredBlock::Paragraph { line, .. } = block
+            && line.alignment == ParagraphAlignment::Center
+            && (shared(previous, lefts[index]) || shared(lefts[index], next))
+        {
+            line.alignment = ParagraphAlignment::Left;
+        }
+    }
+}

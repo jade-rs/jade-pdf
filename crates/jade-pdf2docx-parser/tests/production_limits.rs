@@ -167,7 +167,7 @@ fn image_stream_limit_is_not_hidden_by_placeholder_fallback() {
 /// PNG保存の不足はfile/bytes APIで同じ型付きエラーとなり、次の解析へ持ち越さない。
 #[test]
 fn image_png_storage_limit_is_public_and_local_to_parse() {
-    let pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Page >>\nendobj\n2 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n";
+    let pdf = b"%PDF-1.7\n1 0 obj\n<< /Type /Page >>\nendobj\n2 0 obj\n<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n";
     let limits = ParseLimits {
         max_total_image_storage_bytes: 0,
         ..Default::default()

@@ -5,8 +5,8 @@ use super::*;
 pub(super) struct Target {
     /// 描画寸法・切り出し座標と残り本文容量。
     pub raster: PageOcrRaster,
-    /// 認識後に除去する元画像と、本文の配置範囲。全ページ置換時は未指定。
-    pub image: Option<(usize, jade_pdf2docx_parser::ParsedBounds)>,
+    /// 認識後に除去する元画像の位置。全ページ置換時は未指定。
+    pub image: Option<usize>,
 }
 
 /// native本文のあるページでは、他の描画と重ならない未認識画像だけを計画する。
@@ -86,7 +86,7 @@ pub(super) fn plan(
                     region: Some(region),
                     ..raster
                 },
-                image: Some((index, bounds)),
+                image: Some(index),
             });
         }
     }
@@ -108,7 +108,7 @@ pub(super) fn plan(
 }
 
 /// 正規化済み画像の範囲を、回転後の表示ページ矩形へ制限する。
-fn clipped(
+pub(super) fn clipped(
     bounds: jade_pdf2docx_parser::ParsedBounds,
     page: &ParsedPage,
 ) -> jade_pdf2docx_parser::ParsedBounds {

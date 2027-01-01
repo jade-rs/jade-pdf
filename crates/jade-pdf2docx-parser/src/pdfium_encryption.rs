@@ -1,5 +1,10 @@
-//! native SDKで開けるコピー許可付き入力だけを、上限付きの内部表現へ復号する。
+//! native SDKで開け、コピー許可または呼び出し元の明示許可がある入力だけを、上限付きの内部表現へ復号する。
 use crate::{ParseError, ParseLimits, decode::DecodeBudget, limits::check_limit};
+
+#[path = "missing_objects.rs"]
+mod missing_objects;
+#[path = "document_properties.rs"]
+pub(crate) mod properties;
 use pdfium_render::prelude::{FPDF_DOCUMENT, FPDF_FILEWRITE, PdfiumLibraryBindings};
 use std::{
     io,
@@ -32,6 +37,50 @@ pub(super) fn normalize(
     limits: &ParseLimits,
     budget: &DecodeBudget,
 ) -> Result<Vec<u8>, ParseError> {
+    rewrite(path, input, limits, budget, false)
+}
+
+/// 参照表などが壊れた入力をSDKに読み直させ、整合した内部表現を得る。
+/// 暗号化されていれば、通常の復号と同じ権限を要求する。
+pub(super) fn repair(
+    path: &Path,
+    input: &[u8],
+    limits: &ParseLimits,
+    budget: &DecodeBudget,
+) -> Result<Vec<u8>, ParseError> {
+    let saved = rewrite(path, input, limits, budget, true)?;
+    let completed = missing_objects::complete(input, saved);
+    check_limit(
+        "input bytes",
+        completed.len() as u64,
+        limits.max_input_bytes,
+    )?;
+    Ok(completed)
+}
+
+/// 本文に直接書かれた画像を、通常の画像objectへ移した内部表現を返す。
+/// `input` は同じ予算で解析済みであること。移せる画像がなければNone。
+pub(super) fn externalize_inline_images(
+    path: &Path,
+    input: &[u8],
+    limits: &ParseLimits,
+    budget: &DecodeBudget,
+) -> Option<Vec<u8>> {
+    // SDKの保存では、object番号を保ったまま世代と参照表の形式が揃う。
+    let saved = repair(path, input, limits, budget).ok()?;
+    let first = missing_objects::next_number(&saved)?;
+    let objects = crate::inline_images::externalize(budget, input, first)?;
+    missing_objects::update(saved, &objects)
+}
+
+/// SDKで開いた文書を、暗号化のない一つの整合したPDFとして書き出す。
+fn rewrite(
+    path: &Path,
+    input: &[u8],
+    limits: &ParseLimits,
+    budget: &DecodeBudget,
+    allow_plain: bool,
+) -> Result<Vec<u8>, ParseError> {
     budget.check()?;
     check_limit("input bytes", input.len() as u64, limits.max_input_bytes)?;
     let version = source_version(path, input)?;
@@ -48,7 +97,10 @@ pub(super) fn normalize(
     };
     let revision = bindings.FPDF_GetSecurityHandlerRevision(handle);
     let permissions = bindings.FPDF_GetDocUserPermissions(handle);
-    if revision < 2 || permissions & (1 << 4) == 0 {
+    let copy_permitted = permissions & (1 << 4) != 0;
+    // 暗号化のない文書のrevisionは-1になる。
+    let plain = allow_plain && revision == -1;
+    if !plain && (revision < 2 || !(copy_permitted || budget.allow_copy_restricted)) {
         return Err(ParseError::UnsupportedEncryption { path: path.into() });
     }
     budget.check()?;

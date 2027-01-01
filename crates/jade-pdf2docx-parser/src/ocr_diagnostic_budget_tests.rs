@@ -4,7 +4,7 @@ use crate::{ParseError, decode::DecodeBudget};
 
 /// 画像置換とOCR候補のある最小文書を独立に用意する。
 fn document() -> ParsedDocument {
-    crate::parser::parse_pdf_bytes_pure("ocr-budget.pdf".into(), b"%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] /Resources << /XObject << /Im 3 0 R >> >> /Contents 2 0 R >> endobj\n2 0 obj << /Length 6 >>\nstream\n/Im Do\nendstream\nendobj\n3 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n%%EOF").unwrap()
+    crate::parser::parse_pdf_bytes_pure("ocr-budget.pdf".into(), b"%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 100 100] /Resources << /XObject << /Im 3 0 R >> >> /Contents 2 0 R >> endobj\n2 0 obj << /Length 6 >>\nstream\n/Im Do\nendstream\nendobj\n3 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n%%EOF").unwrap()
 }
 
 /// metadataだけを制限する予算を作る。

@@ -13,7 +13,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 /// 柱のテキストボックスの DrawingML ID の始まり（グラフ・ページの罫線の範囲と重ならない値）。
-const HEAD_ID_START: u32 = CHART_DRAWING_ID_START + 200_000_000;
+pub(crate) const HEAD_ID_START: u32 = CHART_DRAWING_ID_START + 200_000_000;
 /// 柱の行の高さ（最大の字の大きさとの比）。
 const LINE_EMS: f32 = 1.5;
 /// 固定の行の高さのうち、baseline より上の割合（Word と LibreOffice に共通）。
@@ -203,7 +203,7 @@ fn depth(xml: &str, name: &str) -> usize {
 }
 
 /// section の中の、表の外にある最初の段落の中身の始まり。
-fn paragraph_outside_tables(xml: &str, section: SectionSpan<'_>) -> Option<usize> {
+pub(crate) fn paragraph_outside_tables(xml: &str, section: SectionSpan<'_>) -> Option<usize> {
     let mut cursor = section.start;
     loop {
         let content = paragraph_content_start(xml, cursor, section.end)?;

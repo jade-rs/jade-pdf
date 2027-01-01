@@ -11,7 +11,7 @@ fn fixture(pages: usize) -> Vec<u8> {
         let next = number + 1;
         bytes.extend_from_slice(format!("{number} 0 obj << /Type /Page /MediaBox [0 0 100 100] /Resources << /XObject << /Im 100 0 R >> >> /Contents {next} 0 R >> endobj\n{next} 0 obj << /Length {} >>\nstream\n{content}\nendstream\nendobj\n", content.len()).as_bytes());
     }
-    bytes.extend_from_slice(b"100 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n%%EOF");
+    bytes.extend_from_slice(b"100 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n%%EOF");
     bytes
 }
 
@@ -19,7 +19,7 @@ fn fixture(pages: usize) -> Vec<u8> {
 fn streams() -> [crate::structure::StreamSpan<'static>; 1] {
     [crate::structure::StreamSpan {
         dictionary:
-            b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>",
+            b"<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>",
         payload: b"x",
         object_offset: None,
         object_number: Some(100),
@@ -250,7 +250,7 @@ fn separate_images_fixture(numbers: &[u32]) -> Vec<u8> {
         bytes.extend_from_slice(format!("{number} 0 obj << /Type /Page /MediaBox [0 0 100 100] /Resources << /XObject << /Im {image} 0 R >> >> /Contents {next} 0 R >> endobj\n{next} 0 obj << /Length 6 >>\nstream\n/Im Do\nendstream\nendobj\n").as_bytes());
     }
     for number in numbers.iter().copied().collect::<BTreeSet<_>>() {
-        bytes.extend_from_slice(format!("{number} 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n").as_bytes());
+        bytes.extend_from_slice(format!("{number} 0 obj << /Type /XObject /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n").as_bytes());
     }
     bytes.extend_from_slice(b"%%EOF");
     bytes
@@ -315,7 +315,7 @@ fn painted_pages_preserve_order_and_deduplicate_across_objects() {
 fn all_replacement_branches_reserve_output_slots() {
     let bytes = fixture(1);
     let source = &streams()[0];
-    for (dictionary, count, reason) in [(source.dictionary, 21, ImageReplacementReason::UnsupportedFilter), (b"<< /Subtype /Image /Width 1 /Height 1 >>".as_slice(), 1, ImageReplacementReason::UnsupportedFilter), (b"<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode >>".as_slice(), 1, ImageReplacementReason::DecodeFailed)] {
+    for (dictionary, count, reason) in [(source.dictionary, 21, ImageReplacementReason::UnsupportedFilter), (b"<< /Subtype /Image /Width 1 /Height 1 >>".as_slice(), 1, ImageReplacementReason::DecodeFailed), (b"<< /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceRGB /Filter /FlateDecode >>".as_slice(), 1, ImageReplacementReason::DecodeFailed)] {
         let streams = (0..count).map(|_| crate::structure::StreamSpan { dictionary, ..*source }).collect::<Vec<_>>();
         let mut report = QualityReport::default();
         let unlimited = budget(u64::MAX);

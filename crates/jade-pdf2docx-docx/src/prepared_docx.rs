@@ -43,6 +43,10 @@ pub(super) struct PreparedDocx {
     pub(super) source_page_count: usize,
     /// 横長のページの左の余白の、原本の位置に置く柱。
     pub(super) running_heads: crate::landscape_head_boxes::RunningHeads,
+    /// 本文の背面へ置く透かしの文字列。
+    pub(super) overlay_texts: Vec<crate::overlays::OverlayText>,
+    /// 用紙に固定する塗りつぶしの矩形。
+    pub(super) filled_boxes: Vec<crate::filled_boxes::FilledBox>,
 }
 
 impl PreparedDocx {
@@ -66,6 +70,8 @@ impl PreparedDocx {
             page_frame_rules: Default::default(),
             source_page_count: 0,
             running_heads: Default::default(),
+            overlay_texts: Vec::new(),
+            filled_boxes: Vec::new(),
         }
     }
 
@@ -98,6 +104,18 @@ impl PreparedDocx {
             titles: rules.title_drawings(),
         };
         self.source_page_count = page_count;
+        self
+    }
+
+    /// 用紙に固定する塗りつぶしの矩形を添える。
+    pub(super) fn with_filled_boxes(mut self, boxes: Vec<crate::filled_boxes::FilledBox>) -> Self {
+        self.filled_boxes = boxes;
+        self
+    }
+
+    /// 本文の背面へ置く透かしの文字列を添える。
+    pub(super) fn with_overlay_texts(mut self, texts: Vec<crate::overlays::OverlayText>) -> Self {
+        self.overlay_texts = texts;
         self
     }
 

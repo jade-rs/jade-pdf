@@ -342,7 +342,7 @@ fn unknown_option_returns_usage_error() {
 fn image_replacement_warns_and_strict_preserves_output() {
     let input = common::temp_output_docx_path().with_extension("pdf");
     let output = common::temp_output_docx_path();
-    fs::write(&input, b"%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /JPXDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n").unwrap();
+    fs::write(&input, b"%PDF-1.7\n1 0 obj << /Type /Page >> endobj\n2 0 obj << /Subtype /Image /Width 1 /Height 1 /Filter /ZZZDecode /Length 1 >>\nstream\nx\nendstream\nendobj\n").unwrap();
     let result = Command::new(env!("CARGO_BIN_EXE_jade-pdf2docx"))
         .args([input.as_os_str(), output.as_os_str()])
         .output()

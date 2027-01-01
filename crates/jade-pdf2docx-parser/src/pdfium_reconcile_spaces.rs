@@ -1,4 +1,4 @@
-//! SDKが報告した語間を、同順のUnicodeが確認できたspan内だけへ保存する。
+//! SDKが報告した語間を、同順のUnicodeが確認できたspan内と、同じ行で隣り合うspanの間へ保存する。
 use super::Page;
 use crate::{ParsedTextElement, decode::DecodeBudget, metadata_map::Map};
 
@@ -37,6 +37,21 @@ impl State {
         self.pending = false;
         boundary.then_some(index)
     }
+}
+
+/// 同じ行・同じ大きさで続く二つのspanの間が、一つの語間の幅か。
+///
+/// 語ごとに分かれたspanの間が狭いと、幅だけでは語間と字間の区別がつかず、語がつながる。
+pub(super) fn word_gap(previous: &ParsedTextElement, next: &ParsedTextElement) -> bool {
+    let size = next.font_size;
+    let gap = next.bounds.x0 - previous.bounds.x1;
+    previous.page == next.page
+        && !previous.text.ends_with(char::is_whitespace)
+        && !next.text.starts_with(char::is_whitespace)
+        && (previous.font_size - size).abs() <= 0.1 * size
+        && (previous.bounds.y0 - next.bounds.y0).abs() <= 0.1 * size
+        && (previous.bounds.y1 - next.bounds.y1).abs() <= 0.1 * size
+        && (0.1 * size..=0.5 * size).contains(&gap)
 }
 
 /// 件数を先に数え、Unicodeが完全一致したページの語間位置だけを予約して保存する。

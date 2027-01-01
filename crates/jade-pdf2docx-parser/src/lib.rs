@@ -7,6 +7,9 @@ mod cid_widths;
 mod content_clip;
 mod content_refs;
 mod decode;
+mod document_json;
+#[cfg(not(target_arch = "wasm32"))]
+mod extract_json;
 mod font_diagnostics;
 mod font_fallback;
 mod font_metrics_cache;
@@ -30,6 +33,7 @@ mod image_filter;
 mod image_metadata;
 mod indexed_predictor;
 mod indexed_stream;
+mod inline_images;
 mod input;
 mod legacy_font_names;
 mod legacy_page_geometry_validation;
@@ -61,6 +65,8 @@ mod page_attribute_fixture;
 mod page_attributes;
 mod page_contents;
 mod page_geometry_diagnostics;
+#[cfg(not(target_arch = "wasm32"))]
+mod page_png;
 mod page_resources;
 mod page_tree;
 mod pagination_footers;
@@ -75,7 +81,13 @@ mod pdfium_clip;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_clip_overlap;
 #[cfg(not(target_arch = "wasm32"))]
+mod pdfium_covering_fills;
+#[cfg(not(target_arch = "wasm32"))]
 mod pdfium_font_tags;
+#[cfg(not(target_arch = "wasm32"))]
+mod pdfium_hidden_text;
+#[cfg(not(target_arch = "wasm32"))]
+mod pdfium_overlay_text;
 #[cfg(not(target_arch = "wasm32"))]
 mod pdfium_overprint_groups;
 #[cfg(not(target_arch = "wasm32"))]
@@ -132,6 +144,15 @@ mod xobject_refs;
 mod xref;
 
 pub use cancellation::ParseCancellation;
+pub use document_json::{
+    DocumentJsonError, PageRecognition, RecognitionState, RecognizedLine, SavedDocument,
+    read_document_json, write_document_json,
+};
+#[cfg(not(target_arch = "wasm32"))]
+pub use extract_json::{
+    ExtractAttributes, ExtractDocument, ExtractElement, ExtractFont, ExtractMetadata, ExtractPage,
+    ExtractVersion, read_extract_json, write_extract_json,
+};
 pub use limits::ParseLimits;
 pub use model::{
     ParseError, ParsedBounds, ParsedDocument, ParsedEmbeddedFont, ParsedFillElement,
@@ -140,12 +161,16 @@ pub use model::{
 };
 /// ToUnicode の無い Identity 符号化の CID フォントの字を移す私用面の先頭（U+F0000 + CID）。
 pub const RAW_CID_BASE: u32 = 0xF0000;
+#[cfg(not(target_arch = "wasm32"))]
+pub use page_png::render_pdf_page_png;
 pub use parser::{
     parse_pdf, parse_pdf_bytes, parse_pdf_bytes_for_word, parse_pdf_bytes_for_word_with_spacing,
     parse_pdf_bytes_with_limits, parse_pdf_bytes_with_options, parse_pdf_for_word,
     parse_pdf_for_word_with_spacing, parse_pdf_with_limits, parse_pdf_with_options,
     png_is_blank_white,
 };
+#[cfg(not(target_arch = "wasm32"))]
+pub use pdfium_backend::{PdfProperties, read_pdf_properties};
 pub use quality::{
     ImageReplacementReason, ParseOptions, QualityIssue, QualityReport, UnsupportedFontReason,
     UnsupportedXObjectReason, image_requires_ocr, text_is_visible,

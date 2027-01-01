@@ -1,6 +1,6 @@
 //! 解析ごとに共有する展開予算・画像画素上限・失敗状態・検査済み stream 境界。
 use crate::{ParseError, ParseLimits};
-use flate2::read::ZlibDecoder;
+use flate2::read::{DeflateDecoder, ZlibDecoder};
 use std::{
     cell::{Cell, Ref, RefCell},
     io::Read,
@@ -21,6 +21,10 @@ pub(crate) struct DecodeBudget {
     pub(crate) collapse_repeated_text_paint: bool,
     /// ファイルの本文をPdfiumで確定する既存経路か。
     pub(crate) uses_pdfium_text: bool,
+    /// Form本文の走査が、直接書かれた画像の手前で止まったか。
+    pub(crate) inline_image_in_form: Cell<bool>,
+    /// 呼び出し元がコピー禁止の暗号化ファイルの解析を明示的に許可したか。
+    pub(crate) allow_copy_restricted: bool,
     /// 解析中の既存停止点で検査する、clone間で共有した停止要求。
     cancellation: Option<crate::ParseCancellation>,
     /// 実効バージョンがPDF 2.0以降かを抽出・診断へ共有する。
@@ -85,6 +89,8 @@ pub(crate) struct DecodeBudget {
     jpeg_compressed: RefCell<Vec<u8>>,
     /// これまでに展開した byte 数。再展開も数える。
     decoded_total: Cell<u64>,
+    /// 代わりの結果がある処理を、容量の超過で取り消した回数。
+    abandoned: Cell<u8>,
     /// 失敗を呼び出し元へ返した後も展開を再開しないための停止状態。
     stopped: Cell<bool>,
     /// エラー取得後もキャンセル理由を保持する。
@@ -122,7 +128,68 @@ impl Default for DecodeBudget {
     }
 }
 
+/// 取り消した処理の回数の上限。結果にならない展開を、入力の数だけ繰り返さない。
+const MAX_ABANDONED: u8 = 8;
+
+/// ある時点までに使った容量。
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Usage([u64; 13]);
+
 impl DecodeBudget {
+    /// 累積で数える全ての使用量。
+    fn totals(&self) -> [&Cell<u64>; 13] {
+        [
+            &self.allocation_total,
+            &self.font_metrics_total,
+            &self.resource_workspace_total,
+            &self.metadata_workspace_total,
+            &self.embedded_font_total,
+            &self.font_width_workspace_total,
+            &self.tounicode_total,
+            &self.tounicode_bytes_total,
+            &self.tounicode_storage_total,
+            &self.tounicode_input_total,
+            &self.image_storage_total,
+            &self.ccitt_repaired_rows,
+            &self.decoded_total,
+        ]
+    }
+
+    /// 現在の使用量を控える。
+    pub(crate) fn usage(&self) -> Usage {
+        Usage(self.totals().map(Cell::get))
+    }
+
+    /// 結果を捨てた処理の使用量と容量の超過を取り消す。キャンセルは取り消さない。
+    pub(crate) fn rewind(&self, usage: Usage) {
+        for (total, value) in self.totals().into_iter().zip(usage.0) {
+            total.set(value);
+        }
+        if !self.cancelled.get() {
+            self.stopped.set(false);
+            *self.failure.borrow_mut() = None;
+        }
+    }
+
+    /// 失敗しても代わりの結果がある処理を行い、容量の超過で文書全体を失敗させない。
+    ///
+    /// 途中の展開は結果に残らないので、成功しても展開量へは数えない。保存する画素は数える。
+    pub(crate) fn attempt<T>(&self, run: impl FnOnce() -> Option<T>) -> Option<T> {
+        if self.is_stopped() || self.abandoned.get() >= MAX_ABANDONED {
+            return None;
+        }
+        let before = self.usage();
+        let result = run();
+        if self.is_stopped() {
+            self.abandoned.set(self.abandoned.get() + 1);
+            self.rewind(before);
+            return None;
+        }
+        let Usage([.., decoded]) = before;
+        self.decoded_total.set(decoded);
+        result
+    }
+
     /// 呼び出し元の解析上限から空の予算を作る。
     pub(crate) fn new(limits: &ParseLimits) -> Self {
         Self {
@@ -131,6 +198,8 @@ impl DecodeBudget {
             capture_character_spacing: false,
             collapse_repeated_text_paint: false,
             uses_pdfium_text: false,
+            inline_image_in_form: Cell::new(false),
+            allow_copy_restricted: false,
             cancellation: None,
             pdf20: Cell::new(false),
             ccitt_repaired_rows: Cell::new(0),
@@ -163,6 +232,7 @@ impl DecodeBudget {
             jpeg_pixels: RefCell::new(Vec::new()),
             jpeg_compressed: RefCell::new(Vec::new()),
             decoded_total: Cell::new(0),
+            abandoned: Cell::new(0),
             stopped: Cell::new(false),
             cancelled: Cell::new(false),
             failure: RefCell::new(None),
@@ -450,6 +520,11 @@ impl DecodeBudget {
                     .get(page)
                     .map(|page| page.crop_box)
             })
+    }
+
+    /// 検証済みpage treeにあるページのobject番号を返す。
+    pub(crate) fn page_number(&self, page: usize) -> Option<u32> {
+        Some(self.pages.borrow().as_ref()?.get(page)?.number)
     }
 
     /// 正式・互換入力の検証済み回転角をページ順に返す。
@@ -746,17 +821,24 @@ impl DecodeBudget {
 
     /// PNG保存・符号化・変形・色変換/SMask/codec出力配列を確保前に予約する。
     pub(crate) fn image_vector<T>(&self, capacity: usize) -> Option<Vec<T>> {
+        self.charge_image_storage(
+            (capacity as u64).saturating_mul(std::mem::size_of::<T>() as u64),
+        )?;
+        self.try_vector_capacity(capacity)
+    }
+
+    /// SDKなどが別に確保する画素も、画像配列の累積上限へ数える。
+    pub(crate) fn charge_image_storage(&self, length: u64) -> Option<()> {
         if self.is_stopped() {
             return None;
         }
-        let length = (capacity as u64).saturating_mul(std::mem::size_of::<T>() as u64);
         let actual = self.image_storage_total.get().saturating_add(length);
         if actual > self.image_storage_limit {
             self.exceeded("image storage bytes", self.image_storage_limit, actual);
             return None;
         }
         self.image_storage_total.set(actual);
-        self.try_vector_capacity(capacity)
+        Some(())
     }
 
     /// 既存容量内では再確保せず、拡張時だけ全容量を予約してJPEGを処理する。
@@ -988,6 +1070,24 @@ fn decode_zlib_buffer(data: &[u8], decode_budget: &DecodeBudget, font: bool) -> 
         return None;
     }
     decode_buffer(ZlibDecoder::new(data), decode_budget, font)
+        .or_else(|| decode_without_checksum(data, decode_budget, font))
+}
+
+/// 末尾の検査値だけが欠けたstreamを、圧縮本文が終端まで揃っている場合に限って読む。
+/// 検査値があるのに一致しないstreamは、本文が壊れているので受け入れない。
+fn decode_without_checksum(data: &[u8], budget: &DecodeBudget, font: bool) -> Option<Vec<u8>> {
+    let (header, body) = data.split_first_chunk::<2>()?;
+    if budget.is_stopped()
+        || header[0] & 15 != 8
+        || header[1] & 32 != 0
+        || u16::from_be_bytes(*header) % 31 != 0
+    {
+        return None;
+    }
+    let mut decoder = DeflateDecoder::new(body);
+    let decoded = decode_buffer(&mut decoder, budget, font)?;
+    let rest = body.get(usize::try_from(decoder.total_in()).ok()?..)?;
+    (rest.len() < 4).then_some(decoded)
 }
 
 /// 展開readerの容量検査とbuffer保存を共通化する。
@@ -1072,6 +1172,20 @@ mod tests {
             flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
         encoder.write_all(bytes).unwrap();
         encoder.finish().unwrap()
+    }
+
+    /// 検査値だけが欠けた本文は読み、検査値の不一致と本文の途中切れは拒否する。
+    #[test]
+    fn only_a_missing_checksum_is_tolerated() {
+        let bytes = compressed(b"complete body");
+        let decode = |data: &[u8]| decode_zlib(data, &DecodeBudget::new(&ParseLimits::default()));
+        for kept in bytes.len() - 4..bytes.len() {
+            assert_eq!(decode(&bytes[..kept]), Some(b"complete body".to_vec()));
+        }
+        let mut wrong = bytes.clone();
+        *wrong.last_mut().unwrap() ^= 1;
+        assert_eq!(decode(&wrong), None);
+        assert_eq!(decode(&bytes[..bytes.len() - 6]), None);
     }
 
     /// 2 stream の累積がちょうど上限なら成功し、次の 1 byte を拒否する。

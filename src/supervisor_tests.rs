@@ -97,8 +97,13 @@ fn supervisor_success_without_parent_publication_is_rejected() {
                 publication_receipt: None,
                 output: output.clone(),
                 strict: false,
+                allow_copy_restricted: false,
+                from: None,
+                to: None,
+                limit_scale: 1,
                 debug: false,
                 ocr: None,
+                ocr_command: None,
                 memory: None,
                 timeout: Duration::from_secs(2),
             };
@@ -155,8 +160,13 @@ fn failed_supervisor_stops_its_remaining_process_group() {
         publication_receipt: None,
         output: output.clone(),
         strict: false,
+        allow_copy_restricted: false,
+        from: None,
+        to: None,
+        limit_scale: 1,
         debug: false,
         ocr: None,
+        ocr_command: None,
         memory: None,
         timeout: Duration::from_secs(10),
     };
@@ -250,8 +260,13 @@ fn assert_unresponsive_supervisor(output_setup_error: bool) {
             output.clone()
         },
         strict: false,
+        allow_copy_restricted: false,
+        from: None,
+        to: None,
+        limit_scale: 1,
         debug: false,
         ocr: None,
+        ocr_command: None,
         memory: None,
         // 準備失敗のケースは、子の起動・要求通知より先の短い期限を避ける。
         // 無応答の回収期限とfixture全体の5秒上限は引き続き検査する。

@@ -28,8 +28,13 @@ fn process_fixture() {
             publication_receipt: None,
             output,
             strict: false,
+            allow_copy_restricted: false,
+            from: None,
+            to: None,
+            limit_scale: 1,
             debug: false,
             ocr: None,
+            ocr_command: None,
             memory: None,
             timeout: Duration::from_secs(3),
         };

@@ -81,10 +81,14 @@ impl<'a> Frame<'a> {
         clip: Clip,
     ) -> Self {
         let clips = crate::content_clip::scan(budget, &content, matrix);
+        let end = safe_prefix(&content).len();
+        if end < content.len() {
+            budget.inline_image_in_form.set(true);
+        }
         Self {
             paint: Default::default(),
             number,
-            end: safe_prefix(&content).len(),
+            end,
             content,
             resources,
             cursor: 0,

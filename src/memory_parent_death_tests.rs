@@ -138,8 +138,13 @@ fn memory_parent_fixture() {
             .unwrap()
             .into(),
         strict: false,
+        allow_copy_restricted: false,
+        from: None,
+        to: None,
+        limit_scale: 1,
         debug: false,
         ocr: None,
+        ocr_command: None,
         timeout: Duration::from_secs(20),
         memory: Some(MemoryOptions {
             bytes: 128 * 1024 * 1024,

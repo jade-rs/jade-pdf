@@ -11,6 +11,7 @@
 - `crates/jade-pdf2docx-parser`: PDF 解析（構文解析、抽出、内部中間表現への変換）
 - `crates/jade-pdf2docx-docx`: 中間表現から DOCX への変換
 - `crates/jade-pdf2docx-ocr`: OCR 連携レイヤ
+- `crates/jade-pdf2docx-server`: 変換 CLI を呼び出す HTTP サーバー
 
 ## OCR の参照元
 

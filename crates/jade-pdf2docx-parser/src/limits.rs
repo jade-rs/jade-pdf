@@ -106,19 +106,19 @@ pub struct ParseLimits {
 }
 
 impl Default for ParseLimits {
-    /// 共通確保容量累積2 GiB、入力 128 MiB、1,000 ページ、画像 4,000 万画素、展開 64/累積 512 MiB、metadata 索引/検証 workspace 累積128 MiB、埋め込み Font 保存/修復 累積256 MiB、Font 幅表/Resource・Font cache/一時配列/ToUnicode payload/保存配列 累積それぞれ 64 MiB、ToUnicode 入力/置換容量 累積512 MiB・100万処理、入れ子 256、xref 100 万 entry を設定する。
+    /// 共通確保容量累積2 GiB、入力 128 MiB、1,000 ページ、画像 4,000 万画素、展開 64/累積 512 MiB、metadata 索引/検証 workspace 累積256 MiB、埋め込み Font 保存/修復 累積256 MiB、Font 幅表/Resource・Font cache/一時配列/ToUnicode payload/保存配列 累積それぞれ 64 MiB、ToUnicode 入力/置換容量 累積512 MiB・100万処理、入れ子 256、xref 100 万 entry を設定する。
     fn default() -> Self {
         Self {
             max_input_bytes: 128 * 1024 * 1024,
             max_total_allocation_bytes: 2 * 1024 * 1024 * 1024,
             max_pages: 1000,
             max_image_pixels: 40_000_000,
-            max_total_image_storage_bytes: 512 * 1024 * 1024,
+            max_total_image_storage_bytes: 1024 * 1024 * 1024,
             max_decoded_stream_bytes: 64 * 1024 * 1024,
             max_total_decoded_bytes: 512 * 1024 * 1024,
             max_total_font_metrics_bytes: 64 * 1024 * 1024,
             max_total_resource_workspace_bytes: 64 * 1024 * 1024,
-            max_total_metadata_workspace_bytes: 128 * 1024 * 1024,
+            max_total_metadata_workspace_bytes: 256 * 1024 * 1024,
             max_total_embedded_font_bytes: 256 * 1024 * 1024,
             max_total_font_width_workspace_bytes: 64 * 1024 * 1024,
             max_total_tounicode_entries: 1_000_000,
@@ -127,6 +127,34 @@ impl Default for ParseLimits {
             max_total_tounicode_input_bytes: 512 * 1024 * 1024,
             max_container_nesting: 256,
             max_xref_entries: 1_000_000,
+        }
+    }
+}
+
+impl ParseLimits {
+    /// 全ての容量・件数の上限を同じ倍率で広げる。再帰を守る入れ子の深さは変えない。
+    pub fn scaled(self, factor: u32) -> Self {
+        let bytes = |value: u64| value.saturating_mul(u64::from(factor));
+        let count = |value: usize| value.saturating_mul(factor as usize);
+        Self {
+            max_input_bytes: bytes(self.max_input_bytes),
+            max_total_allocation_bytes: bytes(self.max_total_allocation_bytes),
+            max_pages: count(self.max_pages),
+            max_image_pixels: bytes(self.max_image_pixels),
+            max_total_image_storage_bytes: bytes(self.max_total_image_storage_bytes),
+            max_decoded_stream_bytes: bytes(self.max_decoded_stream_bytes),
+            max_total_decoded_bytes: bytes(self.max_total_decoded_bytes),
+            max_total_font_metrics_bytes: bytes(self.max_total_font_metrics_bytes),
+            max_total_resource_workspace_bytes: bytes(self.max_total_resource_workspace_bytes),
+            max_total_metadata_workspace_bytes: bytes(self.max_total_metadata_workspace_bytes),
+            max_total_embedded_font_bytes: bytes(self.max_total_embedded_font_bytes),
+            max_total_font_width_workspace_bytes: bytes(self.max_total_font_width_workspace_bytes),
+            max_total_tounicode_entries: bytes(self.max_total_tounicode_entries),
+            max_total_tounicode_bytes: bytes(self.max_total_tounicode_bytes),
+            max_total_tounicode_storage_bytes: bytes(self.max_total_tounicode_storage_bytes),
+            max_total_tounicode_input_bytes: bytes(self.max_total_tounicode_input_bytes),
+            max_container_nesting: self.max_container_nesting,
+            max_xref_entries: count(self.max_xref_entries),
         }
     }
 }

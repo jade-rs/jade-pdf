@@ -37,7 +37,9 @@ Pages larger than Word's 22-inch limit are scaled proportionally on output, incl
 
 On pages with visible text, DOCX conversion omits a fully opaque, entirely white raster when it covers the paper and precedes all other drawing. This prevents the raster from pushing the text onto another page. [Rust parsing entry points](docs/development.md#word出力用の画像抽出)
 
-Native file conversion also accepts standard encrypted PDFs that open without a password and permit text copying. It keeps the original input unchanged and bounds the internal decrypted representation with the input/allocation limits. Password-protected or copy-restricted inputs remain errors; the pure Rust bytes/WASM parser still rejects encryption.
+Native file conversion also accepts standard encrypted PDFs that open without a password and permit text copying. It keeps the original input unchanged and bounds the internal decrypted representation with the input/allocation limits. Password-protected inputs remain errors, and the pure Rust bytes/WASM parser still rejects encryption. Copy-restricted inputs are rejected by default. If you are entitled to extract the content, pass `--allow-copy-restricted`, or set `ParseOptions::allow_copy_restricted` in Rust, to convert them.
+
+Damaged files are rebuilt through Pdfium with a `structure_repaired` warning. The command can also save and read the parsed document as JSON, including a layout with Adobe PDF Extract field names, call an external OCR program, and raise its resource limits. An HTTP server is available as `jade-pdf2docx-server`. See [conversion options and the server](docs/conversion_options.md).
 
 Whole-page OCR preserves supplied line rectangles as page-anchored text frames and keeps the recognizer’s reading order. OCR does not recover the original fonts or page artwork.
 
@@ -75,7 +77,7 @@ Visibility and OCR use the rotated display-page dimensions for normalized text/i
 
 Painted curved paths in page content produce a per-page `unsupported_curved_path` diagnostic. The line-based layout model does not reproduce these shapes, which can include outlined lettering. Strict conversion rejects this detected loss; the diagnostic does not recognize the missing text or trigger OCR. Curves are also excluded from table-rule inference. Absence of this diagnostic does not establish support for arbitrary vector artwork; see the [curved-path evidence](corpus/validation-curved-path-loss.json).
 
-The pure Rust parser accepts direct `LZWDecode` content filters with `EarlyChange` 0 or 1 and no prediction (`Predictor` 1). It also decodes the exact `ASCII85Decode` → `FlateDecode` chain in page and Form content, with absent/null `DecodeParms` or `[null null]`, charging both decoded stages to the shared limits. Malformed ASCII85/Flate content and unsupported ASCII85 filter orders or parameters fail explicitly. Other filter chains, indirect filter/parameter values, and LZW predictors retain their existing limitations. Formal page `Contents` may reference an indirect array; stream order, repeated references, and state across streams are preserved. Wrong-generation or invalid content references are errors. Malformed LZW and unsupported LZW parameters fail conversion instead of producing a blank document. Scanned images still require OCR for editable text. See the [LZW and Contents validation](corpus/validation-lzw-content.json) for the reviewed source, conformance checks and remaining limits.
+The pure Rust parser accepts direct `LZWDecode` content filters with `EarlyChange` 0 or 1 and no prediction (`Predictor` 1). It also decodes the exact `ASCII85Decode` → `FlateDecode` chain in page and Form content, with absent/null `DecodeParms` or `[null null]`, charging both decoded stages to the shared limits. Malformed ASCII85/Flate content and unsupported ASCII85 filter orders or parameters fail explicitly. Content streams that use `ASCIIHexDecode`, `RunLengthDecode`, or `LZWDecode` within a chain are decoded in declared order, including direct per-stage parameters. Indirect filter/parameter values and predictors on a lone `LZWDecode` filter retain their existing limitations. Formal page `Contents` may reference an indirect array; stream order, repeated references, and state across streams are preserved. Wrong-generation or invalid content references are errors. Malformed LZW and unsupported LZW parameters fail conversion instead of producing a blank document. Scanned images still require OCR for editable text. See the [LZW and Contents validation](corpus/validation-lzw-content.json) for the reviewed source, conformance checks and remaining limits.
 
 Unfiltered 8-bit images with a directly declared DeviceRGB or DeviceGray color space preserve their source samples and Decode mapping. The raw image path checks exact sample length and shared memory/decoded-byte limits; OCR review remains required. See [unfiltered image scope and limits](docs/unfiltered_device_images.md).
 
@@ -154,6 +156,7 @@ The feature-check script runs Clippy and tests for the conversion workspace. PDF
 
 Detailed guides are currently written in Japanese.
 
+- [Conversion options and server](docs/conversion_options.md): encrypted, damaged and large PDFs, JSON, external OCR, and HTTP
 - [OCR setup](docs/ocr_runtime.md): external models and scanned-document conversion
 - [Offline Pdfium](docs/pdfium-offline.md): preparing a verified native runtime
 - [Linux deployment](docs/systemd_memory.md): memory limits and service management
