@@ -379,3 +379,34 @@ fn text_under_images_and_annotations_is_removed() {
     assert!(shown.contains("Secret"));
     assert!(fills.is_empty());
 }
+
+/// 一部だけが隠れた文字列があっても、同じページのほかの文字列の区切りは変わらない。
+#[test]
+fn partly_hidden_text_keeps_the_other_lines_whole() {
+    let elements = |name: &str, cover: &str| {
+        let mut objects = pages("/MediaBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> >>");
+        objects[4] = stream(&format!(
+            "BT /F 12 Tf 20 250 Td (Other words, 2021) Tj 0 -100 Td [(OpenSecret)] TJ ET {cover}"
+        ));
+        objects[5] = stream("");
+        objects[7] = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into();
+        let file = Temporary::new(name, &pdf(&objects));
+        parse_pdf(file.path())
+            .unwrap()
+            .text_elements
+            .into_iter()
+            .map(|element| (element.text, element.bounds.y0 > 200.))
+            .collect::<Vec<_>>()
+    };
+    let line = |elements: &[(String, bool)], upper: bool| {
+        elements
+            .iter()
+            .filter(|element| element.1 == upper)
+            .map(|element| element.0.clone())
+            .collect::<Vec<_>>()
+    };
+    let plain = elements("lines", "");
+    let covered = elements("lines-covered", "0 g 48.5 145 60 20 re f");
+    assert_eq!(line(&covered, true), line(&plain, true));
+    assert_eq!(line(&covered, false).concat(), "Open");
+}

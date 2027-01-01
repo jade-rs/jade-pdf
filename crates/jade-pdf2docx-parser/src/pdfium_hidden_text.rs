@@ -2,7 +2,7 @@
 //!
 //! 重なりだけでは、乗算の蛍光ペンや切り抜きの下の見える文字まで消してしまう。
 //! 候補の文字がある場合とない場合のページを描き比べ、画素が変わらない文字だけを取り除く。
-use crate::{ParseError, ParsedBounds, decode::DecodeBudget};
+use crate::{ParseError, ParsedBounds, ParsedTextElement, decode::DecodeBudget};
 use pdfium_render::prelude::*;
 
 /// 矩形の左・下・右・上（pt）。
@@ -87,6 +87,49 @@ impl Removed {
             }
         }
         Ok(())
+    }
+
+    /// 隠れた文字に触れる文字列だけを、見える文字から組み直した文字列に置き換える。
+    ///
+    /// 見える文字に過不足があれば`None`を返す。
+    pub(crate) fn replace_touched(
+        &self,
+        budget: &DecodeBudget,
+        whole: Vec<ParsedTextElement>,
+        visible: &[ParsedTextElement],
+    ) -> Result<Option<Vec<ParsedTextElement>>, ParseError> {
+        let area = |bounds: ParsedBounds| [bounds.x0, bounds.y0, bounds.x1, bounds.y1];
+        // 見える文字列ごとの、置き場所になる元の文字列。矩形の縁の句読点などは、前の文字に続ける。
+        let mut owners = crate::metadata_workspace::vector(budget, visible.len())?;
+        let mut previous = 0;
+        for piece in visible {
+            budget.check()?;
+            let point = center(area(piece.bounds));
+            previous = whole
+                .iter()
+                .position(|element| holds(area(element.bounds), point))
+                .unwrap_or(previous);
+            owners.push(previous);
+        }
+        let mut result = crate::metadata_workspace::vector(budget, whole.len())?;
+        for (index, element) in whole.into_iter().enumerate() {
+            budget.check()?;
+            let bounds = area(element.bounds);
+            let touched = self
+                .partial
+                .iter()
+                .any(|hidden| intersection(hidden.bounds, bounds).is_some());
+            if !touched {
+                crate::metadata_workspace::push(budget, &mut result, element)?;
+                continue;
+            }
+            for (piece, owner) in visible.iter().zip(&owners) {
+                if *owner == index {
+                    crate::metadata_workspace::push(budget, &mut result, piece.clone())?;
+                }
+            }
+        }
+        Ok((letters(&result) == letters(visible)).then_some(result))
     }
 }
 
@@ -517,6 +560,17 @@ fn contains(outer: Rect, inner: Rect) -> bool {
         && outer[1] <= inner[1] + slack
         && outer[2] >= inner[2] - slack
         && outer[3] >= inner[3] - slack
+}
+
+/// 空白と制御文字を除く全ての文字を、順番によらず比べられるように並べる。
+fn letters(elements: &[ParsedTextElement]) -> Vec<char> {
+    let mut letters: Vec<_> = elements
+        .iter()
+        .flat_map(|element| element.text.chars())
+        .filter(|ch| !ch.is_whitespace() && !ch.is_control())
+        .collect();
+    letters.sort_unstable();
+    letters
 }
 
 /// 点が矩形の中にあるか。

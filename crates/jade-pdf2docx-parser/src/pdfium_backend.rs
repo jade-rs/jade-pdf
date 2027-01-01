@@ -299,87 +299,96 @@ fn parse_source(
             &spacing.type3_rules,
             &mut excluded,
         )?;
+        // 隠れた文字を除くほかに、文字ごとに抽出し直す理由があるか。
+        let by_character = crate::pdfium_visible_text::has_hidden(&characters, &tags)
+            || !decode_budget.is_pdf20() && tags.has_type3()
+            || excluded.iter().any(|excluded| *excluded);
         hidden.exclude(decode_budget, &characters, &mut excluded)?;
         let centers = crate::pdfium_text::centers::PageCenters::new(&characters);
         let preview_prefix_length = text_preview.len();
-        let (mut preview, mut elements) =
-            if crate::pdfium_visible_text::has_hidden(&characters, &tags)
-                || !decode_budget.is_pdf20() && tags.has_type3()
-                || excluded.iter().any(|excluded| *excluded)
-            {
-                let (preview, elements) = crate::pdfium_visible_text::extract(
-                    decode_budget,
-                    path,
-                    page_number,
-                    &characters,
-                    &tags,
-                    &excluded,
-                )?;
-                append_text_preview(decode_budget, &mut text_preview, &preview);
-                decode_budget.check()?;
-                (preview, elements)
-            } else {
-                // 矩形文字取得は回転前のページ座標を使う。表示幅と高さで照合すると、
-                // 直角回転した長方形ページで本文が欠けて文字indexによる重複回復を妨げる。
-                let mut preview = if matches!(rotation, 90 | 270) {
-                    page.boundaries().bounding().map_or_else(
-                        |_| page_text.all(),
-                        |boundary| page_text.inside_rect(boundary.bounds),
-                    )
-                } else {
-                    page_text.all()
-                };
-                crate::pdfium_printed_hyphens::page(
-                    decode_budget,
-                    path,
-                    &mut preview,
-                    &characters,
-                )?;
-                append_text_preview(decode_budget, &mut text_preview, &preview);
-                decode_budget.check()?;
-                let mut elements = crate::pdfium_text::extract_tagged(
-                    decode_budget,
-                    path,
-                    page_number,
-                    &page_text,
-                    &characters,
-                    &centers,
-                    &tags,
-                )?;
-                // 回転したページなどで segment の本文と矩形の対応が崩れたものを、矩形の中の字から
-                // 組み直す。
-                elements = crate::pdfium_text::split_recovered_at_wide_gaps(
-                    elements,
-                    &characters,
-                    &centers,
-                );
-                if !crate::pdfium_text::matches_preview(decode_budget, &elements, &preview)?
-                    && crate::pdfium_text::index_preserves_controls(
-                        decode_budget,
-                        path,
-                        &characters,
-                    )?
-                {
-                    let (_, indexed) = crate::pdfium_visible_text::extract_recovery_spans(
+        let (mut preview, mut elements) = if by_character
+            || excluded.iter().any(|excluded| *excluded)
+        {
+            let (preview, mut elements) = crate::pdfium_visible_text::extract(
+                decode_budget,
+                path,
+                page_number,
+                &characters,
+                &tags,
+                &excluded,
+            )?;
+            append_text_preview(decode_budget, &mut text_preview, &preview);
+            decode_budget.check()?;
+            if !by_character {
+                // 隠れた文字に触れない文字列は、通常のページと同じ区切りを保つ。
+                let whole = crate::pdfium_text::split_recovered_at_wide_gaps(
+                    crate::pdfium_text::extract_tagged(
                         decode_budget,
                         path,
                         page_number,
+                        &page_text,
                         &characters,
+                        &centers,
                         &tags,
-                        &elements,
-                    )?;
-                    if crate::pdfium_text::matches_preview(decode_budget, &indexed, &preview)? {
-                        elements = crate::pdfium_text::join_vertical_characters(
-                            crate::pdfium_text::split_recovered_at_wide_gaps(
-                                indexed,
-                                &characters,
-                                &centers,
-                            ),
-                        );
-                    }
+                    )?,
+                    &characters,
+                    &centers,
+                );
+                if let Some(merged) = hidden.replace_touched(decode_budget, whole, &elements)? {
+                    elements = merged;
                 }
-                (preview, elements)
+            }
+            (preview, elements)
+        } else {
+            // 矩形文字取得は回転前のページ座標を使う。表示幅と高さで照合すると、
+            // 直角回転した長方形ページで本文が欠けて文字indexによる重複回復を妨げる。
+            let mut preview = if matches!(rotation, 90 | 270) {
+                page.boundaries().bounding().map_or_else(
+                    |_| page_text.all(),
+                    |boundary| page_text.inside_rect(boundary.bounds),
+                )
+            } else {
+                page_text.all()
             };
+            crate::pdfium_printed_hyphens::page(decode_budget, path, &mut preview, &characters)?;
+            append_text_preview(decode_budget, &mut text_preview, &preview);
+            decode_budget.check()?;
+            let mut elements = crate::pdfium_text::extract_tagged(
+                decode_budget,
+                path,
+                page_number,
+                &page_text,
+                &characters,
+                &centers,
+                &tags,
+            )?;
+            // 回転したページなどで segment の本文と矩形の対応が崩れたものを、矩形の中の字から
+            // 組み直す。
+            elements =
+                crate::pdfium_text::split_recovered_at_wide_gaps(elements, &characters, &centers);
+            if !crate::pdfium_text::matches_preview(decode_budget, &elements, &preview)?
+                && crate::pdfium_text::index_preserves_controls(decode_budget, path, &characters)?
+            {
+                let (_, indexed) = crate::pdfium_visible_text::extract_recovery_spans(
+                    decode_budget,
+                    path,
+                    page_number,
+                    &characters,
+                    &tags,
+                    &elements,
+                )?;
+                if crate::pdfium_text::matches_preview(decode_budget, &indexed, &preview)? {
+                    elements = crate::pdfium_text::join_vertical_characters(
+                        crate::pdfium_text::split_recovered_at_wide_gaps(
+                            indexed,
+                            &characters,
+                            &centers,
+                        ),
+                    );
+                }
+            }
+            (preview, elements)
+        };
         let recovery = crate::pdfium_overprint_page::Context {
             budget: decode_budget,
             sdk: &pdfium,
