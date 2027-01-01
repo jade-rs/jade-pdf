@@ -1,7 +1,8 @@
 #![cfg(not(target_arch = "wasm32"))]
 
 use jade_pdf2docx_parser::{
-    ParseError, ParseLimits, parse_pdf, parse_pdf_bytes, parse_pdf_with_limits,
+    ParseError, ParseLimits, ParseOptions, parse_pdf, parse_pdf_bytes,
+    parse_pdf_bytes_with_options, parse_pdf_with_limits, parse_pdf_with_options,
 };
 use std::{fs, path::Path};
 
@@ -167,4 +168,24 @@ fn owned_encryption_controls_preserve_authentication_and_permissions() {
         );
         assert_eq!(fs::read(&path).unwrap(), bytes);
     }
+    // 明示許可はコピー権限だけを免除し、パスワード認証とbytes APIの境界は変えない。
+    let allowed = ParseOptions {
+        allow_copy_restricted: true,
+        ..Default::default()
+    };
+    let path = directory.join("copy-denied.pdf");
+    let bytes = fs::read(&path).unwrap();
+    let parsed =
+        parse_pdf_with_options(&path, &allowed).expect("explicitly allowed copy-denied PDF");
+    let compact: String = parsed.text_preview.split_whitespace().collect();
+    assert!(compact.contains("Ownedencryptioncontrol"), "{compact}");
+    assert_eq!(fs::read(&path).unwrap(), bytes);
+    assert!(matches!(
+        parse_pdf_bytes_with_options("copy-denied.pdf", &bytes, &allowed),
+        Err(ParseError::UnsupportedEncryption { .. })
+    ));
+    assert!(matches!(
+        parse_pdf_with_options(&directory.join("user-password.pdf"), &allowed),
+        Err(ParseError::UnsupportedEncryption { .. })
+    ));
 }
