@@ -342,7 +342,7 @@ fn text_that_still_shows_is_kept() {
 fn text_under_images_and_annotations_is_removed() {
     let parse = |name: &str, content: &str, annotation: &str| {
         let mut objects = pages(
-            "/MediaBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> /XObject << /Im 7 0 R >> >>",
+            "/MediaBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> /XObject << /Im 7 0 R >> /ExtGState << /M << /BM /Multiply >> >> >>",
         );
         objects[2] =
             format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [{annotation}] >>");
@@ -350,6 +350,7 @@ fn text_under_images_and_annotations_is_removed() {
         objects[5] = stream("");
         objects[6] = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 3 >>\nstream\n40>\nendstream".into();
         objects[7] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into();
+        objects[8] = "<< /Type /XObject /Subtype /Form /BBox [95 145 155 165] /Length 28 >>\nstream\n1 1 0 rg 95 145 60 20 re f  \nendstream".into();
         let file = Temporary::new(name, &pdf(&objects));
         let parsed = parse_pdf(file.path()).unwrap();
         let text: String = parsed
@@ -378,6 +379,10 @@ fn text_under_images_and_annotations_is_removed() {
     let (shown, fills) = parse("highlight", text, &annotation("Highlight"));
     assert!(shown.contains("Secret"));
     assert!(fills.is_empty());
+    // 蛍光ペンとして重ねた半透明の画像があっても、付箋の下の文字は消さない。
+    let marked = format!("{text} /M gs q 60 0 0 20 95 145 cm /Im Do Q");
+    let (shown, _) = parse("note", &marked, &annotation("Text /AP << /N 9 0 R >>"));
+    assert!(shown.contains("Secret"));
 }
 
 /// 一部だけが隠れた文字列があっても、同じページのほかの文字列の区切りは変わらない。

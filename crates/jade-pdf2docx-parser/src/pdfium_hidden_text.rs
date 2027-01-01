@@ -146,16 +146,22 @@ struct Candidate {
 struct Layers {
     /// 描画順の、文字objectの外接矩形。
     texts: Vec<Rect>,
-    /// 塗りと注釈の外接矩形と、それより先に描かれた文字objectの数。
+    /// 塗りの外接矩形と、それより先に描かれた文字objectの数。
     covers: Vec<(Rect, usize)>,
     /// 画像の外接矩形と、それより先に描かれた文字objectの数。
     images: Vec<(Rect, usize)>,
 }
 
 impl Layers {
-    /// 後から描かれた塗りに少しでも重なる文字objectを、描画順に選ぶ。
-    fn candidates(&self, budget: &DecodeBudget) -> Result<Vec<Candidate>, ParseError> {
-        let mut covers: Vec<_> = self.covers.iter().collect();
+    /// 後から描かれたものに少しでも重なる文字objectを、描画順に選ぶ。
+    fn candidates(
+        &self,
+        budget: &DecodeBudget,
+        annotations: &[Rect],
+    ) -> Result<Vec<Candidate>, ParseError> {
+        // 注釈は、ページの全ての文字より後に描かれる。
+        let last = annotations.iter().map(|bounds| (*bounds, self.texts.len()));
+        let mut covers: Vec<_> = self.covers.iter().copied().chain(last).collect();
         covers.sort_by(|left, right| left.0[1].total_cmp(&right.0[1]));
         let tallest = covers
             .iter()
@@ -174,14 +180,6 @@ impl Layers {
             }
         }
         Ok(found)
-    }
-
-    /// 点を含む塗りを返す。
-    fn covers_at(&self, point: [f32; 2]) -> impl Iterator<Item = Rect> + '_ {
-        self.covers
-            .iter()
-            .map(|(cover, _)| *cover)
-            .filter(move |cover| holds(*cover, point))
     }
 
     /// スキャンしたページでなければ、画像も文字を隠すものとして扱う。
@@ -210,23 +208,33 @@ pub(crate) fn remove(
     collect(budget, page.objects(), IDENTITY, 0, &mut layers)?;
     layers.add_images([page.width().value, page.height().value]);
     let annotations = annotations(budget, page)?;
-    for &bounds in &annotations {
-        let before = layers.texts.len();
-        crate::metadata_workspace::push(budget, &mut layers.covers, (bounds, before))?;
-    }
-    let candidates = layers.candidates(budget)?;
+    let candidates = layers.candidates(budget, &annotations)?;
     if candidates.is_empty() {
         return Ok(Removed::default());
     }
-    let Some(changes) = Changes::render(budget, path, page, &candidates)? else {
-        return Ok(Removed::default());
+    // 付箋などの印の下の文字を消さないよう、塗りと画像は注釈を描かずに確かめる。
+    let covers: Vec<_> = layers.covers.iter().map(|(cover, _)| *cover).collect();
+    let mut tests = Vec::new();
+    for (covers, annotated) in [(covers.as_slice(), false), (annotations.as_slice(), true)] {
+        if !covers.is_empty()
+            && let Some(changes) = Changes::render(budget, path, page, &candidates, annotated)?
+        {
+            tests.push((covers, changes));
+        }
+    }
+    // 点を含む範囲のうち、条件を満たすものがあるか。
+    let hides = |point: [f32; 2], test: &dyn Fn(Rect, &Changes) -> bool| {
+        tests.iter().any(|(covers, changes)| {
+            covers
+                .iter()
+                .any(|cover| holds(*cover, point) && test(*cover, changes))
+        })
     };
     // 全体が一つの塗りに収まるobjectは、文字へ分けずに消す。
     let (whole, partial): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
-        layers
-            .covers_at(center(candidate.bounds))
-            .any(|cover| contains(cover, candidate.bounds))
-            && !changes.any(page, candidate.bounds)
+        hides(center(candidate.bounds), &|cover, changes| {
+            contains(cover, candidate.bounds) && !changes.any(page, candidate.bounds)
+        })
     });
     let mut result = Removed {
         any: !whole.is_empty(),
@@ -254,11 +262,9 @@ pub(crate) fn remove(
             if char::from_u32(value).is_some_and(char::is_whitespace) {
                 continue;
             }
-            if layers
-                .covers_at(center(bounds))
-                .filter_map(|cover| intersection(cover, bounds))
-                .any(|visible| !changes.any(page, visible))
-            {
+            if hides(center(bounds), &|cover, changes| {
+                intersection(cover, bounds).is_some_and(|covered| !changes.any(page, covered))
+            }) {
                 crate::metadata_workspace::push(budget, &mut removed, center(bounds))?;
                 crate::metadata_workspace::push(
                     budget,
@@ -271,8 +277,9 @@ pub(crate) fn remove(
         drop(text);
         set_visible(budget, path, page, |_| true)?;
     }
-    for bounds in annotations {
+    for &bounds in &annotations {
         if removed.iter().any(|point| holds(bounds, *point))
+            && let Some((_, changes)) = tests.last()
             && let Some(color) = changes.color(page, center(bounds))
         {
             let [x0, y0, x1, y1] = bounds;
@@ -307,6 +314,7 @@ impl Changes {
         path: &std::path::Path,
         page: &PdfPage<'_>,
         candidates: &[Candidate],
+        annotated: bool,
     ) -> Result<Option<Self>, ParseError> {
         let (width, height) = (page.width().value, page.height().value);
         let scale = SCALE.min((MAX_PIXELS / (width * height)).sqrt());
@@ -318,7 +326,8 @@ impl Changes {
             .set_target_size(size[0], size[1])
             .set_format(PdfBitmapFormat::BGRA)
             .set_clear_color(PdfColor::WHITE)
-            .render_form_data(false);
+            .render_form_data(false)
+            .render_annotations(annotated);
         let draw = || {
             page.render_with_config(&config)
                 .map(|bitmap| bitmap.as_rgba_bytes())
