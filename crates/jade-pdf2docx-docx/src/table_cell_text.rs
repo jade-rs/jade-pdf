@@ -164,12 +164,13 @@ pub(crate) fn split_across_boundaries(
         // 空白の無い文字列は、罫線の両側に 1 字ほどの字がある場合だけ字の間で分ける
         // （罫線にわずかにかかっただけの数字などは分けない）。閉じ括弧と開き括弧の間（二重罫線の
         // 両側の半角の括弧「)(」）は、両端の字の幅の 4 分の 3 で測る。
-        let (first, last) =
-            if matches!(chars[cut - 1], ')' | '）') && matches!(chars[cut], '(' | '（') {
-                (0.75 * widths[0], 0.75 * widths[chars.len() - 1])
-            } else {
-                (0.9 * em, 0.9 * em)
-            };
+        let (first, last) = if matches!(chars.get(cut.wrapping_sub(1)), Some(')' | '）'))
+            && matches!(chars.get(cut), Some('(' | '（'))
+        {
+            (0.75 * widths[0], 0.75 * widths[chars.len() - 1])
+        } else {
+            (0.9 * em, 0.9 * em)
+        };
         if space.is_none() && (boundary - bounds.x0 < first || bounds.x1 - boundary < last) {
             continue;
         }
@@ -328,6 +329,29 @@ fn kind_switches(chars: &[char]) -> Vec<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 罫線が行頭の空白の上を通る文字片と一字だけの文字片も、字を失わずに扱う。
+    #[test]
+    fn a_rule_over_a_leading_space_or_a_single_character_keeps_the_text() {
+        for (text, rule) in [(" 合計", 102.0), ("計", 115.0)] {
+            let fragment = CellFragment {
+                bounds: ParsedBounds {
+                    x0: 100.0,
+                    y0: 0.0,
+                    x1: 130.0,
+                    y1: 10.0,
+                },
+                text: text.to_string(),
+                font_size: 10.0,
+            };
+            let pieces = split_across_boundaries(&fragment, &[rule], false);
+            let joined = pieces
+                .iter()
+                .map(|piece| piece.text.trim())
+                .collect::<String>();
+            assert_eq!(joined, text.trim());
+        }
+    }
 
     /// 空白で区切られた複数列の文字列を、各列境界の近くの空白で分ける。
     #[test]
