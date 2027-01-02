@@ -4,6 +4,7 @@
 mod auth;
 mod convert;
 mod names;
+pub mod tls;
 mod upload;
 
 use axum::{

@@ -121,6 +121,7 @@ mod text;
 mod text_alpha;
 mod text_baseline;
 mod text_clipping;
+mod text_covers;
 mod text_draws;
 mod text_geometry;
 mod text_overprint;

@@ -1,5 +1,5 @@
 //! 変換サーバーの起動。
-use jade_pdf2docx_server::{Config, router};
+use jade_pdf2docx_server::{Config, router, tls::TlsListener};
 use std::{env, error::Error, path::PathBuf, time::Duration};
 
 /// 環境変数の数値を読む。不正な値を既定値で隠さない。
@@ -53,6 +53,15 @@ fn password() -> Result<Option<String>, String> {
     }
 }
 
+/// 証明書と秘密鍵の場所を読む。片方だけの設定で暗号化が外れないよう、両方を求める。
+fn certificate() -> Result<Option<(PathBuf, PathBuf)>, String> {
+    match (env::var_os("TLS_CERT"), env::var_os("TLS_KEY")) {
+        (Some(certificate), Some(key)) => Ok(Some((certificate.into(), key.into()))),
+        (None, None) => Ok(None),
+        _ => Err("set both TLS_CERT and TLS_KEY".into()),
+    }
+}
+
 /// 端末の中断か、サービス管理からの終了の要求を待つ。
 async fn stop_requested() {
     #[cfg(unix)]
@@ -80,15 +89,29 @@ async fn main() -> Result<(), Box<dyn Error>> {
         password: password()?,
     };
     let address = env::var("LISTEN").unwrap_or_else(|_| "127.0.0.1:8080".into());
+    let certificate = certificate()?;
     let listener = tokio::net::TcpListener::bind(&address).await?;
-    if config.password.is_none() && !listener.local_addr()?.ip().is_loopback() {
+    let local = listener.local_addr()?;
+    if config.password.is_none() && !local.ip().is_loopback() {
         return Err(
             format!("set PASSWORD to accept connections from other hosts on {address}").into(),
         );
     }
-    println!("listening on http://{}", listener.local_addr()?);
-    axum::serve(listener, router(config))
-        .with_graceful_shutdown(stop_requested())
-        .await?;
+    if let Some((certificate, key)) = certificate {
+        let listener =
+            TlsListener::new(listener, &certificate, &key).map_err(|error| error.to_string())?;
+        println!("listening on https://{local}");
+        axum::serve(listener, router(config))
+            .with_graceful_shutdown(stop_requested())
+            .await?;
+    } else {
+        if !local.ip().is_loopback() {
+            eprintln!("warning: traffic is not encrypted; set TLS_CERT and TLS_KEY");
+        }
+        println!("listening on http://{local}");
+        axum::serve(listener, router(config))
+            .with_graceful_shutdown(stop_requested())
+            .await?;
+    }
     Ok(())
 }

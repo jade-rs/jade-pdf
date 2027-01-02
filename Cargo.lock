@@ -1697,6 +1697,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tower",
  "zip 0.6.6",
 ]

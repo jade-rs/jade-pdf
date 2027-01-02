@@ -224,16 +224,8 @@ pub(crate) fn rects(
                 (start + CHUNK..count).find(|&end| starts_object(index, characters, end))
             })
             .unwrap_or(count);
-        // 範囲の型に収まらないページは、区切らずに求める。
-        let (Ok(first), Ok(length)) = (start.try_into(), (end - start).try_into()) else {
-            return text
-                .segments()
-                .iter()
-                .map(|segment| segment.bounds())
-                .collect();
-        };
         result.extend(
-            text.segments_subset(first, length)
+            text.segments_subset(start, end - start)
                 .iter()
                 .map(|segment| segment.bounds()),
         );

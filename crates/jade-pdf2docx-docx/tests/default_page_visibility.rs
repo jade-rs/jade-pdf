@@ -29,16 +29,15 @@ fn source_with_geometry(
     image: Option<(i32, i32)>,
     visible: bool,
 ) -> Vec<u8> {
-    let mut content = if visible {
-        "BT /F1 12 Tf 20 30 Td (Visible) Tj ET ".to_string()
-    } else {
-        String::new()
-    };
+    // 本文を隠さないよう、画像を先に描く。
+    let mut content = image.map_or_else(String::new, |(x, y)| {
+        format!("q 20 0 0 10 {x} {y} cm /Im Do Q ")
+    });
+    if visible {
+        content.push_str("BT /F1 12 Tf 20 30 Td (Visible) Tj ET ");
+    }
     if outside_text {
         content.push_str("BT /F1 12 Tf 400 30 Td (Outside) Tj ET ");
-    }
-    if let Some((x, y)) = image {
-        content.push_str(&format!("q 20 0 0 10 {x} {y} cm /Im Do Q "));
     }
     fixture::rgb_with_page_geometry(200, 300, rotation, content.as_bytes())
 }
