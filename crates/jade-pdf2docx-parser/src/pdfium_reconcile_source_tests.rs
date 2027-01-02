@@ -108,6 +108,39 @@ fn baseline_less_spans_keep_their_text_when_the_sdk_reads_the_same_characters_in
     assert_eq!(actual.as_deref(), Some(source.as_slice()));
 }
 
+/// 一字ずつ描いた縦書きで、SDKが同じ高さに並ぶ隣の列の字を先に読んでも、字を入れ替えない。
+#[test]
+fn single_glyph_columns_keep_their_characters_when_the_sdk_reads_across() {
+    let at = |text, left, bottom, baseline| {
+        let mut span = element(text, 0);
+        span.bounds = crate::ParsedBounds {
+            x0: left,
+            y0: bottom,
+            x1: left + 12.,
+            y1: bottom + 12.,
+        };
+        span.baseline_y = baseline;
+        span
+    };
+    let source = vec![
+        at("る", 236., 742., None),
+        at("。", 236., 728., None),
+        at("第", 201., 728., None),
+    ];
+    let native = vec![
+        at("る", 236., 742., Some(742.)),
+        at("第", 201., 728., Some(728.)),
+        at("。", 236., 728., Some(728.)),
+    ];
+    let actual = reconcile(
+        &DecodeBudget::default(),
+        &source,
+        &native,
+        &Default::default(),
+    );
+    assert_eq!(actual.as_deref(), Some(source.as_slice()));
+}
+
 /// SDKが縦書きの段落の行を別の順に読んでも、同じ位置に同じ本文の行がある範囲は原本の行の
 /// 本文を保つ（官報 0621 の座標）。読順の文字を行へ順に割り当てると、後ろの行の字が前の行へ
 /// 回り、行の順が逆になる。

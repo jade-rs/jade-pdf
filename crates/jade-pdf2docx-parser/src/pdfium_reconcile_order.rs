@@ -68,6 +68,7 @@ pub(super) fn confirm(
         pages[candidate.slot].source_order_confirmed =
             if candidate.source.len() == candidate.native.len() {
                 matching_spans(&mut candidate.source, &mut candidate.native, false)
+                    || same_characters_without_baselines(&candidate.source, &candidate.native)
             } else {
                 same_characters_without_baselines(&candidate.source, &candidate.native)
             };
@@ -75,8 +76,7 @@ pub(super) fn confirm(
     Some(())
 }
 
-/// SDKが原本の文字片を別の単位に分けたページで、原本の片にbaselineが無い（回したページ）ため
-/// 片ごとの位置を照合できない場合は、両方がページ全体で同じ文字を持つときだけ描画順を保持する。
+/// 原本の片にbaselineが無い（回したページや縦書き）ため片ごとの位置を照合できない場合は、両方がページ全体で同じ文字を持つときだけ描画順を保持する。
 /// SDKの読順の文字を原本の片へ順に割り当てると、読順の違う分だけ後ろの片の字がずれる
 /// （「手形貸付2,669,298」「521」）。
 fn same_characters_without_baselines(

@@ -3384,6 +3384,17 @@ fn extract_text_elements_with_matrices<'clip>(
     overprint_frame: Option<[f32; 4]>,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
 ) -> Vec<ParsedTextElement> {
+    let is_vertical = |state: &crate::text_draws::State| {
+        let encodings = inherited_fonts
+            .filter(|_| state.inherited_font)
+            .map_or(font_encodings, |fonts| &fonts.encodings);
+        // 定義済みの縦書き用CMapの名前は「V」か、「-V」で終わる名前である。
+        state
+            .font
+            .as_deref()
+            .and_then(|font| encodings.get(font))
+            .is_some_and(|encoding| encoding == "V" || encoding.ends_with("-V"))
+    };
     let backgrounds = inherited_fonts
         .is_none()
         .then(|| text_background::scan(budget, content))
@@ -3464,6 +3475,25 @@ fn extract_text_elements_with_matrices<'clip>(
         } else {
             (font_names, font_encodings, font_cmaps, metrics)
         };
+        let vertical = derived.is_none() && is_vertical(state);
+        let (matrix, horizontal_scale, rise, character_spacing, word_spacing) = if vertical {
+            // 縦書きでは上向きが正なので、負の字間が字を離す。
+            (
+                crate::text_draws::vertical_frame(matrix, state.size),
+                1.,
+                0.,
+                -state.character_spacing,
+                -state.word_spacing,
+            )
+        } else {
+            (
+                matrix,
+                state.horizontal_scale,
+                state.rise,
+                state.character_spacing,
+                state.word_spacing,
+            )
+        };
         let mut text = if let Some((_, verified)) = derived {
             decode_text_show_operand(
                 budget,
@@ -3503,50 +3533,43 @@ fn extract_text_elements_with_matrices<'clip>(
             current_sequence = Some(sequence);
             current_geometry = geometry(&bytes[..sequence]);
         }
-        let rendering_matrix =
-            concat_matrix(matrix, [state.horizontal_scale, 0., 0., 1., 0., state.rise]);
+        let rendering_matrix = concat_matrix(matrix, [horizontal_scale, 0., 0., 1., 0., rise]);
         let geometry = current_geometry.map(|geometry| geometry.transformed(rendering_matrix));
         let page_matrix = geometry.map(|geometry| geometry.matrix);
         let measured_layout = state
             .font
             .as_ref()
             .and_then(|font| metrics.get(font))
+            .filter(|_| !vertical)
             .and_then(|metrics| {
-                metrics.layout(
-                    budget,
-                    raw,
-                    state.size,
-                    state.character_spacing,
-                    state.word_spacing,
-                )
+                metrics.layout(budget, raw, state.size, character_spacing, word_spacing)
             });
         let measured = measured_layout.is_some();
         let layout = measured_layout.unwrap_or_else(|| {
-            let width = estimate_text_width_for_matrix(
-                &text,
-                state.size,
-                font_name,
-                geometry.as_ref().map_or(matrix, |geometry| geometry.matrix),
-            );
+            let width = if vertical {
+                // 縦書きの字送りの既定値は、半角の字でも1emである。
+                text.chars().count() as f32 * state.size
+            } else {
+                estimate_text_width_for_matrix(
+                    &text,
+                    state.size,
+                    font_name,
+                    geometry.as_ref().map_or(matrix, |geometry| geometry.matrix),
+                )
+            };
             state
                 .font
                 .as_ref()
                 .and_then(|font| metrics.get(font))
                 .and_then(|metrics| {
-                    metrics.estimated_layout(
-                        budget,
-                        raw,
-                        width,
-                        state.character_spacing,
-                        state.word_spacing,
-                    )
+                    metrics.estimated_layout(budget, raw, width, character_spacing, word_spacing)
                 })
                 .unwrap_or_else(|| {
                     crate::font_widths::Layout::estimated(
                         &text,
                         width,
-                        state.character_spacing,
-                        state.word_spacing,
+                        character_spacing,
+                        word_spacing,
                     )
                 })
         });
@@ -3580,8 +3603,8 @@ fn extract_text_elements_with_matrices<'clip>(
                 state.font.as_deref().and_then(|font| metrics.get(font))?,
                 geometry,
                 state.size,
-                state.character_spacing,
-                state.word_spacing,
+                character_spacing,
+                word_spacing,
                 derived.map(|(_, cmap)| cmap).unwrap_or_else(|| {
                     state
                         .font
@@ -3790,7 +3813,7 @@ fn extract_text_elements_with_matrices<'clip>(
             && *opaque_stream.get_or_insert_with(|| !crate::text_alpha::is_used(bytes))
         {
             first.sequence = sequence;
-            return layout.advance * state.horizontal_scale;
+            return layout.advance * horizontal_scale;
         }
         if state.rendering.paints_with_alpha(
             state
@@ -4099,13 +4122,14 @@ fn extract_text_elements_with_matrices<'clip>(
             last_measured = false;
             last_draw = None;
         }
-        layout.advance * state.horizontal_scale
+        layout.advance * horizontal_scale
     };
     crate::text_draws::visit_with_state(
         budget,
         bytes,
         state,
         alpha,
+        is_vertical,
         |begin, sequence, raw, state, matrix| {
             let (outlines, metrics) = if let Some(fonts) =
                 inherited_fonts.filter(|_| state.inherited_font)
