@@ -5,7 +5,7 @@
 use crate::{
     ParsedBounds,
     decode::DecodeBudget,
-    metadata, metadata_names,
+    metadata,
     metadata_workspace::try_push,
     parser::{self, image_draws::resources::keyword},
     resource_resolver::ResourceResolver,
@@ -302,11 +302,9 @@ pub(crate) struct PageResources<'r, 'o, 'a> {
 impl<'a> PageResources<'_, '_, 'a> {
     /// 種類と名前から資源の辞書を取り出す。
     fn find(&mut self, kind: &[u8], name: &[u8]) -> Option<&'a [u8]> {
-        let (group, _) = self
-            .resolver
-            .resolve(metadata::value(self.dictionary, kind)?)?;
-        let (_, value) = metadata::entries(group)?
-            .find(|(key, _)| metadata_names::same_resource_name(key, name))?;
+        let group = self.resolver.named(self.dictionary, kind)?;
+        let (group, _) = self.resolver.resolve(group)?;
+        let value = self.resolver.named(group, name)?;
         Some(self.resolver.resolve(value)?.0)
     }
 

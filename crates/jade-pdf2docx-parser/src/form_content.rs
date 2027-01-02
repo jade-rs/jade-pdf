@@ -298,16 +298,13 @@ fn visit_inner(
                     let parent_matrix = frame.matrix;
                     let selected = frame.fonts.selected;
                     let font_resources = frame.font_resources;
-                    let Some((xobjects, _)) = metadata::value(inherited_resources, b"XObject")
+                    let Some((xobjects, _)) = resolver
+                        .named(inherited_resources, b"XObject")
                         .and_then(|v| resolver.resolve(v))
                     else {
                         continue;
                     };
-                    let Some(value) = metadata::entries(xobjects).into_iter().flatten().find_map(
-                        |(key, value)| {
-                            crate::metadata_names::same_resource_name(key, name).then_some(value)
-                        },
-                    ) else {
+                    let Some(value) = resolver.named(xobjects, name) else {
                         continue;
                     };
                     let Some((dictionary, Some(number))) = resolver.resolve(value) else {

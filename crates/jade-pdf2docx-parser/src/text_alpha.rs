@@ -55,16 +55,10 @@ pub(crate) fn resolve<'a>(
     name: &[u8],
     resolver: &mut ResourceResolver<'_, 'a>,
 ) -> Parameters {
-    let dictionary = metadata::value(resources, b"ExtGState")
+    let dictionary = resolver
+        .named(resources, b"ExtGState")
         .and_then(|value| resolver.resolve(value))
-        .and_then(|(states, _)| {
-            metadata::entries(states)
-                .into_iter()
-                .flatten()
-                .find_map(|(key, value)| {
-                    crate::metadata_names::same_resource_name(key, name).then_some(value)
-                })
-        })
+        .and_then(|(states, _)| resolver.named(states, name))
         .and_then(|value| resolver.resolve(value));
     let Some((dictionary, _)) = dictionary else {
         return Parameters::default();

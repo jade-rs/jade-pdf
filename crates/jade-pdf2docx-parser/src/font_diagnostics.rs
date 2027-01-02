@@ -166,12 +166,10 @@ fn select<'bytes>(
     name: &[u8],
     resolver: &mut ResourceResolver<'_, 'bytes>,
 ) -> Option<Chosen> {
-    let (fonts, _) = metadata::value(resources, b"Font").and_then(|v| resolver.resolve(v))?;
-    let value = metadata::entries(fonts)?
-        .into_iter()
-        .find_map(|(key, value)| {
-            crate::metadata_names::same_resource_name(key, name).then_some(value)
-        })?;
+    let (fonts, _) = resolver
+        .named(resources, b"Font")
+        .and_then(|v| resolver.resolve(v))?;
+    let value = resolver.named(fonts, name)?;
     let (font, object_number) = resolver.resolve(value)?;
     let (subtype, _) = metadata::value(font, b"Subtype").and_then(|v| resolver.resolve(v))?;
     if let Some(mapping) =

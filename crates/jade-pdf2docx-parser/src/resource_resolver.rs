@@ -22,6 +22,12 @@ struct GraphicsState<'bytes> {
     dictionary: &'bytes [u8],
 }
 
+/// 名前の順に並べた、辞書直下の項目。
+type Entries<'bytes> = Vec<(&'bytes [u8], &'bytes [u8])>;
+
+/// 索引を作る辞書の長さの下限。短い辞書は、そのつど走査しても遅くならない。
+const MIN_INDEXED_BYTES: usize = 1024;
+
 /// 不変な object index から resource 値を取り出す解析ローカルの resolver。
 pub(crate) struct ResourceResolver<'objects, 'bytes> {
     /// 最新の object 番号・世代と本文。
@@ -30,6 +36,8 @@ pub(crate) struct ResourceResolver<'objects, 'bytes> {
     budget: &'objects crate::decode::DecodeBudget,
     /// 参照済みの有効 object ごとの最終結果。成功も失敗も共有する。
     cache: Cache<CacheEntry<'bytes>>,
+    /// 位置と長さごとの、長い辞書の項目の索引。描画のたびに辞書を先頭から読み直さない。
+    entries: crate::metadata_map::Map<(usize, usize), Entries<'bytes>>,
     /// 線幅と不透明度が続けて同じ辞書を参照する際に表の再走査を避ける。
     graphics_state: Option<GraphicsState<'bytes>>,
     /// 構文を検証した直近のExtGState表。同じ表の別名を引いても再検証しない。
@@ -60,6 +68,7 @@ impl<'objects, 'bytes> ResourceResolver<'objects, 'bytes> {
             objects,
             budget,
             cache: Cache::default(),
+            entries: Default::default(),
             graphics_state: None,
             validated_state_table: None,
             #[cfg(test)]
@@ -139,6 +148,36 @@ impl<'objects, 'bytes> ResourceResolver<'objects, 'bytes> {
         Some(dictionary)
     }
 
+    /// 辞書直下で名前が一致する最初の項目の値を返す。長い辞書は、最初の呼び出しで索引を作る。
+    pub(crate) fn named(&mut self, dictionary: &'bytes [u8], name: &[u8]) -> Option<&'bytes [u8]> {
+        use crate::metadata_names::{name_bytes, same_resource_name, valid_resource_name};
+        if dictionary.len() < MIN_INDEXED_BYTES {
+            return metadata::entries(dictionary)?
+                .find_map(|(key, value)| same_resource_name(key, name).then_some(value));
+        }
+        if self.budget.is_stopped() || !valid_resource_name(name) {
+            return None;
+        }
+        let key = (dictionary.as_ptr() as usize, dictionary.len());
+        if self.entries.get(&key).is_none() {
+            let valid = || {
+                metadata::entries(dictionary)
+                    .into_iter()
+                    .flatten()
+                    .filter(|(name, _)| valid_resource_name(name))
+            };
+            let mut entries = self.budget.metadata_vector(valid().count())?;
+            entries.extend(valid());
+            // 安定な整列なので、重複した名前では先に書かれた項目が前に残る。
+            entries.sort_by(|(left, _), (right, _)| name_bytes(left).cmp(name_bytes(right)));
+            self.entries.insert(self.budget, key, entries)?;
+        }
+        let entries = self.entries.get(&key)?;
+        let first = entries.partition_point(|(key, _)| name_bytes(key).lt(name_bytes(name)));
+        let (key, value) = entries.get(first)?;
+        same_resource_name(key, name).then_some(*value)
+    }
+
     /// 最終値と間接 object 番号を返し、共有 prefix と循環を再走査しない。
     pub(crate) fn resolve(
         &mut self,
@@ -198,6 +237,31 @@ impl<'objects, 'bytes> ResourceResolver<'objects, 'bytes> {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    proptest! {
+        /// 索引を使う長い辞書でも、先頭から探した最初の一致と同じ値を返す。
+        #[test]
+        fn named_matches_a_scan(
+            names in proptest::collection::vec("[AB]{1,2}|#41|#4|A#42", 0..40),
+            broken in any::<bool>(),
+        ) {
+            let objects = Objects::default();
+            let budget = crate::decode::DecodeBudget::default();
+            let mut resolver = ResourceResolver::new(&objects, &budget);
+            let mut table = String::from("<< ");
+            for (index, name) in names.iter().enumerate() {
+                table += &format!("/{name} {index} 0 R ");
+            }
+            table += if broken { "/A >> " } else { ">> " };
+            table += &" ".repeat(MIN_INDEXED_BYTES);
+            for name in ["A", "B", "AB", "#41", "#4", "BB", "#42#41"] {
+                let expected = metadata::entries(table.as_bytes()).unwrap().find_map(|(key, value)| {
+                    crate::metadata_names::same_resource_name(key, name.as_bytes()).then_some(value)
+                });
+                prop_assert_eq!(resolver.named(table.as_bytes(), name.as_bytes()), expected);
+            }
+        }
+    }
 
     /// 同じ表の名前だけを再利用し、別の表や重複名と混同しない。
     #[test]

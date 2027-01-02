@@ -2077,16 +2077,15 @@ fn unpainted_xobject_image_object_numbers(
     bytes: &[u8],
 ) -> crate::metadata_workspace::Set<u32> {
     use crate::metadata_workspace::Set;
-    let refs = parse_page_xobject_refs_with_page(decode_budget, bytes);
+    let mut refs = parse_page_xobject_refs_with_page(decode_budget, bytes);
+    sort_xobject_refs(&mut refs);
     let contents = extract_page_content_streams_with_page(decode_budget, bytes);
     let mut painted_pages = Set::default();
     let mut painted_objects = Set::default();
     if image_draws::visit(decode_budget, &contents, |page, name, _| {
         painted_pages.try_insert(decode_budget, page)?;
-        if let Some((_, _, number)) = refs.iter().rev().find(|(ref_page, ref_name, _)| {
-            *ref_page == page && crate::metadata_names::resource_name_order(name, ref_name).is_eq()
-        }) {
-            painted_objects.try_insert(decode_budget, *number)?;
+        if let Some(number) = last_xobject_ref(&refs, page, name) {
+            painted_objects.try_insert(decode_budget, number)?;
         }
         Some(())
     })
@@ -2104,6 +2103,23 @@ fn unpainted_xobject_image_object_numbers(
         }
     }
     unpainted
+}
+
+/// XObjectの参照を、ページと名前の順に並べる。同じ名前の参照は元の順を保つ。
+fn sort_xobject_refs(refs: &mut [(usize, String, u32)]) {
+    refs.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+}
+
+/// 並べ替えた参照から、ページと名前が一致する最後のobject番号を返す。
+fn last_xobject_ref(refs: &[(usize, String, u32)], page: usize, name: &[u8]) -> Option<u32> {
+    let order = |(ref_page, ref_name, _): &(usize, String, u32)| {
+        ref_page
+            .cmp(&page)
+            .then_with(|| crate::metadata_names::resource_name_order(name, ref_name).reverse())
+    };
+    let end = refs.partition_point(|entry| order(entry).is_le());
+    let entry = refs[..end].last()?;
+    order(entry).is_eq().then_some(entry.2)
 }
 
 /// 切り抜いた後の範囲が、画像の範囲のどこかの辺で 1pt より内側にあるか。
@@ -2444,7 +2460,8 @@ fn extract_image_placements_from_pdf_bytes(
     bytes: &[u8],
 ) -> Vec<ImagePlacement> {
     let structural_source = parser_source_with_compressed_objects(decode_budget, bytes);
-    let xobject_refs = page_xobject_refs_from_source(decode_budget, &structural_source);
+    let mut xobject_refs = page_xobject_refs_from_source(decode_budget, &structural_source);
+    sort_xobject_refs(&mut xobject_refs);
     let (references, contents) = if decode_budget.omit_white_page_images {
         let references =
             parse_page_content_object_refs_with_page(decode_budget, &structural_source);
@@ -2468,12 +2485,7 @@ fn extract_image_placements_from_pdf_bytes(
             if !matrix.iter().all(|value| value.is_finite()) {
                 return Some(());
             }
-            let Some((_, _, object_number)) =
-                xobject_refs.iter().rev().find(|(ref_page, ref_name, _)| {
-                    *ref_page == page
-                        && crate::metadata_names::resource_name_order(name, ref_name).is_eq()
-                })
-            else {
+            let Some(object_number) = last_xobject_ref(&xobject_refs, page, name) else {
                 return Some(());
             };
             let first_page_paint = paint.first_unclipped_draw
@@ -2512,7 +2524,7 @@ fn extract_image_placements_from_pdf_bytes(
                     clip,
                     paint,
                     page,
-                    object_number: *object_number,
+                    object_number,
                     bounds,
                     floating: matrix_has_rotation_or_skew(matrix),
                     first_page_paint,
