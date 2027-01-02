@@ -82,3 +82,40 @@ fn short_line_in_a_middle_tier_is_not_centred_on_the_page() {
     assert!(!paragraph.contains("<w:jc w:val=\"center\""), "{paragraph}");
     assert!(!paragraph.contains("w:left=\"-"), "{paragraph}");
 }
+
+/// 官報 0650 のあらましの下段の行は、回したページの右の端に近い。ページ全体の右寄せとして組むと、
+/// 行の終わりの余裕の分だけ行の頭が原本より下がる。段の中の行は段の原点からの字下げで組む。
+#[test]
+fn a_line_at_the_end_of_the_last_tier_is_not_right_aligned_on_the_page() {
+    let mut parsed = source(2, &[]);
+    parsed.pages.truncate(1);
+    parsed.page_count = 1;
+    parsed.pages[0].rotation = vertical_pages::MARK + 2 * 360;
+    parsed.pages[0].width = 842.;
+    parsed.pages[0].height = 1200.;
+    let sample = parsed.text_elements[0].clone();
+    parsed.text_elements.clear();
+    for (x0, x1, top, text) in [
+        (
+            60.,
+            780.,
+            1180.,
+            "FIRST TIER PROSE LINE THAT RUNS THE WHOLE TIER",
+        ),
+        (
+            60.,
+            780.,
+            580.,
+            "SECOND TIER PROSE LINE THAT RUNS THE WHOLE TIER",
+        ),
+        (560., 780., 568., "THE END OF THE LAST TIER"),
+    ] {
+        parsed
+            .text_elements
+            .push(text_line(&sample, x0, x1, top, text));
+    }
+    let xml = packaged(parsed);
+    let end = xml.find("THE END").unwrap();
+    let paragraph = &xml[xml[..end].rfind("<w:p ").unwrap()..end];
+    assert!(!paragraph.contains("<w:jc w:val=\"right\""), "{paragraph}");
+}

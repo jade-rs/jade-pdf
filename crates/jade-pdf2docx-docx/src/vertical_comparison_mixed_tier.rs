@@ -160,17 +160,12 @@ fn table_cell(
     if complete {
         let height = u32::try_from(source_height).ok()?;
         let available = band.end.checked_sub(top)?.checked_sub(1)?;
-        let rows = u32::try_from(output.rows.len()).ok()?;
-        let clearance = available
-            .checked_sub(height)?
-            .checked_div(rows)?
-            .min(row_clearance(table));
         complete_table_row_clearance(
             &mut output,
             &table.column_widths_twips,
             height,
             available,
-            clearance,
+            &overlong_columns(table),
         )?;
     }
     let mut cell = TableCell::new().width(width, WidthType::Dxa);

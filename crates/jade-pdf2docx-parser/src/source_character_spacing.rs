@@ -368,6 +368,65 @@ impl SourceCharacterSpacing {
         spacing
     }
 
+    /// 描画ごとの始まりの字の位置と矩形（最初の描画を含み、横に並ぶ）だけを持つ根拠を作る。
+    pub fn from_draws<'a>(
+        elements: impl IntoIterator<Item = (&'a ParsedTextElement, Vec<(u32, crate::ParsedBounds)>)>,
+    ) -> Self {
+        let mut spacing = Self::default();
+        spacing.draw_starts = elements
+            .into_iter()
+            .filter_map(|(element, draws)| {
+                Some(DrawStarts {
+                    key: draw_key(element),
+                    chars: u32::try_from(element.text.chars().count()).ok()?,
+                    starts: draws.iter().map(|(at, bounds)| (*at, bounds.x0)).collect(),
+                    boxes: draws.into_iter().map(|(_, bounds)| bounds).collect(),
+                })
+            })
+            .collect();
+        spacing.sort_draw_starts();
+        spacing
+    }
+
+    /// 要素 `element` の字の間に空白を足した後も、字ごとの原点を引けるようにする。`inserted` は、足す前の
+    /// 字の位置（その字の前に足す）と足した字数で、位置の順に並ぶ。描画の始まりも同じだけずらす。
+    pub fn insert_spaces(&mut self, element: &ParsedTextElement, inserted: &[(u32, u32)]) {
+        let key = draw_key(element);
+        // 足す位置と、その位置までに足した字数の合計。
+        let shifts = inserted
+            .iter()
+            .scan(0, |sum, &(at, count)| {
+                *sum += count;
+                Some((at, *sum))
+            })
+            .collect::<Vec<(u32, u32)>>();
+        let total = shifts.last().map_or(0, |(_, sum)| *sum);
+        let moved = |offset: u32| {
+            let count = shifts.partition_point(|(at, _)| *at <= offset);
+            offset + count.checked_sub(1).map_or(0, |last| shifts[last].1)
+        };
+        let first = self.glyph_origins.partition_point(|entry| entry.key < key);
+        for entry in self.glyph_origins[first..]
+            .iter_mut()
+            .take_while(|entry| entry.key == key)
+        {
+            entry.chars += total;
+            for origin in &mut entry.origins {
+                origin.0 = moved(origin.0);
+            }
+        }
+        let first = self.draw_starts.partition_point(|entry| entry.key < key);
+        for entry in self.draw_starts[first..]
+            .iter_mut()
+            .take_while(|entry| entry.key == key)
+        {
+            entry.chars += total;
+            for start in &mut entry.starts {
+                start.0 = moved(start.0);
+            }
+        }
+    }
+
     /// 正規化後の要素へ字ごとの原点を記録する。
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn push_glyph_origins(

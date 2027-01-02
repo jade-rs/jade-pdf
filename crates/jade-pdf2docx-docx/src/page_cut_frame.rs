@@ -16,6 +16,14 @@ const MIN_COLUMN_RULES: usize = 3;
 const MIN_CUT_HEIGHT_PT: f32 = 8.0;
 /// 紙面の枠（段の間の罫線など）の端を表す縦罫線の最小の長さ（pt）。
 const MIN_FRAME_RULE_PT: f32 = 100.0;
+/// 紙面の枠の端まで引いた、欄の境の縦罫線の長さの下限（pt）。二欄の部分が短いページの境の線は
+/// 96pt しかない（官報 1242）。
+const MIN_DIVIDER_PT: f32 = 50.0;
+/// 紙面の枠の端と、左右の端の罫線の端との差の上限（pt）。官報の紙面では 8.5pt。
+const MAX_FRAME_INSET_PT: f32 = 20.0;
+/// 紙面の左右の端の罫線が覆う高さの下限（ページの高さとの比）。官報の紙面では 0.87。これより短い線は、
+/// 横に並べた表の辺。
+const MIN_EDGE_RATIO: f32 = 0.8;
 /// 切れた表に新しく取り込む部分の最小の高さ（pt）。すでに端の近くまで届く表は作り直さない。
 const MIN_GAIN_PT: f32 = 20.0;
 /// 閉じる前の表と同じ範囲を覆うとみる差（pt）。
@@ -121,25 +129,97 @@ pub(super) fn closed_ends(
         .collect()
 }
 
-/// 用紙の端まで続かない長い縦罫線の、最も低い下端と最も高い上端。紙面の左右の端の罫線は、本文の
-/// 枠より上下へ長く引かれるので除く。
-fn page_frame(graphics: &[ParsedGraphicElement], page_height: f32) -> Option<(f32, f32)> {
-    let long = graphics
+/// 紙面の枠の下端と上端。用紙の端まで続かない長い縦罫線の、最も低い下端と最も高い上端。紙面の
+/// 左右の端の罫線は、本文の枠より上下へ長く引かれるので除く。その左右の端の罫線より上下へ出る
+/// 罫線も、紙面の切り抜きで隠れた部分を持つので除く（官報 0694）。
+pub(super) fn page_frame(
+    graphics: &[ParsedGraphicElement],
+    page_height: f32,
+) -> Option<(f32, f32)> {
+    let long = long_rules(graphics, MIN_FRAME_RULE_PT);
+    let (left, right) = edge_rules(&long)?;
+    let (low, high) = edge_reach(&long)?;
+    let (bottom, top) = long_rules(graphics, MIN_DIVIDER_PT)
         .iter()
-        .map(|graphic| normalized_bounds(graphic.bounds))
-        .filter(|b| is_vertical_line(b) && b.y1 - b.y0 >= MIN_FRAME_RULE_PT)
-        .collect::<Vec<_>>();
-    let left = long.iter().map(|b| b.x0).reduce(f32::min)?;
-    let right = long.iter().map(|b| b.x0).reduce(f32::max)?;
-    long.iter()
         .filter(|b| {
             b.x0 > left + SAME_END_PT
                 && b.x0 < right - SAME_END_PT
                 && b.y0 > SAME_END_PT
                 && b.y1 < page_height - SAME_END_PT
+                && b.y0 > low - SAME_END_PT
+                && b.y1 < high + SAME_END_PT
         })
         .map(|b| (b.y0, b.y1))
-        .reduce(|frame, rule| (frame.0.min(rule.0), frame.1.max(rule.1)))
+        .reduce(|frame, rule| (frame.0.min(rule.0), frame.1.max(rule.1)))?;
+    // 端まで届く線の無いページで拾った途中の線の端は、枠の端ではない（官報 1242 の、ページの上半分に
+    // だけ表のあるページ）。
+    let end = |frame: f32, reach: f32| {
+        if (frame - reach).abs() <= MAX_FRAME_INSET_PT {
+            frame
+        } else {
+            reach
+        }
+    };
+    Some((end(bottom, low), end(top, high)))
+}
+
+/// `min_length` 以上の縦罫線。
+fn long_rules(graphics: &[ParsedGraphicElement], min_length: f32) -> Vec<ParsedBounds> {
+    graphics
+        .iter()
+        .map(|graphic| normalized_bounds(graphic.bounds))
+        .filter(|b| is_vertical_line(b) && b.y1 - b.y0 >= min_length)
+        .collect()
+}
+
+/// 長い縦罫線 `long` の左端と右端の x。
+fn edge_rules(long: &[ParsedBounds]) -> Option<(f32, f32)> {
+    Some((
+        long.iter().map(|b| b.x0).reduce(f32::min)?,
+        long.iter().map(|b| b.x0).reduce(f32::max)?,
+    ))
+}
+
+/// 左右の端の長い縦罫線が、両方とも覆う下端と上端。
+fn edge_reach(long: &[ParsedBounds]) -> Option<(f32, f32)> {
+    let (left, right) = edge_rules(long)?;
+    let reach = |x: f32| {
+        long.iter()
+            .filter(|b| (b.x0 - x).abs() <= SAME_END_PT)
+            .map(|b| (b.y0, b.y1))
+            .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    };
+    let (left, right) = (reach(left)?, reach(right)?);
+    Some((left.0.min(right.0), left.1.max(right.1)))
+}
+
+/// 横長のページの縦罫線のうち、紙面の左右の端の罫線より上下へ出て切り抜きで隠れた部分を除く。
+/// 残すと、端の行が用紙の端までの高さになり、ページに収まらない（官報 1195 の座標の表）。
+pub(super) fn without_clipped_ends(
+    mut graphics: Vec<ParsedGraphicElement>,
+    page_height: f32,
+) -> Vec<ParsedGraphicElement> {
+    let long = long_rules(&graphics, MIN_FRAME_RULE_PT);
+    let (Some(frame), Some(reach)) = (page_frame(&graphics, page_height), edge_reach(&long)) else {
+        return graphics;
+    };
+    if reach.1 - reach.0 < MIN_EDGE_RATIO * page_height {
+        return graphics;
+    }
+    for graphic in &mut graphics {
+        let mut b = normalized_bounds(graphic.bounds);
+        if !is_vertical_line(&b) || b.y0 >= frame.1 || b.y1 <= frame.0 {
+            continue;
+        }
+        if b.y1 > reach.1 + SAME_END_PT {
+            b.y1 = frame.1;
+        }
+        if b.y0 < reach.0 - SAME_END_PT {
+            b.y0 = frame.0;
+        }
+        graphic.bounds = b;
+    }
+    graphics
 }
 
 /// 一つの成分の上端（`top`）か下端が紙面の枠 `frame` で切れているとき、そこを閉じる辺を返す。
@@ -218,7 +298,7 @@ fn closed_end(
 
 /// 端 `end` を閉じて推定し直した `closed` が、閉じる前の表 `open` をどれも失わず、端の近くまで
 /// 届いていなかった表を端まで広げたか、届いていた表の行を増やしたか（行の罫線が一部の列にしか無い
-/// 行は、端を閉じる前の表では一つの行につぶれている）。
+/// 行は、端を閉じる前の表では一つの行につぶれている）、同じ行数で行の高さを原本の罫線から測れるか。
 pub(super) fn extends(
     open: &[PositionedTable],
     closed: &[PositionedTable],
@@ -243,7 +323,7 @@ pub(super) fn extends(
             ..b
         }
     };
-    // 端に届く表の行の数（届く表が無ければ 0）。切れた表の幅より広い表は、隣の段の本文を巻き込んだ
+    // 端に届く表の行の数と、行の高さを測れたか（届く表が無ければ 0 行）。切れた表の幅より広い表は、隣の段の本文を巻き込んだ
     // 別の表なので数えない（官報 1234）。
     let rows_at_end = |tables: &[PositionedTable], tolerance: f32| {
         tables
@@ -254,15 +334,71 @@ pub(super) fn extends(
                     && b.x0 >= edge.x0 - SAME_TABLE_PT
                     && b.x1 <= edge.x1 + SAME_TABLE_PT
             })
-            .map(|table| table.table.row_count())
+            .map(|table| {
+                let rows = table.table.row_count();
+                // 中に別の表を入れた一つの欄の外枠は、閉じると枠の高さが加わってページからあふれる
+                // （官報 0420）。
+                let measured = rows > 1
+                    && table.nested_tables.is_empty()
+                    && table.source_row_heights_twips.is_some();
+                (rows, measured)
+            })
             .max()
-            .unwrap_or(0)
+            .unwrap_or_default()
     };
     rows_at_end(closed, SAME_TABLE_PT) > rows_at_end(open, MIN_GAIN_PT)
         && open.iter().map(visible).all(|inner| {
             closed
                 .iter()
                 .any(|table| covers(normalized_bounds(table.bounds), inner, SAME_TABLE_PT))
+        })
+}
+
+/// 行の罫線が一本も無く、字の行にも分けられなかった 1 行の表を除く。隠れた端を除いて端が揃った列の線だけの
+/// 続きは、全部の行が一つの行に詰まる（官報 0186）。本文の行として組み、列の線は用紙の位置に引く。
+/// `graphics` は表と同じページの罫線。
+pub(super) fn is_unruled_row(table: &PositionedTable, graphics: &[ParsedGraphicElement]) -> bool {
+    let b = normalized_bounds(table.bounds);
+    table.table.row_count() == 1
+        && !graphics
+            .iter()
+            .map(|graphic| normalized_bounds(graphic.bounds))
+            .any(|line| {
+                is_horizontal_line(&line)
+                    && line.y0 >= b.y0 - SAME_TABLE_PT
+                    && line.y0 <= b.y1 + SAME_TABLE_PT
+                    && line.x0 < b.x1
+                    && line.x1 > b.x0
+            })
+}
+
+/// 別の表の二つ以上の行にまたがる 1 行の表を除く。同じ罫線を二度読んでいて、同じ字が二度出る
+/// （官報 1113 の左下の「レベル１・２・３」の欄）。
+pub(super) fn without_rows_read_twice(tables: Vec<PositionedTable>) -> Vec<PositionedTable> {
+    let twice = |table: &PositionedTable| {
+        let bounds = normalized_bounds(table.bounds);
+        table.table.row_count() == 1 && tables.iter().any(|outer| spans_rows(&bounds, outer))
+    };
+    let keep = tables.iter().map(|table| !twice(table)).collect::<Vec<_>>();
+    tables
+        .into_iter()
+        .zip(keep)
+        .filter_map(|(table, keep)| keep.then_some(table))
+        .collect()
+}
+
+/// 範囲 `inner` が表 `outer` の中にあり、その行の境をまたぐか。
+fn spans_rows(inner: &ParsedBounds, outer: &PositionedTable) -> bool {
+    let b = normalized_bounds(outer.bounds);
+    let inside = b.x0 <= inner.x0 + SAME_TABLE_PT
+        && b.x1 >= inner.x1 - SAME_TABLE_PT
+        && b.y0 <= inner.y0 + SAME_TABLE_PT
+        && b.y1 >= inner.y1 - SAME_TABLE_PT;
+    let mut y = b.y1;
+    inside
+        && outer.row_heights_twips.iter().any(|height| {
+            y -= height / 20.0;
+            y > inner.y0 + SAME_TABLE_PT && y < inner.y1 - SAME_TABLE_PT
         })
 }
 

@@ -400,3 +400,29 @@ fn upright_hidden_rule_ends_reaching_another_box_are_trimmed() {
         ]
     );
 }
+
+/// 横に倒したページで、枠の外まで長い表を clip で欄の分だけ見せ、隠れた先に続きの行の罫線があるとき、
+/// 長さの同じ仲間が三本に満たない列の罫線も、見える範囲を残す（官報 0328 の左下の表。左右の枠と
+/// 中の三本で長さが違い、並べて見せた表かを調べた跡で中の三本が消えていた）。
+#[test]
+fn a_rotated_clipped_table_keeps_columns_of_unlike_length() {
+    let content = b"q 46 421 206 360 re W n 0.36 w \
+                    -66.9 772.5 m 209.1 772.5 l S -66.9 429.5 m 209.1 429.5 l S \
+                    -50 670 m 193.2 670 l S -50 567.5 m 177.3 567.5 l S \
+                    -66.9 498.5 m 193.2 498.5 l S \
+                    10 429.5 m 10 772.5 l S 209.1 429.5 m 209.1 772.5 l S Q";
+    let columns = rotated_horizontal_extents(content)
+        .into_iter()
+        .filter(|(x0, x1)| x0 != x1)
+        .collect::<Vec<_>>();
+    assert_eq!(
+        columns,
+        [
+            (-66.9, 209.1),
+            (-66.9, 209.1),
+            (45.5, 193.2),
+            (45.5, 177.3),
+            (45.5, 193.2),
+        ]
+    );
+}

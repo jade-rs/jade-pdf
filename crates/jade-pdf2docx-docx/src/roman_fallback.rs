@@ -1,4 +1,5 @@
-//! 既知のPostScript Roman互換faceにだけ、既存のDOCX代替familyと属性を対応させる。
+//! 既知のPostScript Roman互換faceと官報の欧文フォント（[`mf_roman`](super::mf_roman)）にだけ、既存の
+//! DOCX代替familyと属性を対応させる。
 
 /// 埋め込まない既知faceの、Word向けの互換familyとstyle。
 #[derive(Clone, Copy)]
@@ -11,7 +12,7 @@ pub(super) struct Font {
     pub(super) italic: bool,
 }
 
-/// 既知四faceの完全一致だけを対応させ、未確認の派生名や部分一致は推測しない。
+/// 既知faceの完全一致だけを対応させ、未確認の派生名や部分一致は推測しない。
 pub(super) fn known(name: &str) -> Option<Font> {
     let name = match name.split_once('+') {
         Some((prefix, name))
@@ -31,6 +32,8 @@ pub(super) fn known(name: &str) -> Option<Font> {
         (false, true)
     } else if name.eq_ignore_ascii_case("NimbusRomNo9L-MediItal") {
         (true, true)
+    } else if let Some(face) = super::mf_roman::face(name) {
+        (face.bold, face.italic)
     } else {
         return None;
     };

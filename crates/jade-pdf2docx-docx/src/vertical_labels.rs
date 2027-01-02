@@ -1,10 +1,11 @@
 //! 表の細いセルに縦に組んだ見出し（貸借対照表の「資産の部」「負債及び純資産の部」など）を、
-//! 1 つの文字片にまとめる。
+//! 1 列ごとに 1 つの文字片にまとめる。
 //!
 //! 見出しは 1 字ずつ、または縦に並んだ数字ずつの文字片で、2 列に折り返して組まれることが多い
 //! （左の列「負債及び」、右の列「純資産の部」）。そのままでは同じ高さの字が横に 1 行として
 //! 読まれ、「資の / 産部」のように崩れる。左右を縦罫線で閉じた幅 3.5 字以下のセルの中で、
-//! 隣り合う列に縦に並んだ漢字・かなだけの文字片を、列ごとに上から、左の列から読んでつなぐ。
+//! 隣り合う列に縦に並んだ漢字・かなだけの文字片を、列ごとに上からつなぎ、左の列から並べる。
+//! 列の範囲は [`native_table_text::vertical_label`] が縦に組むときに使う。
 
 use super::*;
 
@@ -23,10 +24,14 @@ fn is_label_char(ch: char) -> bool {
 
 /// 縦に組んだ 1 列ぶんの文字片か（1 字、または字数ぶん縦に長い）。
 fn is_vertical_piece(text: &ParsedTextElement) -> bool {
-    let body = text.text.trim();
+    is_column(&text.text, text.font_size, normalized_bounds(text.bounds))
+}
+
+/// 大きさ `font_size` の字 `text` が、範囲 `bounds` に縦に組んだ見出しの 1 列か。
+pub(super) fn is_column(text: &str, font_size: f32, bounds: ParsedBounds) -> bool {
+    let body = text.trim();
     let count = body.chars().count();
-    let size = text.font_size.max(1.0);
-    let bounds = normalized_bounds(text.bounds);
+    let size = font_size.max(1.0);
     count > 0
         && body.chars().all(is_label_char)
         && bounds.x1 - bounds.x0 <= size * MAX_COLUMN_EMS
@@ -48,7 +53,7 @@ fn enclosing_rules(rules: &[ParsedBounds], bounds: &ParsedBounds) -> Option<(f32
     Some((left, right))
 }
 
-/// 横書きのページの表の細いセルに縦に組んだ見出しを、1 つの文字片にまとめる。
+/// 横書きのページの表の細いセルに縦に組んだ見出しを、1 列ごとに 1 つの文字片にまとめる。
 pub(super) fn merge(parsed: &mut ParsedDocument) {
     merge_where(parsed, |_| true);
 }
@@ -66,7 +71,8 @@ pub(super) fn merge_within(parsed: &mut ParsedDocument, page: usize, area: Parse
     });
 }
 
-/// `eligible` を満たす文字片のうち、細いセルに縦に組んだ見出しを 1 つの文字片にまとめる。
+/// `eligible` を満たす文字片のうち、細いセルに縦に組んだ見出しを、1 列ごとに 1 つの文字片に
+/// まとめる。
 fn merge_where(parsed: &mut ParsedDocument, eligible: impl Fn(&ParsedTextElement) -> bool) {
     let mut rules = BTreeMap::<usize, Vec<ParsedBounds>>::new();
     let mut floors = BTreeMap::<usize, Vec<ParsedBounds>>::new();
@@ -132,11 +138,11 @@ fn merge_where(parsed: &mut ParsedDocument, eligible: impl Fn(&ParsedTextElement
             }
         }
         for stack in stacks {
-            let Some(label) = label(elements, &stack, page, left, right) else {
+            let Some(columns) = label(elements, &stack, page, left, right) else {
                 continue;
             };
             absorbed.extend(stack);
-            merged.push(label);
+            merged.extend(columns);
         }
     }
     if merged.is_empty() {
@@ -152,15 +158,15 @@ fn merge_where(parsed: &mut ParsedDocument, eligible: impl Fn(&ParsedTextElement
     parsed.text_elements = kept;
 }
 
-/// 縦に続く文字片のまとまりが、隣り合う列に組んだ見出しなら、列ごとに上から読んだ 1 つの
-/// 文字片にする。セルの中にほかの文字があれば、見出しとはみなさない。
+/// 縦に続く文字片のまとまりが、隣り合う列に組んだ見出しなら、列ごとに上から読んだ文字片を
+/// 左の列から返す。セルの中にほかの文字があれば、見出しとはみなさない。
 fn label(
     elements: &[ParsedTextElement],
     stack: &[usize],
     page: usize,
     left: f32,
     right: f32,
-) -> Option<ParsedTextElement> {
+) -> Option<Vec<ParsedTextElement>> {
     let bounds = |index: usize| normalized_bounds(elements[index].bounds);
     let first = &elements[*stack.first()?];
     let size = first.font_size.max(1.0);
@@ -241,26 +247,28 @@ fn label(
     if !adjacent || !overlapping {
         return None;
     }
-    let mut text = String::new();
-    for column in &mut columns {
-        column.sort_by(|a, b| bounds(*b).y1.total_cmp(&bounds(*a).y1));
-        for index in column.iter() {
-            text.push_str(elements[*index].text.trim());
-        }
-    }
-    let x0 = stack.iter().map(|i| bounds(*i).x0).fold(f32::MAX, f32::min);
-    let x1 = stack.iter().map(|i| bounds(*i).x1).fold(f32::MIN, f32::max);
-    Some(ParsedTextElement {
-        bounds: ParsedBounds {
-            x0,
-            y0: bottom,
-            x1,
-            y1: top,
-        },
-        text,
-        baseline_y: None,
-        ..first.clone()
-    })
+    Some(
+        columns
+            .into_iter()
+            .map(|mut column| {
+                column.sort_by(|a, b| bounds(*b).y1.total_cmp(&bounds(*a).y1));
+                let mut area = bounds(column[0]);
+                for &index in &column {
+                    let own = bounds(index);
+                    area.x0 = area.x0.min(own.x0);
+                    area.y0 = area.y0.min(own.y0);
+                    area.x1 = area.x1.max(own.x1);
+                    area.y1 = area.y1.max(own.y1);
+                }
+                ParsedTextElement {
+                    bounds: area,
+                    text: column.iter().map(|&i| elements[i].text.trim()).collect(),
+                    baseline_y: None,
+                    ..first.clone()
+                }
+            })
+            .collect(),
+    )
 }
 
 #[cfg(test)]
@@ -335,7 +343,7 @@ mod tests {
             .collect()
     }
 
-    /// 2 列に折り返した縦の見出しは、左の列から上から順に読む。
+    /// 2 列に折り返した縦の見出しは、列ごとに上から順に読み、左の列から並べる。列の範囲は残す。
     #[test]
     fn a_label_wrapped_into_two_columns_reads_column_by_column() {
         let mut parsed = document(vec![
@@ -349,7 +357,12 @@ mod tests {
             glyph("流動負債", 258.2, 675.9, 7.4),
         ]);
         merge(&mut parsed);
-        assert_eq!(texts(&parsed), ["流動負債", "負債及び純資産の部"]);
+        assert_eq!(texts(&parsed), ["流動負債", "負債及び", "純資産の部"]);
+        let columns = parsed.text_elements[1..]
+            .iter()
+            .map(|text| (text.bounds.x0, text.bounds.y0, text.bounds.y1))
+            .collect::<Vec<_>>();
+        assert_eq!(columns, [(235.0, 619.9, 674.8), (243.0, 619.5, 674.8)]);
     }
 
     /// 1 列に縦に組んだ区分の見出し（縦に長い「及び」「純資産」を含む）もつなぐ。
@@ -405,7 +418,7 @@ mod tests {
         merge_within(&mut parsed, 0, area);
         assert_eq!(
             texts(&parsed),
-            ["資", "産", "の", "部", "負債及び純資産の部"]
+            ["資", "産", "の", "部", "負債及び", "純資産の部"]
         );
     }
 

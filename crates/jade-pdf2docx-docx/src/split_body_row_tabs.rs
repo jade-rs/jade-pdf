@@ -106,11 +106,68 @@ pub(super) fn combine(
             ) {
                 continue;
             }
+            if let Some((position, alignment)) =
+                apart_row_stop(&before[count - 1], &rest[0], origin, limit)
+                && merge_positioned_tab(&mut before[count - 1], &mut rest[0], position, alignment)
+            {
+                continue;
+            }
         }
         blocks.swap(count, index);
         count += 1;
     }
     count
+}
+
+/// 同じ行に離れて置かれた和文の断片を、原本の位置に置くタブの位置と揃え方。別の段落にすると、
+/// 後の断片が次の行に下がり、囲みの最後の行では枠の外へ出る（官報 0216・0855 の注の金額）。
+///
+/// 右寄せの断片は右端を、ほかの断片は左端を合わせる。どの字も全角で送っても重ならず、紙の幅に
+/// 収まる行だけを組む。
+fn apart_row_stop(
+    left: &StructuredBlock,
+    right: &StructuredBlock,
+    origin: f64,
+    limit: f64,
+) -> Option<(usize, TabValueType)> {
+    let (
+        StructuredBlock::Paragraph {
+            line: left,
+            tabs: None,
+            ..
+        },
+        StructuredBlock::Paragraph {
+            line: right,
+            tabs: None,
+            ..
+        },
+    ) = (left, right)
+    else {
+        return None;
+    };
+    left.tab_baseline?.join(right.tab_baseline?)?;
+    let has_word = |line: &StructuredTextLine| line.text.chars().any(char::is_alphanumeric);
+    // 欧文だけの行は、送りの分かる `merge` と疑似コードの注記の判定に任せる。
+    if !contains_cjk(&left.text) || !has_word(left) || !has_word(right) {
+        return None;
+    }
+    let size = structured_line_max_font_size(left);
+    let extent = |line: &StructuredTextLine| {
+        let set = line.text.chars().count() as f32 * structured_line_max_font_size(line);
+        set.max(line.right_x - line.left_x)
+    };
+    let (start, end, anchor, alignment) = if right.alignment == ParagraphAlignment::Right {
+        let start = right.right_x - extent(right);
+        (start, right.right_x, right.right_x, TabValueType::Right)
+    } else {
+        let end = right.left_x + extent(right);
+        (right.left_x, end, right.left_x, TabValueType::Left)
+    };
+    let position = (f64::from(anchor) * 20. - origin).round();
+    (left.left_x + extent(left) + size <= start
+        && f64::from(end) * 20. <= limit
+        && (1.0..=f64::from(i32::MAX)).contains(&position))
+    .then_some((position as usize, alignment))
 }
 
 /// 横書きの段で、同じ高さに離れて置かれた本文断片を一行にする。
@@ -400,5 +457,39 @@ mod tests {
 
         let mut markers = [paragraph("「", 40.), paragraph("「", 180.)];
         assert_eq!(combine_shared_rows(&mut markers, 32., 260., &[]), 2);
+    }
+
+    /// 同じ行の離れた和文の断片は一行に組み、右寄せの断片は右端を合わせる。行の違う断片と、全角で
+    /// 送ると重なる断片は別の段落に残す（官報 0855）。
+    #[test]
+    fn a_note_and_its_right_aligned_amount_share_one_line() {
+        let row = |text: &str, x: f32, y: f32, alignment: ParagraphAlignment| {
+            let mut block = paragraph(text, x);
+            if let StructuredBlock::Paragraph { line, .. } = &mut block {
+                line.tab_baseline = Some(Baseline { low: y, high: y });
+                line.alignment = alignment;
+            }
+            block
+        };
+        let note = || row("当期純損失", 40., 400., ParagraphAlignment::Left);
+        let amount = |x: f32, y: f32| row("144千円", x, y, ParagraphAlignment::Right);
+        let mut paired = [note(), amount(160., 400.3)];
+        assert_eq!(combine(&mut paired, 32., 300., &[]), 1);
+        let StructuredBlock::Paragraph {
+            line,
+            tabs: Some(tabs),
+            ..
+        } = &paired[0]
+        else {
+            panic!("両方の断片を持つタブ付き段落が必要");
+        };
+        assert_eq!(line.text, "当期純損失144千円");
+        assert_eq!(tabs.positions, [(1, 3360, TabValueType::Right)]);
+
+        assert_eq!(
+            combine(&mut [note(), amount(160., 390.)], 32., 300., &[]),
+            2
+        );
+        assert_eq!(combine(&mut [note(), amount(84., 400.)], 32., 300., &[]), 2);
     }
 }

@@ -43,7 +43,7 @@ pub struct SourceChartStroke {
 }
 
 /// 原本ページにある可視の単色描画。
-#[derive(Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct SourceChartPath {
     /// 原本ページ番号（0始まり）。
     pub page: usize,
