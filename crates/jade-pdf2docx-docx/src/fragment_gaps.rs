@@ -5,6 +5,7 @@
 //! 空きごとに 0.5em ほど前にずれる。行の幅の見積もりとタブの判定は足した半角空白の形に頼るので、
 //! 文字列はそのままにし、DOCX の run を作るときに全角の空白に置き換える。
 use super::*;
+use source_line::OFFICE_DIGIT_GAP_EMS;
 use std::borrow::Cow;
 use vertical_punctuation::{is_closing, is_opening};
 
@@ -14,8 +15,6 @@ const GAP_SLACK_EMS: f32 = 0.25;
 const MARK_BLANK_EMS: f32 = 0.6;
 /// 括弧の余りだけでできる空きの上限（字の大きさに対する比）。一字分の空きには足りない。
 const MARK_GAP_EMS: f32 = 0.85;
-/// LibreOffice が数字と全角の字の間に空ける幅（字の大きさに対する比）。
-const OFFICE_DIGIT_GAP_EMS: f32 = 0.2;
 
 /// 全角の字か（空白を除く）。
 fn is_full_width(ch: char) -> bool {
@@ -211,6 +210,22 @@ fn extent(row: &[&ParsedTextElement]) -> f32 {
     end - start
 }
 
+/// LibreOffice が続く二字の間を空けるか（数字と、数字でも空白でもない字の間）。
+fn is_office_digit_gap(previous: char, next: char) -> bool {
+    !next.is_whitespace()
+        && !previous.is_whitespace()
+        && previous.is_ascii_digit() != next.is_ascii_digit()
+}
+
+/// run を並べた行の中の、LibreOffice が空ける所の数。
+pub(super) fn office_digit_gaps(runs: &[StructuredTextRun]) -> usize {
+    let text = runs.iter().map(laid_text).collect::<String>();
+    text.chars()
+        .zip(text.chars().skip(1))
+        .filter(|&(previous, next)| is_office_digit_gap(previous, next))
+        .count()
+}
+
 /// run を並べた幅が、原本の行の長さ `extent`（pt）に収まるか。
 fn fits(runs: &[StructuredTextRun], extent: f32) -> bool {
     let mut width = 0.;
@@ -224,16 +239,12 @@ fn fits(runs: &[StructuredTextRun], extent: f32) -> bool {
             .iter()
             .map(|&(count, spacing)| count as i32 * spacing)
             .sum::<i32>();
-        width += pieces as f32 / 20.;
+        width += pieces as f32 / 20. + spread_labels::added_width(run).unwrap_or(0.);
         size = size.max(style.font_size);
         for ch in laid_text(run).chars() {
             // 見積もれない欧文の字は全角とみる。
             let advance = half_em_digits::hiragino_advance(ch).map_or(1., |own| own.0);
-            let gap = previous.is_some_and(|previous: char| {
-                !ch.is_whitespace()
-                    && !previous.is_whitespace()
-                    && previous.is_ascii_digit() != ch.is_ascii_digit()
-            });
+            let gap = previous.is_some_and(|previous| is_office_digit_gap(previous, ch));
             width += (advance + if gap { OFFICE_DIGIT_GAP_EMS } else { 0. }) * style.font_size
                 + spacing.filter(|_| pieces == 0).unwrap_or(0) as f32 / 20.;
             previous = Some(ch);

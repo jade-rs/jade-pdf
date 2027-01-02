@@ -253,6 +253,55 @@ fn landscape_table_bands_stop_at_the_measured_right_edge() {
     assert_eq!(table.grid, [7110, 6716]);
 }
 
+/// 段の下半分の縦罫線は、その左右の行が段のセルの中で 2 段に並べられるときだけ段の区切りにする（官報
+/// 1102）。罫線の上から下まで続く行の束を途中の全幅の行がまたぐ段では使わない（官報 0270・0391）。
+#[test]
+fn a_partial_rule_needs_lines_that_form_columns() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.pages[0].width = 600.;
+    parsed.pages[0].height = 800.;
+    parsed.text_elements.clear();
+    parsed.graphics.clear();
+    let rule = ParsedBounds {
+        x0: 400.,
+        x1: 400.,
+        y0: 100.,
+        y1: 500.,
+    };
+    let page = |across: &[f32]| {
+        let mut lines = across
+            .iter()
+            .map(|&y| line("段の幅いっぱいの行", 310., 580., y))
+            .collect::<Vec<_>>();
+        for k in 0..10 {
+            let y = 480. - 12. * k as f32;
+            lines.push(line("左の行", 310., 380., y));
+            lines.push(line("右の行", 420., 580., y));
+        }
+        StructuredTextPage {
+            page: 0,
+            lines,
+            column_rule_x: None,
+            band_split_lines: None,
+            landscape_prose: None,
+            has_charts: false,
+            positioned_report: false,
+        }
+    };
+    let columns = |page| lines_form_columns(&parsed, &page, &[], &rule, 300., 600.);
+    assert!(columns(page(&[700., 680.])));
+    let mut continued = page(&[700., 680.]);
+    for k in 0..10 {
+        let y = 660. - 12. * k as f32;
+        continued.lines.push(line("左の行", 310., 380., y));
+        continued.lines.push(line("右の行", 420., 580., y));
+    }
+    continued
+        .lines
+        .push(line("段の幅いっぱいの行", 310., 580., 600.));
+    assert!(!columns(continued));
+}
+
 /// 境界へ少し掛かる見出しは右の段に所属し、左の段は罫線まで使える。
 #[test]
 fn a_heading_overhanging_the_divider_keeps_the_band_boundary() {

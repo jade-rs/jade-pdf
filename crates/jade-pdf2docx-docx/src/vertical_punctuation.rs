@@ -70,6 +70,7 @@ pub(crate) fn halves(text: &str) -> usize {
 /// 縦中横に組む文字列の始まりと終わりの印（Unicode の非文字。本文 XML に残さない）。
 const TATE_CHU_YOKO_OPEN: char = '\u{FDD0}';
 const TATE_CHU_YOKO_CLOSE: char = '\u{FDD1}';
+
 /// 縦中横に組む英数字の字数の上限。
 const MAX_TATE_CHU_YOKO_CHARS: usize = 4;
 

@@ -32,7 +32,17 @@ pub(super) fn plan<'a>(
     {
         return None;
     }
-    let clipped = |table: &PositionedTable| height - table.bounds.y1 <= RULE_SLACK;
+    let rules = page_rules.rules(text.page);
+    // 表の範囲は紙面の枠までに直してあることがあるので、原本の縦罫線で用紙の端まで続くかを見る。
+    let clipped = |table: &PositionedTable| {
+        rules.iter().filter_map(|rule| solid_rule(rule)).any(|b| {
+            b.x0 == b.x1
+                && b.x0 >= table.bounds.x0 - RULE_SLACK
+                && b.x0 <= table.bounds.x1 + RULE_SLACK
+                && b.y0 < table.bounds.y1
+                && height - b.y1 <= RULE_SLACK
+        })
+    };
     let (edge, neighbor) = match (clipped(left), clipped(right)) {
         (true, false) => (left, right),
         (false, true) => (right, left),
@@ -48,16 +58,11 @@ pub(super) fn plan<'a>(
     if images.len() != 1 {
         return None;
     }
-    let rules = page_rules.rules(text.page);
     let divider = divider_top(rules, left.bounds, right.bounds, neighbor.bounds.y1)?;
-    let shortening = edge.bounds.y1 - divider;
     let first_row = *edge.row_heights_twips.first()? / 20.;
     let row_rule = first_row_rule(rules, edge.bounds, edge.bounds.y1 - first_row)?;
     let new_height = divider - row_rule;
-    if shortening < 2.
-        || new_height <= 0.
-        || prevents_clipping(source, edge, height, divider, row_rule).is_none()
-    {
+    if new_height <= 0. || prevents_clipping(source, edge, height, divider, row_rule).is_none() {
         return None;
     }
     let new_height_twips = native_line_pitch::height_twips(new_height)? as f32;

@@ -56,12 +56,29 @@ pub(super) fn fit(
         .iter()
         .map(|run| fragment_gaps::laid_text(run).into_owned())
         .collect::<Vec<_>>();
+    // 行の両端の run は、原本の文字片の端の半角空白を落としてある（0713 の「（国 」）。
+    let mut trims_ends = false;
     let leads = texts
         .iter()
         .zip(runs.iter())
         .zip(row)
-        .map(|((text, run), own)| {
-            let lead = text.strip_suffix(own.text.as_str())?;
+        .enumerate()
+        .map(|(index, ((text, run), own))| {
+            let body = own.text.as_str();
+            let lead = text.strip_suffix(body).or_else(|| {
+                let body = if index == 0 {
+                    body.trim_start_matches(' ')
+                } else {
+                    body
+                };
+                let body = if index + 1 == row.len() {
+                    body.trim_end_matches(' ')
+                } else {
+                    body
+                };
+                trims_ends = true;
+                text.strip_suffix(body)
+            })?;
             (lead.is_empty() || run.style.synthetic_separator).then_some(lead)
         })
         .collect::<Option<Vec<_>>>();
@@ -80,6 +97,9 @@ pub(super) fn fit(
     let Some(mut line) = mincho_line(row, &leads, source) else {
         return;
     };
+    if trims_ends {
+        line.trim_ends();
+    }
     // 継ぎ目の約物を詰めた行は、詰めた幅をもう行に均してある（[`fit_to_source_extent`]）。
     // 均すと字がずれる行だけ、詰めた所に寄せる。
     if let Some(evened) = evened {
@@ -103,12 +123,28 @@ pub(super) fn fit(
             }
         }
     }
-    let Some(spacing) =
-        spacing(&line, 1, 0.).or_else(|| spacing(&line, 0, FULL_WIDTH_MIN_EXCESS_EMS))
+    // 空きを測れない見出しは、縦書きの行の欄の間の空きのことがある（官報 0518）。行を詰めるときは数えない。
+    let measured = row
+        .iter()
+        .map(|text| spread_labels::char_gaps(text, source).is_some())
+        .collect::<Vec<_>>();
+    let labels = SpreadLabels::of(runs, &measured, line.size());
+    let Some(spacing) = spacing(&line, 1, 0., labels)
+        .or_else(|| spacing(&line, 0, FULL_WIDTH_MIN_EXCESS_EMS, labels))
     else {
         return;
     };
-    let pieces = line.pieces(spacing);
+    // 見出しを広げると残りの字が触れるほど詰まる行は、見出しを詰めて組み、行の詰めは段落の約物に任せる
+    // （官報 0235・0699 の回号の並び）。
+    let limit = -source_line::MAX_PLAIN_SHRINK_EMS * line.size() * 20.;
+    if labels.chars > 0 && (spacing as f32) < limit {
+        for run in runs.iter_mut() {
+            run.style.spread_spacing = None;
+        }
+        return;
+    }
+    // 字ごとの位置から詰めた所を求める方は、見出しの空きを扱わない。
+    let pieces = (labels.chars == 0).then(|| line.pieces(spacing)).flatten();
     let texts = tightened.unwrap_or(texts);
     // 下線のある run の前の全角の空きは、後で別の run に分ける（`spaced_separator`）ので残す。
     let mut split_off = vec![0; runs.len()];
@@ -128,11 +164,57 @@ pub(super) fn fit(
         run.style.separator_ems = 0;
     }
     for (index, run) in runs.iter_mut().enumerate() {
+        if measured[index] && spread_labels::added_width(run).is_some() {
+            continue;
+        }
+        run.style.spread_spacing = None;
         run.style.half_em_digit_spacing = Some(spacing);
         run.style.spacing_pieces = pieces
             .as_ref()
             .map(|pieces| without_leading(&pieces[index], split_off[index]))
             .unwrap_or_default();
+    }
+}
+
+/// 行の中の、均等に空けた見出し。見出しは原本の字間で組むので、行を詰める字に数えない。段落の約物の
+/// 詰めは字間のある段落を詰めないので、見出しのある行はここで原本の長さに収める（官報 0235 の「１ 名 称
+/// 及 び 記 号 利付国庫債券（２年）（第479回）…」）。
+#[derive(Debug, Clone, Copy, Default)]
+struct SpreadLabels {
+    /// 見出しの字の数。
+    chars: usize,
+    /// 見出しの字の間の空きと、LibreOffice が行の数字と全角の字の間に空ける幅の合計（pt）。見出しの無い
+    /// 行では 0。
+    width: f32,
+}
+
+impl SpreadLabels {
+    /// 字の大きさ `size` の行の run の中の、空きを測れた（`measured`）見出しを数える。
+    fn of(runs: &[StructuredTextRun], measured: &[bool], size: f32) -> Self {
+        let labels = runs
+            .iter()
+            .zip(measured)
+            .filter(|(_, measured)| **measured)
+            .filter_map(|(run, _)| Some((run, spread_labels::added_width(run)?)))
+            .fold(Self::default(), |sum, (run, width)| Self {
+                chars: sum.chars + fragment_gaps::laid_text(run).trim_end().chars().count(),
+                width: sum.width + width,
+            });
+        if labels.chars == 0 {
+            return labels;
+        }
+        let inside = runs
+            .iter()
+            .zip(measured)
+            .filter(|(run, measured)| **measured && spread_labels::added_width(run).is_some())
+            .map(|(run, _)| fragment_gaps::office_digit_gaps(std::slice::from_ref(run)))
+            .sum::<usize>();
+        // 見出しの中の数字の両脇の幅は、見出しの空きに含まれる。
+        let gaps = (fragment_gaps::office_digit_gaps(runs) - inside) as f32;
+        Self {
+            width: labels.width + gaps * source_line::OFFICE_DIGIT_GAP_EMS * size,
+            ..labels
+        }
     }
 }
 
@@ -157,6 +239,7 @@ pub(super) fn fragment_spacing(
         &mincho_line(&[text], &[""], source)?,
         FRAGMENT_MIN_DIGITS,
         FRAGMENT_MIN_EXCESS_EMS,
+        SpreadLabels::default(),
     )
 }
 
@@ -190,14 +273,15 @@ pub(super) fn split_pieces(run: &StructuredTextRun) -> Option<Vec<StructuredText
 }
 
 /// ヒラギノ明朝 ProN W3 で組んだ字の送り（em）と、そのうち原本の明朝の送りとの差で説明できる
-/// 分（em）。送りを見積もれない字（欧文の字など）は None。全角の記号（※・Ⅰ・①・□・✓ など）は
-/// ヒラギノで 1em。
+/// 分（em）。送りを見積もれない字（欧文の字や、読みを挟む印 U+FFF9〜FFFB など）は None。
+/// 全角の記号（※・Ⅰ・①・□・✓ など）はヒラギノで 1em。
 pub(super) fn hiragino_advance(ch: char) -> Option<(f32, f32)> {
     match ch {
         '0'..='9' => Some((HIRAGINO_DIGIT_EM, HIRAGINO_DIGIT_EM - 0.5)),
         '.' | ',' => Some((HIRAGINO_POINT_EM, HIRAGINO_POINT_EM - SOURCE_POINT_EM)),
         '(' | ')' => Some((HIRAGINO_POINT_EM, 0.)),
         ' ' => Some((HIRAGINO_SPACE_EM, 0.)),
+        '\u{FFF9}'..='\u{FFFB}' => None,
         '\u{203B}'
         | '\u{2160}'..='\u{217F}'
         | '\u{2460}'..='\u{24FF}'
@@ -232,8 +316,13 @@ fn mincho_line(
 
 /// 行を詰める字間（twips、負）。`min_digits` 字以上の数字があり、はみ出しが字の
 /// 大きさの `min_excess_ems` 倍以上の時だけ。全角の字は一emで見積もる（官報は行末や継ぎ目の
-/// 読点を半角に詰めて組むので、原本はさらに短い）。
-fn spacing(line: &SourceLine, min_digits: usize, min_excess_ems: f32) -> Option<i32> {
+/// 読点を半角に詰めて組むので、原本はさらに短い）。`labels` の字は詰めない。
+fn spacing(
+    line: &SourceLine,
+    min_digits: usize,
+    min_excess_ems: f32,
+    labels: SpreadLabels,
+) -> Option<i32> {
     let size = line.size();
     // 行の両端の半角空白は文字片の外接に入らない（「ＪＤ5702 」）ので、見積もりに数えない。
     // 全角空白は外接に入る（0077 の「生第67084号　　」）。
@@ -246,7 +335,8 @@ fn spacing(line: &SourceLine, min_digits: usize, min_excess_ems: f32) -> Option<
         explained_ems += explained;
     }
     let extent = line.extent();
-    let estimate = size * estimate_ems;
+    let estimate = size * estimate_ems + labels.width;
+    let count = count.checked_sub(labels.chars).filter(|count| *count > 0)?;
     let excess = estimate - extent;
     let per_char = excess * 20. / count as f32;
     if digits < min_digits
@@ -300,6 +390,122 @@ mod tests {
             .collect()
     }
 
+    /// 均等に空けた見出しのある行（官報 0235 の「１ 名 称 及 び 記 号 利付国庫債券（２年）…」）は、見出しの
+    /// 空きも行の長さに数え、見出しの字間を残して、ほかの字で詰める。空きを測れない見出しは数えない。
+    #[test]
+    fn a_line_with_a_spread_label_is_fitted_by_its_other_characters() {
+        let styles = |last: f32, measured: bool| {
+            let row = [
+                text("名称及び記号", 77., 72.),
+                text("利付国庫債券（２年）", 157., 80.),
+                text("（第479回）", 229., 44.),
+                text("、利付国庫債券（５年）", 269., last),
+            ];
+            let origins = (0..6)
+                .map(|k| {
+                    let x = 77. + 12.8 * k as f32;
+                    (
+                        k,
+                        ParsedBounds {
+                            x0: x,
+                            x1: x,
+                            y0: 300.,
+                            y1: 300.,
+                        },
+                    )
+                })
+                .collect();
+            let source = if measured {
+                SourceCharacterSpacing::from_glyph_origins([(&row[0], origins)])
+            } else {
+                SourceCharacterSpacing::default()
+            };
+            let segment = TextRowSegment {
+                texts: row.iter().collect(),
+                split_from_row: false,
+            };
+            structured_text_line_with_guides(
+                &segment,
+                &[],
+                &segment.texts,
+                600.,
+                None,
+                &source,
+                None,
+            )
+            .unwrap()
+            .runs
+            .into_iter()
+            .map(|run| (run.style.spread_spacing, run.style.half_em_digit_spacing))
+            .collect::<Vec<_>>()
+        };
+        // 見出しは 72pt、残りは空きの 1 字と 28 字で 222pt。LibreOffice が数字の両脇に空ける 3.2pt も
+        // 足し、原本の 286pt を越える 11pt を 29 字で詰める。
+        let fitted = styles(94., true);
+        assert_eq!(fitted[0], (Some(96), None));
+        assert_eq!(fitted[1..], [(None, Some(-8)); 3]);
+        // 残りの字が触れるほど詰める行は、見出しの字間を付けない。
+        assert_eq!(styles(84., true), [(None, None); 4]);
+        // 空きを測れない見出しは詰めた字と数え、行が原本に収まれば何も詰めない。
+        assert!(
+            styles(94., false)
+                .iter()
+                .all(|(_, fitted)| fitted.is_none())
+        );
+    }
+
+    /// 前に空白を足した見出しも字間を残し、見出しの中の数字の両脇の空きは二度数えない。
+    #[test]
+    fn a_label_after_a_separator_or_with_digits_keeps_its_spacing() {
+        let fitted = |row: &[ParsedTextElement], label: usize, xs: &[f32]| {
+            let at = |x| ParsedBounds {
+                x0: x,
+                x1: x,
+                y0: 300.,
+                y1: 300.,
+            };
+            let origins = xs.iter().enumerate().map(|(k, x)| (k as u32, at(*x)));
+            let source =
+                SourceCharacterSpacing::from_glyph_origins([(&row[label], origins.collect())]);
+            let segment = TextRowSegment {
+                texts: row.iter().collect(),
+                split_from_row: false,
+            };
+            structured_text_line_with_guides(
+                &segment,
+                &[],
+                &segment.texts,
+                600.,
+                None,
+                &source,
+                None,
+            )
+            .unwrap()
+            .runs
+        };
+        let body = "あ".repeat(20);
+        let runs = fitted(
+            &[text(&body, 0., 156.), text("名称", 164., 20.)],
+            1,
+            &[164., 176.],
+        );
+        assert_eq!(runs[0].style.half_em_digit_spacing, Some(-4));
+        assert_eq!(runs[1].style.half_em_digit_spacing, None);
+        let pieces = spread_labels::split(&runs[1]).unwrap();
+        let laid = pieces
+            .iter()
+            .map(|piece| (piece.text.as_str(), piece.style.source_spacing))
+            .collect::<Vec<_>>();
+        assert_eq!(laid, [("\u{3000}", None), ("名", Some(80)), ("称", None)]);
+        // 見出しは 5.176em と空き 16pt（空きに数字の両脇の幅を含む）で、続く 20 字の余りは 1.4pt。
+        let runs = fitted(
+            &[text("第75期", 0., 40.), text(&body, 40., 160.)],
+            0,
+            &[0., 16., 20., 32.],
+        );
+        assert_eq!(runs[1].style.half_em_digit_spacing, Some(-2));
+    }
+
     /// 一つの文字片の字間。
     fn own_spacing(text: &ParsedTextElement) -> Option<i32> {
         fragment_spacing(text, &SourceCharacterSpacing::default())
@@ -313,6 +519,40 @@ mod tests {
             row_spacing(&[text("0140102の項、0140103の項、", 100., 104.)]),
             [Some(-10)]
         );
+    }
+
+    /// 官報 0713：行の最後の文字片の後ろに文字抽出が付けた半角空白（「（国 」）は run に残らない。
+    /// 空白の無い行と同じに、原本の行の長さに合わせる。
+    #[test]
+    fn a_space_after_the_last_fragment_does_not_keep_the_line_loose() {
+        let row = |last: &str| {
+            row_spacing(&[
+                text("国立大学法人会計基準（", 445., 88.),
+                text("「", 529., 8.),
+                text("「国立大学法人会計基準」及び", 533., 112.),
+                text("「国立大学法人会計基準注解」", 641., 112.),
+                text("報告書」", 749., 32.),
+                text(last, 773., 16.),
+            ])
+        };
+        assert_eq!(row("（国 "), [Some(-11); 6]);
+    }
+
+    /// 官報 0318：文字の中に持つ読み（U+FFF9 親字 U+FFFA 読み U+FFFB）は行の長さに入らない。読みと
+    /// 印を全角と数えて、原本より短く詰めない。
+    #[test]
+    fn an_inline_reading_does_not_tighten_the_line() {
+        let spacing = row_spacing(&[
+            text("004 ", 87.2, 12.),
+            text(
+                "歯科用14カラット金合金\u{FFF9}鉤\u{FFFA}こう\u{FFFB}用線（金58",
+                107.2,
+                136.,
+            ),
+            text(".", 240.2, 8.),
+            text("33％以上） ", 245.2, 40.),
+        ]);
+        assert_eq!(spacing, [None; 4]);
     }
 
     /// ほとんどが数字の行は、数字の送りの差だけで run の長さの 15% に届く。28 字の半em数字と

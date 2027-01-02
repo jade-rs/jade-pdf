@@ -11,8 +11,8 @@ mod mixed_tier;
 mod nested;
 pub(super) use full_height::region_plan;
 
-/// 完結した表に、セルの長さを超えて折り返す行があるとき、行に取る余裕。
-const COMPLETE_TABLE_ROW_CLEARANCE_TWIPS: u32 = 100;
+/// 完結した表の、セルの長さを超えて折り返す行のあるセルの行に取る余裕。
+const COMPLETE_TABLE_ROW_CLEARANCE_TWIPS: u32 = 120;
 
 /// 原本の各段を占める対照表・本文と、その前の用紙上の空きを求める。
 pub(super) fn page_plan(
@@ -85,7 +85,7 @@ pub(super) fn page_plan(
                         &table.column_widths_twips,
                         height,
                         limit.checked_sub(top)?,
-                        row_clearance(table),
+                        &overlong_columns(table),
                     )?;
                 }
                 (top, height, output)
@@ -141,46 +141,49 @@ pub(super) fn page_plan(
     (plan.len() == tier_count && end <= page_end).then_some(plan)
 }
 
-/// 次の表までの実測の空きを使い、表の開始位置を動かさずに行へ余裕を移す。
+/// 次の表までの実測の空き（`available` まで）を使い、表の開始位置を動かさずに、長すぎる行のある行
+/// `overlong` へ余裕を移す。
 fn complete_table_row_clearance(
     table: &mut Table,
     source_columns: &[usize],
     source_height: u32,
     available: u32,
-    clearance_per_row: u32,
+    overlong: &[bool],
 ) -> Option<u32> {
-    if source_columns.len() != table.rows.len() {
+    if source_columns.len() != table.rows.len() || overlong.len() != table.rows.len() {
         return None;
     }
-    let extra = u32::try_from(table.rows.len())
-        .ok()?
-        .checked_mul(clearance_per_row)?;
-    let height = source_height.checked_add(extra)?;
-    if height > available {
-        return None;
-    }
-    for (TableChild::TableRow(row), &source) in table.rows.iter_mut().zip(source_columns) {
+    let cleared = u32::try_from(overlong.iter().filter(|&&long| long).count()).ok()?;
+    let clearance_per_row = available
+        .checked_sub(source_height)?
+        .checked_div(cleared)
+        .unwrap_or(0)
+        .min(COMPLETE_TABLE_ROW_CLEARANCE_TWIPS);
+    let height = source_height.checked_add(cleared * clearance_per_row)?;
+    for ((TableChild::TableRow(row), &source), &long) in
+        table.rows.iter_mut().zip(source_columns).zip(overlong)
+    {
+        let clearance = if long { clearance_per_row } else { 0 };
         row.property =
-            std::mem::take(&mut row.property).row_height(source as f32 + clearance_per_row as f32);
+            std::mem::take(&mut row.property).row_height(source as f32 + clearance as f32);
     }
     Some(height)
 }
 
-/// 表の行に足す余裕（twips）。セルの行は終わりの字下げで 1 字まで折り返さずに収まるので、
-/// 罫線を原本の位置に置くために余裕を取らない（官報 0097・0497）。原本が約物を詰めた行などで
-/// 字の数がそれを超えるときだけ、折り返した行がセルに隠れないように取る（官報 0498）。
-fn row_clearance(table: &PositionedTable) -> u32 {
-    if table
-        .native_cells
-        .iter()
-        .flatten()
-        .flatten()
-        .any(native_table_text::has_overlong_line)
-    {
-        COMPLETE_TABLE_ROW_CLEARANCE_TWIPS
-    } else {
-        0
-    }
+/// 用紙の向きに直した表の行（原本の列）ごとの、余裕の要る長すぎる行があるか。セルの行は終わりの
+/// 字下げで 1 字まで折り返さずに収まるので、罫線を原本の位置に置くために余裕を取らない（官報 0097・
+/// 0497）。原本が約物を詰めた行などで字の数がそれを超えるときだけ、その行にだけ余裕を取る
+/// （官報 0498）。余裕を取ると後の行の罫線が下がるので、ほかの行には取らない。
+fn overlong_columns(table: &PositionedTable) -> Vec<bool> {
+    (0..table.column_widths_twips.len())
+        .map(|column| {
+            table
+                .native_cells
+                .iter()
+                .filter_map(|row| row.get(column)?.as_ref())
+                .any(native_table_text::has_overlong_line)
+        })
+        .collect()
 }
 
 /// 用紙の上の余白の後の、表の上端までの原本の空き（twips）。
@@ -469,7 +472,10 @@ fn transpose_with_cell(
         .property
         .clone()
         .width(width, WidthType::Dxa)
-        .indent(indent);
+        .indent(indent)
+        // 回す前の表の上の余白は、行の積み重なる向き（用紙の右）の余白。縦書きのセルの上は行の
+        // 始まりなので、残すと、行のどのセルの字も余白の分だけ下がる（官報 0480）。
+        .cell_margin_top(0, WidthType::Dxa);
     Some(table)
 }
 
@@ -744,6 +750,30 @@ mod tests {
             String::from_utf8(output).unwrap(),
             r#"<w:sectPr><w:cols w:num="1" /><w:textDirection w:val="lrTb" /></w:sectPr>"#,
         );
+    }
+
+    /// 余裕は長すぎる行のある列にだけ取り、ほかの行の高さは原本のまま残す（官報 0497・0498）。
+    #[test]
+    fn only_rows_with_an_overlong_line_are_cleared() {
+        let row = || TableRow::new(vec![TableCell::new()]);
+        let mut table = Table::new(vec![row(), row(), row()]);
+        let columns = [2240, 2400, 1920];
+        let clear = |table: &mut Table, available, overlong: [bool; 3]| {
+            let height = complete_table_row_clearance(table, &columns, 6560, available, &overlong);
+            let xml = String::from_utf8(table.build()).unwrap();
+            let rows = xml
+                .split("<w:trHeight w:val=\"")
+                .skip(1)
+                .map(|rest| rest.split('"').next().unwrap().parse::<u32>().unwrap())
+                .collect::<Vec<_>>();
+            (height, rows)
+        };
+        let none = clear(&mut table, 9000, [false; 3]);
+        assert_eq!(none, (Some(6560), vec![2240, 2400, 1920]));
+        let middle = clear(&mut table, 9000, [false, true, false]);
+        assert_eq!(middle, (Some(6680), vec![2240, 2520, 1920]));
+        let tight = clear(&mut table, 6600, [false, true, false]);
+        assert_eq!(tight, (Some(6600), vec![2240, 2440, 1920]));
     }
 
     /// 端で切れた二段の対照表と、その両側の原本罫線を作る。
@@ -1416,6 +1446,8 @@ mod tests {
         assert_eq!(output.rows.len(), 2);
         let xml = String::from_utf8(output.build()).unwrap();
         assert_eq!(xml.matches(r#"w:val="tbRlV""#).count(), 4);
+        // 表の上の余白が残ると、縦書きのセルの字がその分だけ下がる（官報 0480）。
+        assert!(xml.contains(r#"<w:tblCellMar><w:top w:w="0" w:type="dxa" />"#));
         assert!(xml.find("上段左").unwrap() < xml.find("上段右").unwrap());
         assert!(xml.find("上段右").unwrap() < xml.find("下段左").unwrap());
         assert!(xml.find("下段左").unwrap() < xml.find("下段右").unwrap());

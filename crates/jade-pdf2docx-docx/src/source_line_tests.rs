@@ -177,6 +177,27 @@ fn digits_take_up_what_the_other_characters_cannot() {
     }
 }
 
+/// 官報 0213：20 字分の長さに 22 字を組んだ行は、二つの「。）」だけを詰めてある。ほかの字は詰めすぎず、
+/// 字間をそのまま使う Word で行が原本の終わりに収まるだけ、約物の空いた半分を詰める。
+#[test]
+fn marks_take_up_the_rest_of_a_line_in_word() {
+    let body = "大学に入学させた者を含む。）に限る。）であっ";
+    let advances = body
+        .chars()
+        .map(|ch| if "。）".contains(ch) { 0.5 } else { 1. })
+        .collect::<Vec<_>>();
+    let element = text(body, 261., 160.);
+    let source =
+        SourceCharacterSpacing::from_glyph_origins([(&element, glyphs(body, 261., &advances))]);
+    let spacings = char_spacings(std::slice::from_ref(&element), &source);
+    let length = spacings.iter().map(|(_, own)| 1. + own).sum::<f32>();
+    assert!((length - 20.).abs() < 0.1, "{length} {spacings:?}");
+    for (ch, spacing) in spacings {
+        let tightest = if "。）".contains(ch) { -0.5 } else { -0.06 };
+        assert!((tightest..=0.).contains(&spacing), "{ch} {spacing}");
+    }
+}
+
 /// 原本の各字の左端 `source` からのずれの平均。
 fn mean(set: &[f32], source: &[f32]) -> f32 {
     let sum = set

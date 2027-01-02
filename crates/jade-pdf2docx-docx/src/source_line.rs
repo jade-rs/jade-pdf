@@ -21,7 +21,7 @@ const END_SHORTFALL_EMS: f32 = 0.25;
 const MAX_SHRINK_EMS: f32 = 1. / 6.;
 /// 約物の空きに接しない字を詰める幅の上限（字の大きさに対する比）。これより詰めると、数字や仮名の
 /// 字面が触れて見える（官報 0103 の「2030年」）。行を収めきれないときは、字の位置のずれを残す。
-const MAX_PLAIN_SHRINK_EMS: f32 = 0.06;
+pub(super) const MAX_PLAIN_SHRINK_EMS: f32 = 0.06;
 /// 数字を詰める幅の上限（字の大きさに対する比）。ヒラギノの数字を原本の半 em の送りに戻す
 /// 0.088em に、LibreOffice が数字の脇に空ける幅を受け持つ分を少し足す。字面はまだ触れない。
 const MAX_DIGIT_SHRINK_EMS: f32 = 0.1;
@@ -31,7 +31,7 @@ const HALF_EM_SLACK: f32 = 0.15;
 /// 原本が詰めた約物とみなす、詰めた長さの下限（字の大きさに対する比）。
 const SQUEEZED_EMS: f32 = 0.25;
 /// LibreOffice が数字と全角の字の間に空ける幅（字の大きさに対する比）。設定では消えない。
-const OFFICE_DIGIT_GAP_EMS: f32 = 0.2;
+pub(super) const OFFICE_DIGIT_GAP_EMS: f32 = 0.2;
 /// 字の箱の端までの長さを持つとみなす文字片の、長さの不足（字の大きさに対する比）。
 const BOX_SLACK_EMS: f32 = 0.2;
 /// 全角の字の箱の上端からベースラインまで（字の大きさに対する比）。
@@ -189,6 +189,13 @@ impl SourceLine {
         })
     }
 
+    /// 行の両端の半角空白を除く（run の字から落としてある行に使う）。
+    pub(super) fn trim_ends(&mut self) {
+        let inked = self.inked();
+        self.chars.truncate(inked.end);
+        self.chars.drain(..inked.start);
+    }
+
     /// 行の両端の半角空白を除いた字の範囲。文字片の外接に入らない空白（「ＪＤ5702 」）は数えない。
     fn inked(&self) -> std::ops::Range<usize> {
         let is_ink = |entry: &SourceChar| entry.ch != ' ';
@@ -251,7 +258,7 @@ impl SourceLine {
         let fitted = TOLERANCES_EMS
             .into_iter()
             .map(|tolerance| office.fitted_pieces(&target, tolerance * self.size))
-            .chain([evened])
+            .chain([evened.clone()])
             .filter(|pieces| {
                 (-END_SHORTFALL_EMS * self.size..=latest_end).contains(&office.deviation(pieces).1)
             })
@@ -260,9 +267,11 @@ impl SourceLine {
             .filter(|&(best, _)| best < even_cost);
         let pieces = match fitted {
             Some((_, pieces)) => pieces,
-            None if capped => even,
+            // どちらでも収まらない行は、約物を分けておくと、Word では下で残りを約物に寄せられる。
+            None if capped => evened,
             None => return None,
         };
+        let pieces = office.leave_rest_to_marks(&target, pieces);
         let mut spacings = vec![0; self.chars.len()];
         let mut at = inked.start;
         for (count, spacing) in pieces {
@@ -609,6 +618,36 @@ impl OfficeLine {
             .map(evened)
             .find(|pieces| self.deviation(pieces).1 <= 0.)
             .unwrap_or_else(|| evened(most))
+    }
+
+    /// 上限まで詰めても Word で原本の行の終わりを越える行は、残りを上限の字間の約物に寄せる。
+    ///
+    /// Word は字間をそのまま使うので、約物の空いた半分（半 em まで）を詰めれば行が収まる（官報 0213 の
+    /// 「る。）（以下「大学等」という。）において実習」）。LibreOffice は 1/6 em を越える分を捨てるので、
+    /// そちらの組版は変わらない。
+    fn leave_rest_to_marks(&self, target: &[f32], mut pieces: Pieces) -> Pieces {
+        let most = (MAX_SHRINK_EMS * self.size * 20.).floor() as i32;
+        let set = pieces
+            .iter()
+            .map(|&(count, spacing)| count as i32 * spacing)
+            .sum::<i32>();
+        let rest = target.last().map_or(0., |shrink| shrink * 20.) + set as f32;
+        let marks = pieces
+            .iter()
+            .filter(|(_, spacing)| *spacing == -most)
+            .map(|(count, _)| count)
+            .sum::<usize>();
+        if marks == 0 || rest <= END_EXCESS_EMS * self.size * 20. {
+            return pieces;
+        }
+        let room = (HALF_EM * self.size * 20.).floor() as i32 - most;
+        let more = ((rest / marks as f32).ceil() as i32).min(room);
+        for (_, spacing) in &mut pieces {
+            if *spacing == -most {
+                *spacing -= more;
+            }
+        }
+        pieces
     }
 
     /// `at` から続く二字がどちらも約物の空きに接し、原本がその後ろを詰めたか。

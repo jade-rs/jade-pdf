@@ -711,12 +711,12 @@ pub(super) fn append_filtered(
     match frame {
         PageFrame::Rotated => {
             // 一つの表を二つの clip で同じ位置から並べて見せたのでなければ、またぐ先だけ切り詰める。
-            if !apply_parallel_trims(output, &mut trims) {
+            if !apply_parallel_trims(output, &trims) {
                 apply_crossing_trims(output, first_output, &trims, false);
             }
         }
         PageFrame::Upright(page_box) => {
-            if !apply_parallel_trims(output, &mut trims) {
+            if !apply_parallel_trims(output, &trims) {
                 // 二つの欄に流した表の clip（隠れた先が次の欄に続く）でなければ、外枠と、隠れた先が
                 // 届く隣の罫線で切り詰める。
                 apply_closing_border_trims(output, first_output, &mut trims);
@@ -1008,11 +1008,12 @@ fn paired_clip_spans(first: ParallelClipSpan, second: ParallelClipSpan) -> bool 
 }
 
 /// 別々の欄に三本以上の罫線があり、両欄で表の端を確認できたときだけ切り詰める。切り詰めたか
-/// を返す。
-fn apply_parallel_trims(output: &mut [ParsedGraphicElement], trims: &mut [Trim]) -> bool {
+/// を返す。切り詰めないときに見える範囲の記録が後の規則へ残るよう、`trims` は書き換えない。
+fn apply_parallel_trims(output: &mut [ParsedGraphicElement], trims: &[Trim]) -> bool {
     if trims.len() < 6 {
         return false;
     }
+    let mut trims = trims.to_vec();
     trims.sort_unstable_by_key(|trim| parallel_clip_key(output, trim));
     let mut spans = [None, None];
     for group in trims.chunk_by_mut(|a, b| {

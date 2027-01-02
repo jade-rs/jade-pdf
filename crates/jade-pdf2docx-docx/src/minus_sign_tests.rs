@@ -69,3 +69,13 @@ fn a_sign_drawn_just_before_a_rule_stays_with_the_amount_after_it() {
         .collect::<Vec<_>>();
     assert_eq!(texts, ["39,370,265,581", "\u{E888}39,370,265,581"]);
 }
+
+/// 金額の無い欄の「－」と一緒に描いた次の欄の印は、離れた短い金額へ移す（官報 0712 の「－△｜297」）。
+#[test]
+fn a_sign_drawn_with_the_dash_of_an_empty_cell_moves_to_the_next_amount() {
+    let mut parsed = source_grid_selection_tests::source();
+    parsed.text_elements = vec![text("－△", 446.5, 456.), text("297", 478.5, 490.5)];
+    move_trailing_minus_signs(&mut parsed);
+    assert_eq!(parsed.text_elements[0].text, "－");
+    assert_eq!(parsed.text_elements[1].text, "△297");
+}

@@ -321,9 +321,9 @@ fn text_outside_double_ruled_frames_stays_in_the_flow() {
     assert_eq!(planned(&parsed), None);
 }
 
-/// 官報 0191 の形。表の無い和文の文章だけの囲みも組む。欧文の文章は折り返しが増えるので組まない。
+/// 官報 0191・0367 の形。表の無い文章だけの囲みも、欧文の文章のあるものも組む。
 #[test]
-fn a_prose_frame_is_planned_unless_it_holds_latin_words() {
+fn a_prose_frame_is_planned_with_or_without_latin_words() {
     let mut parsed = page(&[frame(47., 606., 377., 780.)]);
     let prose = frame(47., 422., 377., 596.);
     double_frame(&mut parsed, prose);
@@ -348,5 +348,5 @@ fn a_prose_frame_is_planned_unless_it_holds_latin_words() {
     parsed
         .text_elements
         .push(text(60., 540., "Summary of the notice".into()));
-    assert!(!planned(&parsed));
+    assert!(planned(&parsed));
 }
