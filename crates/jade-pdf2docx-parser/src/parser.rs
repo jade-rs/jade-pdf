@@ -42,7 +42,7 @@ mod graphics_merge;
 mod page_background_group;
 #[path = "source_diagonals.rs"]
 mod source_diagonals;
-pub use graphics_draws::SourceBoxOutline;
+pub use graphics_draws::{SourceBoxDash, SourceBoxOutline};
 pub use source_chart_vectors::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 #[path = "stroked_rectangles.rs"]
 mod stroked_rectangles;

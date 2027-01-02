@@ -8,7 +8,7 @@ use crate::{
     normalized_bounds, overlays::OVERLAY_ID_START, parsed_page_display_size_points,
     pdf_points_to_emu,
 };
-use jade_pdf2docx_parser::ParsedFillElement;
+use jade_pdf2docx_parser::{ParsedFillElement, SourceBoxDash};
 
 /// 矩形の図形のDrawingML IDの始まり。透かしより小さくし、透かしの背面に重ねる。
 const BOX_ID_START: u32 = OVERLAY_ID_START - 50_000_000;
@@ -32,8 +32,8 @@ pub(crate) struct FilledBox {
     size: (f32, f32),
     /// 塗り色（RGB hex）。枠線だけの矩形では`None`。
     color: Option<String>,
-    /// 枠線の色（RGB hex）と幅（pt）。
-    outline: Option<(String, f32)>,
+    /// 枠線の色（RGB hex）、幅（pt）、破線の種類。
+    outline: Option<(String, f32, Option<SourceBoxDash>)>,
 }
 
 /// 文字を隠す暗い塗りを、ページを回す前の座標から全て選ぶ。
@@ -143,7 +143,7 @@ pub(crate) fn plan(
                     outline.bounds == bounds && outline.fill.map(hex).as_ref() == Some(&fill.color)
                 })
                 .map(|index| outlines.remove(index))
-                .map(|outline| (hex(outline.color), outline.width));
+                .map(|outline| (hex(outline.color), outline.width, outline.dash));
             boxes.push(filled(bounds, Some(fill.color.clone()), outline));
         }
         // 塗らない矩形と白い矩形は塗りの一覧に無く、枠線だけが見える。色の付いた矩形の上にあるときは、重なりの順が
@@ -157,7 +157,7 @@ pub(crate) fn plan(
                         && touches(outline.bounds, normalized_bounds(fill.bounds))
                 })
             {
-                let line = (hex(outline.color), outline.width);
+                let line = (hex(outline.color), outline.width, outline.dash);
                 boxes.push(filled(outline.bounds, color, Some(line)));
             }
         }
@@ -243,10 +243,20 @@ fn shape(filled: &FilledBox, id: u32) -> Option<String> {
         None => r"<a:noFill/>".to_string(),
     };
     let line = match &filled.outline {
-        Some((color, width)) => format!(
-            r#"<a:ln w="{}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:miter lim="800000"/></a:ln>"#,
-            pdf_points_to_emu(*width)?
-        ),
+        Some((color, width, dash)) => {
+            let dash = match dash {
+                None => "solid",
+                Some(SourceBoxDash::Dot) => "sysDot",
+                Some(SourceBoxDash::Short) => "sysDash",
+                Some(SourceBoxDash::Medium) => "dash",
+                Some(SourceBoxDash::Long) => "lgDash",
+                Some(SourceBoxDash::Mixed) => "dashDot",
+            };
+            format!(
+                r#"<a:ln w="{}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:prstDash val="{dash}"/><a:miter lim="800000"/></a:ln>"#,
+                pdf_points_to_emu(*width)?
+            )
+        }
         None => r"<a:ln><a:noFill/></a:ln>".to_string(),
     };
     let body = format!(

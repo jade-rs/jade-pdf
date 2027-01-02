@@ -150,6 +150,22 @@ fn outlined_boxes_keep_their_border() {
     assert_eq!(xml.matches(&line("FF0000")).count(), 2, "{xml}");
 }
 
+/// 破線の枠は、線分の長さに合う種類の破線になる。
+#[test]
+fn dashed_boxes_keep_their_dash() {
+    let xml = convert(
+        "2 w [2 2] 0 d 100 300 60 40 re S [6 4] 0 d 200 300 60 40 re S \
+         [10 4] 0 d 300 300 60 40 re S [20 4] 0 d 400 300 60 40 re S \
+         [12 2 2 2] 0 d 100 200 60 40 re S",
+    );
+    for dash in ["sysDot", "sysDash", "dash", "lgDash", "dashDot"] {
+        let found = xml
+            .matches(&format!("<a:prstDash val=\"{dash}\"/>"))
+            .count();
+        assert_eq!(found, 1, "{dash}: {xml}");
+    }
+}
+
 /// 線の色と太さは、同じページの次の命令列でも続く。
 #[test]
 fn an_outline_keeps_its_pen_across_content_streams() {

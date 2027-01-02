@@ -182,7 +182,9 @@ pub use source_character_spacing::{
     SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
 };
 
-pub use parser::{SourceBoxOutline, SourceChartCommand, SourceChartPath, SourceChartStroke};
+pub use parser::{
+    SourceBoxDash, SourceBoxOutline, SourceChartCommand, SourceChartPath, SourceChartStroke,
+};
 pub use source_chart_grids::{
     SourceChartGrid, SourceChartGridPlan, paired_chart_grids, source_chart_grid_plan,
 };

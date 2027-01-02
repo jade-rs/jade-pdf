@@ -27,6 +27,46 @@ struct Pen {
     color: [u8; 3],
     /// 座標変換前の線幅。
     width: f32,
+    /// 破線の刻み。実線では`None`。
+    dash: Option<Dash>,
+}
+
+/// 破線の刻み（座標変換前）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Dash {
+    /// 最初の線分の長さ。
+    on: f32,
+    /// 長さの違う線分を交互に描くか（一点鎖線など）。
+    mixed: bool,
+}
+
+/// 枠線の破線の種類。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceBoxDash {
+    /// 線の太さほどの点。
+    Dot,
+    /// 短い線分。
+    Short,
+    /// 中ほどの長さの線分。
+    Medium,
+    /// 長い線分。
+    Long,
+    /// 長さの違う線分の繰り返し。
+    Mixed,
+}
+
+impl Dash {
+    /// 線の太さに対する線分の長さから、破線の種類を選ぶ。
+    fn kind(self, width: f32) -> SourceBoxDash {
+        match self.on / width {
+            _ if self.mixed => SourceBoxDash::Mixed,
+            ratio if ratio <= 1.5 => SourceBoxDash::Dot,
+            ratio if ratio <= 3.5 => SourceBoxDash::Short,
+            ratio if ratio <= 6.0 => SourceBoxDash::Medium,
+            _ => SourceBoxDash::Long,
+        }
+    }
 }
 
 /// 枠線を引いた矩形。
@@ -42,9 +82,12 @@ pub struct SourceBoxOutline {
     pub color: [u8; 3],
     /// 枠線の幅（pt）。
     pub width: f32,
+    /// 破線の種類。実線では`None`。
+    #[serde(default)]
+    pub dash: Option<SourceBoxDash>,
 }
 
-/// 矩形に引いた実線を、枠線として記録する。一部が切り抜かれる矩形は記録しない。
+/// 矩形に引いた線を、枠線として記録する。一部が切り抜かれる矩形は記録しない。
 fn emit_outline(
     budget: &DecodeBudget,
     outlines: &mut Vec<SourceBoxOutline>,
@@ -65,8 +108,7 @@ fn emit_outline(
     let cut = state.clip.is_some_and(|[x0, y0, x1, y1]| {
         bounds.x0 < x0 || bounds.y0 < y0 || bounds.x1 > x1 || bounds.y1 > y1
     });
-    if state.dashed
-        || cut
+    if cut
         || state.pen.color.iter().all(|channel| *channel >= 250)
         || !(width.is_finite() && width > 0.0)
         || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1]
@@ -84,6 +126,7 @@ fn emit_outline(
             fill,
             color: state.pen.color,
             width,
+            dash: state.pen.dash.map(|dash| dash.kind(state.pen.width)),
         },
     )
 }
@@ -123,6 +166,7 @@ impl Default for State {
             pen: Pen {
                 color: [0, 0, 0],
                 width: 1.0,
+                dash: None,
             },
             clip: None,
         }
@@ -320,28 +364,29 @@ fn emit(
     )
 }
 
-/// 可視のstrokeと隙間を両方持つdash配列かを検証する。奇数長の配列は2回繰り返される。
-fn has_dash_gaps<'a>(raw: &'a [u8], mut number: impl FnMut(&'a [u8]) -> Option<f32>) -> bool {
-    let Some(entries) = crate::metadata::array_entries(raw, usize::MAX) else {
-        return false;
-    };
+/// 可視のstrokeと隙間を両方持つdash配列の刻みを読む。奇数長の配列は2回繰り返される。
+fn dash_gaps<'a>(raw: &'a [u8], mut number: impl FnMut(&'a [u8]) -> Option<f32>) -> Option<Dash> {
     let mut positive = [false; 2];
     let mut count = 0usize;
-    for entry in entries {
-        let Some(value) = entry.and_then(&mut number) else {
-            return false;
-        };
+    let mut first = None;
+    let mut mixed = false;
+    for entry in crate::metadata::array_entries(raw, usize::MAX)? {
+        let value = entry.and_then(&mut number)?;
         if !value.is_finite() || value < 0.0 {
-            return false;
+            return None;
         }
         positive[count % 2] |= value > 0.0;
+        if count.is_multiple_of(2) {
+            mixed |= *first.get_or_insert(value) != value;
+        }
         count += 1;
     }
-    if count.is_multiple_of(2) {
+    let visible = if count.is_multiple_of(2) {
         positive[0] && positive[1]
     } else {
         positive[0] || positive[1]
-    }
+    };
+    visible.then_some(Dash { on: first?, mixed })
 }
 
 /// ExtGStateが上書きする罫線属性。Noneは直前の設定を維持する。
@@ -349,8 +394,8 @@ fn has_dash_gaps<'a>(raw: &'a [u8], mut number: impl FnMut(&'a [u8]) -> Option<f
 pub(super) struct StrokeUpdate {
     /// 罫線の線幅。
     width: Option<f32>,
-    /// 罫線に可視の隙間があるか。
-    dashed: Option<bool>,
+    /// 罫線の破線の刻み。内側の`None`は実線。
+    dash: Option<Option<Dash>>,
 }
 
 /// 所属ページのExtGStateで指定された線幅とdashを解決する。
@@ -379,12 +424,12 @@ pub(super) fn resolve_stroke<'a>(
         width: width.filter(|_| unique_width).and_then(|value| {
             number_value(resolver.resolve(value)?.0).filter(|width| *width >= 0.)
         }),
-        dashed: dash.map(|value| unique_dash && dash_pattern(resolver, value).unwrap_or(false)),
+        dash: dash.map(|value| dash_pattern(resolver, value).filter(|_| unique_dash)),
     })
 }
 
-/// 間接配列・各要素を解決し、有効なdashで可視の隙間があるかを読む。
-fn dash_pattern<'a>(resolver: &mut ResourceResolver<'_, 'a>, value: &'a [u8]) -> Option<bool> {
+/// 間接配列・各要素を解決し、有効なdashの刻みを読む。
+fn dash_pattern<'a>(resolver: &mut ResourceResolver<'_, 'a>, value: &'a [u8]) -> Option<Dash> {
     let (value, _) = resolver.resolve(value)?;
     let mut entries = metadata::array_entries(value, 2)?;
     let (pattern, _) = resolver.resolve(entries.next()??)?;
@@ -392,9 +437,7 @@ fn dash_pattern<'a>(resolver: &mut ResourceResolver<'_, 'a>, value: &'a [u8]) ->
     if entries.next().is_some() || number_value(phase)? < 0.0 {
         return None;
     }
-    Some(has_dash_gaps(pattern, |entry| {
-        number_value(resolver.resolve(entry)?.0)
-    }))
+    dash_gaps(pattern, |entry| number_value(resolver.resolve(entry)?.0))
 }
 
 /// 数値の開始をPDFの空白またはコメントで区切った/LW字句の後から読む。
@@ -674,10 +717,10 @@ pub(super) fn append_filtered(
                 state.pen.width = state.width;
             }
             b"d" => {
-                state.dashed = count == 1
-                    && args[0].is_finite()
-                    && args[0] >= 0.0
-                    && dash_operand.is_some_and(|raw| has_dash_gaps(raw, number_value));
+                state.pen.dash = dash_operand
+                    .filter(|_| count == 1 && args[0].is_finite() && args[0] >= 0.0)
+                    .and_then(|raw| dash_gaps(raw, number_value));
+                state.dashed = state.pen.dash.is_some();
             }
             b"gs" if name_operand.is_some() && (state.dashed || may_define_stroke()) => {
                 // 連続または交互に使うResourceを、描画ごとに走査し直さない。
@@ -703,12 +746,19 @@ pub(super) fn append_filtered(
                         state.width = width;
                         state.pen.width = width;
                     }
-                    state.dashed = update.dashed.unwrap_or(state.dashed);
+                    if let Some(dash) = update.dash {
+                        state.pen.dash = dash;
+                        state.dashed = dash.is_some();
+                    }
                 } else {
+                    state.pen.dash = None;
                     state.dashed = false;
                 }
             }
-            b"gs" => state.dashed = false,
+            b"gs" => {
+                state.pen.dash = None;
+                state.dashed = false;
+            }
             b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
                 if !curved {
                     if matches!(word, b"s" | b"b" | b"b*") {
