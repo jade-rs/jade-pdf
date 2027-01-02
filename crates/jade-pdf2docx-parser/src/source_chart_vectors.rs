@@ -665,6 +665,8 @@ pub(super) struct Collection {
     pub(super) paths: Vec<SourceChartPath>,
     /// 本文の行間に置けるかを後段で確認する水平線。
     pub(super) body_rules: Vec<SourceChartPath>,
+    /// 矩形に引いた枠線。
+    pub(super) box_outlines: Vec<super::SourceBoxOutline>,
     /// page順の、ラベル位置にも使う確認済みグリッド。
     pub(super) label_grids: Vec<(usize, Vec<SourceChartGrid>)>,
 }

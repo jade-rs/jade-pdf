@@ -16,6 +16,10 @@ const MAX_PIXELS: f32 = 16_000_000.0;
 const MIN_COVER_PT: f32 = 3.0;
 /// 画像がページの面積のこの割合以上を占めるなら、スキャンしたページとみなす。
 const SCAN_RATIO: f32 = 0.5;
+/// 画像に何も写っていないとみなす、画素の各色の最大と最小の差。圧縮の乱れを許す。
+const BLANK_RANGE: u8 = 24;
+/// 画像が下の文字を写しているとみなす、画像がある絵とない絵の明るさの相関の下限。
+const PICTURED_CORRELATION: f64 = 0.8;
 /// 同じ文字の矩形とみなす差（pt）。
 const TOLERANCE_PT: f32 = 0.01;
 /// Formの外での変換行列。
@@ -150,6 +154,8 @@ struct Layers {
     covers: Vec<(Rect, usize)>,
     /// 画像の外接矩形と、それより先に描かれた文字objectの数。
     images: Vec<(Rect, usize)>,
+    /// スキャンした可能性のあるページの画像の、`images`と同じ記録。
+    scans: Vec<(Rect, usize)>,
 }
 
 impl Layers {
@@ -161,7 +167,14 @@ impl Layers {
     ) -> Result<Vec<Candidate>, ParseError> {
         // 注釈は、ページの全ての文字より後に描かれる。
         let last = annotations.iter().map(|bounds| (*bounds, self.texts.len()));
-        let mut covers: Vec<_> = self.covers.iter().copied().chain(last).collect();
+        let mut covers: Vec<_> = self
+            .covers
+            .iter()
+            .chain(&self.images)
+            .chain(&self.scans)
+            .copied()
+            .chain(last)
+            .collect();
         covers.sort_by(|left, right| left.0[1].total_cmp(&right.0[1]));
         let tallest = covers
             .iter()
@@ -182,18 +195,18 @@ impl Layers {
         Ok(found)
     }
 
-    /// スキャンしたページでなければ、画像も文字を隠すものとして扱う。
+    /// スキャンしたページらしければ、文字より後に描かれた画像を`scans`へ移す。
     ///
-    /// スキャンしたページの画像の下の文字は、検索のための認識結果なので残す。
-    fn add_images(&mut self, [width, height]: [f32; 2]) {
+    /// スキャンしたページでは、画像の下の文字が、見えている内容の認識結果でありうる。
+    fn split_scans(&mut self, [width, height]: [f32; 2]) {
         let area: f32 = self
             .images
             .iter()
             .filter_map(|(image, _)| intersection(*image, [0.0, 0.0, width, height]))
             .map(|image| (image[2] - image[0]) * (image[3] - image[1]))
             .sum();
-        if area < SCAN_RATIO * width * height {
-            self.covers.append(&mut self.images);
+        if area >= SCAN_RATIO * width * height {
+            self.scans.append(&mut self.images);
         }
     }
 }
@@ -206,7 +219,7 @@ pub(crate) fn remove(
 ) -> Result<Removed, ParseError> {
     let mut layers = Layers::default();
     collect(budget, page.objects(), IDENTITY, 0, &mut layers)?;
-    layers.add_images([page.width().value, page.height().value]);
+    layers.split_scans([page.width().value, page.height().value]);
     let annotations = annotations(budget, page)?;
     let candidates = layers.candidates(budget, &annotations)?;
     if candidates.is_empty() {
@@ -214,26 +227,50 @@ pub(crate) fn remove(
     }
     // 付箋などの印の下の文字を消さないよう、塗りと画像は注釈を描かずに確かめる。
     let covers: Vec<_> = layers.covers.iter().map(|(cover, _)| *cover).collect();
+    let images: Vec<_> = layers.images.iter().map(|(image, _)| *image).collect();
+    let scans: Vec<_> = layers.scans.iter().map(|(scan, _)| *scan).collect();
     let mut tests = Vec::new();
-    for (covers, annotated) in [(covers.as_slice(), false), (annotations.as_slice(), true)] {
-        if !covers.is_empty()
-            && let Some(changes) = Changes::render(budget, path, page, &candidates, annotated)?
+    for (covers, images, scans, annotated) in [
+        (
+            covers.as_slice(),
+            images.as_slice(),
+            scans.as_slice(),
+            false,
+        ),
+        (annotations.as_slice(), &[], &[], true),
+    ] {
+        if !(covers.is_empty() && images.is_empty() && scans.is_empty())
+            && let Some(mut changes) = Changes::render(budget, path, page, &candidates, annotated)?
         {
-            tests.push((covers, changes));
+            if !images.is_empty() {
+                changes.render_without_images(budget, path, page)?;
+            }
+            tests.push((covers, images, scans, changes));
         }
     }
-    // 点を含む範囲のうち、条件を満たすものがあるか。
-    let hides = |point: [f32; 2], test: &dyn Fn(Rect, &Changes) -> bool| {
-        tests.iter().any(|(covers, changes)| {
+    // 文字の中心を含む範囲のうち、条件を満たすものがあるか。下の文字を写した画像は、文字を隠していない。
+    let hides = |bounds: Rect, test: &dyn Fn(Rect, &Changes) -> bool| {
+        let point = center(bounds);
+        tests.iter().any(|(covers, images, _, changes)| {
             covers
                 .iter()
                 .any(|cover| holds(*cover, point) && test(*cover, changes))
+                || images.iter().any(|image| {
+                    holds(*image, point)
+                        && test(*image, changes)
+                        && !changes.is_pictured(page, bounds, *image)
+                })
         })
     };
     // 全体が一つの塗りに収まるobjectは、文字へ分けずに消す。
     let (whole, partial): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|candidate| {
-        hides(center(candidate.bounds), &|cover, changes| {
+        hides(candidate.bounds, &|cover, changes| {
             contains(cover, candidate.bounds) && !changes.any(page, candidate.bounds)
+        }) || tests.iter().any(|(_, _, scans, changes)| {
+            // 何も写っていない場所の文字は、画像の認識結果ではない。
+            scans.iter().any(|scan| contains(*scan, candidate.bounds))
+                && !changes.any(page, candidate.bounds)
+                && changes.is_blank(page, candidate.bounds)
         })
     });
     let mut result = Removed {
@@ -249,7 +286,8 @@ pub(crate) fn remove(
         }
         Ok(())
     })?;
-    if !partial.is_empty() {
+    let scanned = covers.is_empty() && images.is_empty() && annotations.is_empty();
+    if !(scanned || partial.is_empty()) {
         set_visible(budget, path, page, |order| listed(&partial, order))?;
         let text = page.text().map_err(|error| failure(path, error))?;
         let characters = crate::pdfium_text::characters(budget, &text)?;
@@ -262,7 +300,7 @@ pub(crate) fn remove(
             if char::from_u32(value).is_some_and(char::is_whitespace) {
                 continue;
             }
-            if hides(center(bounds), &|cover, changes| {
+            if hides(bounds, &|cover, changes| {
                 intersection(cover, bounds).is_some_and(|covered| !changes.any(page, covered))
             }) {
                 crate::metadata_workspace::push(budget, &mut removed, center(bounds))?;
@@ -279,7 +317,7 @@ pub(crate) fn remove(
     }
     for &bounds in &annotations {
         if removed.iter().any(|point| holds(bounds, *point))
-            && let Some((_, changes)) = tests.last()
+            && let Some((_, _, _, changes)) = tests.last()
             && let Some(color) = changes.color(page, center(bounds))
         {
             let [x0, y0, x1, y1] = bounds;
@@ -301,6 +339,8 @@ struct Changes {
     pixels: Vec<bool>,
     /// 候補の文字がある場合のページの、RGBAの画素。
     page: Vec<u8>,
+    /// 文字より後に描いた画像を除いたページの、`page`と同じ形の画素。画像がなければ空。
+    bare: Vec<u8>,
     /// 画像の幅と高さ。
     size: [i32; 2],
     /// ページ座標を画素へ移す描画設定。
@@ -353,9 +393,77 @@ impl Changes {
         Ok(Some(Self {
             pixels,
             page: before,
+            bare: Vec::new(),
             size,
             config,
         }))
+    }
+
+    /// 文字より後に描いた画像を除いたページを描く。描けなければ、画像は文字を写していないとみなす。
+    fn render_without_images(
+        &mut self,
+        budget: &DecodeBudget,
+        path: &std::path::Path,
+        page: &PdfPage<'_>,
+    ) -> Result<(), ParseError> {
+        set_images_visible(budget, path, page.objects(), 0, &mut false, false)?;
+        let bare = page
+            .render_with_config(&self.config)
+            .map(|bitmap| bitmap.as_rgba_bytes());
+        set_images_visible(budget, path, page.objects(), 0, &mut false, true)?;
+        if let Ok(bare) = bare
+            && bare.len() == self.page.len()
+        {
+            self.bare = bare;
+        }
+        Ok(())
+    }
+
+    /// 画像が、下にある文字をそのまま写しているか。
+    ///
+    /// 半透明の図を、背景ごと不透明な画像に焼き込んで重ねる作成ソフトがある。その画像の下の文字は、
+    /// 画像の絵として見えている。
+    fn is_pictured(
+        &self,
+        page: &PdfPage<'_>,
+        [left, bottom, right, top]: Rect,
+        image: Rect,
+    ) -> bool {
+        if self.bare.is_empty() {
+            return false;
+        }
+        let margin = (top - bottom) / 2.0;
+        let around = [left - margin, bottom - margin, right + margin, top + margin];
+        // 画像の外の文字は、どちらの絵でも同じなので比べない。
+        let Some(rows) = intersection(around, image).and_then(|around| self.rows(page, around, -1))
+        else {
+            return false;
+        };
+        let light = |pixel: &[u8]| {
+            pixel[..3]
+                .iter()
+                .map(|channel| f64::from(*channel))
+                .sum::<f64>()
+        };
+        let (mut count, mut sums, mut squares, mut product) = (0.0, [0.0; 2], [0.0; 2], 0.0);
+        for (start, end) in rows {
+            let range = start * 4..(end + 1) * 4;
+            for (shown, bare) in self.page[range.clone()]
+                .chunks_exact(4)
+                .zip(self.bare[range].chunks_exact(4))
+            {
+                let values = [light(shown), light(bare)];
+                count += 1.0;
+                product += values[0] * values[1];
+                for (index, value) in values.into_iter().enumerate() {
+                    sums[index] += value;
+                    squares[index] += value * value;
+                }
+            }
+        }
+        let spread = |index: usize| count * squares[index] - sums[index] * sums[index];
+        let scale = (spread(0) * spread(1)).sqrt();
+        scale > 0.0 && (count * product - sums[0] * sums[1]) / scale >= PICTURED_CORRELATION
     }
 
     /// ページ座標の点に見える色を、RGB hexで返す。
@@ -371,28 +479,61 @@ impl Changes {
     }
 
     /// ページ座標の範囲の内側で、一つでも画素が変わったか。位置が分からない範囲も変わったとみなす。
-    fn any(&self, page: &PdfPage<'_>, [left, bottom, right, top]: Rect) -> bool {
+    fn any(&self, page: &PdfPage<'_>, bounds: Rect) -> bool {
+        // 塗りの縁の画素には、外側の文字の色が混ざることがある。
+        self.rows(page, bounds, -1).is_none_or(|mut rows| {
+            rows.any(|(start, end)| self.pixels[start..=end].contains(&true))
+        })
+    }
+
+    /// ページ座標の範囲と、その周りの字の高さの半分までが、ほぼ一色か。
+    ///
+    /// 認識結果の位置は原本の字から少しずれることがあるため、周りも調べる。
+    fn is_blank(&self, page: &PdfPage<'_>, [left, bottom, right, top]: Rect) -> bool {
+        let margin = (top - bottom) / 2.0;
+        let around = [left - margin, bottom - margin, right + margin, top + margin];
+        let (mut low, mut high) = ([u8::MAX; 3], [u8::MIN; 3]);
+        let Some(rows) = self.rows(page, around, 0) else {
+            return false;
+        };
+        for (start, end) in rows {
+            for pixel in self.page[start * 4..(end + 1) * 4].chunks_exact(4) {
+                for channel in 0..3 {
+                    low[channel] = low[channel].min(pixel[channel]);
+                    high[channel] = high[channel].max(pixel[channel]);
+                }
+            }
+        }
+        (0..3).all(|channel| high[channel].saturating_sub(low[channel]) <= BLANK_RANGE)
+    }
+
+    /// ページ座標の範囲を、各行の画素番号の最初と最後にする。幅のある範囲は`grow`画素だけ広げる。
+    fn rows(
+        &self,
+        page: &PdfPage<'_>,
+        [left, bottom, right, top]: Rect,
+        grow: i32,
+    ) -> Option<impl Iterator<Item = (usize, usize)> + use<>> {
         let pixel = |x: f32, y: f32| {
             page.points_to_pixels(PdfPoints::new(x), PdfPoints::new(y), &self.config)
+                .ok()
         };
-        let (Ok(start), Ok(end)) = (pixel(left, bottom), pixel(right, top)) else {
-            return true;
-        };
-        // 塗りの縁の画素には、外側の文字の色が混ざることがある。
-        let inside = |a: i32, b: i32, limit: i32| {
+        let (start, end) = (pixel(left, bottom)?, pixel(right, top)?);
+        let side = |a: i32, b: i32, limit: i32| {
             let (low, high) = (a.min(b), a.max(b));
             let (low, high) = if high - low > 2 {
-                (low + 1, high - 1)
+                (low - grow, high + grow)
             } else {
                 (low, high)
             };
             low.clamp(0, limit - 1) as usize..=high.clamp(0, limit - 1) as usize
         };
-        let columns = inside(start.0, end.0, self.size[0]);
-        inside(start.1, end.1, self.size[1]).any(|row| {
-            let row = row * self.size[0] as usize;
-            self.pixels[row + columns.start()..=row + columns.end()].contains(&true)
-        })
+        let columns = side(start.0, end.0, self.size[0]);
+        let width = self.size[0] as usize;
+        Some(
+            side(start.1, end.1, self.size[1])
+                .map(move |row| (row * width + columns.start(), row * width + columns.end())),
+        )
     }
 }
 
@@ -429,7 +570,10 @@ fn collect<'a>(
         } else if let Some(bounds) = bounds.filter(|bounds| is_wide(*bounds)) {
             let before = layers.texts.len();
             if object.as_image_object().is_some() {
-                crate::metadata_workspace::push(budget, &mut layers.images, (bounds, before))?;
+                // 文字より先に描いた背景は、文字を隠さない。
+                if before > 0 {
+                    crate::metadata_workspace::push(budget, &mut layers.images, (bounds, before))?;
+                }
             } else if before > 0
                 && object.as_path_object().is_some_and(|path| {
                     path.fill_mode()
@@ -503,6 +647,35 @@ fn for_each_text<'a>(
         Ok(())
     }
     visit(budget, objects, 0, &mut 0, callback)
+}
+
+/// Formの中も含め、最初の文字より後に描かれた画像を、描画の対象にするかどうかを変える。
+fn set_images_visible<'a>(
+    budget: &DecodeBudget,
+    path: &std::path::Path,
+    objects: &'a impl PdfPageObjectsCommon<'a>,
+    depth: usize,
+    text_seen: &mut bool,
+    visible: bool,
+) -> Result<(), ParseError> {
+    let _ = budget.check_form_depth(depth);
+    budget.check()?;
+    for mut object in objects.iter() {
+        budget.check()?;
+        if object.as_text_object().is_some() {
+            *text_seen = true;
+        } else if let Some(form) = object.as_x_object_form_object() {
+            set_images_visible(budget, path, form, depth + 1, text_seen, visible)?;
+        } else if *text_seen && object.as_image_object().is_some() {
+            if visible {
+                object.set_active()
+            } else {
+                object.set_inactive()
+            }
+            .map_err(|error| failure(path, error))?;
+        }
+    }
+    Ok(())
 }
 
 /// 条件に合う文字objectだけを、描画と抽出の対象にする。

@@ -217,7 +217,8 @@ fn merged_aliases_do_not_transfer_baseline_confidence() {
         assert_eq!(
             actual,
             if reverse {
-                vec![None, Some(80.)]
+                // 縦書きの「A」は一字分（18pt）下へ進む。
+                vec![None, Some(62.)]
             } else {
                 vec![Some(80.), None]
             }
@@ -238,7 +239,9 @@ proptest! {
         prop_assert_eq!(parsed.text_elements.len(),2);
         prop_assert_eq!(parsed.text_elements[0].text.as_str(),"A");
         prop_assert_eq!(parsed.text_elements[1].text.as_str(),"B");
-        let expected = (f32::from(y)+f32::from(rise))*if in_form { 3. } else { 1. }+if in_form { 11. } else { 0. };
+        // 縦書きの字の後に続く水平の字は、一字分下から始まる。
+        let drop = if reverse { f32::from(size) } else { 0. };
+        let expected = (f32::from(y)-drop+f32::from(rise))*if in_form { 3. } else { 1. }+if in_form { 11. } else { 0. };
         let known = usize::from(reverse);
         prop_assert_eq!(parsed.text_elements[known].baseline_y,Some(expected));
         prop_assert_eq!(parsed.text_elements[1-known].baseline_y,None);

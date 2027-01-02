@@ -49,19 +49,20 @@ fn fill_and_stroke_draws_rules() {
 fn filled_rectangles_keep_their_color() {
     let budget = DecodeBudget::new(&ParseLimits::default());
     let mut output = Vec::new();
-    let mut fills = Vec::new();
+    let mut boxes = Boxes::default();
     append_filtered(
         &budget,
         0,
         b"0.85 g 10 20 30 40 re f 1 1 1 rg 0 0 50 50 re f 1 0 0 rg 0 0 50 0.5 re f",
         &mut output,
-        &mut fills,
+        &mut boxes,
         |_| false,
         || false,
         |_, _| None,
         PageFrame::Upright(None),
     )
     .expect("append");
+    let fills = boxes.fills;
     assert_eq!(fills.len(), 1);
     assert_eq!(fills[0].color, "D9D9D9");
     assert_eq!(output.len(), 1, "thin red rectangle stays a rule");
@@ -103,7 +104,7 @@ fn hidden_rule_ends_are_trimmed_only_where_they_cross_other_rules() {
             0,
             content,
             &mut output,
-            &mut Vec::new(),
+            &mut Default::default(),
             |_| false,
             || false,
             |_, _| None,
@@ -155,7 +156,7 @@ fn horizontal_extents(content: &[u8]) -> Vec<(f32, f32)> {
         0,
         content,
         &mut output,
-        &mut Vec::new(),
+        &mut Default::default(),
         |_| false,
         || false,
         |_, _| None,
@@ -260,7 +261,7 @@ fn hidden_rule_ends_running_off_the_page_are_trimmed() {
             0,
             content,
             &mut output,
-            &mut Vec::new(),
+            &mut Default::default(),
             |_| false,
             || false,
             |_, _| None,
@@ -293,7 +294,7 @@ fn rotated_horizontal_extents(content: &[u8]) -> Vec<(f32, f32)> {
         0,
         content,
         &mut output,
-        &mut Vec::new(),
+        &mut Default::default(),
         |_| false,
         || false,
         |_, _| None,

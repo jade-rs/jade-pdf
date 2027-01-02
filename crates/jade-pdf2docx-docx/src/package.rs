@@ -35,13 +35,13 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     for header in &mut package.headers {
         crate::vertical_pages::place_header_background_behind_text(header);
     }
-    crate::image_anchor::restore_rotated_form_offsets(&mut package.document);
     crate::adjacent_tables::separate(&mut package.document);
     for part in std::iter::once(&mut package.document)
         .chain(package.headers.iter_mut())
         .chain(package.footers.iter_mut())
         .chain(std::iter::once(&mut package.footnotes))
     {
+        crate::image_anchor::restore_signed_offsets(part);
         crate::vertical_punctuation::strip_markers(part);
     }
     crate::layout_space::preserve_advance(&mut package)?;
@@ -65,7 +65,15 @@ fn prepare_package(prepared: PreparedDocx) -> Result<docx_rs::XMLDocx, ConvertEr
     );
     crate::at_least_row_margins::apply(&mut package.document)?;
     preserve_source_script_spacing(&mut package.styles)?;
+    drop_numbering_mark_properties(&mut package.numberings);
     Ok(package)
+}
+
+/// 番号の段落書式から、docx-rsが書く空の段落記号の書式を除く。番号の定義では仕様にない要素になる。
+fn drop_numbering_mark_properties(numberings: &mut Vec<u8>) {
+    if let Ok(xml) = std::str::from_utf8(numberings) {
+        *numberings = xml.replace("<w:rPr /></w:pPr>", "</w:pPr>").into_bytes();
+    }
 }
 
 /// PDFの字位置から復元した行に、Wordの和文と欧文・数字の自動字間を加えない。

@@ -9,10 +9,12 @@ pub(super) fn fixture() -> Vec<u8> {
 
 /// 検証済みPageを入口から受け取った状態にして、訪問中の保存だけを検査する。
 pub(super) fn budget(capacity: u64) -> DecodeBudget {
-    let target = DecodeBudget::new(&ParseLimits {
+    let mut target = DecodeBudget::new(&ParseLimits {
         max_total_metadata_workspace_bytes: capacity,
         ..Default::default()
     });
+    // 隠れた文字の判定が使う保存は、訪問の保存に含めない。
+    target.uses_pdfium_text = true;
     target.cache_pages(Some(vec![crate::page_attributes::Page {
         number: 1,
         media_box: [0., 0., 100., 100.],

@@ -42,6 +42,7 @@ mod graphics_merge;
 mod page_background_group;
 #[path = "source_diagonals.rs"]
 mod source_diagonals;
+pub use graphics_draws::{SourceBoxDash, SourceBoxOutline};
 pub use source_chart_vectors::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 #[path = "stroked_rectangles.rs"]
 mod stroked_rectangles;
@@ -508,6 +509,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
             paths: chart_vectors,
             body_rules,
             label_grids,
+            mut box_outlines,
         },
         mut fills,
     ) = extract_graphics_and_diagonals_with_resources(
@@ -554,8 +556,12 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &mut quality,
     );
     decode_budget.check()?;
+    fills.append(&mut pending.annotation_fills);
     fills
         .retain_mut(|fill| normalize_bounds_for_page(fill.page, &mut fill.bounds, &page_viewports));
+    box_outlines.retain_mut(|found| {
+        normalize_bounds_for_page(found.page, &mut found.bounds, &page_viewports)
+    });
     let mut spacing = normalize_elements_to_page_viewports(
         decode_budget,
         &page_viewports,
@@ -567,6 +573,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     decode_budget.check()?;
     spacing.chart_vectors = chart_vectors;
     spacing.body_rules = body_rules;
+    spacing.box_outlines = box_outlines;
     source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));
@@ -1218,7 +1225,7 @@ fn extract_graphics_and_diagonals_with_resources(
     let rule_resources = std::cell::OnceCell::new();
     let mut rule_resolver = None;
     let mut segments = Vec::new();
-    let mut fills = Vec::new();
+    let mut boxes = graphics_draws::Boxes::default();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
@@ -1258,7 +1265,7 @@ fn extract_graphics_and_diagonals_with_resources(
             *page,
             stream,
             &mut segments,
-            &mut fills,
+            &mut boxes,
             &mut confirmed_white,
             || {
                 *stroke_definition
@@ -1315,7 +1322,7 @@ fn extract_graphics_and_diagonals_with_resources(
         return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let graphics = merge_axis_aligned_segments(segments);
-    let vectors = if decode_budget.capture_character_spacing {
+    let mut vectors = if decode_budget.capture_character_spacing {
         source_chart_vectors::collect(
             decode_budget,
             resource_source,
@@ -1327,7 +1334,8 @@ fn extract_graphics_and_diagonals_with_resources(
     } else {
         Default::default()
     };
-    (graphics, diagonals, vectors, fills)
+    vectors.box_outlines = boxes.outlines;
+    (graphics, diagonals, vectors, boxes.fills)
 }
 
 /// PDFの座標付き本文を抽出し、空のページFont対応も全体fallbackより優先する。
@@ -1377,12 +1385,15 @@ fn extract_text_elements_with_paint_resources(
             )
         })
         .unwrap_or_default();
+    let annotated = !decode_budget.uses_pdfium_text
+        && resource_source.windows(7).any(|name| name == b"/Annots");
     // gsがある場合だけ索引を用意し、通常本文のmetadata予約量を増やさない。
     let alpha_source = streams
         .iter()
         .any(|(_, content)| {
             crate::text_alpha::is_used(content)
-                || (!decode_budget.uses_pdfium_text && crate::text_covers::uses_objects(content))
+                || (!decode_budget.uses_pdfium_text
+                    && (annotated || crate::text_covers::uses_objects(content)))
         })
         .then(|| parser_source_with_compressed_objects(decode_budget, bytes));
     let alpha_objects = alpha_source
@@ -1394,7 +1405,12 @@ fn extract_text_elements_with_paint_resources(
     let mut alpha_resolver = alpha_objects
         .as_ref()
         .map(|objects| crate::resource_resolver::ResourceResolver::new(objects, decode_budget));
+    let baked = !decode_budget.uses_pdfium_text
+        && alpha_source.is_some()
+        && crate::text_covers::bakes_text_into_images(bytes);
     let chart_grids = std::mem::take(&mut pending.chart_grids);
+    let mut offsets = None;
+    let mut payloads = crate::form_storage::Payloads::default();
     for (page, stream) in &streams {
         let page = *page;
         let page_resources = page_font_resources.get(page);
@@ -1430,6 +1446,13 @@ fn extract_text_elements_with_paint_resources(
             .and_then(|resources| resources.get(page))
             .copied()
             .flatten();
+        let mut load = |number| {
+            let offsets =
+                offsets.get_or_insert_with(|| stream_object_offsets(decode_budget, bytes));
+            payloads.get_or_load(decode_budget, number, || {
+                form_stream_payload(decode_budget, bytes, number, offsets)
+            })
+        };
         // Pdfiumを使う経路では、描画を比べて隠れた文字を除く。
         let covers = (!decode_budget.uses_pdfium_text)
             .then(|| {
@@ -1442,7 +1465,12 @@ fn extract_text_elements_with_paint_resources(
                         .zip(alpha_resolver.as_mut())
                         .map(|(dictionary, resolver)| crate::text_covers::PageResources {
                             dictionary,
+                            page: decode_budget
+                                .page_object_number(page)
+                                .and_then(|number| Some(alpha_objects.as_ref()?.get(&number)?.1)),
+                            baked,
                             resolver,
+                            load: &mut load,
                         });
                 crate::text_covers::Covers::scan(decode_budget, stream, page_box, resources)
             })
@@ -1452,7 +1480,7 @@ fn extract_text_elements_with_paint_resources(
             pending,
             page,
             &stream,
-            covers.as_ref(),
+            covers.as_ref().map(|covers| covers.inside(&[])),
             page_chart_grids,
             page_font_names,
             page_font_encodings,
@@ -1484,6 +1512,9 @@ fn extract_text_elements_with_paint_resources(
                 _ => Default::default(),
             },
         );
+        if let Some(covers) = &covers {
+            let _ = pending.place_annotations(decode_budget, page, covers);
+        }
         if texts.iter().any(|t| t.source_background.is_some())
             && !page_background_group::supported(decode_budget, resource_source, page)
         {
@@ -1662,7 +1693,7 @@ fn extract_form_text_elements(
                 pending,
                 page,
                 content,
-                None,
+                inherited.covers.map(|(covers, path)| covers.inside(path)),
                 &[],
                 &fonts.base_fonts,
                 &fonts.encodings,
@@ -1682,6 +1713,9 @@ fn extract_form_text_elements(
                     })
                 },
             );
+            if let Some((covers, _)) = inherited.covers {
+                let _ = pending.place_annotations(budget, page, covers);
+            }
             if crate::text_result_storage::append(budget, &mut elements, texts).is_none() {
                 elements.clear();
             }
@@ -2077,16 +2111,15 @@ fn unpainted_xobject_image_object_numbers(
     bytes: &[u8],
 ) -> crate::metadata_workspace::Set<u32> {
     use crate::metadata_workspace::Set;
-    let refs = parse_page_xobject_refs_with_page(decode_budget, bytes);
+    let mut refs = parse_page_xobject_refs_with_page(decode_budget, bytes);
+    sort_xobject_refs(&mut refs);
     let contents = extract_page_content_streams_with_page(decode_budget, bytes);
     let mut painted_pages = Set::default();
     let mut painted_objects = Set::default();
     if image_draws::visit(decode_budget, &contents, |page, name, _| {
         painted_pages.try_insert(decode_budget, page)?;
-        if let Some((_, _, number)) = refs.iter().rev().find(|(ref_page, ref_name, _)| {
-            *ref_page == page && crate::metadata_names::resource_name_order(name, ref_name).is_eq()
-        }) {
-            painted_objects.try_insert(decode_budget, *number)?;
+        if let Some(number) = last_xobject_ref(&refs, page, name) {
+            painted_objects.try_insert(decode_budget, number)?;
         }
         Some(())
     })
@@ -2104,6 +2137,23 @@ fn unpainted_xobject_image_object_numbers(
         }
     }
     unpainted
+}
+
+/// XObjectの参照を、ページと名前の順に並べる。同じ名前の参照は元の順を保つ。
+fn sort_xobject_refs(refs: &mut [(usize, String, u32)]) {
+    refs.sort_by(|left, right| (left.0, &left.1).cmp(&(right.0, &right.1)));
+}
+
+/// 並べ替えた参照から、ページと名前が一致する最後のobject番号を返す。
+fn last_xobject_ref(refs: &[(usize, String, u32)], page: usize, name: &[u8]) -> Option<u32> {
+    let order = |(ref_page, ref_name, _): &(usize, String, u32)| {
+        ref_page
+            .cmp(&page)
+            .then_with(|| crate::metadata_names::resource_name_order(name, ref_name).reverse())
+    };
+    let end = refs.partition_point(|entry| order(entry).is_le());
+    let entry = refs[..end].last()?;
+    order(entry).is_eq().then_some(entry.2)
 }
 
 /// 切り抜いた後の範囲が、画像の範囲のどこかの辺で 1pt より内側にあるか。
@@ -2444,7 +2494,8 @@ fn extract_image_placements_from_pdf_bytes(
     bytes: &[u8],
 ) -> Vec<ImagePlacement> {
     let structural_source = parser_source_with_compressed_objects(decode_budget, bytes);
-    let xobject_refs = page_xobject_refs_from_source(decode_budget, &structural_source);
+    let mut xobject_refs = page_xobject_refs_from_source(decode_budget, &structural_source);
+    sort_xobject_refs(&mut xobject_refs);
     let (references, contents) = if decode_budget.omit_white_page_images {
         let references =
             parse_page_content_object_refs_with_page(decode_budget, &structural_source);
@@ -2468,12 +2519,7 @@ fn extract_image_placements_from_pdf_bytes(
             if !matrix.iter().all(|value| value.is_finite()) {
                 return Some(());
             }
-            let Some((_, _, object_number)) =
-                xobject_refs.iter().rev().find(|(ref_page, ref_name, _)| {
-                    *ref_page == page
-                        && crate::metadata_names::resource_name_order(name, ref_name).is_eq()
-                })
-            else {
+            let Some(object_number) = last_xobject_ref(&xobject_refs, page, name) else {
                 return Some(());
             };
             let first_page_paint = paint.first_unclipped_draw
@@ -2512,7 +2558,7 @@ fn extract_image_placements_from_pdf_bytes(
                     clip,
                     paint,
                     page,
-                    object_number: *object_number,
+                    object_number,
                     bounds,
                     floating: matrix_has_rotation_or_skew(matrix),
                     first_page_paint,
@@ -3269,7 +3315,7 @@ fn extract_text_elements_from_content_stream(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
-    covers: Option<&crate::text_covers::Covers>,
+    covers: Option<crate::text_covers::View<'_>>,
     chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
@@ -3323,7 +3369,7 @@ fn extract_text_elements_with_matrices<'clip>(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
-    covers: Option<&crate::text_covers::Covers>,
+    covers: Option<crate::text_covers::View<'_>>,
     chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
@@ -3338,6 +3384,17 @@ fn extract_text_elements_with_matrices<'clip>(
     overprint_frame: Option<[f32; 4]>,
     geometry: impl Fn(&[u8]) -> Option<crate::text_geometry::TextGeometry<'clip>>,
 ) -> Vec<ParsedTextElement> {
+    let is_vertical = |state: &crate::text_draws::State| {
+        let encodings = inherited_fonts
+            .filter(|_| state.inherited_font)
+            .map_or(font_encodings, |fonts| &fonts.encodings);
+        // 定義済みの縦書き用CMapの名前は「V」か、「-V」で終わる名前である。
+        state
+            .font
+            .as_deref()
+            .and_then(|font| encodings.get(font))
+            .is_some_and(|encoding| encoding == "V" || encoding.ends_with("-V"))
+    };
     let backgrounds = inherited_fonts
         .is_none()
         .then(|| text_background::scan(budget, content))
@@ -3418,6 +3475,25 @@ fn extract_text_elements_with_matrices<'clip>(
         } else {
             (font_names, font_encodings, font_cmaps, metrics)
         };
+        let vertical = derived.is_none() && is_vertical(state);
+        let (matrix, horizontal_scale, rise, character_spacing, word_spacing) = if vertical {
+            // 縦書きでは上向きが正なので、負の字間が字を離す。
+            (
+                crate::text_draws::vertical_frame(matrix, state.size),
+                1.,
+                0.,
+                -state.character_spacing,
+                -state.word_spacing,
+            )
+        } else {
+            (
+                matrix,
+                state.horizontal_scale,
+                state.rise,
+                state.character_spacing,
+                state.word_spacing,
+            )
+        };
         let mut text = if let Some((_, verified)) = derived {
             decode_text_show_operand(
                 budget,
@@ -3457,50 +3533,43 @@ fn extract_text_elements_with_matrices<'clip>(
             current_sequence = Some(sequence);
             current_geometry = geometry(&bytes[..sequence]);
         }
-        let rendering_matrix =
-            concat_matrix(matrix, [state.horizontal_scale, 0., 0., 1., 0., state.rise]);
+        let rendering_matrix = concat_matrix(matrix, [horizontal_scale, 0., 0., 1., 0., rise]);
         let geometry = current_geometry.map(|geometry| geometry.transformed(rendering_matrix));
         let page_matrix = geometry.map(|geometry| geometry.matrix);
         let measured_layout = state
             .font
             .as_ref()
             .and_then(|font| metrics.get(font))
+            .filter(|_| !vertical)
             .and_then(|metrics| {
-                metrics.layout(
-                    budget,
-                    raw,
-                    state.size,
-                    state.character_spacing,
-                    state.word_spacing,
-                )
+                metrics.layout(budget, raw, state.size, character_spacing, word_spacing)
             });
         let measured = measured_layout.is_some();
         let layout = measured_layout.unwrap_or_else(|| {
-            let width = estimate_text_width_for_matrix(
-                &text,
-                state.size,
-                font_name,
-                geometry.as_ref().map_or(matrix, |geometry| geometry.matrix),
-            );
+            let width = if vertical {
+                // 縦書きの字送りの既定値は、半角の字でも1emである。
+                text.chars().count() as f32 * state.size
+            } else {
+                estimate_text_width_for_matrix(
+                    &text,
+                    state.size,
+                    font_name,
+                    geometry.as_ref().map_or(matrix, |geometry| geometry.matrix),
+                )
+            };
             state
                 .font
                 .as_ref()
                 .and_then(|font| metrics.get(font))
                 .and_then(|metrics| {
-                    metrics.estimated_layout(
-                        budget,
-                        raw,
-                        width,
-                        state.character_spacing,
-                        state.word_spacing,
-                    )
+                    metrics.estimated_layout(budget, raw, width, character_spacing, word_spacing)
                 })
                 .unwrap_or_else(|| {
                     crate::font_widths::Layout::estimated(
                         &text,
                         width,
-                        state.character_spacing,
-                        state.word_spacing,
+                        character_spacing,
+                        word_spacing,
                     )
                 })
         });
@@ -3534,8 +3603,8 @@ fn extract_text_elements_with_matrices<'clip>(
                 state.font.as_deref().and_then(|font| metrics.get(font))?,
                 geometry,
                 state.size,
-                state.character_spacing,
-                state.word_spacing,
+                character_spacing,
+                word_spacing,
                 derived.map(|(_, cmap)| cmap).unwrap_or_else(|| {
                     state
                         .font
@@ -3744,7 +3813,7 @@ fn extract_text_elements_with_matrices<'clip>(
             && *opaque_stream.get_or_insert_with(|| !crate::text_alpha::is_used(bytes))
         {
             first.sequence = sequence;
-            return layout.advance * state.horizontal_scale;
+            return layout.advance * horizontal_scale;
         }
         if state.rendering.paints_with_alpha(
             state
@@ -4053,13 +4122,14 @@ fn extract_text_elements_with_matrices<'clip>(
             last_measured = false;
             last_draw = None;
         }
-        layout.advance * state.horizontal_scale
+        layout.advance * horizontal_scale
     };
     crate::text_draws::visit_with_state(
         budget,
         bytes,
         state,
         alpha,
+        is_vertical,
         |begin, sequence, raw, state, matrix| {
             let (outlines, metrics) = if let Some(fonts) =
                 inherited_fonts.filter(|_| state.inherited_font)

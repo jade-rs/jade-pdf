@@ -359,55 +359,48 @@ fn fits_signed_emu(points: f32) -> bool {
     emu.is_finite() && emu >= f64::from(i32::MIN) && emu <= f64::from(i32::MAX)
 }
 
-/// docx-rsが符号なしへ変換した位置を、印のある様式画像でだけ元の符号付き値へ戻す。
-pub(super) fn restore_rotated_form_offsets(document: &mut Vec<u8>) {
+/// docx-rsが符号なしへ変換した負の位置を、元の符号付き値へ戻す。符号なしのままの値は32bit整数に
+/// 収まらず、Wordが読めない。印のある様式画像は本文の背面へ回す。
+pub(super) fn restore_signed_offsets(document: &mut Vec<u8>) {
+    const OPEN: &str = "<wp:posOffset>";
     let Ok(xml) = std::str::from_utf8(document) else {
         return;
     };
     let marker = format!("relativeHeight=\"{ROTATED_FORM_MARK}\"");
-    if !xml.contains(&marker) {
+    if !xml.contains(OPEN) {
         return;
     }
     let mut out = String::with_capacity(xml.len());
     for (index, anchor) in xml.split("<wp:anchor ").enumerate() {
+        let mut content = anchor;
         if index != 0 {
             out.push_str("<wp:anchor ");
+            if let Some((start, rest)) = anchor.split_once('>')
+                && start.contains(&marker)
+            {
+                out.push_str(
+                    &start
+                        .replace("behindDoc=\"0\"", "behindDoc=\"1\"")
+                        .replace("allowOverlap=\"0\"", "allowOverlap=\"1\""),
+                );
+                out.push('>');
+                content = rest;
+            }
         }
-        let Some((start, content)) = anchor.split_once('>') else {
-            out.push_str(anchor);
-            continue;
-        };
-        if index == 0 || !start.contains(&marker) {
-            out.push_str(anchor);
-            continue;
-        }
-        let Some((positions, remaining)) = content.split_once("<wp:extent ") else {
-            out.push_str(anchor);
-            continue;
-        };
-        out.push_str(
-            &start
-                .replace("behindDoc=\"0\"", "behindDoc=\"1\"")
-                .replace("allowOverlap=\"0\"", "allowOverlap=\"1\""),
-        );
-        out.push('>');
-        let mut positions = positions.split("<wp:posOffset>");
+        let mut positions = content.split(OPEN);
         out.push_str(positions.next().unwrap_or_default());
         for position in positions {
-            out.push_str("<wp:posOffset>");
-            if let Some((raw, after)) = position.split_once("</wp:posOffset>")
+            out.push_str(OPEN);
+            if let Some((raw, after)) = position.split_once('<')
                 && let Ok(value) = raw.parse::<u32>()
-                && value > i32::MAX as u32
             {
                 out.push_str(&(value as i32).to_string());
-                out.push_str("</wp:posOffset>");
+                out.push('<');
                 out.push_str(after);
             } else {
                 out.push_str(position);
             }
         }
-        out.push_str("<wp:extent ");
-        out.push_str(remaining);
     }
     *document = out.into_bytes();
 }
@@ -493,9 +486,9 @@ mod tests {
         assert_eq!(rotated_form_frame(&image, &page), None);
     }
 
-    /// docx-rsが符号を落とす場合も、回転中心がページ端にある様式画像を元の位置に置く。
+    /// docx-rsが符号を落とした位置を、どの画像でも元の負の値へ戻す。
     #[test]
-    fn restores_signed_offsets_only_for_rotated_form_anchors() {
+    fn restores_signed_offsets() {
         let unsigned = "<wp:positionV relativeFrom=\"page\"><wp:posOffset>4293912688</wp:posOffset></wp:positionV>";
         let marked = format!(
             "<wp:anchor relativeHeight=\"{ROTATED_FORM_MARK}\">{unsigned}<wp:extent cx=\"1\" cy=\"1\" /></wp:anchor>"
@@ -503,10 +496,12 @@ mod tests {
         let unmarked = marked.replace(&ROTATED_FORM_MARK.to_string(), "190500");
         let wrap = |a, b| format!("<w:document>{a}{b}</w:document>");
         let mut output = wrap(&unmarked, &marked).into_bytes();
-        restore_rotated_form_offsets(&mut output);
+        restore_signed_offsets(&mut output);
         assert_eq!(
             output,
-            wrap(&unmarked, &marked.replace("4293912688", "-1054608")).into_bytes()
+            wrap(&unmarked, &marked)
+                .replace("4293912688", "-1054608")
+                .into_bytes()
         );
     }
 }

@@ -12,6 +12,8 @@ pub(crate) struct Inherited<'a> {
     pub(crate) state: &'a State,
     /// 選択済みFontの定義を解決する呼び出し元辞書。
     pub(crate) resources: &'a [u8],
+    /// 文字を隠しうるページの描画と、この部品を呼び出した位置。Pdfiumを使う経路では`None`。
+    pub(crate) covers: Option<(&'a crate::text_covers::Covers, &'a [usize])>,
 }
 
 /// 借用本文から後で復元する固定長operand。

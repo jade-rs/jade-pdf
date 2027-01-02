@@ -181,6 +181,7 @@ fn visit_inner(
     let Some(objects) = crate::object_index::build(budget, &source) else {
         return;
     };
+    let baked = !budget.uses_pdfium_text && crate::text_covers::bakes_text_into_images(bytes);
     let mut resolver = ResourceResolver::new(&objects, budget);
     let mut seen_fonts = crate::form_diagnostics::Fonts::default();
     let resources = budget.page_resources(&source).unwrap_or_default();
@@ -201,6 +202,8 @@ fn visit_inner(
         ) else {
             return;
         };
+        let page_content = Rc::clone(&content);
+        let mut covers = None;
         let mut stack = Vec::new();
         if try_push(
             budget,
@@ -298,16 +301,13 @@ fn visit_inner(
                     let parent_matrix = frame.matrix;
                     let selected = frame.fonts.selected;
                     let font_resources = frame.font_resources;
-                    let Some((xobjects, _)) = metadata::value(inherited_resources, b"XObject")
+                    let Some((xobjects, _)) = resolver
+                        .named(inherited_resources, b"XObject")
                         .and_then(|v| resolver.resolve(v))
                     else {
                         continue;
                     };
-                    let Some(value) = metadata::entries(xobjects).into_iter().flatten().find_map(
-                        |(key, value)| {
-                            crate::metadata_names::same_resource_name(key, name).then_some(value)
-                        },
-                    ) else {
+                    let Some(value) = resolver.named(xobjects, name) else {
                         continue;
                     };
                     let Some((dictionary, Some(number))) = resolver.resolve(value) else {
@@ -421,6 +421,44 @@ fn visit_inner(
                     if try_push(budget, &mut stack, child).is_none() {
                         return;
                     }
+                    // Pdfiumを使う経路では、描画を比べて隠れた文字を除く。
+                    let covers = if images.is_some() || budget.uses_pdfium_text {
+                        None
+                    } else {
+                        covers
+                            .get_or_insert_with(|| {
+                                let page_box = budget
+                                    .page_crop_box(page)
+                                    .flatten()
+                                    .or_else(|| budget.page_media_box(page))?;
+                                let sources = crate::text_covers::PageResources {
+                                    dictionary: resources,
+                                    page: budget
+                                        .page_object_number(page)
+                                        .and_then(|number| Some(objects.get(&number)?.1)),
+                                    baked,
+                                    resolver: &mut resolver,
+                                    load: &mut |number| {
+                                        payloads.get_or_load(budget, number, || {
+                                            parser::form_stream_payload(
+                                                budget, bytes, number, &offsets,
+                                            )
+                                        })
+                                    },
+                                };
+                                crate::text_covers::Covers::scan(
+                                    budget,
+                                    &page_content,
+                                    page_box,
+                                    Some(sources),
+                                )
+                            })
+                            .as_ref()
+                    };
+                    let path: Vec<_> = stack[..stack.len() - 1]
+                        .iter()
+                        .map(|frame| frame.cursor)
+                        .collect();
                     let child = stack.last().unwrap();
                     visitor(
                         page,
@@ -431,6 +469,7 @@ fn visit_inner(
                         crate::form_text_state::Inherited {
                             state: &child.text,
                             resources: child.font_resources,
+                            covers: covers.map(|covers| (covers, path.as_slice())),
                         },
                     );
                 }
@@ -528,7 +567,7 @@ fn matrix<'bytes>(
 }
 
 /// 検証済み BBox/Matrix の配列と各数値の参照を読み取る。
-fn numbers<'bytes, const N: usize>(
+pub(crate) fn numbers<'bytes, const N: usize>(
     value: &'bytes [u8],
     resolver: &mut ResourceResolver<'_, 'bytes>,
 ) -> Option<[f32; N]> {

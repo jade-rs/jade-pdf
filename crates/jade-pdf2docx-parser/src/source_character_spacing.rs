@@ -22,6 +22,9 @@ pub struct SourceCharacterSpacing {
     pub(crate) chart_vectors: Vec<crate::SourceChartPath>,
     /// 原本の色と座標が確認できた独立した実線。
     pub(crate) body_rules: Vec<crate::SourceChartPath>,
+    /// 矩形に引いた枠線。描画順に並ぶ。
+    #[serde(default)]
+    pub(crate) box_outlines: Vec<crate::SourceBoxOutline>,
     /// 正規化後に連続する、同じTJで描いた確認済みグラフラベル。
     pub(crate) chart_label_groups: Vec<Range<usize>>,
     /// 複数の描画をつないだ要素の、描画ごとの始まり（字の位置と表示座標の左端）。
@@ -186,6 +189,11 @@ impl SourceCharacterSpacing {
     /// 本文の行間に置く候補の実線を、原本の描画順で返す。
     pub fn body_rules(&self) -> &[crate::SourceChartPath] {
         &self.body_rules
+    }
+
+    /// 矩形に引いた枠線を、原本の描画順で返す。
+    pub fn box_outlines(&self) -> &[crate::SourceBoxOutline] {
+        &self.box_outlines
     }
 
     /// フォーム欄の横位置を取得できる候補が存在するか返す。
@@ -527,6 +535,8 @@ pub(crate) struct Pending {
     pub(crate) type3_shows: crate::parser::type3_rules::Shows,
     /// 実際にプロットを確認できたページの、位置判定用グリッド。
     pub(crate) chart_grids: Vec<(usize, Vec<crate::SourceChartGrid>)>,
+    /// 文字を隠していた注釈を、ページの正規化前の位置に置く図形。
+    pub(crate) annotation_fills: Vec<crate::ParsedFillElement>,
     /// 現在のstreamより前に追加済みの文字要素の数。
     pub(crate) offset: usize,
     /// 元の文字要素番号順の符号付き字間。通常入力では空のまま。
@@ -542,6 +552,27 @@ pub(crate) struct Pending {
 }
 
 impl Pending {
+    /// 文字を隠していた注釈を、同じ位置の図形として記録する。本文と部品の両方で隠した注釈も一つにする。
+    pub(crate) fn place_annotations(
+        &mut self,
+        budget: &DecodeBudget,
+        page: usize,
+        covers: &crate::text_covers::Covers,
+    ) -> Option<()> {
+        for (bounds, color) in covers.used_annotations() {
+            let fill = crate::ParsedFillElement {
+                page,
+                bounds,
+                color,
+                over_text: true,
+            };
+            if !self.annotation_fills.contains(&fill) {
+                crate::metadata_workspace::try_push(budget, &mut self.annotation_fills, fill)?;
+            }
+        }
+        Some(())
+    }
+
     /// 結合後もすべて同じTcかつ原本の文字送りが連続する場合にだけ記録を保つ。
     pub(crate) fn record(
         &mut self,

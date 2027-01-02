@@ -252,17 +252,27 @@ pub(crate) fn operand<'a>(lexer: &mut Lexer<'a>, token: Token<'a>, start: usize)
     }
 }
 
-/// 描画直前の状態を渡し、返された局所幅だけ文字原点を進める。
+/// 縦書きの文字列を、行の中心を通る縦の軸に沿った横書きとして扱う座標。文字原点は字の上端の中央にある。
+pub(crate) fn vertical_frame(matrix: [f32; 6], size: f32) -> [f32; 6] {
+    parser::concat_matrix(matrix, [0., -1., 1., 0., -size / 2., 0.])
+}
+
+/// 描画直前の状態を渡し、返された局所幅だけ文字原点を横（縦書きのFontでは下）へ進める。
 fn show(
     raw: &[u8],
     state: &State,
+    vertical: bool,
     begin: usize,
     sequence: usize,
     matrix: &mut [f32; 6],
     draw: &mut impl FnMut(usize, usize, &[u8], &State, [f32; 6]) -> f32,
 ) {
     let width = draw(begin, sequence, raw, state, *matrix);
-    *matrix = translate(*matrix, width, 0.);
+    *matrix = if vertical {
+        translate(*matrix, 0., -width)
+    } else {
+        translate(*matrix, width, 0.)
+    };
 }
 
 /// 各 Tj/TJ/引用符の文字列を現在の状態で描画し、Td/Tm/改行を順に適用する。
@@ -288,16 +298,18 @@ pub(crate) fn visit_with_mode(
         bytes,
         State::initial(rendering),
         |_| Default::default(),
+        |_| false,
         draw,
     );
 }
 
-/// 選択Fontと文字状態を引き継ぎ、局所命令とq/Qを評価する。
+/// 選択Fontと文字状態を引き継ぎ、局所命令とq/Qを評価する。`vertical`は選択Fontが縦書きかを返す。
 pub(crate) fn visit_with_state(
     budget: &DecodeBudget,
     bytes: &[u8],
     mut state: State,
     mut alpha: impl FnMut(&[u8]) -> crate::text_alpha::Parameters,
+    vertical: impl Fn(&State) -> bool,
     mut draw: impl FnMut(usize, usize, &[u8], &State, [f32; 6]) -> f32,
 ) {
     if budget.is_stopped() {
@@ -404,6 +416,7 @@ pub(crate) fn visit_with_state(
                 show(
                     raw,
                     &state,
+                    vertical(&state),
                     begin.unwrap(),
                     span.start,
                     &mut matrix,
@@ -418,6 +431,7 @@ pub(crate) fn visit_with_state(
                 show(
                     raw,
                     &state,
+                    vertical(&state),
                     begin.unwrap(),
                     span.start,
                     &mut matrix,
@@ -426,6 +440,7 @@ pub(crate) fn visit_with_state(
             }
             (b"TJ", [Operand::Array(array)], _) if begin.is_some() => {
                 let sequence = span.start;
+                let vertical = vertical(&state);
                 let mut items = Lexer {
                     bytes: &array[1..array.len().saturating_sub(1)],
                     cursor: 0,
@@ -438,11 +453,15 @@ pub(crate) fn visit_with_state(
                         Operand::String(raw) => show(
                             raw,
                             &state,
+                            vertical,
                             begin.unwrap(),
                             sequence,
                             &mut matrix,
                             &mut draw,
                         ),
+                        Operand::Number(value) if vertical => {
+                            matrix = translate(matrix, 0., -value * state.size / 1000.)
+                        }
                         Operand::Number(value) => {
                             matrix = translate(
                                 matrix,

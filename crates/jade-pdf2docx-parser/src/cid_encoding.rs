@@ -131,7 +131,7 @@ impl Encoding {
                 for code in range.first..=range.last {
                     mappings.push(Mapping {
                         code,
-                        cid: (first_cid + code - range.first) as u16,
+                        cid: (first_cid + (code - range.first)) as u16,
                         width: range.width,
                         order: mappings.len(),
                     });

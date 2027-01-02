@@ -496,6 +496,11 @@ impl DecodeBudget {
         selected
     }
 
+    /// 検証済みのPage object番号を返す。
+    pub(crate) fn page_object_number(&self, page: usize) -> Option<u32> {
+        Some(self.pages.borrow().as_ref()?.get(page)?.number)
+    }
+
     /// 正式・互換入力の検証済み MediaBox をページ順に返す。
     pub(crate) fn page_media_box(&self, page: usize) -> Option<[f32; 4]> {
         self.pages

@@ -240,6 +240,46 @@ fn number_cells(line: &StructuredTextLine, spans: &[(f32, f32)]) -> Option<Vec<C
     wide_number_cells(line, spans)
 }
 
+/// 別々の塗りつぶしの矩形 `fills` の中に、離れて描かれた文字の行を組む。文字が矩形からずれると、
+/// 白抜きの文字が読めなくなる。
+pub(super) fn filled_paragraph(
+    line: &StructuredTextLine,
+    origin_twips: f64,
+    end_twips: f64,
+    fills: &[ParsedBounds],
+) -> Option<Paragraph> {
+    let spans = spans(line)?;
+    let cells = cells(&line.runs, &spans, false);
+    let mut used = Vec::new();
+    for cell in &cells {
+        let rect = line.runs[cell.first_run].style.source_rect?;
+        let (x, y) = (
+            f32::midpoint(cell.x0, cell.x1),
+            f32::midpoint(rect.y0, rect.y1),
+        );
+        // 後から描いた矩形が上に重なる。
+        let fill = fills
+            .iter()
+            .rposition(|fill| fill.x0 <= x && x <= fill.x1 && fill.y0 <= y && y <= fill.y1);
+        if let Some(fill) = fill {
+            if used.contains(&fill) {
+                return None;
+            }
+            used.push(fill);
+        }
+    }
+    if used.len() < 2 {
+        return None;
+    }
+    compose(
+        line,
+        &spans,
+        &cells,
+        (origin_twips, end_twips),
+        Setting::Body,
+    )
+}
+
 /// 1.5 字より離れた数値の欄が二つ以上ある、左揃えの行の欄。
 fn wide_number_cells(line: &StructuredTextLine, spans: &[(f32, f32)]) -> Option<Vec<Cell>> {
     let wide = cells(&line.runs, spans, false);
@@ -829,6 +869,34 @@ mod tests {
             run(" 272", 320., 335., true),
         ]);
         assert_eq!(split_amounts(signed).len(), 1);
+    }
+
+    /// 別々の塗りの中の文字だけを、それぞれの左端に置く。
+    #[test]
+    fn texts_in_separate_fills_keep_their_positions() {
+        let row = line(vec![
+            run("グレー", 97., 127., false),
+            run(" ブルー", 208., 238., true),
+        ]);
+        let y = f32::midpoint(
+            row.runs[0].style.source_rect.unwrap().y0,
+            row.runs[0].style.source_rect.unwrap().y1,
+        );
+        let fill = |x0, x1| ParsedBounds {
+            x0,
+            x1,
+            y0: y - 30.,
+            y1: y + 30.,
+        };
+        let fills = [fill(90., 166.), fill(203., 279.)];
+        let document = xml(filled_paragraph(&row, 0., 9000., &fills).unwrap());
+        assert!(
+            document.contains(r#"<w:tab w:val="left" w:pos="4160" />"#),
+            "{document}"
+        );
+        // 一つの塗りの中の文字と、塗りの外の文字は変えない。
+        assert!(filled_paragraph(&row, 0., 9000., &[fill(90., 279.)]).is_none());
+        assert!(filled_paragraph(&row, 0., 9000., &fills[..1]).is_none());
     }
 
     /// 官報 1053: 数表の行の無いページでも、見出しと離れた金額だけの行は金額を右端にそろえる。
