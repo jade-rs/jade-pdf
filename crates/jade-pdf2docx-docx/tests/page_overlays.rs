@@ -133,6 +133,57 @@ fn filled_boxes_are_drawn_behind_the_body() {
     assert!(body(&xml).contains("Reversed"));
 }
 
+/// 矩形に引いた線は、図形の枠線になる。白い塗りでも塗らない矩形でも、枠線があれば図形を置く。
+#[test]
+fn outlined_boxes_keep_their_border() {
+    // 名前付きの色空間の線、塗りの後に引いた線、塗らない枠、枠の無い白い塗り、切り抜かれた枠の順。
+    let xml = convert(
+        "/C CS 0.02 0.02 0.02 SCN 2 w 0 0.5 1 rg 180 300 -80 40 re B \
+         1 g 300 300 80 40 re B 400 300 60 40 re f 1 0 0 RG 400 300 60 40 re S \
+         400 200 60 40 re S 480 300 60 40 re f q 100 200 40 40 re W n 100 200 80 40 re B Q",
+    );
+    assert_eq!(xml.matches("name=\"PDF filled box\"").count(), 4, "{xml}");
+    let line = |color: &str| {
+        format!("<a:ln w=\"25400\"><a:solidFill><a:srgbClr val=\"{color}\"/></a:solidFill>")
+    };
+    assert_eq!(xml.matches(&line("050505")).count(), 2, "{xml}");
+    assert_eq!(xml.matches(&line("FF0000")).count(), 2, "{xml}");
+}
+
+/// 線の色と太さは、同じページの次の命令列でも続く。
+#[test]
+fn an_outline_keeps_its_pen_across_content_streams() {
+    let next = "1 g 100 300 80 40 re B";
+    let source = pdf("0 0 1 RG 3 w")
+        .replace("/Contents 4 0 R", "/Contents [4 0 R 7 0 R]")
+        .replace(
+            "trailer",
+            &format!(
+                "7 0 obj\n<< /Length {} >>\nstream\n{next}\nendstream\nendobj\ntrailer",
+                next.len()
+            ),
+        );
+    let xml =
+        document(convert_minimum_pdf_bytes_to_docx_bytes("pen.pdf", source.as_bytes()).unwrap());
+    assert!(
+        xml.contains("<a:ln w=\"38100\"><a:solidFill><a:srgbClr val=\"0000FF\"/>"),
+        "{xml}"
+    );
+}
+
+/// 離れた矩形の中の文字は、タブで矩形の中に置く。
+#[test]
+fn texts_in_separate_boxes_stay_inside() {
+    let xml = convert(
+        "0 0.5 1 rg 100 300 80 40 re f 300 300 80 40 re f \
+         1 g BT /F1 10 Tf 110 315 Td (First) Tj 200 0 Td (Second) Tj ET",
+    );
+    let between = xml.split(">First<").nth(1).expect("first text");
+    let between = between.split(">Second<").next().unwrap();
+    assert!(between.contains("<w:tab"), "{between}");
+    assert!(xml.contains("<w:tab w:val=\"left\""), "{xml}");
+}
+
 /// 矩形で隠した文字はDOCXのどこにも残さず、矩形の上に後から描いた文字は残す。
 #[test]
 fn text_covered_by_a_box_is_not_written() {

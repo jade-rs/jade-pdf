@@ -5171,6 +5171,7 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
             _ => None,
         }));
     let rule_edges = numeric_row_tabs::vertical_edges(page_rules.rules(page.page).iter().copied());
+    let fill_areas = filled_boxes::areas(parsed, page.page);
     let mut blocks = blocks.into_iter().enumerate().peekable();
     while let Some((mut block_index, block)) = blocks.next() {
         if terminal_table_lanes
@@ -5395,7 +5396,10 @@ fn add_structured_page_blocks<C: StructuredPageContainer>(
                                 end,
                                 table_page,
                                 &rule_edges,
-                            )?;
+                            )
+                            .or_else(|| {
+                                numeric_row_tabs::filled_paragraph(&line, origin, end, &fill_areas)
+                            })?;
                             // タブは段落の左端から測る。
                             line.alignment = ParagraphAlignment::Left;
                             Some(paragraph)

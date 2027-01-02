@@ -1,4 +1,4 @@
-//! 表でも囲みでもない塗りつぶしの矩形を、本文の背面の図形として原本の位置に置く。
+//! 表でも囲みでもない、塗りつぶしや枠線の矩形を、本文の背面の図形として原本の位置に置く。
 //!
 //! 白抜きの文字は、下の矩形が無いと白い紙の上で読めなくなる。塗りつぶして隠した文字は解析のときに
 //! 除かれるので、隠した矩形も背面に置き、その上に描かれた文字を読めるようにする。
@@ -30,8 +30,10 @@ pub(crate) struct FilledBox {
     origin: (f32, f32),
     /// 幅と高さ（pt）。
     size: (f32, f32),
-    /// 塗り色（RGB hex）。
-    color: String,
+    /// 塗り色（RGB hex）。枠線だけの矩形では`None`。
+    color: Option<String>,
+    /// 枠線の色（RGB hex）と幅（pt）。
+    outline: Option<(String, f32)>,
 }
 
 /// 文字を隠す暗い塗りを、ページを回す前の座標から全て選ぶ。
@@ -58,7 +60,8 @@ pub(crate) fn covering(parsed: &ParsedDocument) -> Vec<FilledBox> {
             page: fill.page,
             origin: (x0, height - y1),
             size: (x1 - x0, y1 - y0),
-            color: fill.color.clone(),
+            color: Some(fill.color.clone()),
+            outline: None,
         });
     }
     boxes
@@ -69,7 +72,7 @@ fn is_covering(fill: &ParsedFillElement) -> bool {
     fill.over_text && is_dark(&fill.color)
 }
 
-/// 罫線にも表にも触れない塗りつぶしの矩形を、描画順に選ぶ。文字を隠す塗りは[`covering`]が選ぶ。
+/// 罫線にも表にも触れない、塗りつぶしや枠線の矩形を選ぶ。文字を隠す塗りは[`covering`]が選ぶ。
 pub(crate) fn plan(
     parsed: &ParsedDocument,
     tables: &[PositionedTable],
@@ -114,14 +117,66 @@ pub(crate) fn plan(
         if found.len() > MAX_BOXES {
             continue;
         }
-        boxes.extend(found.into_iter().map(|(bounds, fill)| FilledBox {
+        let mut outlines: Vec<_> = source
+            .box_outlines()
+            .iter()
+            .filter(|found| {
+                found.page == number
+                    && is_box(found.bounds, page.width, page.height)
+                    && !ruled.iter().any(|ruled| touches(found.bounds, *ruled))
+            })
+            .collect();
+        if found.len() + outlines.len() > MAX_BOXES {
+            outlines.clear();
+        }
+        let filled = |bounds: ParsedBounds, color: Option<String>, outline| FilledBox {
             page: number,
             origin: (bounds.x0, page.height - bounds.y1),
             size: (bounds.x1 - bounds.x0, bounds.y1 - bounds.y0),
-            color: fill.color.clone(),
-        }));
+            color,
+            outline,
+        };
+        for (bounds, fill) in found {
+            let outline = outlines
+                .iter()
+                .position(|outline| {
+                    outline.bounds == bounds && outline.fill.map(hex).as_ref() == Some(&fill.color)
+                })
+                .map(|index| outlines.remove(index))
+                .map(|outline| (hex(outline.color), outline.width));
+            boxes.push(filled(bounds, Some(fill.color.clone()), outline));
+        }
+        // 塗らない矩形と白い矩形は塗りの一覧に無く、枠線だけが見える。色の付いた矩形の上にあるときは、重なりの順が
+        // 分からないので置かない。
+        for outline in outlines {
+            let color = outline.fill.map(hex);
+            if color.as_deref().is_none_or(is_nearly_white)
+                && !parsed.fills.iter().any(|fill| {
+                    fill.page == number
+                        && !is_nearly_white(&fill.color)
+                        && touches(outline.bounds, normalized_bounds(fill.bounds))
+                })
+            {
+                let line = (hex(outline.color), outline.width);
+                boxes.push(filled(outline.bounds, color, Some(line)));
+            }
+        }
     }
     boxes
+}
+
+/// 白と見分けられる色で塗った、図形にできる大きさの矩形を、ページの描画順に返す。
+pub(crate) fn areas(parsed: &ParsedDocument, page: usize) -> Vec<ParsedBounds> {
+    let Some(size) = parsed.pages.iter().find(|found| found.page_number == page) else {
+        return Vec::new();
+    };
+    parsed
+        .fills
+        .iter()
+        .filter(|fill| fill.page == page && !is_nearly_white(&fill.color))
+        .map(|fill| normalized_bounds(fill.bounds))
+        .filter(|bounds| is_box(*bounds, size.width, size.height))
+        .collect()
 }
 
 /// 二つの範囲が、1ptの余白を含めて重なるか。
@@ -142,6 +197,11 @@ fn is_box(bounds: ParsedBounds, page_width: f32, page_height: f32) -> bool {
         && bounds.x1 <= page_width + 1.0
         && bounds.y1 <= page_height + 1.0
         && (width < PAGE_RATIO * page_width || height < PAGE_RATIO * page_height)
+}
+
+/// RGBを6桁のhexにする。
+fn hex([r, g, b]: [u8; 3]) -> String {
+    format!("{r:02X}{g:02X}{b:02X}")
 }
 
 /// 6桁のRGB hexを読む。保存したJSONの不正な色を、そのままDOCXへ書かない。
@@ -172,21 +232,32 @@ pub(crate) fn apply(document: &mut Vec<u8>, boxes: &[FilledBox]) -> Result<(), C
     place(document, shapes)
 }
 
-/// 枠線の無い塗りつぶしの矩形のrunを作る。
+/// 塗りつぶしや枠線の矩形のrunを作る。
 fn shape(filled: &FilledBox, id: u32) -> Option<String> {
     let (width, height) = (
         pdf_points_to_emu(filled.size.0)?,
         pdf_points_to_emu(filled.size.1)?,
     );
-    let color = &filled.color;
+    let fill = match &filled.color {
+        Some(color) => format!(r#"<a:solidFill><a:srgbClr val="{color}"/></a:solidFill>"#),
+        None => r"<a:noFill/>".to_string(),
+    };
+    let line = match &filled.outline {
+        Some((color, width)) => format!(
+            r#"<a:ln w="{}"><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:miter lim="800000"/></a:ln>"#,
+            pdf_points_to_emu(*width)?
+        ),
+        None => r"<a:ln><a:noFill/></a:ln>".to_string(),
+    };
     let body = format!(
         concat!(
             r#"<wps:cNvSpPr/><wps:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{width}" cy="{height}"/></a:xfrm>"#,
-            r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom><a:solidFill><a:srgbClr val="{color}"/></a:solidFill><a:ln><a:noFill/></a:ln></wps:spPr><wps:bodyPr/>"#
+            r#"<a:prstGeom prst="rect"><a:avLst/></a:prstGeom>{fill}{line}</wps:spPr><wps:bodyPr/>"#
         ),
         width = width,
         height = height,
-        color = color,
+        fill = fill,
+        line = line,
     );
     Some(anchored_shape(
         id,
