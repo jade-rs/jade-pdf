@@ -42,6 +42,7 @@ mod graphics_merge;
 mod page_background_group;
 #[path = "source_diagonals.rs"]
 mod source_diagonals;
+pub use graphics_draws::SourceBoxOutline;
 pub use source_chart_vectors::{SourceChartCommand, SourceChartPath, SourceChartStroke};
 #[path = "stroked_rectangles.rs"]
 mod stroked_rectangles;
@@ -508,6 +509,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
             paths: chart_vectors,
             body_rules,
             label_grids,
+            mut box_outlines,
         },
         mut fills,
     ) = extract_graphics_and_diagonals_with_resources(
@@ -554,8 +556,12 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
         &mut quality,
     );
     decode_budget.check()?;
+    fills.append(&mut pending.annotation_fills);
     fills
         .retain_mut(|fill| normalize_bounds_for_page(fill.page, &mut fill.bounds, &page_viewports));
+    box_outlines.retain_mut(|found| {
+        normalize_bounds_for_page(found.page, &mut found.bounds, &page_viewports)
+    });
     let mut spacing = normalize_elements_to_page_viewports(
         decode_budget,
         &page_viewports,
@@ -567,6 +573,7 @@ pub(crate) fn parse_pdf_bytes_with_viewports(
     decode_budget.check()?;
     spacing.chart_vectors = chart_vectors;
     spacing.body_rules = body_rules;
+    spacing.box_outlines = box_outlines;
     source_diagonals::in_viewports(&mut source_diagonals, &page_viewports);
     let mut embedded_fonts = extract_embedded_truetype_fonts(decode_budget, &bytes);
     let mut outlines = decode_budget.with_type1_output(|cache| cache.take_fonts(&text_elements));
@@ -1218,7 +1225,7 @@ fn extract_graphics_and_diagonals_with_resources(
     let rule_resources = std::cell::OnceCell::new();
     let mut rule_resolver = None;
     let mut segments = Vec::new();
-    let mut fills = Vec::new();
+    let mut boxes = graphics_draws::Boxes::default();
     let streams = extract_page_content_streams_with_page(decode_budget, bytes);
     let streams = if streams.is_empty() && !decode_budget.has_page_tree() {
         if has_more_than_image_xobject_streams(decode_budget, bytes, 20) {
@@ -1258,7 +1265,7 @@ fn extract_graphics_and_diagonals_with_resources(
             *page,
             stream,
             &mut segments,
-            &mut fills,
+            &mut boxes,
             &mut confirmed_white,
             || {
                 *stroke_definition
@@ -1315,7 +1322,7 @@ fn extract_graphics_and_diagonals_with_resources(
         return (Vec::new(), Vec::new(), Default::default(), Vec::new());
     }
     let graphics = merge_axis_aligned_segments(segments);
-    let vectors = if decode_budget.capture_character_spacing {
+    let mut vectors = if decode_budget.capture_character_spacing {
         source_chart_vectors::collect(
             decode_budget,
             resource_source,
@@ -1327,7 +1334,8 @@ fn extract_graphics_and_diagonals_with_resources(
     } else {
         Default::default()
     };
-    (graphics, diagonals, vectors, fills)
+    vectors.box_outlines = boxes.outlines;
+    (graphics, diagonals, vectors, boxes.fills)
 }
 
 /// PDFの座標付き本文を抽出し、空のページFont対応も全体fallbackより優先する。
@@ -1377,12 +1385,15 @@ fn extract_text_elements_with_paint_resources(
             )
         })
         .unwrap_or_default();
+    let annotated = !decode_budget.uses_pdfium_text
+        && resource_source.windows(7).any(|name| name == b"/Annots");
     // gsがある場合だけ索引を用意し、通常本文のmetadata予約量を増やさない。
     let alpha_source = streams
         .iter()
         .any(|(_, content)| {
             crate::text_alpha::is_used(content)
-                || (!decode_budget.uses_pdfium_text && crate::text_covers::uses_objects(content))
+                || (!decode_budget.uses_pdfium_text
+                    && (annotated || crate::text_covers::uses_objects(content)))
         })
         .then(|| parser_source_with_compressed_objects(decode_budget, bytes));
     let alpha_objects = alpha_source
@@ -1394,7 +1405,12 @@ fn extract_text_elements_with_paint_resources(
     let mut alpha_resolver = alpha_objects
         .as_ref()
         .map(|objects| crate::resource_resolver::ResourceResolver::new(objects, decode_budget));
+    let baked = !decode_budget.uses_pdfium_text
+        && alpha_source.is_some()
+        && crate::text_covers::bakes_text_into_images(bytes);
     let chart_grids = std::mem::take(&mut pending.chart_grids);
+    let mut offsets = None;
+    let mut payloads = crate::form_storage::Payloads::default();
     for (page, stream) in &streams {
         let page = *page;
         let page_resources = page_font_resources.get(page);
@@ -1430,6 +1446,13 @@ fn extract_text_elements_with_paint_resources(
             .and_then(|resources| resources.get(page))
             .copied()
             .flatten();
+        let mut load = |number| {
+            let offsets =
+                offsets.get_or_insert_with(|| stream_object_offsets(decode_budget, bytes));
+            payloads.get_or_load(decode_budget, number, || {
+                form_stream_payload(decode_budget, bytes, number, offsets)
+            })
+        };
         // Pdfiumを使う経路では、描画を比べて隠れた文字を除く。
         let covers = (!decode_budget.uses_pdfium_text)
             .then(|| {
@@ -1442,7 +1465,12 @@ fn extract_text_elements_with_paint_resources(
                         .zip(alpha_resolver.as_mut())
                         .map(|(dictionary, resolver)| crate::text_covers::PageResources {
                             dictionary,
+                            page: decode_budget
+                                .page_object_number(page)
+                                .and_then(|number| Some(alpha_objects.as_ref()?.get(&number)?.1)),
+                            baked,
                             resolver,
+                            load: &mut load,
                         });
                 crate::text_covers::Covers::scan(decode_budget, stream, page_box, resources)
             })
@@ -1452,7 +1480,7 @@ fn extract_text_elements_with_paint_resources(
             pending,
             page,
             &stream,
-            covers.as_ref(),
+            covers.as_ref().map(|covers| covers.inside(&[])),
             page_chart_grids,
             page_font_names,
             page_font_encodings,
@@ -1484,6 +1512,9 @@ fn extract_text_elements_with_paint_resources(
                 _ => Default::default(),
             },
         );
+        if let Some(covers) = &covers {
+            let _ = pending.place_annotations(decode_budget, page, covers);
+        }
         if texts.iter().any(|t| t.source_background.is_some())
             && !page_background_group::supported(decode_budget, resource_source, page)
         {
@@ -1662,7 +1693,7 @@ fn extract_form_text_elements(
                 pending,
                 page,
                 content,
-                None,
+                inherited.covers.map(|(covers, path)| covers.inside(path)),
                 &[],
                 &fonts.base_fonts,
                 &fonts.encodings,
@@ -1682,6 +1713,9 @@ fn extract_form_text_elements(
                     })
                 },
             );
+            if let Some((covers, _)) = inherited.covers {
+                let _ = pending.place_annotations(budget, page, covers);
+            }
             if crate::text_result_storage::append(budget, &mut elements, texts).is_none() {
                 elements.clear();
             }
@@ -3281,7 +3315,7 @@ fn extract_text_elements_from_content_stream(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
-    covers: Option<&crate::text_covers::Covers>,
+    covers: Option<crate::text_covers::View<'_>>,
     chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,
@@ -3335,7 +3369,7 @@ fn extract_text_elements_with_matrices<'clip>(
     pending: &mut crate::source_character_spacing::Pending,
     page: usize,
     content: &[u8],
-    covers: Option<&crate::text_covers::Covers>,
+    covers: Option<crate::text_covers::View<'_>>,
     chart_grids: &[crate::SourceChartGrid],
     font_names: &dyn crate::metadata_map::Lookup<String>,
     font_encodings: &dyn crate::metadata_map::Lookup<String>,

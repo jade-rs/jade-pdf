@@ -26,7 +26,7 @@ struct GraphicsState<'bytes> {
 type Entries<'bytes> = Vec<(&'bytes [u8], &'bytes [u8])>;
 
 /// 索引を作る辞書の長さの下限。短い辞書は、そのつど走査しても遅くならない。
-const MIN_INDEXED_BYTES: usize = 1024;
+const MIN_INDEXED_BYTES: usize = 8_192;
 
 /// 不変な object index から resource 値を取り出す解析ローカルの resolver。
 pub(crate) struct ResourceResolver<'objects, 'bytes> {

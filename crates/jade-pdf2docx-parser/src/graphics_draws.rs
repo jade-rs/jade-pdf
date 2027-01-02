@@ -7,6 +7,87 @@ use super::{
 use crate::syntax::{Lexer, Token};
 use crate::{metadata, page_attributes::number_value, resource_resolver::ResourceResolver};
 
+/// 塗りつぶした矩形と、その枠線。
+#[derive(Default)]
+pub(super) struct Boxes {
+    /// 白以外で塗った矩形。
+    pub(super) fills: Vec<ParsedFillElement>,
+    /// 矩形に引いた枠線。塗らない矩形と白い塗りの矩形も含む。
+    pub(super) outlines: Vec<SourceBoxOutline>,
+    /// 直前に枠線を付けずに塗った矩形（ページ、範囲、塗り色）。続けて同じ矩形に引く線を枠線とみなす。
+    painted: Option<(usize, [f32; 4], [u8; 3])>,
+    /// 直前に読んだ命令列の終わりの、ページと線の設定。同じページの次の命令列へ引き継ぐ。
+    pen: Option<(usize, Pen)>,
+}
+
+/// 枠線を描く設定。
+#[derive(Clone, Copy)]
+struct Pen {
+    /// 線の色（RGB）。
+    color: [u8; 3],
+    /// 座標変換前の線幅。
+    width: f32,
+}
+
+/// 枠線を引いた矩形。
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SourceBoxOutline {
+    /// 0始まりのページ番号。
+    pub page: usize,
+    /// 枠線の中心が四辺にある矩形。
+    pub bounds: ParsedBounds,
+    /// 塗り色（RGB）。塗らない矩形では`None`。
+    pub fill: Option<[u8; 3]>,
+    /// 枠線の色（RGB）。
+    pub color: [u8; 3],
+    /// 枠線の幅（pt）。
+    pub width: f32,
+}
+
+/// 矩形に引いた実線を、枠線として記録する。一部が切り抜かれる矩形は記録しない。
+fn emit_outline(
+    budget: &DecodeBudget,
+    outlines: &mut Vec<SourceBoxOutline>,
+    page: usize,
+    [x, y, w, h]: [f32; 4],
+    fill: Option<[u8; 3]>,
+    state: &State,
+) -> Option<()> {
+    let bounds = ParsedBounds {
+        x0: x.min(x + w),
+        y0: y.min(y + h),
+        x1: x.max(x + w),
+        y1: y.max(y + h),
+    };
+    let (horizontal, vertical) =
+        super::stroked_rectangles::axis_stroke_widths(state.pen.width, state.matrix);
+    let width = horizontal.max(vertical);
+    let cut = state.clip.is_some_and(|[x0, y0, x1, y1]| {
+        bounds.x0 < x0 || bounds.y0 < y0 || bounds.x1 > x1 || bounds.y1 > y1
+    });
+    if state.dashed
+        || cut
+        || state.pen.color.iter().all(|channel| *channel >= 250)
+        || !(width.is_finite() && width > 0.0)
+        || ![bounds.x0, bounds.y0, bounds.x1, bounds.y1]
+            .iter()
+            .all(|v| v.is_finite())
+    {
+        return Some(());
+    }
+    push(
+        budget,
+        outlines,
+        SourceBoxOutline {
+            page,
+            bounds,
+            fill,
+            color: state.pen.color,
+            width,
+        },
+    )
+}
+
 /// q/Qで保存・復元する罫線描画状態。
 #[derive(Clone, Copy)]
 struct State {
@@ -20,6 +101,8 @@ struct State {
     white_fill: bool,
     /// 現在の塗り色（RGB）。
     fill: [u8; 3],
+    /// 枠線を描く設定。
+    pen: Pen,
     /// 矩形の clip（ページ空間の x0, y0, x1, y1）。矩形でない clip は追わない。
     clip: Option<[f32; 4]>,
 }
@@ -37,6 +120,10 @@ impl Default for State {
             dashed: false,
             white_fill: false,
             fill: [0, 0, 0],
+            pen: Pen {
+                color: [0, 0, 0],
+                width: 1.0,
+            },
             clip: None,
         }
     }
@@ -74,13 +161,13 @@ fn close_subpath(
     Some(())
 }
 
-/// 塗り色の演算子の成分から RGB を求める（成分の数が合わない場合は `None`）。
+/// 塗りと線の色の演算子の成分から RGB を求める（成分の数が合わない場合は `None`）。
 fn fill_color(word: &[u8], args: &[f32]) -> Option<[u8; 3]> {
     let byte = |value: f32| (value.clamp(0.0, 1.0) * 255.0).round() as u8;
     let components = match word {
-        b"g" => 1,
-        b"rg" => 3,
-        b"k" => 4,
+        b"g" | b"G" => 1,
+        b"rg" | b"RG" => 3,
+        b"k" | b"K" => 4,
         _ => args.len(),
     };
     let values = args.get(args.len().checked_sub(components)?..)?;
@@ -389,7 +476,7 @@ pub(super) fn append(
         page,
         content,
         output,
-        &mut Vec::new(),
+        &mut Boxes::default(),
         |_| false,
         || false,
         |_, _| None,
@@ -414,7 +501,7 @@ pub(super) fn append_filtered(
     page: usize,
     content: &[u8],
     output: &mut Vec<ParsedGraphicElement>,
-    fills: &mut Vec<ParsedFillElement>,
+    boxes: &mut Boxes,
     mut confirmed_white: impl FnMut(usize) -> bool,
     mut may_define_stroke: impl FnMut() -> bool,
     mut resolve_stroke: impl FnMut(usize, &[u8]) -> Option<StrokeUpdate>,
@@ -435,6 +522,9 @@ pub(super) fn append_filtered(
     let mut name_operand = None;
     let mut recent_strokes = [None; 2];
     let mut state = State::default();
+    if let Some((_, pen)) = boxes.pen.filter(|(previous, _)| *previous == page) {
+        state.pen = pen;
+    }
     let mut saved = Vec::new();
     let mut point = None;
     let mut start = None;
@@ -507,6 +597,16 @@ pub(super) fn append_filtered(
             state.fill = color;
         }
         match word {
+            // 成分を読めない色空間に替えた線の色は、その色空間の初期値（黒）とみなす。
+            b"CS" => state.pen.color = [0, 0, 0],
+            b"G" | b"RG" | b"K" | b"SC" | b"SCN" => {
+                if let Some(color) = fill_color(word, args) {
+                    state.pen.color = color;
+                }
+            }
+            _ => {}
+        }
+        match word {
             b"m" | b"l" if count >= 2 => {
                 let (x, y) = transform_point(state.matrix, args[count - 2], args[count - 1]);
                 if x.is_finite() && y.is_finite() {
@@ -571,6 +671,7 @@ pub(super) fn append_filtered(
             }
             b"w" if count > 0 => {
                 state.width = args[count - 1];
+                state.pen.width = state.width;
             }
             b"d" => {
                 state.dashed = count == 1
@@ -598,7 +699,10 @@ pub(super) fn append_filtered(
                     result
                 });
                 if let Some(update) = resolved {
-                    state.width = update.width.unwrap_or(state.width);
+                    if let Some(width) = update.width {
+                        state.width = width;
+                        state.pen.width = width;
+                    }
                     state.dashed = update.dashed.unwrap_or(state.dashed);
                 } else {
                     state.dashed = false;
@@ -612,7 +716,18 @@ pub(super) fn append_filtered(
                     }
                     if matches!(word, b"B" | b"B*" | b"b" | b"b*") {
                         for rect in &rectangles {
+                            let (fills, outlines) = (&mut boxes.fills, &mut boxes.outlines);
                             emit_fill(budget, fills, page, *rect, state.fill, state.clip)?;
+                            emit_outline(budget, outlines, page, *rect, Some(state.fill), &state)?;
+                        }
+                    } else {
+                        for rect in &rectangles {
+                            // 同じ矩形を塗った直後の線は、その塗りの枠線とみなす。
+                            let fill = boxes
+                                .painted
+                                .filter(|(painted, same, _)| *painted == page && same == rect)
+                                .map(|(_, _, fill)| fill);
+                            emit_outline(budget, &mut boxes.outlines, page, *rect, fill, &state)?;
                         }
                     }
                     if !segments.is_empty() {
@@ -649,6 +764,10 @@ pub(super) fn append_filtered(
                 curved = false;
             }
             b"f" | b"f*" | b"F" => {
+                boxes.painted = match rectangles.as_slice() {
+                    [rect] if !curved && segments.is_empty() => Some((page, *rect, state.fill)),
+                    _ => None,
+                };
                 for [x, y, w, h] in rectangles.drain(..) {
                     if curved {
                         continue;
@@ -663,6 +782,7 @@ pub(super) fn append_filtered(
                             return None;
                         }
                     } else {
+                        let fills = &mut boxes.fills;
                         emit_fill(budget, fills, page, [x, y, w, h], state.fill, state.clip)?;
                     }
                 }
@@ -708,6 +828,7 @@ pub(super) fn append_filtered(
         dash_operand = None;
         name_operand = None;
     }
+    boxes.pen = Some((page, state.pen));
     match frame {
         PageFrame::Rotated => {
             // 一つの表を二つの clip で同じ位置から並べて見せたのでなければ、またぐ先だけ切り詰める。

@@ -342,7 +342,7 @@ fn text_that_still_shows_is_kept() {
 fn text_under_images_and_annotations_is_removed() {
     let parse = |name: &str, content: &str, annotation: &str| {
         let mut objects = pages(
-            "/MediaBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> /XObject << /Im 7 0 R >> /ExtGState << /M << /BM /Multiply >> >> >>",
+            "/MediaBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> /XObject << /Im 7 0 R /Scan 10 0 R >> /ExtGState << /M << /BM /Multiply >> >> >>",
         );
         objects[2] =
             format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Annots [{annotation}] >>");
@@ -351,6 +351,7 @@ fn text_under_images_and_annotations_is_removed() {
         objects[6] = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 3 >>\nstream\n40>\nendstream".into();
         objects[7] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into();
         objects[8] = "<< /Type /XObject /Subtype /Form /BBox [95 145 155 165] /Length 28 >>\nstream\n1 1 0 rg 95 145 60 20 re f  \nendstream".into();
+        objects.push("<< /Type /XObject /Subtype /Image /Width 2 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 5 >>\nstream\n40C0>\nendstream".into());
         let file = Temporary::new(name, &pdf(&objects));
         let parsed = parse_pdf(file.path()).unwrap();
         let text: String = parsed
@@ -363,8 +364,19 @@ fn text_under_images_and_annotations_is_removed() {
     let text = "BT /F 12 Tf 100 50 Td (Visible) Tj 0 100 Td (Secret) Tj ET";
     let image = format!("{text} q 60 0 0 20 95 145 cm /Im Do Q");
     assert_eq!(parse("image", &image, "").0, "Visible");
-    let scan = format!("{text} q 300 0 0 300 0 0 cm /Im Do Q");
-    assert!(parse("scan", &scan, "").0.contains("Secret"));
+    // ページを覆う画像でも、何も写っていない場所の文字は認識結果ではない。
+    let cover = format!("{text} q 300 0 0 300 0 0 cm /Im Do Q");
+    assert_eq!(parse("cover", &cover, "").0, "");
+    // 左右で色の違う画像の境目を、認識した字に見立てる。
+    let scan = format!("{text} q 300 0 0 300 -40 0 cm /Scan Do Q");
+    let shown = parse("scan", &scan, "").0;
+    assert!(
+        shown.contains("Visible") && shown.contains("Secret"),
+        "{shown}"
+    );
+    // 先に描いた背景は、文字を隠す画像の判定に影響しない。
+    let background = format!("q 300 0 0 300 0 0 cm /Im Do Q {image}");
+    assert_eq!(parse("background", &background, "").0, "Visible");
 
     let annotation = |kind: &str| {
         format!(
@@ -383,6 +395,34 @@ fn text_under_images_and_annotations_is_removed() {
     let marked = format!("{text} /M gs q 60 0 0 20 95 145 cm /Im Do Q");
     let (shown, _) = parse("note", &marked, &annotation("Text /AP << /N 9 0 R >>"));
     assert!(shown.contains("Secret"));
+}
+
+/// 下の文字を焼き込んだ画像の下では、文字が絵として見えているので残す。違う模様の画像の下の文字は除く。
+#[test]
+fn text_pictured_by_the_image_over_it_is_kept() {
+    let text_under = |name: &str, samples: &str| {
+        let mut objects = pages(
+            "/MediaBox [0 0 300 300] /Resources << /Font << /F 8 0 R >> /XObject << /Im 7 0 R >> >>",
+        );
+        // 40ptの「I」の縦棒は、送り幅の中央のほぼ3分の1を占める。
+        objects[4] =
+            stream("BT /F 40 Tf 100 150 Td (I) Tj ET q 11.12 0 0 28.9 100 149.9 cm /Im Do Q");
+        objects[5] = stream("");
+        objects[6] = format!(
+            "<< /Type /XObject /Subtype /Image /Width 3 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Filter /ASCIIHexDecode /Length 7 >>\nstream\n{samples}>\nendstream"
+        );
+        objects[7] = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into();
+        let file = Temporary::new(name, &pdf(&objects));
+        let parsed = parse_pdf(file.path()).unwrap();
+        parsed
+            .text_elements
+            .iter()
+            .map(|element| element.text.as_str())
+            .collect::<String>()
+    };
+    assert_eq!(text_under("pictured", "FF00FF"), "I");
+    assert_eq!(text_under("other", "00FFFF"), "");
+    assert_eq!(text_under("plain", "808080"), "");
 }
 
 /// 一部だけが隠れた文字列があっても、同じページのほかの文字列の区切りは変わらない。

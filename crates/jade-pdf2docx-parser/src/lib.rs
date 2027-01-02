@@ -121,6 +121,7 @@ mod text;
 mod text_alpha;
 mod text_baseline;
 mod text_clipping;
+mod text_cover_outline;
 mod text_covers;
 mod text_draws;
 mod text_geometry;
@@ -181,7 +182,7 @@ pub use source_character_spacing::{
     SourceCharacterSpacing, SourceWidgetAlignment, SourceWidgetAnchor,
 };
 
-pub use parser::{SourceChartCommand, SourceChartPath, SourceChartStroke};
+pub use parser::{SourceBoxOutline, SourceChartCommand, SourceChartPath, SourceChartStroke};
 pub use source_chart_grids::{
     SourceChartGrid, SourceChartGridPlan, paired_chart_grids, source_chart_grid_plan,
 };
